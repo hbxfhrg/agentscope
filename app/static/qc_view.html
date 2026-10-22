@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>工牌质检流程 · 可视化</title>
+<style>
+ body{font-family:system-ui,"Microsoft YaHei";margin:0;background:#f5f7fa;color:#24292f}
+ header{padding:16px 24px;background:#1f6feb;color:#fff}
+ header h1{margin:0;font-size:18px}
+ main{max-width:1100px;margin:24px auto;padding:0 16px}
+ .card{background:#fff;border-radius:10px;box-shadow:0 1px 4px rgba(0,0,0,.08);padding:20px;margin-bottom:20px}
+ .card h2{margin:0 0 12px;font-size:16px;display:flex;justify-content:space-between;align-items:center}
+ .mermaid{display:flex;justify-content:center;overflow:auto}
+ table{width:100%;border-collapse:collapse;font-size:14px}
+ th,td{padding:8px 10px;border-bottom:1px solid #eee;text-align:left}
+ .ok{color:#1a7f37;font-weight:600}.failed{color:#cf222e;font-weight:600}
+ .cached{color:#0969da;font-weight:600}.bg{color:#8250df;font-weight:600}
+ .muted{color:#8b949e;font-size:12px;font-weight:400}
+ button{padding:6px 14px;border:0;border-radius:6px;background:#1f6feb;color:#fff;cursor:pointer}
+</style>
+</head>
+<body>
+<header><h1>工牌质检流程 · 可视化</h1></header>
+<main>
+ <div class="card">
+  <h2>流程结构 <span><button onclick="load()">刷新运行状态</button></span></h2>
+  <pre class="mermaid" id="diagram">loading...</pre>
+ </div>
+ <div class="card">
+  <h2>最近一次运行 trace <span class="muted" id="fid"></span></h2>
+  <table>
+   <thead><tr><th>步骤</th><th>状态</th><th>类型</th><th>耗时(ms)</th><th>错误</th></tr></thead>
+   <tbody id="rows"></tbody>
+  </table>
+ </div>
+</main>
+<script src="/api/qc/mermaid.js"></script>
+<script>
+mermaid.initialize({ startOnLoad: false, theme: "neutral" });
+
+function cls(s){return s==="ok"?"ok":s==="failed"?"failed":s==="cached"?"cached":"bg"}
+function esc(v){return v==null?"-":String(v)}
+
+async function load(){
+  const g = await (await fetch("/api/qc/graph")).json();
+  document.getElementById("diagram").textContent = g.data.mermaid;
+  await mermaid.run();
+  const t = await (await fetch("/api/qc/trace")).json();
+  document.getElementById("fid").textContent = t.data.flow_id ? ("flow_id: " + t.data.flow_id) : "(还没运行过)";
+  const byName = {}; (t.data.trace||[]).forEach(x=>byName[x.step]=x);
+  const tb = document.getElementById("rows"); tb.innerHTML="";
+  (t.data.trace||[]).forEach(item=>{
+    const tr=document.createElement("tr");
+    const st=item.status||"";
+    tr.innerHTML = "<td>"+item.step+"</td><td class='"+cls(st)+"'>"+st+"</td><td>"+esc(item.valuetype)+"</td><td>"+esc(item.duration_ms)+"</td><td>"+esc(item.error)+"</td>";
+    tb.appendChild(tr);
+    (item.group||[]).forEach(sub=>{
+      const tr2=document.createElement("tr");
+      tr2.innerHTML = "<td style='padding-left:28px'>&#8627; "+sub.step+"</td><td class='"+cls(sub.status)+"'>"+sub.status+"</td><td>"+esc(sub.valuetype)+"</td><td>-</td><td>"+esc(sub.error)+"</td>";
+      tb.appendChild(tr2);
+    });
+  });
+  // 按运行状态给流程图节点上色：绿=ok 蓝=cached 红=failed 紫=后台
+  const svg = document.querySelector("#diagram svg");
+  if(svg){
+    (g.data.nodes||[]).forEach(n=>{
+      const it = byName[n.name]; if(!it) return;
+      const el = svg.querySelector('g[data-id="'+n.id+'"]'); if(!el) return;
+      const color = it.status==="ok"?"#1a7f37":it.status==="failed"?"#cf222e":it.status==="cached"?"#0969da":"#8250df";
+      el.querySelectorAll("rect, polygon, path, circle").forEach(x=>x.setAttribute("stroke", color));
+    });
+  }
+}
+load();
+</script>
+</body>
+</html>

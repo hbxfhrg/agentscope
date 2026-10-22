@@ -1,0 +1,431 @@
+"""轻量流水线引擎：顺序 / 并行 / 后台 三种步骤 + 统一返回结构。
+
+- add(name, fn):           串行（必须完成才继续）
+- add_parallel(name, ...): 并行组 fan-out/fan-in（整组完成主流程才继续 → 影响主流程）
+- add_background(name, fn):后台任务（fire-and-forget，不阻塞主流程、失败不阻断 → 不影响主流程）
+
+统一返回结构 StepResult：
+    ok    执行结果（True/False）
+    valuetype  结果类型（text / json / object / list ...，方便下游按类型处理）
+    data  返回值（业务数据，失败时为 None）
+    error 出错信息（成功时为 None）
+步骤可以直接 return StepResult，也可以 return 裸值（引擎自动包装，兼容旧写法）。
+"""
+import asyncio
+import time
+from typing import Any, Awaitable, Callable
+
+from common.result import Result as StepResult  # 统一返回结构（全工程共用，见 common/result.py）
+
+StepFn = Callable[[dict], Awaitable[Any]]
+
+_STEPRESULT_KEYS = {"ok", "valuetype", "data", "error"}
+
+
+def _wrap(res: Any) -> StepResult:
+    """步骤返回值统一包装：裸值 → success；StepResult → 原样。"""
+    if isinstance(res, StepResult):
+        return res
+    return StepResult.success(res)
+
+
+def _unwrap(val: Any) -> Any:
+    """从 store 读回时还原：统一结构 dict → 取 data；裸值 → 原样。"""
+    if isinstance(val, dict) and set(val.keys()) == _STEPRESULT_KEYS:
+        return val["data"]
+    return val
+
+
+class MockStore:
+    """内存版状态存储（仅演示）。生产请换成 Redis。"""
+
+    def __init__(self) -> None:
+        self._data: dict[str, dict] = {}
+
+    async def has(self, fid: str, name: str) -> bool:
+        return fid in self._data and name in self._data[fid]
+
+    async def get(self, fid: str, name: str) -> Any:
+        return self._data[fid][name]
+
+    async def put(self, fid: str, name: str, val: Any) -> None:
+        self._data.setdefault(fid, {})[name] = val
+
+    async def mark_failed(self, fid: str, name: str, err: str) -> None:
+        self._data.setdefault(fid, {})[f"{name}__error"] = err
+
+    def snapshot(self, fid: str) -> dict:
+        return self._data.get(fid, {})
+
+
+def step(desc: str = "", requires: list[str] | None = None) -> Callable[[StepFn], StepFn]:
+    """步骤注解：把中文描述与数据依赖直接写在步骤函数上，引擎自动读取。
+
+    用法::
+
+        @step(desc="语音转写：把录音转成文字", requires=["upload"])
+        async def asr(ctx): ...
+
+    - desc:      流程结点说明（给人看，看板上展示）。
+    - requires:  此步依赖的上游步骤名（数据依赖，非执行顺序）。引擎运行前
+                 校验这些步骤都在它之前定义且已执行；引用后台步骤或并行组
+                 内兄弟会被拒绝。缺依赖时启动即报错，而非跑到一半 KeyError。
+
+    build_flow 里只需 `Flow().add(asr)`，描述与依赖不再重复传。
+    步骤「类型」(串行/并行/后台) 由编排方法决定，不在注解里。
+    """
+
+    def deco(fn: StepFn) -> StepFn:
+        fn._flow_step = {  # type: ignore[attr-defined]
+            "name": fn.__name__,
+            "desc": desc,
+            "requires": list(requires or []),
+        }
+        return fn
+
+    return deco
+
+
+def _step_meta(fn: StepFn) -> dict:
+    """读取步骤函数上的注解元数据；没有注解则回退到函数名。"""
+    m = getattr(fn, "_flow_step", None)
+    if m:
+        return {
+            "name": m["name"],
+            "desc": m.get("desc", ""),
+            "requires": list(m.get("requires", [])),
+        }
+    return {"name": fn.__name__, "desc": "", "requires": []}
+
+
+def _req_ok(name: str, requires: list[str], seen: set[str]) -> None:
+    """校验 requires 里的每个名字都已出现在 seen（即它之前的步骤）。"""
+    for r in requires:
+        if r not in seen:
+            raise RuntimeError(
+                f"步骤[{name}]声明依赖 [{r}]，但 [{r}] 不是它之前的步骤"
+                f"（请检查 @step(requires=...) 或 build_flow 编排顺序）"
+            )
+
+
+def _check_requires(steps: list[dict]) -> None:
+    """依赖声明预校验：启动即失败，一步都不执行。
+
+    - 被引用步骤必须已定义且在当前步骤之前（顺序依赖）；
+    - 不可引用后台步骤（后台不保证先于主流程完成）；
+    - 并行组内子步骤不可互相依赖（并行同时执行，无先后）。
+    """
+    seen: set[str] = set()  # 主流程中已出现的步骤名（串行 + 并行子）
+    for spec in steps:
+        if spec["kind"] == "serial":
+            _req_ok(spec["name"], _step_meta(spec["fn"])["requires"], seen)
+            seen.add(spec["name"])
+        elif spec["kind"] == "parallel":
+            group_names = [_step_meta(f)["name"] for f in spec["steps"]]
+            for fn in spec["steps"]:
+                meta = _step_meta(fn)
+                bad = [r for r in meta["requires"] if r in group_names]
+                if bad:
+                    raise RuntimeError(
+                        f"并行组子步骤[{meta['name']}]不能依赖同组步骤 {bad}"
+                        f"（并行步骤同时执行，无法保证先后）"
+                    )
+                _req_ok(meta["name"], meta["requires"], seen)
+                seen.add(meta["name"])
+        else:  # background：不加入 seen（主流程不可依赖后台结果）
+            _req_ok(spec["name"], _step_meta(spec["fn"])["requires"], seen)
+
+
+class Flow:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self._steps: list[dict] = []
+        self._bg: list[tuple[str, asyncio.Task]] = []
+
+    def add(self, fn: StepFn, name: str | None = None, desc: str | None = None) -> "Flow":
+        meta = _step_meta(fn)
+        self._steps.append({
+            "kind": "serial",
+            "name": name or meta["name"],
+            "fn": fn,
+            "desc": desc if desc is not None else meta["desc"],
+        })
+        return self
+
+    def add_parallel(self, steps: list[StepFn], name: str | None = None, desc: str | None = None) -> "Flow":
+        # 并发执行，结果分别写入 ctx[sub_name]，整组完成主流程才继续
+        # steps: [fn, ...]  每个 fn 上的 @step 注解提供子步 name/desc
+        self._steps.append({
+            "kind": "parallel",
+            "name": name or "并行组",
+            "steps": steps,
+            "desc": desc or "",
+        })
+        return self
+
+    def add_background(self, fn: StepFn, name: str | None = None, desc: str | None = None) -> "Flow":
+        # 后台任务：主流程不阻塞、失败不阻断
+        meta = _step_meta(fn)
+        self._steps.append({
+            "kind": "background",
+            "name": name or meta["name"],
+            "fn": fn,
+            "desc": desc if desc is not None else meta["desc"],
+        })
+        return self
+
+    def steps_info(self) -> list[dict]:
+        """流程结构（供可视化/文档使用），含每步中文描述。"""
+        out: list[dict] = []
+        for i, spec in enumerate(self._steps):
+            if spec["kind"] == "serial":
+                out.append({"id": f"n{i}", "name": spec["name"], "kind": "serial",
+                            "desc": spec.get("desc", "")})
+            elif spec["kind"] == "parallel":
+                out.append({"id": f"g{i}", "name": spec["name"], "kind": "parallel",
+                            "desc": spec.get("desc", "")})
+                for j, fn in enumerate(spec["steps"]):
+                    m = _step_meta(fn)
+                    out.append({"id": f"n{i}_{j}", "name": m["name"], "kind": "parallel_sub",
+                                "desc": m["desc"]})
+            else:
+                out.append({"id": f"b{i}", "name": spec["name"], "kind": "background",
+                            "desc": spec.get("desc", "")})
+        return out
+
+    def _label(self, name: str, desc: str) -> str:
+        """Mermaid 节点文本：名称 + 灰色小字描述（<br/> 换行）。"""
+        return name + (f'<br/><span style="font-size:11px;color:#57606a">{desc}</span>' if desc else "")
+
+    def to_mermaid(self) -> str:
+        """渲染成 Mermaid flowchart 文本：串行直连、并行组扇出/汇合、后台虚线旁路。"""
+        lines: list[str] = ["flowchart TD", "__start__((开始))"]
+        prev = "__start__"
+        for i, spec in enumerate(self._steps):
+            if spec["kind"] == "serial":
+                nid = f"n{i}"
+                lines.append(f'{nid}["{self._label(spec["name"], spec.get("desc",""))}"]')
+                lines.append(f"{prev} --> {nid}")
+                prev = nid
+            elif spec["kind"] == "parallel":
+                gid = f"g{i}"
+                lines.append(f'{gid}{{"并行组: {self._label(spec["name"], spec.get("desc",""))}"}}')
+                lines.append(f"{prev} --> {gid}")
+                subs: list[str] = []
+                for j, fn in enumerate(spec["steps"]):
+                    sid = f"n{i}_{j}"
+                    m = _step_meta(fn)
+                    lines.append(f'{sid}["{self._label(m["name"], m["desc"])}"]')
+                    subs.append(sid)
+                lines.append(f"{gid} --> " + " & ".join(subs))
+                join = f"j{i}"
+                lines.append(f'{join}{{{self._label("汇合", "并行结果汇合后继续主流程")}}}')
+                lines.append(" & ".join(subs) + " --> " + join)
+                prev = join
+            else:  # background：旁路虚线，不接管主链
+                bid = f"b{i}"
+                lines.append(f'{bid}[/"{self._label("后台: "+spec["name"], spec.get("desc",""))}"/]')
+                lines.append(f"{prev} -.-> {bid}")
+        lines.append(f"{prev} --> __end__((结束))")
+        return "\n".join(lines)
+
+    def to_dag(self) -> dict:
+        """结构化 DAG（供 React Flow 等前端图库渲染）：节点 + 带层级关系的连线。
+
+        并行组：组节点(g{i}) + 子节点(n{i}_{j}, parent=g{i}) + 汇合节点(j{i})，
+        连线表达「主链→组→各子步→汇合→主链」；后台任务标记为虚线(dashed)。
+        """
+        nodes: list[dict] = []
+        edges: list[dict] = []
+        prev = None
+        for i, spec in enumerate(self._steps):
+            if spec["kind"] == "serial":
+                nid = f"n{i}"
+                nodes.append({"id": nid, "label": spec["name"], "kind": "serial",
+                              "desc": spec.get("desc", ""),
+                              "requires": _step_meta(spec["fn"])["requires"]})
+                if prev:
+                    edges.append({"source": prev, "target": nid})
+                prev = nid
+            elif spec["kind"] == "parallel":
+                gid = f"g{i}"
+                nodes.append({"id": gid, "label": spec["name"], "kind": "parallel",
+                              "desc": spec.get("desc", ""), "requires": []})
+                if prev:
+                    edges.append({"source": prev, "target": gid})
+                subs: list[str] = []
+                for j, fn in enumerate(spec["steps"]):
+                    sid = f"n{i}_{j}"
+                    m = _step_meta(fn)
+                    nodes.append({"id": sid, "label": m["name"], "kind": "parallel_sub",
+                                  "parent": gid, "desc": m["desc"],
+                                  "requires": m["requires"]})
+                    subs.append(sid)
+                for s in subs:
+                    edges.append({"source": gid, "target": s})
+                join = f"j{i}"
+                nodes.append({"id": join, "label": "汇合", "kind": "join",
+                              "desc": "并行结果汇合后继续主流程", "requires": []})
+                for s in subs:
+                    edges.append({"source": s, "target": join})
+                prev = join
+            else:  # background：虚线旁路
+                bid = f"b{i}"
+                nodes.append({"id": bid, "label": spec["name"], "kind": "background",
+                              "desc": spec.get("desc", ""),
+                              "requires": _step_meta(spec["fn"])["requires"]})
+                if prev:
+                    edges.append({"source": prev, "target": bid, "dashed": True})
+        return {"nodes": nodes, "edges": edges}
+
+    async def _run_bg(self, fn: StepFn, ctx: dict, store: MockStore, fid: str, name: str):
+        try:
+            sr = _wrap(await fn(ctx))
+            await store.put(fid, name, sr.to_dict())
+            return (name, sr.ok, sr.error, sr.valuetype)
+        except Exception as e:
+            await store.mark_failed(fid, name, str(e))
+            return (name, False, str(e), "object")
+
+    async def run(
+        self, ctx: dict, store: MockStore, fid: str, start: int = 0,
+        on_progress=None,
+    ) -> dict:
+        """执行流程。
+
+        on_progress(step, status, trace) 在每步「开始(start)」与「完成(done)」时回调，
+        status 为 "start"/"done"，trace 为到目前为止的已完成步骤快照。前端据此做
+        实时进度：当前节点高亮 + 入边动画，走过的节点静态上色。
+        """
+        self._bg = []
+        trace: list[dict] = []
+        t0 = time.monotonic()
+        _check_requires(self._steps)   # 依赖声明预校验：启动即失败，一步都不跑
+
+        def _emit(step: str, status: str) -> None:
+            if on_progress is not None:
+                on_progress(step, status, trace)
+
+        for i, spec in enumerate(self._steps):
+            if i < start:                      # 断点续跑
+                continue
+            kind = spec["kind"]
+            if kind == "serial":
+                name, fn = spec["name"], spec["fn"]
+                if await store.has(fid, name):  # 已完成则取缓存
+                    ctx[name] = _unwrap(await store.get(fid, name))
+                    trace.append({"step": name, "status": "cached", "duration_ms": 0})
+                    _emit(name, "done")
+                    continue
+                try:
+                    _emit(name, "start")
+                    ts = time.monotonic()
+                    sr = _wrap(await fn(ctx))
+                    dur = int((time.monotonic() - ts) * 1000)
+                    ctx[name] = sr.data
+                    await store.put(fid, name, sr.to_dict())
+                    item = {"step": name, "status": "ok" if sr.ok else "failed",
+                            "valuetype": sr.valuetype, "duration_ms": dur}
+                    if sr.error:
+                        item["error"] = sr.error
+                    trace.append(item)
+                    _emit(name, "done")
+                    if not sr.ok:
+                        await store.mark_failed(fid, name, sr.error or "unknown")
+                        raise RuntimeError(f"步骤[{name}]失败: {sr.error}")
+                except RuntimeError:
+                    raise
+                except Exception as e:
+                    await store.mark_failed(fid, name, str(e))
+                    trace.append({"step": name, "status": "failed", "error": str(e)})
+                    _emit(name, "done")
+                    raise RuntimeError(f"步骤[{name}]失败: {e}") from e
+            elif kind == "parallel":
+                gname = spec["name"]
+                steps = spec["steps"]
+                names = [_step_meta(f)["name"] for f in steps]
+                cached = True
+                for sn in names:            # 缓存检查（逐个 await，避免生成器里 await 的坑）
+                    if not await store.has(fid, sn):
+                        cached = False
+                        break
+                if cached:
+                    for sn in names:
+                        ctx[sn] = _unwrap(await store.get(fid, sn))
+                    trace.append({"step": gname, "status": "cached", "duration_ms": 0})
+                    _emit(gname, "done")
+                    continue
+                try:
+                    ts = time.monotonic()
+                    if names:               # 并行组整体开始（current=组名，子步只 emit done）
+                        _emit(gname, "start")
+                    results = await asyncio.gather(
+                        *(f(ctx) for f in steps), return_exceptions=True
+                    )
+                    dur = int((time.monotonic() - ts) * 1000)
+                    group_trace: list[dict] = []
+                    ok = True
+                    for f, res in zip(steps, results):
+                        sn = _step_meta(f)["name"]
+                        if isinstance(res, Exception):
+                            ok = False
+                            await store.mark_failed(fid, sn, str(res))
+                            group_trace.append(
+                                {"step": sn, "status": "failed", "error": str(res)}
+                            )
+                        else:
+                            sr = _wrap(res)
+                            ctx[sn] = sr.data
+                            await store.put(fid, sn, sr.to_dict())
+                            item = {"step": sn, "status": "ok" if sr.ok else "failed",
+                                    "valuetype": sr.valuetype}
+                            if sr.error:
+                                item["error"] = sr.error
+                            group_trace.append(item)
+                            if not sr.ok:
+                                ok = False
+                                await store.mark_failed(fid, sn, sr.error or "unknown")
+                        _emit(sn, "done")
+                    if not ok:
+                        trace.append(
+                            {"step": gname, "status": "failed",
+                             "group": group_trace, "duration_ms": dur}
+                        )
+                        raise RuntimeError(f"并行组[{gname}]存在失败步骤")
+                    trace.append(
+                        {"step": gname, "status": "ok",
+                         "group": group_trace, "duration_ms": dur}
+                    )
+                except Exception as e:
+                    if not trace or "group" not in trace[-1]:
+                        trace.append({"step": gname, "status": "failed", "error": str(e)})
+                    raise
+            elif kind == "background":
+                name, fn = spec["name"], spec["fn"]
+                # 不阻塞主流程：创建任务并继续；失败稍后汇总，不会冒泡到主流程
+                task = asyncio.create_task(self._run_bg(fn, ctx, store, fid, name))
+                self._bg.append((name, task))
+                trace.append({"step": name, "status": "background_started"})
+                _emit(name, "start")
+        # 主流程步骤结束：best-effort 等待后台任务跑完（确保不丢，但失败不阻断）。
+        # 若想「响应立即返回、后台完全独立」，删掉下面这段，改为把 self._bg
+        # 交给 FastAPI 的 BackgroundTasks 或自行持有 task 即可。
+        bg_results: list[dict] = []
+        if self._bg:
+            done = await asyncio.gather(
+                *(t for _, t in self._bg), return_exceptions=True
+            )
+            for (name, _), res in zip(self._bg, done):
+                if isinstance(res, Exception):
+                    bg_results.append({"step": name, "status": "failed", "error": str(res)})
+                else:
+                    item = {"step": name, "status": "ok" if res[1] else "failed",
+                            "valuetype": res[3]}
+                    if res[2]:
+                        item["error"] = res[2]
+                    bg_results.append(item)
+                _emit(name, "done")
+        ctx["_trace"] = trace
+        ctx["_background"] = bg_results
+        ctx["_elapsed_ms"] = int((time.monotonic() - t0) * 1000)
+        return ctx

@@ -1,0 +1,38 @@
+import axios from "axios";
+
+// 统一在请求头带 X-User-ID（后端鉴权用）。dev 时由 vite proxy 转发到 :8000。
+const client = axios.create({ headers: { "X-User-ID": "demo" } });
+
+export async function listFlows() {
+  const { data } = await client.get("/api/flow/list");
+  return data.data; // [{ key, name, description }]
+}
+
+export async function getDag(type) {
+  const { data } = await client.get("/api/flow/dag", { params: { type } });
+  return data.data; // { nodes, edges }
+}
+
+export async function getTrace(type, flowId) {
+  const { data } = await client.get("/api/flow/trace", {
+    params: { type, flow_id: flowId || "" },
+  });
+  return data.data; // { type, flow_id, trace }
+}
+
+// SSE 进度订阅地址：前端用 new EventSource(runStreamUrl(...)) 订阅。
+// 同源相对 URL（EventSource 不支持自定义请求头，后端无鉴权可直接用）。
+export function runStreamUrl(type, flowId, fileId) {
+  const qs = new URLSearchParams({ type, flow_id: flowId });
+  if (fileId) qs.set("file_id", fileId);
+  return `/api/flow/stream?${qs.toString()}`;
+}
+
+export async function uploadFile(file) {
+  const fd = new FormData();
+  fd.append("file", file);
+  const { data } = await client.post("/api/upload", fd, {
+    headers: { "Content-Type": "multipart/form-data" },
+  });
+  return data.data; // { file_id, filename, size, ... }
+}

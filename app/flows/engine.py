@@ -12,12 +12,35 @@
 步骤可以直接 return StepResult，也可以 return 裸值（引擎自动包装，兼容旧写法）。
 """
 import asyncio
+import inspect
 import time
 from typing import Any, Awaitable, Callable
 
 from common.result import Result as StepResult  # 统一返回结构（全工程共用，见 common/result.py）
 
 StepFn = Callable[[dict], Awaitable[Any]]
+
+
+class FlowSuspend(Exception):
+    """步骤主动挂起（等待人工/外部确认）。
+
+    引擎捕获后保存断点（步骤下标 + 名称）、标记 awaiting，并提前结束本次
+    运行；调用方（SSE）发 ``suspended`` 事件。resume 时从断点续跑，并把
+    人工决策注入 ``ctx["__decision__"]`` 供挂起步骤读取。
+    """
+
+    def __init__(self, reason: str = ""):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _safe_validate(validate, data) -> bool:
+    """运行校验器；抛异常或返回非真都视为未通过。"""
+    try:
+        return bool(validate(data))
+    except Exception:
+        return False
+
 
 _STEPRESULT_KEYS = {"ok", "valuetype", "data", "error"}
 
@@ -142,13 +165,29 @@ class Flow:
         self._steps: list[dict] = []
         self._bg: list[tuple[str, asyncio.Task]] = []
 
-    def add(self, fn: StepFn, name: str | None = None, desc: str | None = None) -> "Flow":
+    def add(
+        self,
+        fn: StepFn,
+        name: str | None = None,
+        desc: str | None = None,
+        max_attempts: int = 1,
+        validate: Callable | None = None,
+    ) -> "Flow":
+        """串行步骤。
+
+        - max_attempts: 最多尝试次数（默认 1，即不重试）。每次失败（执行异常或
+          validate 不通过）后自动重试，超出则整步失败。
+        - validate: 验收器 ``validate(data) -> bool``，额外判定结果是否合格
+          （例如检查抽取出的 JSON 是否含必需字段）。与 ``ok`` 共同决定通过。
+        """
         meta = _step_meta(fn)
         self._steps.append({
             "kind": "serial",
             "name": name or meta["name"],
             "fn": fn,
             "desc": desc if desc is not None else meta["desc"],
+            "max_attempts": max_attempts,
+            "validate": validate,
         })
         return self
 
@@ -238,12 +277,23 @@ class Flow:
         nodes: list[dict] = []
         edges: list[dict] = []
         prev = None
+
+        def _loc(fn):
+            try:
+                sl, s0 = inspect.getsourcelines(fn)
+                return s0, s0 + len(sl) - 1
+            except Exception:
+                return None, None
+
         for i, spec in enumerate(self._steps):
             if spec["kind"] == "serial":
                 nid = f"n{i}"
+                ln, le = _loc(spec["fn"])
                 nodes.append({"id": nid, "label": spec["name"], "kind": "serial",
                               "desc": spec.get("desc", ""),
-                              "requires": _step_meta(spec["fn"])["requires"]})
+                              "requires": _step_meta(spec["fn"])["requires"],
+                              "code": inspect.getsource(spec["fn"]),
+                              "lineno": ln, "end": le})
                 if prev:
                     edges.append({"source": prev, "target": nid})
                 prev = nid
@@ -257,9 +307,12 @@ class Flow:
                 for j, fn in enumerate(spec["steps"]):
                     sid = f"n{i}_{j}"
                     m = _step_meta(fn)
+                    ln, le = _loc(fn)
                     nodes.append({"id": sid, "label": m["name"], "kind": "parallel_sub",
                                   "parent": gid, "desc": m["desc"],
-                                  "requires": m["requires"]})
+                                  "requires": m["requires"],
+                                  "code": inspect.getsource(fn),
+                                  "lineno": ln, "end": le})
                     subs.append(sid)
                 for s in subs:
                     edges.append({"source": gid, "target": s})
@@ -271,9 +324,12 @@ class Flow:
                 prev = join
             else:  # background：虚线旁路
                 bid = f"b{i}"
+                ln, le = _loc(spec["fn"])
                 nodes.append({"id": bid, "label": spec["name"], "kind": "background",
                               "desc": spec.get("desc", ""),
-                              "requires": _step_meta(spec["fn"])["requires"]})
+                              "requires": _step_meta(spec["fn"])["requires"],
+                              "code": inspect.getsource(spec["fn"]),
+                              "lineno": ln, "end": le})
                 if prev:
                     edges.append({"source": prev, "target": bid, "dashed": True})
         return {"nodes": nodes, "edges": edges}
@@ -282,10 +338,10 @@ class Flow:
         try:
             sr = _wrap(await fn(ctx))
             await store.put(fid, name, sr.to_dict())
-            return (name, sr.ok, sr.error, sr.valuetype)
+            return (name, sr.ok, sr.error, sr.valuetype, sr.data)
         except Exception as e:
             await store.mark_failed(fid, name, str(e))
-            return (name, False, str(e), "object")
+            return (name, False, str(e), "object", None)
 
     async def run(
         self, ctx: dict, store: MockStore, fid: str, start: int = 0,
@@ -307,39 +363,100 @@ class Flow:
                 on_progress(step, status, trace)
 
         for i, spec in enumerate(self._steps):
-            if i < start:                      # 断点续跑
+            if i < start:                      # 断点续跑：恢复前序步骤结果到 ctx 与 trace
+                if spec["kind"] == "serial":
+                    if await store.has(fid, spec["name"]):
+                        sd = await store.get(fid, spec["name"])
+                        ctx[spec["name"]] = _unwrap(sd)
+                        trace.append({"step": spec["name"], "status": "cached",
+                                      "valuetype": sd.get("valuetype", "object"),
+                                      "duration_ms": 0, "data": sd.get("data")})
+                elif spec["kind"] == "parallel":
+                    group_trace = []
+                    for f in spec["steps"]:
+                        sn = _step_meta(f)["name"]
+                        if await store.has(fid, sn):
+                            sd = await store.get(fid, sn)
+                            ctx[sn] = _unwrap(sd)
+                            group_trace.append({"step": sn, "status": "cached",
+                                                "valuetype": sd.get("valuetype", "object"),
+                                                "data": sd.get("data")})
+                    trace.append({"step": spec["name"], "status": "cached",
+                                  "group": group_trace, "duration_ms": 0})
+                else:  # background
+                    if await store.has(fid, spec["name"]):
+                        sd = await store.get(fid, spec["name"])
+                        ctx[spec["name"]] = _unwrap(sd)
+                        trace.append({"step": spec["name"], "status": "background_started"})
                 continue
             kind = spec["kind"]
             if kind == "serial":
                 name, fn = spec["name"], spec["fn"]
+                max_a = spec.get("max_attempts", 1)
+                validate = spec.get("validate")
                 if await store.has(fid, name):  # 已完成则取缓存
-                    ctx[name] = _unwrap(await store.get(fid, name))
-                    trace.append({"step": name, "status": "cached", "duration_ms": 0})
+                    sd = await store.get(fid, name)
+                    ctx[name] = _unwrap(sd)
+                    trace.append({"step": name, "status": "cached", "duration_ms": 0,
+                                  "data": sd.get("data")})
                     _emit(name, "done")
                     continue
-                try:
+                attempt = 0
+                last_err = None
+                while attempt < max_a:
+                    attempt += 1
                     _emit(name, "start")
                     ts = time.monotonic()
-                    sr = _wrap(await fn(ctx))
+                    try:
+                        res = await fn(ctx)
+                    except FlowSuspend as susp:
+                        # 挂起：保存断点并提前结束本次运行，等待 resume
+                        dur = int((time.monotonic() - ts) * 1000)
+                        await store.put(fid, "__suspend_index__", i)
+                        await store.put(fid, "__suspend_step__", name)
+                        trace.append({"step": name, "status": "awaiting",
+                                      "reason": susp.reason, "duration_ms": dur})
+                        _emit(name, "awaiting")
+                        ctx["_suspended"] = True
+                        ctx["_suspend_step"] = name
+                        ctx["_suspend_reason"] = susp.reason
+                        break  # 跳出 while，外层 for 检测到 _suspended 后结束
+                    except Exception as e:
+                        sr = StepResult.fail(str(e))
+                    else:
+                        sr = _wrap(res)
                     dur = int((time.monotonic() - ts) * 1000)
-                    ctx[name] = sr.data
-                    await store.put(fid, name, sr.to_dict())
-                    item = {"step": name, "status": "ok" if sr.ok else "failed",
-                            "valuetype": sr.valuetype, "duration_ms": dur}
-                    if sr.error:
-                        item["error"] = sr.error
-                    trace.append(item)
+                    passed = sr.ok and (validate is None or _safe_validate(validate, sr.data))
+                    if passed:
+                        ctx[name] = sr.data
+                        await store.put(fid, name, sr.to_dict())
+                        item = {"step": name, "status": "ok" if sr.ok else "failed",
+                                "valuetype": sr.valuetype, "duration_ms": dur,
+                                "attempts": attempt, "data": sr.data}
+                        if sr.error:
+                            item["error"] = sr.error
+                        trace.append(item)
+                        _emit(name, "done")
+                        break
+                    # 未通过：记录一次失败尝试，决定是否重试
+                    last_err = sr.error or ("校验未通过" if sr.ok else "执行失败")
+                    if attempt < max_a:
+                        trace.append({"step": name, "status": "retry",
+                                      "attempt": attempt, "error": last_err,
+                                      "duration_ms": dur})
+                        _emit(name, "retry")
+                        continue
+                    # 重试次数用尽
+                    await store.mark_failed(fid, name, last_err)
+                    trace.append({"step": name, "status": "failed",
+                                  "valuetype": sr.valuetype, "duration_ms": dur,
+                                  "attempts": attempt, "error": last_err})
                     _emit(name, "done")
-                    if not sr.ok:
-                        await store.mark_failed(fid, name, sr.error or "unknown")
-                        raise RuntimeError(f"步骤[{name}]失败: {sr.error}")
-                except RuntimeError:
-                    raise
-                except Exception as e:
-                    await store.mark_failed(fid, name, str(e))
-                    trace.append({"step": name, "status": "failed", "error": str(e)})
-                    _emit(name, "done")
-                    raise RuntimeError(f"步骤[{name}]失败: {e}") from e
+                    raise RuntimeError(
+                        f"步骤[{name}]重试 {attempt} 次仍失败: {last_err}"
+                    )
+                if ctx.get("_suspended"):
+                    break  # 跳出 for 主循环，保留已完成步骤等待 resume
             elif kind == "parallel":
                 gname = spec["name"]
                 steps = spec["steps"]
@@ -351,7 +468,11 @@ class Flow:
                         break
                 if cached:
                     for sn in names:
-                        ctx[sn] = _unwrap(await store.get(fid, sn))
+                        sd = await store.get(fid, sn)
+                        ctx[sn] = _unwrap(sd)
+                        trace.append({"step": sn, "status": "cached",
+                                      "valuetype": sd.get("valuetype", "object"),
+                                      "duration_ms": 0, "data": sd.get("data")})
                     trace.append({"step": gname, "status": "cached", "duration_ms": 0})
                     _emit(gname, "done")
                     continue
@@ -378,7 +499,7 @@ class Flow:
                             ctx[sn] = sr.data
                             await store.put(fid, sn, sr.to_dict())
                             item = {"step": sn, "status": "ok" if sr.ok else "failed",
-                                    "valuetype": sr.valuetype}
+                                    "valuetype": sr.valuetype, "data": sr.data}
                             if sr.error:
                                 item["error"] = sr.error
                             group_trace.append(item)
@@ -387,11 +508,15 @@ class Flow:
                                 await store.mark_failed(fid, sn, sr.error or "unknown")
                         _emit(sn, "done")
                     if not ok:
+                        for gtr in group_trace:
+                            trace.append(dict(gtr))
                         trace.append(
                             {"step": gname, "status": "failed",
                              "group": group_trace, "duration_ms": dur}
                         )
                         raise RuntimeError(f"并行组[{gname}]存在失败步骤")
+                    for gtr in group_trace:
+                        trace.append(dict(gtr))
                     trace.append(
                         {"step": gname, "status": "ok",
                          "group": group_trace, "duration_ms": dur}
@@ -419,13 +544,20 @@ class Flow:
                 if isinstance(res, Exception):
                     bg_results.append({"step": name, "status": "failed", "error": str(res)})
                 else:
+                    sd = await store.get(fid, name)  # 从 store 取权威结果（含 data）
                     item = {"step": name, "status": "ok" if res[1] else "failed",
-                            "valuetype": res[3]}
+                            "valuetype": res[3], "data": sd.get("data")}
                     if res[2]:
                         item["error"] = res[2]
                     bg_results.append(item)
                 _emit(name, "done")
         ctx["_trace"] = trace
+        # 把后台任务的真实结果（含 data）写回 trace 的 background_started 占位项，
+        # 否则前端 trace 里后台步骤永远只是无 data 的占位，看不到输出。
+        bg_by_name = {b["step"]: b for b in bg_results}
+        for t in trace:
+            if t["step"] in bg_by_name:
+                t["data"] = bg_by_name[t["step"]].get("data")
         ctx["_background"] = bg_results
         ctx["_elapsed_ms"] = int((time.monotonic() - t0) * 1000)
         return ctx

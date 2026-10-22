@@ -7,10 +7,12 @@
 build_flow 里只需 Flow().add(fn)，描述不再重复传。
 """
 import asyncio
+import os
 import re
 from pathlib import Path
 
 from flows.engine import Flow, StepResult, step
+from api._client import chat_completion, _safe_json
 
 # 上传文件目录（与 api/upload.py 保持一致）：flows/badge_qc/ 上溯两级到 app/
 UPLOAD_DIR = Path(__file__).resolve().parents[2] / "uploads"
@@ -77,12 +79,47 @@ async def load_order(ctx: dict) -> StepResult:
     return StepResult.success(MOCK_ORDER, valuetype="json")
 
 
-@step(desc="大模型信息抽取：从对话中抽取关键字段", requires=["asr"])
-async def extract(ctx: dict) -> StepResult:
-    # 真实: (await chat_with_retry("抽取关键信息", ctx["asr"],
-    #         parse=_safe_json, validate=...))["result"]
-    await asyncio.sleep(0.2)
+
+
+EXTRACT_SYSTEM = (
+    "你是一个信息抽取助手。请阅读下面提供的对话文本，严格只输出一个 JSON 对象"
+    "（不要任何解释文字、不要 Markdown 代码块），必须包含三个字段：\n"
+    "1) participants：字符串数组，列出对话中的参与方/说话人；\n"
+    "2) topics：字符串数组，列出核心议题/事项；\n"
+    "3) summary：字符串，用一句话概括对话主旨。\n"
+    "若文本未明确提及某项，给空数组或合理默认值即可。"
+)
+
+
+def _mock_extract(ctx: dict) -> StepResult:
+    """无模型 key / 调用失败时的演示降级：前两次返回缺 summary 的残缺 JSON，
+    第三次返回完整结构，从而演示引擎的验收重试可视化。"""
+    ctx.setdefault("_extract_tries", 0)
+    ctx["_extract_tries"] += 1
+    if ctx["_extract_tries"] < 3:
+        return StepResult.success(
+            {"participants": ["客服", "客户"], "topics": ["工牌丢失"]},  # 缺 summary
+            valuetype="json",
+        )
     return StepResult.success(MOCK_EXTRACT, valuetype="json")
+
+
+@step(desc="大模型信息抽取：从对话中抽取关键字段（带验收重试）", requires=["asr"])
+async def extract(ctx: dict) -> StepResult:
+    # 真实抽取：调用 DashScope 大模型。返回非法 JSON（文本大/截断）→ _safe_json
+    # 抛异常 → 引擎重试；返回合法 JSON 但缺 summary → 引擎 validate 不通过 → 重试。
+    # 无 key 或调用失败时降级为演示 mock，保证流程可跑通。
+    src = ctx["asr"]
+    if not os.getenv("DASHSCOPE_API_KEY"):
+        return _mock_extract(ctx)
+    try:
+        raw = await chat_completion(
+            EXTRACT_SYSTEM, f"待抽取对话：\n{src}", temperature=0.3
+        )
+        return StepResult.success(_safe_json(raw), valuetype="json")
+    except Exception as e:
+        print(f"[badge_qc] 模型调用失败，降级 mock: {e}", flush=True)
+        return _mock_extract(ctx)
 
 
 # ---- 并行组：3 个质检子项同时跑（影响主流程，qc_score 等它们汇总） ----
@@ -158,7 +195,11 @@ def build_flow() -> Flow:
         .add(upload)
         .add(asr)
         .add(load_order)
-        .add(extract)
+        .add(
+            extract,
+            max_attempts=3,
+            validate=lambda d: isinstance(d, dict) and "summary" in d,
+        )
         # 并行组（影响主流程）：三项检查同时跑，qc_score 等它们汇总
         .add_parallel(
             [sensitive_check, compliance_check, sentiment_check],

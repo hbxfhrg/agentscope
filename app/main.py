@@ -17,6 +17,7 @@ from agentscope.app.hub import ClawSkillHub, GitHubMCPHub
 from agentscope.app.message_bus import InMemoryMessageBus
 from agentscope.app.rag.knowledge_base_manager import CollectionPerKbManager
 from agentscope.app.storage import RedisStorage
+from common.db_config import DB_ENABLED, DB_CONFIGURED, database_url
 from agentscope.app.workspace_manager import LocalWorkspaceManager
 from agentscope.mcp import MCPClient, StdioMCPConfig, HttpMCPConfig
 from agentscope.middleware import AgenticMemoryMiddleware, MiddlewareBase
@@ -47,10 +48,18 @@ if os.getenv("AMAP_API_KEY"):
         ),
     )
 
-storage = RedisStorage(
-    host="localhost",
-    port=6379,
-)
+# 主存储后端：环境变量齐备时用 MySQL（阿里云 RDS），否则回退本地 Redis。
+storage = RedisStorage(host="localhost", port=6379)
+if DB_ENABLED and DB_CONFIGURED:
+    try:
+        from agentscope.app.storage import AsyncSQLAlchemyStorage
+
+        storage = AsyncSQLAlchemyStorage(database_url(), create_tables=True)
+        print(f"[storage] 使用 MySQL: {database_url().split('@')[-1]}", flush=True)
+    except Exception as e:  # 驱动缺失 / URL 异常 / 连接失败等
+        print(f"[storage] MySQL 初始化失败，回退 Redis: {e}", flush=True)
+else:
+    print("[storage] MySQL 未配置（检查 .env / 环境变量），使用本地 Redis", flush=True)
 
 vector_store = QdrantStore(location=":memory:")
 

@@ -9,8 +9,11 @@ from typing import Any, Callable, Optional
 
 import httpx
 
-DASHSCOPE_URL = (
-    "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+# 端点与模型名均来自环境变量，缺省为 DashScope 兼容模式 / qwen-max。
+# 想换模型或切到自建/第三方 OpenAI 兼容网关，只改环境变量即可，无需改代码。
+DASHSCOPE_BASE_URL = os.getenv(
+    "DASHSCOPE_BASE_URL",
+    "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
 )
 
 
@@ -19,10 +22,15 @@ def get_api_key() -> str | None:
     return os.getenv("DASHSCOPE_API_KEY")
 
 
+def default_model() -> str:
+    """模型名来自环境变量 DASHSCOPE_MODEL，缺省 qwen-max。"""
+    return os.getenv("DASHSCOPE_MODEL", "qwen-max")
+
+
 async def chat_completion(
     system: str,
     user: str,
-    model: str = "qwen-max",
+    model: str | None = None,
     temperature: float = 0.3,
 ) -> str:
     """Call a DashScope chat model and return the assistant text."""
@@ -31,6 +39,7 @@ async def chat_completion(
         raise RuntimeError(
             "DASHSCOPE_API_KEY 未设置（启动服务前请 set/export 该环境变量）"
         )
+    model = model or default_model()
     payload = {
         "model": model,
         "messages": [
@@ -44,7 +53,7 @@ async def chat_completion(
         "Content-Type": "application/json",
     }
     async with httpx.AsyncClient(timeout=60) as client:
-        resp = await client.post(DASHSCOPE_URL, json=payload, headers=headers)
+        resp = await client.post(DASHSCOPE_BASE_URL, json=payload, headers=headers)
         resp.raise_for_status()
         data = resp.json()
     return data["choices"][0]["message"]["content"]
@@ -66,7 +75,7 @@ async def chat_with_retry(
     system: str,
     user: str,
     *,
-    model: str = "qwen-max",
+    model: str | None = None,
     temperature: float = 0.3,
     max_retries: int = 3,
     parse: Optional[Callable[[str], Any]] = None,

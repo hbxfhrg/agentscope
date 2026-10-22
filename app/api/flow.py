@@ -1,12 +1,14 @@
 """流程运行 / 可视化 API：按 type 选择流程，SSE 实时推送运行进度。"""
 import asyncio
+import importlib
 import json
+from pathlib import Path
 
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
 from common.result import ok_envelope, fail_envelope
-from flows import MockStore, list_flows, get_flow
+from flows import MockStore, list_flows, get_flow, FLOW_REGISTRY
 
 router = APIRouter()
 
@@ -51,24 +53,91 @@ def _sse(d: dict) -> str:
     return f"data: {json.dumps(d, ensure_ascii=False)}\n\n"
 
 
+@router.post("/api/flow/save_code")
+async def flow_save_code(payload: dict) -> dict:
+    """把前端编辑过的某步骤函数源码写回 flows/<type>/steps.py 并热重载。
+
+    请求体：{type, step, lineno, end, code}
+      - lineno/end：该函数在文件中的起止行号（来自 DAG 节点，含装饰器行）
+      - code：编辑后的完整函数源码（含装饰器）
+    步骤：语法校验 → 按行号替换文件对应段落 → reload 模块 → 更新 FLOW_REGISTRY
+    """
+    type_ = payload.get("type")
+    step = payload.get("step")
+    lineno = payload.get("lineno")
+    end = payload.get("end")
+    code = payload.get("code")
+    if not all(isinstance(x, (str, int)) for x in (type_, step, lineno, end)) or not isinstance(code, str):
+        return fail_envelope("参数缺失或类型错误")
+    try:
+        mod = importlib.import_module(f"flows.{type_}.steps")
+    except Exception as e:
+        return fail_envelope(f"找不到流程模块: {e}")
+    file = mod.__file__
+    # 1) 语法校验，避免写坏源文件
+    try:
+        compile(code, file, "exec")
+    except SyntaxError as e:
+        return fail_envelope(f"语法错误（第 {e.lineno} 行）: {e.msg}")
+    # 2) 按行号替换文件对应段落
+    try:
+        lines = Path(file).read_text(encoding="utf-8").split("\n")
+        s = int(lineno) - 1
+        e = int(end)
+        if s < 0 or e > len(lines) or s >= e:
+            return fail_envelope("行号越界，请刷新 DAG 后重试")
+        new_lines = code.split("\n")
+        lines[s:e] = new_lines
+        Path(file).write_text("\n".join(lines), encoding="utf-8")
+    except Exception as e:
+        return fail_envelope(f"写文件失败: {e}")
+    # 3) 热重载模块并更新流程工厂
+    try:
+        reloaded = importlib.reload(mod)
+        FLOW_REGISTRY[type_]["build"] = getattr(reloaded, "build_flow")
+    except Exception as e:
+        return fail_envelope(f"重载失败（文件已写入，需手动重启服务）: {e}")
+    return ok_envelope({"ok": True, "file": file}, valuetype="json")
+
+
 @router.get("/api/flow/stream")
 async def flow_stream(
-    type: str = "badge_qc", flow_id: str = "demo-001", file_id: str | None = None
+    type: str = "badge_qc",
+    flow_id: str = "demo-001",
+    file_id: str | None = None,
+    text: str | None = None,
+    resume: bool = False,
+    decision: str | None = None,
 ):
     """SSE：触发流程并实时推送进度（运行到哪一步）。
 
     前端用 EventSource 订阅（同源 GET，无需轮询、无自定义头）。事件 kinds：
-      open     —— 已订阅，流程即将开始
-      progress —— 每步 start/done：{step,status,current,trace}
-      result   —— 成功收尾：{ok,extracted,qc,saved,trace,background,elapsed_ms}
-      error    —— 失败：{message}
-      end      —— 流结束（前端据此关闭 EventSource）
+      open      —— 已订阅，流程即将开始
+      progress  —— 每步 start/retry/awaiting/done：{step,status,current,trace}
+      suspended —— 某步挂起等待人工确认：{step,reason}（前端据此弹确认按钮）
+      result    —— 成功收尾：{ok,extracted,qc,saved,trace,background,elapsed_ms}
+      error     —— 失败：{message}
+      end       —— 流结束（前端据此关闭 EventSource）
+
+    resume=true 时从断点续跑（人工确认后），decision(approve/reject) 作为
+    人工决策注入 ctx["__decision__"]，供挂起步骤读取。
     """
     flow = get_flow(type)()
     fid = f"{type}:{flow_id}"  # type 前缀隔离不同流程的存储/断点
     ctx: dict = {"order_id": "A12345", "flow_id": flow_id, "flow_type": type}
     if file_id:
         ctx["file_id"] = file_id
+    if text is not None:
+        ctx["text"] = text
+    start = 0
+    if resume:
+        # 从挂起点续跑，并把人工决策注入 ctx
+        try:
+            start = int(await _store.get(fid, "__suspend_index__") or 0)
+        except Exception:
+            start = 0
+        if decision is not None:
+            ctx["__decision__"] = decision
 
     queue: asyncio.Queue = asyncio.Queue()
 
@@ -78,24 +147,34 @@ async def flow_stream(
             "kind": "progress",
             "step": step,
             "status": status,
-            "current": step if status == "start" else None,
+            "current": step if status in ("start", "retry", "awaiting") else None,
             "trace": [dict(t) for t in trace],  # 快照，避免后续修改串扰
         })
 
     async def run_and_feed() -> None:
         try:
-            result = await flow.run(ctx, _store, fid, on_progress=on_progress)
-            _last_traces[fid] = result.get("_trace") or []
-            queue.put_nowait({
-                "kind": "result",
-                "ok": True,
-                "extracted": result.get("extract"),
-                "qc": result.get("qc_score"),
-                "saved": result.get("save_report"),
-                "trace": result.get("_trace"),
-                "background": result.get("_background"),
-                "elapsed_ms": result.get("_elapsed_ms"),
-            })
+            result = await flow.run(
+                ctx, _store, fid, start=start, on_progress=on_progress
+            )
+            if result.get("_suspended"):
+                # 挂起：不发 result，改发 suspended 让前端弹确认
+                queue.put_nowait({
+                    "kind": "suspended",
+                    "step": result.get("_suspend_step"),
+                    "reason": result.get("_suspend_reason"),
+                })
+            else:
+                _last_traces[fid] = result.get("_trace") or []
+                queue.put_nowait({
+                    "kind": "result",
+                    "ok": True,
+                    "extracted": result.get("extract"),
+                    "qc": result.get("qc_score"),
+                    "saved": result.get("save_report"),
+                    "trace": result.get("_trace"),
+                    "background": result.get("_background"),
+                    "elapsed_ms": result.get("_elapsed_ms"),
+                })
         except RuntimeError as e:
             queue.put_nowait({"kind": "error", "message": str(e)})
         finally:

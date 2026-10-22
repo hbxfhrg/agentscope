@@ -24,6 +24,7 @@ for _m in pkgutil.iter_modules(__path__):
             "key": _m.name,
             "name": _meta.get("name", _m.name),
             "description": _meta.get("description", ""),
+            "input": _meta.get("input", "file"),  # 默认需要文件
             "build": _build,
         }
 
@@ -31,7 +32,12 @@ for _m in pkgutil.iter_modules(__path__):
 def list_flows() -> list[dict]:
     """所有已注册流程的清单（供前端下拉选择）。"""
     return [
-        {"key": v["key"], "name": v["name"], "description": v["description"]}
+        {
+            "key": v["key"],
+            "name": v["name"],
+            "description": v["description"],
+            "input": v["input"],
+        }
         for v in FLOW_REGISTRY.values()
     ]
 

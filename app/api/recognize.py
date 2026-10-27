@@ -1,0 +1,138 @@
+"""AI 值守 - 设备报警识别接口（报警处理链路入口，文档 5.4）。
+
+架构：接口调流程 —— 收到告警先**登记任务**（flow_tasks），由 worker 池跑
+alarm_recognize，接口按需要「等结果」或「立即回执 + 回调」。
+看板（/api/flow/stream?type=alarm_recognize）订阅的是同一份任务状态。
+
+为什么默认不再同步等到底：一张报警图的视觉模型 + 规则匹配动辄十几秒，
+宏视侧 HTTP 超时会重推，重推又起一次模型调用。现在用 event_id 做幂等键，
+重复推送只会命中同一条任务。
+
+错误码（文档 5.4.4.5）：IMAGE_UNAVAILABLE / MODEL_TIMEOUT / MODEL_ERROR / PARSE_FAILED。
+"""
+import json
+import time
+from typing import Optional
+
+from fastapi import APIRouter
+from pydantic import BaseModel, Field
+
+from common import result_refs, runtime, task_repo
+from common.flow_runner import FlowTimeout, run_flow
+from common.result import fail_envelope, ok_envelope
+
+router = APIRouter()
+
+_RECOGNIZE_FLOW = "alarm_recognize"
+
+
+class TimeRange(BaseModel):
+    """标准时间结构（start > end 表示跨天，如 22:00~08:00）。"""
+    start: str = "00:00"
+    end: str = "23:59"
+
+
+class AlarmConfig(BaseModel):
+    """用户自定义告警配置（意图理解确认保存后的结构化规则）。"""
+    focus_events: list[str] = Field(default_factory=list, description="重点关注事件")
+    mute_events: list[str] = Field(default_factory=list, description="勿扰事件")
+    time_range: Optional[TimeRange] = None
+    region: Optional[str] = None
+
+
+class RecognizeRequest(BaseModel):
+    """宏视报警服务器 -> AI 识别服务的入参。"""
+    image_url: str = Field(description="报警抓图 URL（预签名，需可公网访问）")
+    event_id: Optional[str] = None
+    device_id: Optional[str] = None
+    captured_at: Optional[str] = Field(default=None,
+                                       description="拍摄时间（含时区），由宏视随告警事件携带")
+    config: AlarmConfig = Field(default_factory=AlarmConfig)
+    callback_url: Optional[str] = Field(
+        default=None, description="给了就走异步：立即 202 回执，终态时回调此地址")
+    wait_secs: float = Field(default=90, ge=0, le=300,
+                             description="同步模式的最长等待；callback_url 存在时忽略")
+
+
+def _strip_engine_prefix(msg: str) -> str:
+    return msg.split("仍失败: ", 1)[1] if "仍失败: " in msg else msg
+
+
+def _payload(req: RecognizeRequest) -> dict:
+    return {"image_url": req.image_url, "captured_at": req.captured_at,
+            "event_id": req.event_id, "device_id": req.device_id,
+            "config": req.config.model_dump()}
+
+
+def _data_from(result: dict) -> dict:
+    data = dict(result.get("match_rules") or {})
+    data["task_id"] = result.get("_fid")
+    data["trace"] = result.get("_trace") or []
+    return data
+
+
+async def _receipt(row) -> dict:
+    """异步回执：只告诉调用方任务已登记（结果走回调或查询）。"""
+    return ok_envelope({
+        "task_id": row.task_id, "status": row.status, "async": True,
+        "event_id": row.biz_key,
+        "accepted_at": row.created_at.isoformat(timespec="seconds")
+        if row.created_at else None,
+        "result_url": f"/api/ai/recognize/{row.biz_key}",
+    }, valuetype="json")
+
+
+@router.post("/api/ai/recognize")
+async def ai_recognize(req: RecognizeRequest) -> dict:
+    """报警图片识别：登记任务 → worker 执行；可同步等结果，也可回调通知。"""
+    await runtime.ensure_runtime()
+    start = time.time()
+    payload = _payload(req)
+    key = req.event_id or f"recognize:{req.device_id or 'anon'}:{int(start * 1000)}"
+    dedupe = f"recognize:{req.event_id}" if req.event_id else None
+    ctx = {"text": json.dumps(payload, ensure_ascii=False)}
+
+    # 显式异步：给了回调地址（或 wait_secs=0）就只登记，不在本请求里等
+    if req.callback_url or req.wait_secs <= 0:
+        row, _ = await task_repo.submit(
+            _RECOGNIZE_FLOW, input=ctx, biz_key=key, dedupe_key=dedupe,
+            session_id=req.device_id, callback_url=req.callback_url,
+        )
+        return await _receipt(row)
+
+    try:
+        result = await run_flow(
+            _RECOGNIZE_FLOW, ctx, key, wait_secs=req.wait_secs, dedupe_key=dedupe,
+        )
+    except FlowTimeout as e:
+        # 等待超时 ≠ 失败：任务还在跑，转成异步回执，结果走查询/回调
+        row = await task_repo.get(e.task_id)
+        if row is None:
+            return fail_envelope(f"任务丢失: {e.task_id}")
+        return ok_envelope({
+            "task_id": row.task_id, "status": row.status, "async": True,
+            "message": f"识别未在 {req.wait_secs:.0f}s 内完成，"
+                       f"可轮询 /api/ai/tasks/{row.task_id}",
+        }, valuetype="json")
+    except RuntimeError as e:
+        return fail_envelope(_strip_engine_prefix(str(e)))
+
+    data = _data_from(result)
+    data["elapsed_ms"] = int((time.time() - start) * 1000)
+    return ok_envelope(data, valuetype="json")
+
+
+@router.get("/api/ai/recognize/{event_id}")
+async def recognize_result(event_id: str) -> dict:
+    """按 event_id 取识别结果（异步模式下用这个，或自己订阅回调）。"""
+    row = await task_repo.get_by_biz_key(_RECOGNIZE_FLOW, event_id)
+    if row is None:
+        return fail_envelope(f"未找到 event_id 对应的任务: {event_id}")
+    # result 里大正文只是引用，取 match_rules 前要按步回表换成全文
+    result = await result_refs.expand(row.result or {}, row.task_id)
+    return ok_envelope({
+        "task_id": row.task_id, "status": row.status, "error": row.error,
+        "match_rules": (result.get("steps") or {}).get("match_rules"),
+        "elapsed_ms": result.get("elapsed_ms"),
+        "callback_status": row.callback_status,
+    }, valuetype="json")

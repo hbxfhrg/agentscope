@@ -1,7 +1,12 @@
-"""Shared DashScope (Tongyi Qianwen) chat helpers for custom API routes.
+"""Shared DashScope (Tongyi Qianwen) chat helpers for the whole app layer.
 
 - chat_completion: 单次调用
 - chat_with_retry: 带重试 / 格式校验 / 结果检查（流程编排用）
+
+为什么在 ``common`` 而不是 ``api``：路由（api/*）、流程（flows/*）、业务核心
+（common/alarm_core）都要用它。放在 ``api`` 包里会让 ``api/__init__`` 的自动发现
+和 ``flows/__init__`` 的自动发现互相 import 成环（flows → steps → common.alarm_core
+→ api 包 → api/__init__ → api.flow → flows，半初始化）。这里只是基础设施，不属于路由。
 """
 import json
 import os
@@ -25,6 +30,11 @@ def get_api_key() -> str | None:
 def default_model() -> str:
     """模型名来自环境变量 DASHSCOPE_MODEL，缺省 qwen-max。"""
     return os.getenv("DASHSCOPE_MODEL", "qwen-max")
+
+
+def default_vl_model() -> str:
+    """视觉理解模型名来自环境变量 DASHSCOPE_VL_MODEL，缺省 qwen-vl-max。"""
+    return os.getenv("DASHSCOPE_VL_MODEL", "qwen-vl-max")
 
 
 async def chat_completion(
@@ -122,3 +132,45 @@ async def chat_with_retry(
             continue
         return {"ok": True, "result": parsed, "attempts": attempt}
     return {"ok": False, "error": last_error, "attempts": max_retries}
+
+
+async def vl_completion(
+    system: str,
+    user: str,
+    image_url: str,
+    model: str | None = None,
+    temperature: float = 0.1,
+) -> str:
+    """调用 DashScope 视觉理解模型（图片 URL + 文本 → 文本）。
+
+    与 chat_completion 同一兼容模式端点，模型侧用 qwen-vl 系列。
+    """
+    api_key = get_api_key()
+    if not api_key:
+        raise RuntimeError(
+            "DASHSCOPE_API_KEY 未设置（启动服务前请 set/export 该环境变量）"
+        )
+    model = model or default_vl_model()
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": image_url}},
+                    {"type": "text", "text": user},
+                ],
+            },
+        ],
+        "temperature": temperature,
+    }
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    async with httpx.AsyncClient(timeout=60) as client:
+        resp = await client.post(DASHSCOPE_BASE_URL, json=payload, headers=headers)
+        resp.raise_for_status()
+        data = resp.json()
+    return data["choices"][0]["message"]["content"]

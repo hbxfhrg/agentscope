@@ -198,6 +198,36 @@ if os.path.isdir(_static_web):
     app.mount("/web", StaticFiles(directory=_static_web, html=True), name="web")
 
 
+# ---------------------------------------------------------------------------
+# 长任务运行时：任务库 + worker 池 + 租约回收 + 回调投递，绑在应用生命周期上。
+#
+# 之所以手动包一层 lifespan：本仓库的 fastapi 0.150 / starlette 1.9 已经删掉了
+# ``app.add_event_handler``，而 ``create_app`` 用的是自定义 lifespan，框架层改不了，
+# 只能在应用对象创建后把原 lifespan 包起来（详见 common/runtime.py 的说明）。
+# ---------------------------------------------------------------------------
+from contextlib import asynccontextmanager
+
+from common import runtime as flow_runtime
+
+_inner_lifespan = app.router.lifespan_context
+
+
+@asynccontextmanager
+async def _lifespan_with_runtime(app_instance):
+    async with _inner_lifespan(app_instance):
+        try:
+            await flow_runtime.start_runtime()
+        except Exception as e:  # DB 不通时不阻断启动：接口照样能起，任务留在库里等恢复
+            print(f"[runtime] 启动失败，任务不会自动执行: {e}", flush=True)
+        try:
+            yield
+        finally:
+            await flow_runtime.stop_runtime()
+
+
+app.router.lifespan_context = _lifespan_with_runtime
+
+
 if __name__ == "__main__":
     # Start the service
     uvicorn.run(

@@ -1,0 +1,24 @@
+"""AI 值守 —— 场景化事件推荐（文档 3.3.1 / 5.3）。
+
+用户选择设备使用场景 → 推荐该场景的关注/勿扰事件 → 用户确认或调整后保存。
+标签体系与业务规则由宏视定义（场景标签表）；本接口为查表实现 v0，
+宏视正式标签表到位后替换 common/alarm_core.RECOMMEND_TABLE 数据源即可。
+"""
+from fastapi import APIRouter
+
+from common.alarm_core import RECOMMEND_TABLE
+from common.result import fail_envelope, ok_envelope
+
+router = APIRouter()
+
+
+@router.get("/api/ai/recommend")
+async def recommend(scene: str | None = None) -> dict:
+    """带 scene 返回该场景的推荐配置；不带则返回全部可选场景清单。"""
+    if not scene:
+        return ok_envelope([{"scene": k, **v} for k, v in RECOMMEND_TABLE.items()],
+                           valuetype="json")
+    item = RECOMMEND_TABLE.get(scene)
+    if not item:
+        return fail_envelope("暂不支持场景「%s」，可选：%s" % (scene, "、".join(RECOMMEND_TABLE)))
+    return ok_envelope({"scene": scene, **item}, valuetype="json")

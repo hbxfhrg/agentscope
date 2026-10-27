@@ -1,0 +1,107 @@
+"""流程同步调用器 —— 给「必须拿结果」的老接口用的兼容层。
+
+实现已经改成和看板同一条路：**登记任务 → worker 池执行 → 轮询终态**，
+本函数只等，不跑。所以：
+
+* 调用方进程重启，任务照样在 worker 里跑完（结果在 DB 里）；
+* 并发受 worker 池上限约束，不会被一波请求打爆模型；
+* 看板（/api/flow/stream）与接口（/api/ai/*）跑的是同一张 flow_tasks 表，
+  断点、进度、结果天然互通。
+
+返回值仍是「引擎 ctx 形状」的 dict：各步骤输出按步骤名取，元信息
+``_fid`` / ``_suspended`` / ``_suspend_step`` / ``_trace`` 见 flows/engine.py。
+新代码请直接用 /api/ai/tasks（提交即返回 + 回调），别再走这个同步壳。
+"""
+from typing import Any
+from uuid import uuid4
+
+from common import result_refs, runtime, task_db, task_repo
+from flows import get_flow
+
+
+class FlowTimeout(RuntimeError):
+    """同步等待超时：任务仍在跑，用返回的 task_id 继续查 / 等回调。"""
+
+    def __init__(self, task_id: str, waited: float) -> None:
+        super().__init__(f"任务 {task_id} 未在 {waited:.0f}s 内结束（仍在执行中）")
+        self.task_id = task_id
+
+
+async def run_flow(
+    ftype: str,
+    ctx: dict,
+    fid: str | None = None,
+    *,
+    resume: bool = False,
+    decision: str | None = None,
+    wait_secs: float = 120.0,
+    callback_url: str | None = None,
+    session_id: str | None = None,
+    dedupe_key: str | None = None,
+) -> dict:
+    """提交并等待流程到终态/挂起点，返回结果 ctx。
+
+    resume=True 时按 ``fid``（= biz_key）找回那条挂起的任务，把 ``decision``
+    注入 ctx["__decision__"] 后续跑；步骤失败仍抛 RuntimeError，保持老调用方的
+    错误语义（``_strip_engine_prefix`` 那套不用改）。
+    """
+    get_flow(ftype)  # 未知流程直接 404（HTTPException，与原行为一致）
+    await runtime.ensure_runtime()
+
+    key = fid or f"{ftype}:{uuid4().hex[:10]}"
+    row = None
+    if resume:
+        row = await task_repo.get_by_biz_key(ftype, key)
+        if row is None:
+            raise RuntimeError(f"没有可续跑的流程: {key}")
+        row = await task_repo.requeue(row.task_id, decision=decision) or row
+    else:
+        inflight = await task_repo.get_by_biz_key(ftype, key)
+        if inflight is not None and inflight.status in task_db.ACTIVE:
+            row = inflight  # 同一条流程还在跑/挂起：直接接上，不重复起
+        else:
+            row, _ = await task_repo.submit(
+                ftype, input=ctx, biz_key=key, callback_url=callback_url,
+                session_id=session_id, dedupe_key=dedupe_key,
+            )
+
+    finished = await runtime.await_terminal(
+        row.task_id, timeout=wait_secs, also_stop_on_awaiting=True
+    )
+    if finished is None:
+        raise RuntimeError(f"流程任务丢失: {row.task_id}")
+    if finished.status not in task_db.TERMINAL and finished.status != task_db.AWAITING:
+        raise FlowTimeout(row.task_id, wait_secs)
+    return await _to_ctx_dict(finished, key)
+
+
+async def _to_ctx_dict(row: Any, key: str) -> dict:
+    """任务行 → 引擎 ctx 形状（保持老调用方读法不变）。"""
+    # 大正文在主表里只是引用，老调用方读的是 ctx["步骤名"]["字段"]，这里换回全文
+    result = await result_refs.expand(row.result or {}, row.task_id)
+    out: dict[str, Any] = dict(result.get("steps") or {})
+    out["_fid"] = row.task_id
+    out["_biz_key"] = key
+    out["_status"] = row.status
+    out["_trace"] = row.trace or []
+    out["_background"] = result.get("background") or []
+    out["_elapsed_ms"] = result.get("elapsed_ms")
+    out["_attempt"] = row.attempt
+    if row.status == task_db.AWAITING:
+        out["_suspended"] = True
+        out["_suspend_step"] = row.suspend_step
+        out["_suspend_index"] = row.suspend_index
+        # 挂起原因/候选项存在那条 awaiting 事件里（DB 里没有单独的列）
+        events = await task_repo.read_events(row.task_id, after=0, limit=1000)
+        for e in reversed(events):
+            if e.status == "awaiting":
+                data = e.data or {}
+                out["_suspend_reason"] = data.get("reason") or ""
+                out["_suspend_options"] = data.get("options")
+                break
+        else:
+            out["_suspend_reason"] = ""
+            out["_suspend_options"] = None
+    elif row.status == task_db.FAILED:
+        raise RuntimeError(row.error or "流程执行失败")
+    return out

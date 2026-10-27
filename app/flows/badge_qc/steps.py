@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 from flows.engine import Flow, StepResult, step
-from api._client import chat_completion, _safe_json
+from common.llm_client import chat_completion, _safe_json
 
 # 上传文件目录（与 api/upload.py 保持一致）：flows/badge_qc/ 上溯两级到 app/
 UPLOAD_DIR = Path(__file__).resolve().parents[2] / "uploads"

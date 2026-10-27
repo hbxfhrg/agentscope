@@ -1,20 +1,29 @@
-"""流程运行 / 可视化 API：按 type 选择流程，SSE 实时推送运行进度。"""
-import asyncio
+"""流程看板 API：流程清单 / DAG 结构 / 运行 trace / SSE 实时进度。
+
+这一层现在只做两件事：把看板的「运行」请求转成**任务登记**（执行交给 worker 池），
+以及把任务的事件流转发成前端在用的 SSE 事件。URL 与事件结构保持原样，前端不用改。
+
+历史上这里自己 new 了一个 ``MockStore`` 并在 SSE 生成器里直接 ``flow.run(...)``：
+客户端一断线，执行就成孤儿；和接口侧（``common/flow_runner``）的另一份 store 之间
+断点也互不相通。现在两边共用同一张 ``flow_tasks`` 表。
+"""
 import importlib
 import json
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import StreamingResponse
 
-from common.result import ok_envelope, fail_envelope
-from flows import MockStore, list_flows, get_flow, FLOW_REGISTRY
+from common import step_view, task_db, task_repo
+from common.result import fail_envelope, ok_envelope
+from flows import FLOW_REGISTRY, get_flow, list_flows
 
 router = APIRouter()
 
-# 演示用内存存储；生产换成 Redis（复用 agent_service 的 RedisStorage）
-_store = MockStore()
-_last_traces: dict[str, list] = {}  # fid -> 最近一次运行的 trace（供可视化查询）
+
+def biz_key_of(type_: str, flow_id: str) -> str:
+    """看板侧的业务键：同一流程实例（type + flow_id）复用同一条任务记录。"""
+    return f"{type_}:{flow_id}"
 
 
 @router.get("/api/flow/list")
@@ -31,26 +40,115 @@ async def flow_dag(type: str = "badge_qc") -> dict:
 
 @router.get("/api/flow/trace")
 async def flow_trace(type: str = "badge_qc", flow_id: str | None = None) -> dict:
-    """指定流程最近一次运行 trace（可指定 flow_id，缺省取该类型最新）。"""
-    prefix = type + ":"
+    """指定流程最近一次运行的 trace（从任务表读，不再是进程内存）。"""
     if flow_id:
-        key = prefix + flow_id
-        if key in _last_traces:
-            return ok_envelope(
-                {"type": type, "flow_id": flow_id, "trace": _last_traces[key]},
-                valuetype="json",
-            )
-    for k in reversed(list(_last_traces)):
-        if k.startswith(prefix):
-            return ok_envelope(
-                {"type": type, "flow_id": k[len(prefix):], "trace": _last_traces[k]},
-                valuetype="json",
-            )
-    return ok_envelope({"type": type, "flow_id": None, "trace": []}, valuetype="json")
+        row = await task_repo.get_by_biz_key(type, biz_key_of(type, flow_id))
+    else:
+        rows = await task_repo.list_tasks(type, limit=1)
+        row = rows[0] if rows else None
+    if row is None:
+        return ok_envelope({"type": type, "flow_id": None, "trace": [],
+                            "status": None, "task_id": None}, valuetype="json")
+    result = row.result or {}
+    smap = await step_view.summaries(row.task_id)
+    return ok_envelope(
+        {
+            "type": type,
+            "flow_id": (row.biz_key or "").split(":", 1)[-1],
+            "task_id": row.task_id,
+            "status": row.status,
+            # trace 列是引擎快照（每步只有元信息），步骤正文在这里按预览补回前端
+            "trace": step_view.decorate_trace(row.trace, smap),
+            "background": step_view.decorate_items(result.get("background") or [], smap),
+            "elapsed_ms": result.get("elapsed_ms"),
+        },
+        valuetype="json",
+    )
 
 
-def _sse(d: dict) -> str:
-    return f"data: {json.dumps(d, ensure_ascii=False)}\n\n"
+@router.get("/api/flow/stream")
+async def flow_stream(
+    request: Request,
+    type: str = "badge_qc",
+    flow_id: str = "demo-001",
+    file_id: str | None = None,
+    text: str | None = None,
+    resume: bool = False,
+    decision: str | None = None,
+    wait: bool = True,
+):
+    """SSE：提交（或续跑）流程并实时推送进度。
+
+    事件 kinds 与旧版一致，前端按原逻辑渲染：
+      open / progress(step,status,current,trace) / suspended(step,reason,options)
+      / result(steps,trace,background,elapsed_ms) / error(message) / end
+      新增 state(status,trace,current) —— 任务状态快照，重连时对齐用。
+
+    执行不再发生在本请求里：这里只登记任务 + 订阅事件，所以关页面、断网、
+    重启服务都不会打断流程；``wait=false`` 时更是直接返回 task_id 让调用方自行轮询。
+    """
+    get_flow(type)  # 未知流程直接 404
+    key = biz_key_of(type, flow_id)
+    ctx: dict = {"order_id": "A12345", "flow_id": flow_id, "flow_type": type}
+    if file_id:
+        ctx["file_id"] = file_id
+    if text is not None:
+        ctx["text"] = text
+
+    # 续跑的流只看「这次新产生」的事件：从当前游标起订阅。
+    # 若从 0 起，上一轮的 awaiting 会被重放成一条 suspended 帧，前端收到 end
+    # 时以为自己还在等确认（它靠这帧保留「等待确认」面板），于是任务已经成功了
+    # 按钮还亮着 —— 旧实现里续跑本来也只推新步骤，这里保持一致。
+    resume_after = 0
+
+    if resume:
+        row = await task_repo.get_by_biz_key(type, key)
+        if row is None:
+            return fail_envelope(f"没有可续跑的任务: {key}")
+        if row.status not in (task_db.AWAITING, task_db.FAILED, task_db.PENDING):
+            return fail_envelope(f"任务 {row.task_id} 当前 {row.status}，不能续跑")
+        resume_after = await task_repo.max_event_id(row.task_id)
+        row = await task_repo.requeue(row.task_id, decision=decision) or row
+        task_id = row.task_id
+    else:
+        # 已有同 biz_key 的活跃任务 = 复用，避免看板重复点「运行」起两遍
+        existing = await task_repo.get_by_biz_key(type, key)
+        if existing is not None and existing.status in task_db.ACTIVE and not resume:
+            row = existing
+        else:
+            row, _ = await task_repo.submit(type, input=ctx, biz_key=key)
+        task_id = row.task_id
+
+    if not wait:
+        return ok_envelope({"task_id": task_id, "status": row.status,
+                            "flow_id": flow_id, "type": type}, valuetype="json")
+
+    after = max(_last_event_id(request), resume_after)
+    return StreamingResponse(
+        _board_stream(task_id, after=after),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",  # 关掉 nginx 缓冲，确保实时
+            "Connection": "keep-alive",
+        },
+    )
+
+
+def _last_event_id(request: Request) -> int:
+    """EventSource 重连会带 Last-Event-ID，从那条事件之后继续推。"""
+    try:
+        return max(0, int(request.headers.get("last-event-id") or 0))
+    except ValueError:
+        return 0
+
+
+async def _board_stream(task_id: str, *, after: int = 0):
+    from api.tasks import stream_task_events  # 函数级导入：避开 api 包的循环依赖
+
+    yield f"data: {json.dumps({'kind': 'open', 'task_id': task_id}, ensure_ascii=False)}\n\n"
+    async for frame in stream_task_events(task_id, after=after):
+        yield frame
 
 
 @router.post("/api/flow/save_code")
@@ -60,142 +158,49 @@ async def flow_save_code(payload: dict) -> dict:
     请求体：{type, step, lineno, end, code}
       - lineno/end：该函数在文件中的起止行号（来自 DAG 节点，含装饰器行）
       - code：编辑后的完整函数源码（含装饰器）
-    步骤：语法校验 → 按行号替换文件对应段落 → reload 模块 → 更新 FLOW_REGISTRY
+    步骤：占用检查 → 语法校验 → 按行号替换 → reload 模块 → 更新 FLOW_REGISTRY
     """
     type_ = payload.get("type")
-    step = payload.get("step")
     lineno = payload.get("lineno")
     end = payload.get("end")
     code = payload.get("code")
-    if not all(isinstance(x, (str, int)) for x in (type_, step, lineno, end)) or not isinstance(code, str):
+    if not all(isinstance(x, (str, int)) for x in (type_, payload.get("step"), lineno, end)) \
+            or not isinstance(code, str):
         return fail_envelope("参数缺失或类型错误")
-    try:
-        mod = importlib.import_module(f"flows.{type_}.steps")
-    except Exception as e:
-        return fail_envelope(f"找不到流程模块: {e}")
+    if type_ not in FLOW_REGISTRY:
+        return fail_envelope(f"找不到流程: {type_}")
+
+    # 正在跑的流程不能换实现：worker 手里的 build_flow 是旧函数，热重载后
+    # 断点续跑会「前半段旧代码 + 后半段新代码」，结果不可复现。
+    busy = [
+        r for r in await task_repo.list_tasks(type_, limit=200)
+        if r.status in task_db.ACTIVE
+    ]
+    if busy:
+        return fail_envelope(
+            f"该流程有 {len(busy)} 个任务在跑/挂起（{busy[0].task_id} 等），"
+            "请等它们结束后再保存代码"
+        )
+
+    mod = importlib.import_module(f"flows.{type_}.steps")
     file = mod.__file__
-    # 1) 语法校验，避免写坏源文件
     try:
         compile(code, file, "exec")
     except SyntaxError as e:
         return fail_envelope(f"语法错误（第 {e.lineno} 行）: {e.msg}")
-    # 2) 按行号替换文件对应段落
     try:
         lines = Path(file).read_text(encoding="utf-8").split("\n")
         s = int(lineno) - 1
         e = int(end)
         if s < 0 or e > len(lines) or s >= e:
             return fail_envelope("行号越界，请刷新 DAG 后重试")
-        new_lines = code.split("\n")
-        lines[s:e] = new_lines
+        lines[s:e] = code.split("\n")
         Path(file).write_text("\n".join(lines), encoding="utf-8")
     except Exception as e:
         return fail_envelope(f"写文件失败: {e}")
-    # 3) 热重载模块并更新流程工厂
     try:
         reloaded = importlib.reload(mod)
         FLOW_REGISTRY[type_]["build"] = getattr(reloaded, "build_flow")
     except Exception as e:
         return fail_envelope(f"重载失败（文件已写入，需手动重启服务）: {e}")
     return ok_envelope({"ok": True, "file": file}, valuetype="json")
-
-
-@router.get("/api/flow/stream")
-async def flow_stream(
-    type: str = "badge_qc",
-    flow_id: str = "demo-001",
-    file_id: str | None = None,
-    text: str | None = None,
-    resume: bool = False,
-    decision: str | None = None,
-):
-    """SSE：触发流程并实时推送进度（运行到哪一步）。
-
-    前端用 EventSource 订阅（同源 GET，无需轮询、无自定义头）。事件 kinds：
-      open      —— 已订阅，流程即将开始
-      progress  —— 每步 start/retry/awaiting/done：{step,status,current,trace}
-      suspended —— 某步挂起等待人工确认：{step,reason}（前端据此弹确认按钮）
-      result    —— 成功收尾：{ok,extracted,qc,saved,trace,background,elapsed_ms}
-      error     —— 失败：{message}
-      end       —— 流结束（前端据此关闭 EventSource）
-
-    resume=true 时从断点续跑（人工确认后），decision(approve/reject) 作为
-    人工决策注入 ctx["__decision__"]，供挂起步骤读取。
-    """
-    flow = get_flow(type)()
-    fid = f"{type}:{flow_id}"  # type 前缀隔离不同流程的存储/断点
-    ctx: dict = {"order_id": "A12345", "flow_id": flow_id, "flow_type": type}
-    if file_id:
-        ctx["file_id"] = file_id
-    if text is not None:
-        ctx["text"] = text
-    start = 0
-    if resume:
-        # 从挂起点续跑，并把人工决策注入 ctx
-        try:
-            start = int(await _store.get(fid, "__suspend_index__") or 0)
-        except Exception:
-            start = 0
-        if decision is not None:
-            ctx["__decision__"] = decision
-
-    queue: asyncio.Queue = asyncio.Queue()
-
-    def on_progress(step: str, status: str, trace: list) -> None:
-        # 同步回调（run 是 async，put_nowait 在事件循环内安全）
-        queue.put_nowait({
-            "kind": "progress",
-            "step": step,
-            "status": status,
-            "current": step if status in ("start", "retry", "awaiting") else None,
-            "trace": [dict(t) for t in trace],  # 快照，避免后续修改串扰
-        })
-
-    async def run_and_feed() -> None:
-        try:
-            result = await flow.run(
-                ctx, _store, fid, start=start, on_progress=on_progress
-            )
-            if result.get("_suspended"):
-                # 挂起：不发 result，改发 suspended 让前端弹确认
-                queue.put_nowait({
-                    "kind": "suspended",
-                    "step": result.get("_suspend_step"),
-                    "reason": result.get("_suspend_reason"),
-                })
-            else:
-                _last_traces[fid] = result.get("_trace") or []
-                queue.put_nowait({
-                    "kind": "result",
-                    "ok": True,
-                    "extracted": result.get("extract"),
-                    "qc": result.get("qc_score"),
-                    "saved": result.get("save_report"),
-                    "trace": result.get("_trace"),
-                    "background": result.get("_background"),
-                    "elapsed_ms": result.get("_elapsed_ms"),
-                })
-        except RuntimeError as e:
-            queue.put_nowait({"kind": "error", "message": str(e)})
-        finally:
-            queue.put_nowait({"kind": "end"})
-
-    async def event_gen():
-        task = asyncio.create_task(run_and_feed())
-        yield _sse({"kind": "open"})
-        while True:
-            item = await queue.get()
-            yield _sse(item)
-            if item.get("kind") == "end":
-                break
-        await task  # 确保后台运行任务已收尾
-
-    return StreamingResponse(
-        event_gen(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",  # 关掉 nginx 缓冲，确保实时
-            "Connection": "keep-alive",
-        },
-    )

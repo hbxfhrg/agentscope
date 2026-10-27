@@ -1,0 +1,872 @@
+# -*- coding: utf-8 -*-
+"""任务仓储：所有 flow_tasks 的读写都走这里，接口层和 worker 不直接写 SQL。
+
+并发正确性靠**租约（lease）**而不是分布式锁：
+  * 抢活用「先 SELECT 候选、再带条件 UPDATE 校验 rowcount」的 CAS，
+    不依赖 ``FOR UPDATE SKIP LOCKED``（SQLite 不支持，MySQL 才有），
+    一套代码在开发机 SQLite 和生产 MySQL 上语义一致；
+  * 拿到租约后靠心跳续约，worker 崩溃/被 kill 时租约自然过期，
+    sweeper 把它退回 pending 重跑（attempt 已 +1，不会无限循环）；
+  * 只有租约持有者会写 trace/events，所以整份 JSON 覆盖写是安全的；步骤结果
+    按步骤一行写 ``flow_task_steps``（:class:`DbStore` 负责），互不干扰。
+"""
+import os
+from typing import Any
+
+from sqlalchemy import and_, delete, func, insert, or_, select, update
+
+from common.task_db import (
+    ACTIVE,
+    AWAITING,
+    CALLBACK_PENDING,
+    CALLBACK_SKIPPED,
+    CALLBACK_FAILED,
+    CALLBACK_SUCCEEDED,
+    CANCELED,
+    CANCELING,
+    FAILED,
+    PENDING,
+    RUNNING,
+    SUCCEEDED,
+    TERMINAL,
+    FlowTaskEventRow,
+    FlowTaskRow,
+    FlowTaskStepRow,
+    session,
+    utcnow,
+)
+
+
+def _backoff_schedule() -> tuple[int, ...]:
+    """重试退避秒数表，可用 FLOW_RETRY_BACKOFF="30,120,600" 覆盖。"""
+    raw = (os.getenv("FLOW_RETRY_BACKOFF") or "").strip()
+    if raw:
+        try:
+            vals = tuple(int(x) for x in raw.split(",") if x.strip())
+            if vals:
+                return vals
+        except ValueError:
+            print(f"[task_repo] FLOW_RETRY_BACKOFF 非法，用默认表: {raw}", flush=True)
+    return (30, 120, 600, 1800, 7200)
+
+
+def retry_delay(attempt: int) -> int:
+    """第 attempt 次尝试失败后的等待秒数（attempt 从 1 开始）。"""
+    table = _backoff_schedule()
+    return table[min(max(attempt, 1), len(table)) - 1]
+
+
+# ---------------------------------------------------------------------------
+# 提交 / 查询
+# ---------------------------------------------------------------------------
+
+async def submit(
+    flow_type: str,
+    *,
+    input: dict[str, Any] | None = None,
+    biz_key: str | None = None,
+    dedupe_key: str | None = None,
+    session_id: str | None = None,
+    user_id: str | None = None,
+    callback_url: str | None = None,
+    max_attempts: int = 3,
+    priority: int = 100,
+    reuse_in_flight: bool = True,
+) -> tuple[FlowTaskRow, bool]:
+    """登记一个任务。返回 ``(任务行, 是否新建)``。
+
+    两层去重：
+      1) ``dedupe_key`` 唯一索引 —— 数据库级，防并发重复提交（如同一 event_id 重推）；
+      2) ``biz_key`` 非终态复用 —— 业务级，「同一个 flow_id 还在跑就别再起一条」。
+    第 2 层是代码级检查，两个进程同时提交极端情况下仍可能各起一条；需要严格
+    幂等的场景请把 dedupe_key 也填上。
+    """
+    import uuid
+
+    now = utcnow()
+    async with session() as s:
+        if dedupe_key:
+            existing = await s.scalar(
+                select(FlowTaskRow).where(FlowTaskRow.dedupe_key == dedupe_key)
+            )
+            if existing is not None:
+                return existing, False
+        if reuse_in_flight and biz_key:
+            inflight = await s.scalar(
+                select(FlowTaskRow)
+                .where(
+                    and_(
+                        FlowTaskRow.flow_type == flow_type,
+                        FlowTaskRow.biz_key == biz_key,
+                        FlowTaskRow.status.in_(tuple(ACTIVE)),
+                    )
+                )
+                .order_by(FlowTaskRow.created_at.desc())
+                .limit(1)
+            )
+            if inflight is not None:
+                return inflight, False
+
+        row = FlowTaskRow(
+            task_id=uuid.uuid4().hex,
+            flow_type=flow_type,
+            biz_key=biz_key,
+            dedupe_key=dedupe_key,
+            session_id=session_id,
+            user_id=user_id,
+            status=PENDING,
+            priority=priority,
+            input=input or {},
+            trace=[],
+            attempt=0,
+            max_attempts=max_attempts,
+            callback_url=callback_url,
+            callback_status=None if callback_url else CALLBACK_SKIPPED,
+            created_at=now,
+            updated_at=now,
+        )
+        s.add(row)
+        try:
+            await s.commit()
+        except Exception:
+            # 唯一索引撞车 = 另一个进程/请求先提交了同一个 dedupe_key
+            await s.rollback()
+            if dedupe_key:
+                again = await s.scalar(
+                    select(FlowTaskRow).where(FlowTaskRow.dedupe_key == dedupe_key)
+                )
+                if again is not None:
+                    return again, False
+            raise
+        await s.refresh(row)
+        return row, True
+
+
+async def get(task_id: str) -> FlowTaskRow | None:
+    async with session() as s:
+        return await s.get(FlowTaskRow, task_id)
+
+
+async def get_by_biz_key(flow_type: str, biz_key: str) -> FlowTaskRow | None:
+    async with session() as s:
+        return await s.scalar(
+            select(FlowTaskRow)
+            .where(
+                and_(
+                    FlowTaskRow.flow_type == flow_type,
+                    FlowTaskRow.biz_key == biz_key,
+                )
+            )
+            .order_by(FlowTaskRow.created_at.desc())
+            .limit(1)
+        )
+
+
+async def latest_by_session(
+    session_id: str, flow_type: str | None = None
+) -> FlowTaskRow | None:
+    """会话最近一条任务（intent 用它替代原来的内存 dict）。"""
+    cond = [FlowTaskRow.session_id == session_id]
+    if flow_type:
+        cond.append(FlowTaskRow.flow_type == flow_type)
+    async with session() as s:
+        return await s.scalar(
+            select(FlowTaskRow)
+            .where(and_(*cond))
+            .order_by(FlowTaskRow.created_at.desc())
+            .limit(1)
+        )
+
+
+async def list_tasks(
+    flow_type: str | None = None,
+    status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[FlowTaskRow]:
+    cond = []
+    if flow_type:
+        cond.append(FlowTaskRow.flow_type == flow_type)
+    if status:
+        cond.append(FlowTaskRow.status == status)
+    stmt = (
+        select(FlowTaskRow)
+        .where(and_(*cond))
+        .order_by(FlowTaskRow.created_at.desc())
+        .limit(max(1, min(int(limit), 200)))
+        .offset(max(0, int(offset)))
+    )
+    async with session() as s:
+        return list((await s.scalars(stmt)).all())
+
+
+async def count_by_status() -> dict[str, int]:
+    async with session() as s:
+        rows = (
+            await s.execute(
+                select(FlowTaskRow.status, func.count()).group_by(FlowTaskRow.status)
+            )
+        ).all()
+    return {st: int(n) for st, n in rows}
+
+
+async def max_event_id(task_id: str) -> int:
+    """该任务当前事件游标的最大值（续跑时用它做「只看新事件」的起点）。"""
+    async with session() as s:
+        return int(
+            await s.scalar(
+                select(func.max(FlowTaskEventRow.id)).where(
+                    FlowTaskEventRow.task_id == task_id
+                )
+            )
+            or 0
+        )
+
+
+async def read_events(
+    task_id: str, after: int = 0, limit: int = 200
+) -> list[FlowTaskEventRow]:
+    """SSE 重放：只取 id > after 的追加事件（自增主键即游标）。"""
+    async with session() as s:
+        return list(
+            (
+                await s.scalars(
+                    select(FlowTaskEventRow)
+                    .where(
+                        and_(
+                            FlowTaskEventRow.task_id == task_id,
+                            FlowTaskEventRow.id > int(after),
+                        )
+                    )
+                    .order_by(FlowTaskEventRow.id)
+                    .limit(max(1, min(int(limit), 1000)))
+                )
+            ).all()
+        )
+
+
+# ---------------------------------------------------------------------------
+# worker：抢活 / 续约 / 收尾
+# ---------------------------------------------------------------------------
+
+async def claim_next(node_id: str, lease_secs: int) -> FlowTaskRow | None:
+    """抢一个 pending 任务并占为 running。抢不到返回 None。"""
+    now = utcnow()
+    async with session() as s:
+        cands = list(
+            (
+                await s.scalars(
+                    select(FlowTaskRow)
+                    .where(
+                        and_(
+                            FlowTaskRow.status == PENDING,
+                            or_(
+                                FlowTaskRow.next_retry_at.is_(None),
+                                FlowTaskRow.next_retry_at <= now,
+                            ),
+                        )
+                    )
+                    .order_by(FlowTaskRow.priority, FlowTaskRow.created_at)
+                    .limit(5)
+                )
+            ).all()
+        )
+        for cand in cands:
+            res = await s.execute(
+                update(FlowTaskRow)
+                .where(
+                    and_(
+                        FlowTaskRow.task_id == cand.task_id,
+                        FlowTaskRow.status == PENDING,
+                    )
+                )
+                .values(
+                    status=RUNNING,
+                    attempt=FlowTaskRow.attempt + 1,
+                    processing_node=node_id,
+                    lease_expires_at=_plus(now, lease_secs),
+                    heartbeat_at=now,
+                    started_at=cand.started_at or now,
+                    updated_at=now,
+                )
+            )
+            if res.rowcount == 1:
+                await s.commit()
+                row = await s.get(FlowTaskRow, cand.task_id)
+                await s.refresh(row)
+                return row
+        await s.commit()
+        return None
+
+
+async def heartbeat(task_id: str, node_id: str, lease_secs: int) -> bool:
+    """续约。返回 False 表示租约已易主（被 sweeper 回收过），worker 应立刻收手。
+
+    RUNNING 与 CANCELING 都要续约：用户点「取消」后状态转 canceling，但任务**仍在
+    本 worker 手里**（要等它协作退出）。若这里只认 running，续约 CAS 失败会被误判成
+    「租约丢失」，worker 直接弃坑，任务就永久卡在 canceling —— 没人会去收尾它。
+    """
+    now = utcnow()
+    async with session() as s:
+        res = await s.execute(
+            update(FlowTaskRow)
+            .where(
+                and_(
+                    FlowTaskRow.task_id == task_id,
+                    FlowTaskRow.status.in_((RUNNING, CANCELING)),
+                    FlowTaskRow.processing_node == node_id,
+                )
+            )
+            .values(
+                lease_expires_at=_plus(now, lease_secs),
+                heartbeat_at=now,
+                updated_at=now,
+            )
+        )
+        await s.commit()
+        return res.rowcount == 1
+
+
+async def is_canceled(task_id: str) -> bool:
+    """worker 在步骤之间自查取消标志（取消是协作式的，不强杀协程）。"""
+    async with session() as s:
+        st = await s.scalar(
+            select(FlowTaskRow.status).where(FlowTaskRow.task_id == task_id)
+        )
+    return st in (CANCELING, CANCELED)
+
+
+async def append_events(events: list[dict]) -> int:
+    """追加进度事件。
+
+    事件表是 append-only 的**观测日志**，不参与业务状态，所以这里刻意不做租约 CAS：
+    一次「租约刚好易主」不该在 SSE 时间线上留下空洞（客户端重连时会出现无法解释的
+    跳号，比多几条重复事件难排查得多）。
+    """
+    if not events:
+        return 0
+    async with session() as s:
+        await s.execute(insert(FlowTaskEventRow), events)
+        await s.commit()
+    return len(events)
+
+
+async def save_progress(
+    task_id: str, node_id: str, *, trace: list | None = None,
+    events: list[dict] | None = None,
+) -> None:
+    """刷进度：事件只追加；``trace`` 快照带租约 CAS 覆盖写。
+
+    * ``trace=None`` 表示本次不碰 trace 列（此前传 ``[]`` 会把已存的进度快照清空）；
+    * ``trace`` 是「整份 JSON 覆盖写」，只有租约持有者能写，否则会踩掉别人的快照；
+      引擎从这一刻起不再把步骤正文塞进 trace，所以这份覆盖写只有 KB 级；
+    * 步骤结果由 :class:`DbStore` 一行一步 write-through 到 ``flow_task_steps``，
+      各管各的表。
+    """
+    now = utcnow()
+    if events:
+        await append_events(events)
+    if trace is None:
+        return
+    async with session() as s:
+        res = await s.execute(
+            update(FlowTaskRow)
+            .where(
+                and_(
+                    FlowTaskRow.task_id == task_id,
+                    FlowTaskRow.status.in_((RUNNING, CANCELING)),
+                    FlowTaskRow.processing_node == node_id,
+                )
+            )
+            .values(trace=trace, updated_at=now)
+        )
+        await s.commit()
+        if res.rowcount != 1:
+            raise LeaseLost(f"任务 {task_id} 租约已丢失")
+
+
+async def clear_suspend(task_id: str) -> None:
+    """断点已被 worker 取走（转成 run(start=...) 的入参），清掉列防止重复消费。"""
+    async with session() as s:
+        await s.execute(
+            update(FlowTaskRow)
+            .where(FlowTaskRow.task_id == task_id)
+            .values(suspend_index=None, suspend_step=None, updated_at=utcnow())
+        )
+        await s.commit()
+
+
+class LeaseLost(RuntimeError):
+    """租约被 sweeper 抢走（本 worker 已不是权威写入方），应立即放弃本次执行。"""
+
+
+async def finish_succeeded(task_id: str, node_id: str, result: Any) -> None:
+    await _finish(task_id, node_id, SUCCEEDED, result=result, error=None)
+
+
+async def finish_awaiting(
+    task_id: str, node_id: str, *, step: str, index: int
+) -> None:
+    """挂起：释放租约、状态置 awaiting、断点留下标。不占 worker，可以等几天。
+
+    注意不去改 ``trace`` —— trace 由 :meth:`save_progress` 统一维护，这里再写一次
+    会把刚刷进去的进度覆盖掉。
+    """
+    now = utcnow()
+    async with session() as s:
+        res = await s.execute(
+            update(FlowTaskRow)
+            .where(
+                and_(
+                    FlowTaskRow.task_id == task_id,
+                    FlowTaskRow.status == RUNNING,
+                    FlowTaskRow.processing_node == node_id,
+                )
+            )
+            .values(
+                status=AWAITING,
+                suspend_step=step,
+                suspend_index=index,
+                lease_expires_at=None,
+                processing_node=None,
+                updated_at=now,
+            )
+        )
+        await s.commit()
+        if res.rowcount != 1:
+            raise LeaseLost(f"任务 {task_id} 租约已丢失")
+
+
+async def finish_failed(task_id: str, node_id: str, error: str, *,
+                        permanent: bool = False) -> str:
+    """失败收尾：还能重试就退回 pending + 退避，否则终态 failed。返回最终状态。
+
+    任务正处于 canceling（用户已请求取消）时不退回重跑，直接落 canceled ——
+    否则「取消」会被重试逻辑吃掉，任务又跑一遍。
+
+    ``permanent=True`` 用于业务判定失败（见 flows.engine.FlowFailure.retryable）：
+    这类结果重跑一次还是同样答复，退避重试只是白烧模型调用 + 把接口卡住几分钟。
+    """
+    now = utcnow()
+    async with session() as s:
+        row = await s.get(FlowTaskRow, task_id)
+        if row is None or row.status not in (RUNNING, CANCELING):
+            raise LeaseLost(f"任务 {task_id} 已不在可收尾状态（{row and row.status}）")
+        if row.processing_node != node_id:
+            raise LeaseLost(f"任务 {task_id} 租约已丢失")
+        if row.status == CANCELING:
+            await s.execute(
+                update(FlowTaskRow)
+                .where(FlowTaskRow.task_id == task_id)
+                .values(
+                    status=CANCELED,
+                    error=error or "已取消",
+                    finished_at=now,
+                    updated_at=now,
+                    lease_expires_at=None,
+                    processing_node=None,
+                    callback_status=(
+                        CALLBACK_PENDING if row.callback_url else CALLBACK_SKIPPED
+                    ),
+                    callback_next_at=now,
+                )
+            )
+            await s.commit()
+            return CANCELED
+        can_retry = not permanent and row.attempt < row.max_attempts
+        values: dict[str, Any] = {
+            "error": error,
+            "updated_at": now,
+            "lease_expires_at": None,
+            "processing_node": None,
+        }
+        if can_retry:
+            values.update(
+                status=PENDING,
+                next_retry_at=_plus(now, retry_delay(row.attempt)),
+            )
+        else:
+            values.update(
+                status=FAILED,
+                finished_at=now,
+                callback_status=CALLBACK_PENDING if row.callback_url else CALLBACK_SKIPPED,
+                callback_next_at=now,
+            )
+        await s.execute(
+            update(FlowTaskRow)
+            .where(FlowTaskRow.task_id == task_id)
+            .values(**values)
+        )
+        await s.commit()
+        return PENDING if can_retry else FAILED
+
+
+async def _finish(
+    task_id: str, node_id: str, status: str, *, result: Any, error: str | None
+) -> None:
+    """落终态。
+
+    放行 RUNNING 与 CANCELING 两种前置状态：取消是「API 置 canceling → worker
+    协作退出后落 canceled」，worker 眼里任务已经不再是 running 了，若只认 RUNNING
+    就会永远卡在 canceling（没有任何其它角色会去收尾它）。
+    """
+    now = utcnow()
+    async with session() as s:
+        row = await s.get(FlowTaskRow, task_id)
+        if row is None or row.status not in (RUNNING, CANCELING):
+            raise LeaseLost(f"任务 {task_id} 已不在可收尾状态（{row and row.status}）")
+        if row.processing_node != node_id:
+            raise LeaseLost(f"任务 {task_id} 租约已丢失")
+        await s.execute(
+            update(FlowTaskRow)
+            .where(FlowTaskRow.task_id == task_id)
+            .values(
+                status=status,
+                result=result,
+                error=error,
+                finished_at=now,
+                updated_at=now,
+                lease_expires_at=None,
+                processing_node=None,
+                suspend_step=None,
+                suspend_index=None,
+                callback_status=(
+                    CALLBACK_PENDING if row.callback_url else CALLBACK_SKIPPED
+                ),
+                callback_next_at=now,
+            )
+        )
+        await s.commit()
+
+
+async def release_to_pending(task_id: str, node_id: str) -> None:
+    """优雅停机：把自己正在跑的任务退回 pending，让别的节点立刻接手。"""
+    now = utcnow()
+    async with session() as s:
+        await s.execute(
+            update(FlowTaskRow)
+            .where(
+                and_(
+                    FlowTaskRow.task_id == task_id,
+                    FlowTaskRow.status == RUNNING,
+                    FlowTaskRow.processing_node == node_id,
+                )
+            )
+            .values(
+                status=PENDING,
+                next_retry_at=now,
+                lease_expires_at=None,
+                processing_node=None,
+                updated_at=now,
+            )
+        )
+        await s.commit()
+
+
+async def requeue(task_id: str, decision: str | None = None) -> FlowTaskRow | None:
+    """resume / 人工重推：awaiting|failed -> pending，并带上人工决策。
+
+    回调状态一并清空：重跑成功后终态会重新 arm 一次回调，避免用旧投递记录
+    挡住新结果的推送。
+    """
+    now = utcnow()
+    async with session() as s:
+        res = await s.execute(
+            update(FlowTaskRow)
+            .where(
+                and_(
+                    FlowTaskRow.task_id == task_id,
+                    FlowTaskRow.status.in_((AWAITING, FAILED, PENDING)),
+                )
+            )
+            .values(
+                status=PENDING,
+                decision=decision,
+                next_retry_at=now,
+                error=None,
+                finished_at=None,
+                callback_status=None,
+                updated_at=now,
+            )
+        )
+        await s.commit()
+        if res.rowcount != 1:
+            return None
+        return await s.get(FlowTaskRow, task_id)
+
+
+async def take_decision(task_id: str) -> str | None:
+    """worker 取走并清空 decision（一次性消费，防止重跑时被误读为已确认）。"""
+    async with session() as s:
+        row = await s.get(FlowTaskRow, task_id)
+        if row is None or row.decision is None:
+            return None
+        decision = row.decision
+        await s.execute(
+            update(FlowTaskRow)
+            .where(FlowTaskRow.task_id == task_id)
+            .values(decision=None, updated_at=utcnow())
+        )
+        await s.commit()
+        return decision
+
+
+async def request_cancel(task_id: str) -> str | None:
+    """取消：终态不可取消；running 只置 canceling 由 worker 协作退出；其余直接 canceled。"""
+    now = utcnow()
+    async with session() as s:
+        row = await s.get(FlowTaskRow, task_id)
+        if row is None:
+            return None
+        if row.status in TERMINAL:
+            return row.status
+        if row.status == RUNNING:
+            await s.execute(
+                update(FlowTaskRow)
+                .where(FlowTaskRow.task_id == task_id)
+                .values(status=CANCELING, updated_at=now)
+            )
+            await s.commit()
+            return CANCELING
+        await s.execute(
+            update(FlowTaskRow)
+            .where(FlowTaskRow.task_id == task_id)
+            .values(
+                status=CANCELED,
+                finished_at=now,
+                updated_at=now,
+                lease_expires_at=None,
+                processing_node=None,
+                callback_status=(
+                    CALLBACK_PENDING if row.callback_url else CALLBACK_SKIPPED
+                ),
+                callback_next_at=now,
+            )
+        )
+        await s.commit()
+        return CANCELED
+
+
+async def finish_canceled(task_id: str, node_id: str) -> None:
+    await _finish(task_id, node_id, CANCELED, result=None, error="已取消")
+
+
+# ---------------------------------------------------------------------------
+# sweeper：租约过期回收
+# ---------------------------------------------------------------------------
+
+async def sweep_expired_leases() -> dict[str, int]:
+    """把租约过期的 running 任务退回 pending（次数用尽则判 failed）。
+
+    这是「DB 当真相」的兜底：进程被 kill -9、机器重启、事件循环卡死都只表现为
+    心跳停止，任务不会永远卡在 running。
+    """
+    now = utcnow()
+    stats = {"requeued": 0, "failed": 0}
+    async with session() as s:
+        stale = list(
+            (
+                await s.scalars(
+                    select(FlowTaskRow).where(
+                        and_(
+                            FlowTaskRow.status == RUNNING,
+                            FlowTaskRow.lease_expires_at.is_not(None),
+                            FlowTaskRow.lease_expires_at < now,
+                        )
+                    )
+                )
+            ).all()
+        )
+        for row in stale:
+            if row.attempt < row.max_attempts:
+                await s.execute(
+                    update(FlowTaskRow)
+                    .where(
+                        and_(
+                            FlowTaskRow.task_id == row.task_id,
+                            FlowTaskRow.status == RUNNING,
+                        )
+                    )
+                    .values(
+                        status=PENDING,
+                        next_retry_at=now,
+                        lease_expires_at=None,
+                        processing_node=None,
+                        error=f"租约过期，已退回重跑（第 {row.attempt} 次）",
+                        updated_at=now,
+                    )
+                )
+                stats["requeued"] += 1
+            else:
+                await s.execute(
+                    update(FlowTaskRow)
+                    .where(
+                        and_(
+                            FlowTaskRow.task_id == row.task_id,
+                            FlowTaskRow.status == RUNNING,
+                        )
+                    )
+                    .values(
+                        status=FAILED,
+                        finished_at=now,
+                        updated_at=now,
+                        lease_expires_at=None,
+                        processing_node=None,
+                        error="租约过期且重试次数用尽",
+                        callback_status=(
+                            CALLBACK_PENDING if row.callback_url else CALLBACK_SKIPPED
+                        ),
+                        callback_next_at=now,
+                    )
+                )
+                stats["failed"] += 1
+        await s.commit()
+    return stats
+
+
+# ---------------------------------------------------------------------------
+# 回调投递（outbox）
+# ---------------------------------------------------------------------------
+
+async def load_callback_due(limit: int = 20) -> list[FlowTaskRow]:
+    now = utcnow()
+    async with session() as s:
+        return list(
+            (
+                await s.scalars(
+                    select(FlowTaskRow)
+                    .where(
+                        and_(
+                            FlowTaskRow.callback_status == CALLBACK_PENDING,
+                            FlowTaskRow.callback_url.is_not(None),
+                            or_(
+                                FlowTaskRow.callback_next_at.is_(None),
+                                FlowTaskRow.callback_next_at <= now,
+                            ),
+                        )
+                    )
+                    .order_by(FlowTaskRow.callback_next_at)
+                    .limit(max(1, min(int(limit), 100)))
+                )
+            ).all()
+        )
+
+
+async def mark_callback_sent(
+    task_id: str, *, ok: bool, code: int | None, error: str | None, attempts: int,
+    max_attempts: int, next_delay: int,
+) -> None:
+    now = utcnow()
+    values: dict[str, Any] = {
+        "callback_attempts": attempts,
+        "callback_code": code,
+        "callback_last_error": error,
+        "updated_at": now,
+    }
+    if ok:
+        values.update(callback_status=CALLBACK_SUCCEEDED, callback_next_at=None)
+    elif attempts >= max_attempts:
+        values.update(callback_status=CALLBACK_FAILED, callback_next_at=None)
+    else:
+        values.update(callback_status=CALLBACK_PENDING, callback_next_at=_plus(now, next_delay))
+    async with session() as s:
+        await s.execute(
+            update(FlowTaskRow)
+            .where(FlowTaskRow.task_id == task_id)
+            .values(**values)
+        )
+        await s.commit()
+
+
+# ---------------------------------------------------------------------------
+# 运维辅助
+# ---------------------------------------------------------------------------
+
+async def purge_events(before_seconds: int = 86400) -> int:
+    """事件表只追加，需要定期清理，否则长跑会无限膨胀。"""
+    cutoff = _plus(utcnow(), -abs(int(before_seconds)))
+    async with session() as s:
+        res = await s.execute(
+            delete(FlowTaskEventRow).where(FlowTaskEventRow.created_at < cutoff)
+        )
+        await s.commit()
+    return int(res.rowcount or 0)
+
+
+# ---------------------------------------------------------------------------
+# 步骤结果（flow_task_steps）
+# ---------------------------------------------------------------------------
+
+async def step_summaries(task_id: str) -> list[dict]:
+    """步骤概览：名称/类型/大小/预览。
+
+    刻意**不选 data 列** —— 转写这类正文一行就是上百 KB，看板列表和详情为了显示
+    「每步输出了什么」而去解压全部正文，是上一版接口体积失控的直接原因。
+    """
+    async with session() as s:
+        rows = (
+            await s.execute(
+                select(
+                    FlowTaskStepRow.step_name,
+                    FlowTaskStepRow.valuetype,
+                    FlowTaskStepRow.raw_bytes,
+                    FlowTaskStepRow.stored_bytes,
+                    FlowTaskStepRow.preview,
+                    FlowTaskStepRow.truncated,
+                )
+                .where(FlowTaskStepRow.task_id == task_id)
+                .order_by(FlowTaskStepRow.created_at, FlowTaskStepRow.step_name)
+            )
+        ).all()
+    return [
+        {
+            "step": r[0], "valuetype": r[1], "bytes": r[2], "stored_bytes": r[3],
+            "preview": r[4], "truncated": bool(r[5]),
+        }
+        for r in rows
+    ]
+
+
+async def step_full(task_id: str, step_name: str) -> Any:
+    """按主键取单步全文（解压 + 反序列化）。找不到返回 None。"""
+    async with session() as s:
+        row = (
+            await s.execute(
+                select(FlowTaskStepRow).where(
+                    and_(FlowTaskStepRow.task_id == task_id,
+                         FlowTaskStepRow.step_name == step_name)
+                )
+            )
+        ).scalar_one_or_none()
+    if row is None:
+        return None
+    from common.flow_store import _decode
+
+    return _decode(row.data, row.encoding)
+
+
+async def delete_steps(task_id: str) -> int:
+    """删掉一个任务的全部步骤结果（保留策略用；任务行删除前先删这里）。"""
+    async with session() as s:
+        res = await s.execute(
+            delete(FlowTaskStepRow).where(FlowTaskStepRow.task_id == task_id)
+        )
+        await s.commit()
+    return int(res.rowcount or 0)
+
+
+async def purge_steps(before_seconds: int = 7 * 86400) -> int:
+    """按写入时间清理步骤结果，走 ``ix_flow_task_steps_created``，不扫主表。"""
+    cutoff = _plus(utcnow(), -abs(int(before_seconds)))
+    async with session() as s:
+        res = await s.execute(
+            delete(FlowTaskStepRow).where(FlowTaskStepRow.created_at < cutoff)
+        )
+        await s.commit()
+    return int(res.rowcount or 0)
+
+
+def _plus(dt, seconds: int):
+    from datetime import timedelta
+
+    return dt + timedelta(seconds=seconds)

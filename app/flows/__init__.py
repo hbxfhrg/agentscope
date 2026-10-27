@@ -7,9 +7,19 @@
 import importlib
 import pkgutil
 
-from .engine import Flow, MockStore, StepResult
+from .engine import Flow, FlowFailure, FlowSuspend, MockStore, StepResult, step
 
-__all__ = ["Flow", "MockStore", "StepResult", "FLOW_REGISTRY", "list_flows", "get_flow"]
+__all__ = [
+    "Flow",
+    "FlowFailure",
+    "FlowSuspend",
+    "MockStore",
+    "StepResult",
+    "step",
+    "FLOW_REGISTRY",
+    "list_flows",
+    "get_flow",
+]
 
 # 自动发现：扫描子目录，凡是暴露 build_flow() 的即登记为一个流程
 FLOW_REGISTRY: dict = {}
@@ -25,6 +35,7 @@ for _m in pkgutil.iter_modules(__path__):
             "name": _meta.get("name", _m.name),
             "description": _meta.get("description", ""),
             "input": _meta.get("input", "file"),  # 默认需要文件
+            "api": _meta.get("api", ""),  # 可选：同步调用接口地址（供前端展示）
             "build": _build,
         }
 
@@ -37,6 +48,7 @@ def list_flows() -> list[dict]:
             "name": v["name"],
             "description": v["description"],
             "input": v["input"],
+            "api": v.get("api", ""),
         }
         for v in FLOW_REGISTRY.values()
     ]

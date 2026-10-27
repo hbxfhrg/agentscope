@@ -1,0 +1,132 @@
+# -*- coding: utf-8 -*-
+"""运行时装配：把任务库、worker 池、sweeper、回调投递器绑到 FastAPI 生命周期上。
+
+挂载方式说明
+------------
+本仓库的 FastAPI/Starlette 版本（fastapi 0.150 / starlette 1.9）**已经删掉了
+``app.add_event_handler``**，而 ``create_app`` 用的是自定义 ``lifespan``，
+所以启动钩子只能包在 ``app.router.lifespan_context`` 外面（见 app/main.py）。
+"""
+import asyncio
+import os
+from typing import Any
+
+from common import callback as callback_mod
+from common import flow_store, task_db, task_repo
+from common.worker import FlowWorkerPool, Sweeper
+
+
+class Runtime:
+    def __init__(self, pool: FlowWorkerPool, sweeper: Sweeper, dispatcher) -> None:
+        self.pool = pool
+        self.sweeper = sweeper
+        self.dispatcher = dispatcher
+        self.started_at = task_db.utcnow()
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "node_id": self.pool.node_id,
+            "concurrency": self.pool.concurrency,
+            "lease_secs": self.pool.lease_secs,
+            "running": len(self.pool._live),
+            "completed": self.pool.completed,
+            "failed": self.pool.failed,
+            "db": task_db.db_url().split("://", 1)[0],
+            "store": flow_store.store_kind(),
+            "callbacks_delivered": self.dispatcher.delivered,
+            "callbacks_failed": self.dispatcher.failed,
+        }
+
+
+_runtime: Runtime | None = None
+
+
+def _enabled() -> bool:
+    return (os.getenv("FLOW_RUNTIME") or "on").strip().lower() not in (
+        "off", "0", "false", "no"
+    )
+
+
+async def start_runtime() -> Runtime | None:
+    """初始化任务库并拉起后台协程。幂等。"""
+    global _runtime
+    if _runtime is not None:
+        return _runtime
+    if not _enabled():
+        print("[runtime] FLOW_RUNTIME=off，跳过 worker/回调启动（仅接口模式）", flush=True)
+        return None
+
+    await task_db.init_db()
+    flow_store.set_store(flow_store.DbStore(), "db")
+
+    pool = FlowWorkerPool()
+    sweeper = Sweeper()
+    dispatcher = callback_mod.CallbackDispatcher()
+    await pool.start()
+    await sweeper.start()
+    await dispatcher.start()
+
+    # 启动即扫一遍：把上次进程遗留的 running/awaiting 之外的孤儿任务尽快唤醒
+    stats = await task_repo.sweep_expired_leases()
+    if stats.get("requeued") or stats.get("failed"):
+        print(f"[runtime] 启动时回收遗留任务: {stats}", flush=True)
+
+    _runtime = Runtime(pool, sweeper, dispatcher)
+    print(f"[runtime] 就绪: {_runtime.status()}", flush=True)
+    return _runtime
+
+
+async def stop_runtime(drain_secs: float | None = None) -> None:
+    global _runtime
+    if _runtime is None:
+        return
+    if drain_secs is None:
+        try:
+            drain_secs = float(os.getenv("FLOW_SHUTDOWN_DRAIN_SECS") or 10)
+        except ValueError:
+            drain_secs = 10.0
+    print(f"[runtime] 停机中，最多等在跑任务 {drain_secs:.0f}s ...", flush=True)
+    # 顺序：先停投递/扫描（不再产生新副作用），再停 worker（会释放租约回 pending）
+    await _runtime.dispatcher.stop()
+    await _runtime.sweeper.stop()
+    await _runtime.pool.stop(drain_secs=drain_secs)
+    _runtime = None
+    print("[runtime] 已停机", flush=True)
+
+
+def get_runtime() -> Runtime | None:
+    return _runtime
+
+
+async def ensure_runtime() -> Runtime | None:
+    """接口层调用：允许在 lifespan 未生效的环境里懒启动（如脚本、TestClient）。"""
+    return await start_runtime()
+
+
+async def await_terminal(
+    task_id: str,
+    timeout: float = 30.0,
+    *,
+    poll: float = 0.3,
+    also_stop_on_awaiting: bool = True,
+) -> task_db.FlowTaskRow | None:
+    """轮询等任务到终态（或挂起）。给「同步语义」的接口用。
+
+    用 DB 轮询而不是进程内事件：任务可能在另一个进程/节点上跑，进程内通知不可靠，
+    而「DB 当真相」的前提就是任何观察者都从库里读同一份状态。
+    """
+    from common.task_db import AWAITING, TERMINAL
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(0.0, float(timeout))
+    row = await task_repo.get(task_id)
+    while row is not None:
+        if row.status in TERMINAL:
+            return row
+        if also_stop_on_awaiting and row.status == AWAITING:
+            return row
+        if loop.time() >= deadline:
+            return row  # 超时也照样返回当前快照，由调用方决定怎么报
+        await asyncio.sleep(poll)
+        row = await task_repo.get(task_id)
+    return None

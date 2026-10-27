@@ -104,6 +104,8 @@ export default function App() {
   const [showCode, setShowCode] = useState(false);
   const [codeText, setCodeText] = useState("");
   const [saving, setSaving] = useState(false);
+  const [suspendText, setSuspendText] = useState("");
+  const [copied, setCopied] = useState("");
 
   const refresh = useCallback(async (t) => {
     const d = await api.getDag(t).catch(() => ({ nodes: [], edges: [] }));
@@ -201,6 +203,7 @@ export default function App() {
         awaiting: false,
         reason: null,
         suspendStep: null,
+        options: [],
       });
       setMsg("");
       const es = new EventSource(
@@ -230,6 +233,7 @@ export default function App() {
             awaiting: true,
             reason: d.reason,
             suspendStep: d.step,
+            options: d.options || [],
           }));
         } else if (d.kind === "result") {
           setMsg(d.ok ? "运行成功 ✓" : "失败: " + (d.error || ""));
@@ -245,6 +249,7 @@ export default function App() {
             awaiting: false,
             reason: null,
             suspendStep: null,
+            options: [],
           });
           refresh(type);
           setBusy(false);
@@ -260,6 +265,7 @@ export default function App() {
           awaiting: false,
           reason: null,
           suspendStep: null,
+          options: [],
         });
         setMsg("连接中断或运行失败");
         setBusy(false);
@@ -298,7 +304,23 @@ export default function App() {
 
   const onConfirm = (decision) => {
     if (!flowId) return;
+    setSuspendText("");
     startStream(flowId, { resume: true, decision });
+  };
+
+  const copyAddr = async (key, value) => {
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = value;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    setCopied(key);
+    setTimeout(() => setCopied(""), 1500);
   };
 
   const onSaveCode = async () => {
@@ -385,8 +407,83 @@ export default function App() {
       >
         <div>
           <h3 style={{ marginTop: 0 }}>输入参数</h3>
-          <div style={{ fontSize: 12, color: "#57606a", marginBottom: 8 }}>
+          <div style={{ fontSize: 12, color: "#57606a" }}>
             {flows.find((f) => f.key === type)?.description}
+          </div>
+          <div
+            style={{
+              fontSize: 11,
+              color: "#57606a",
+              marginTop: 6,
+              marginBottom: 8,
+              lineHeight: 1.9,
+            }}
+          >
+            {(() => {
+              const origin = window.location.origin;
+              const apiRaw = flows.find((f) => f.key === type)?.api || "";
+              const apiMethod = apiRaw.split(" ")[0] || "POST";
+              const apiPath = apiRaw.split(" ")[1] || "";
+              const apiUrl = apiPath ? origin + apiPath : "";
+              const sseUrl = origin + "/api/flow/stream?type=" + type;
+              const codeStyle = {
+                background: "#f6f8fa",
+                padding: "1px 5px",
+                borderRadius: 4,
+                fontFamily: "Consolas, monospace",
+                wordBreak: "break-all",
+              };
+              const btnStyle = {
+                padding: "0 6px",
+                fontSize: 10,
+                border: "1px solid #d0d7de",
+                borderRadius: 4,
+                background: "#fff",
+                color: "#57606a",
+                cursor: "pointer",
+                flexShrink: 0,
+              };
+              return (
+                <>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "flex-start",
+                      gap: 4,
+                    }}
+                  >
+                    <span style={{ flexShrink: 0 }}>看板/SSE：</span>
+                    <code style={{ ...codeStyle, flex: 1 }}>{sseUrl}</code>
+                    <button
+                      onClick={() => copyAddr("sse", sseUrl)}
+                      style={btnStyle}
+                    >
+                      {copied === "sse" ? "已复制" : "复制"}
+                    </button>
+                  </div>
+                  {apiUrl && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "flex-start",
+                        gap: 4,
+                      }}
+                    >
+                      <span style={{ flexShrink: 0 }}>同步接口：</span>
+                      <code style={{ ...codeStyle, flex: 1 }}>
+                        {apiMethod + " " + apiUrl}
+                      </code>
+                      <button
+                        onClick={() => copyAddr("api", apiUrl)}
+                        style={btnStyle}
+                      >
+                        {copied === "api" ? "已复制" : "复制"}
+                      </button>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
           {flowInput === "text" && (
             <textarea
@@ -437,18 +534,54 @@ export default function App() {
                 <span style={{ color: COLOR.awaiting, fontSize: 12 }}>
                   ⏸ {live.reason}
                 </span>
-                <button
-                  onClick={() => onConfirm("approve")}
-                  style={{ padding: "4px 10px", border: 0, borderRadius: 6, background: "#1a7f37", color: "#fff", cursor: "pointer" }}
-                >
-                  确认放行
-                </button>
-                <button
-                  onClick={() => onConfirm("reject")}
-                  style={{ padding: "4px 10px", border: 0, borderRadius: 6, background: "#cf222e", color: "#fff", cursor: "pointer" }}
-                >
-                  驳回
-                </button>
+                {(live.options || []).length > 0 ? (
+                  <>
+                    {live.options.map((opt) => (
+                      <button
+                        key={opt}
+                        onClick={() => onConfirm(opt)}
+                        style={{ padding: "4px 10px", border: "1px solid #0969da", borderRadius: 6, background: "#fff", color: "#0969da", cursor: "pointer" }}
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                    <input
+                      value={suspendText}
+                      onChange={(e) => setSuspendText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && suspendText.trim()) {
+                          onConfirm(suspendText.trim());
+                        }
+                      }}
+                      placeholder="输入回答…"
+                      style={{ padding: "4px 8px", border: "1px solid #d0d7de", borderRadius: 6, fontSize: 12, width: 140 }}
+                    />
+                    <button
+                      onClick={() => {
+                        if (suspendText.trim()) onConfirm(suspendText.trim());
+                      }}
+                      disabled={!suspendText.trim()}
+                      style={{ padding: "4px 10px", border: 0, borderRadius: 6, background: "#0969da", color: "#fff", cursor: "pointer" }}
+                    >
+                      发送
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      onClick={() => onConfirm("approve")}
+                      style={{ padding: "4px 10px", border: 0, borderRadius: 6, background: "#1a7f37", color: "#fff", cursor: "pointer" }}
+                    >
+                      确认放行
+                    </button>
+                    <button
+                      onClick={() => onConfirm("reject")}
+                      style={{ padding: "4px 10px", border: 0, borderRadius: 6, background: "#cf222e", color: "#fff", cursor: "pointer" }}
+                    >
+                      驳回
+                    </button>
+                  </>
+                )}
               </>
             )}
           </div>

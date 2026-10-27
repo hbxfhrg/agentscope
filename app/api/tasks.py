@@ -1,0 +1,408 @@
+"""任务接口：长任务的「提交即返回 → 查询 → 订阅进度 → 取消/续跑」。
+
+为什么要有这一层
+----------------
+流程任务动辄几十秒（视觉模型 + 多步 LLM），把执行放在 HTTP 请求里有三宗罪：
+请求超时即任务丢失、客户端断线即执行成孤儿、并发一波就把模型 QPS 打爆。
+这里把接口语义改成「登记 + 回执」：
+
+    POST /api/ai/tasks   ->  写一行 flow_tasks(pending) 立刻返回 task_id
+    worker 池             ->  抢租约执行，进度写 events 表
+    GET  .../stream       ->  纯订阅（SSE），断了重连按游标补，不参与执行
+
+回调（callback_url）走 outbox 投递，见 common/callback.py。
+"""
+import asyncio
+import json
+from typing import Any, Optional
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from common import result_refs, runtime, step_view, task_db, task_repo
+from common.result import fail_envelope, ok_envelope
+
+router = APIRouter()
+
+
+class TaskSubmit(BaseModel):
+    """提交入参。``input`` 直接作为流程 ctx 的初始值。"""
+
+    type: str = Field(description="流程 key（/api/flow/list 里的 key）")
+    input: dict[str, Any] = Field(default_factory=dict)
+    text: Optional[str] = Field(default=None, description="便捷字段：等价于 input.text")
+    file_id: Optional[str] = Field(default=None, description="便捷字段：等价于 input.file_id")
+    biz_key: Optional[str] = Field(default=None, description="业务键（非终态复用同一任务）")
+    dedupe_key: Optional[str] = Field(default=None, description="幂等键（数据库级去重）")
+    session_id: Optional[str] = None
+    user_id: Optional[str] = None
+    callback_url: Optional[str] = Field(
+        default=None, description="终态回调地址；不填则不发回调"
+    )
+    max_attempts: int = Field(default=3, ge=1, le=10)
+    priority: int = Field(default=100, ge=0, le=999)
+    wait_secs: float = Field(
+        default=0, ge=0, le=120,
+        description=">0 时同步等到这个秒数（给仍需同步语义的调用方）",
+    )
+
+
+class TaskResume(BaseModel):
+    decision: Optional[str] = Field(default=None, description="人工决策，如 确认/驳回")
+
+
+def _flow_or_404(type_: str) -> None:
+    from flows import FLOW_REGISTRY
+
+    if type_ not in FLOW_REGISTRY:
+        raise HTTPException(status_code=404, detail=f"未知流程: {type_}")
+
+
+def _brief(row) -> dict:
+    """任务概要（列表/详情通用，避免把 payload 整份 JSON 甩给前端）。"""
+    return {
+        "task_id": row.task_id,
+        "flow_type": row.flow_type,
+        "biz_key": row.biz_key,
+        "session_id": row.session_id,
+        "status": row.status,
+        "attempt": row.attempt,
+        "max_attempts": row.max_attempts,
+        "priority": row.priority,
+        "suspend_step": row.suspend_step,
+        "error": row.error,
+        "callback_status": row.callback_status,
+        "callback_code": row.callback_code,
+        "created_at": _iso(row.created_at),
+        "started_at": _iso(row.started_at),
+        "finished_at": _iso(row.finished_at),
+        "elapsed_ms": _elapsed(row),
+    }
+
+
+def _iso(v) -> str | None:
+    return v.isoformat(timespec="seconds") + "Z" if v else None
+
+
+def _elapsed(row) -> int | None:
+    result = row.result or {}
+    if result.get("elapsed_ms") is not None:
+        return int(result["elapsed_ms"])
+    if row.started_at and row.finished_at:
+        return int((row.finished_at - row.started_at).total_seconds() * 1000)
+    return None
+
+
+def _payload_from_input(body: TaskSubmit) -> dict:
+    ctx = dict(body.input or {})
+    if body.text is not None:
+        ctx["text"] = body.text
+    if body.file_id:
+        ctx["file_id"] = body.file_id
+    return ctx
+
+
+@router.post("/api/ai/tasks")
+async def submit_task(body: TaskSubmit) -> dict:
+    """登记一个流程任务并立刻返回（不在本请求里执行）。"""
+    _flow_or_404(body.type)
+    await runtime.ensure_runtime()
+
+    row, created = await task_repo.submit(
+        body.type,
+        input=_payload_from_input(body),
+        biz_key=body.biz_key,
+        dedupe_key=body.dedupe_key,
+        session_id=body.session_id,
+        user_id=body.user_id,
+        callback_url=body.callback_url,
+        max_attempts=body.max_attempts,
+        priority=body.priority,
+    )
+    data: dict[str, Any] = {**_brief(row), "reused": not created}
+    if body.wait_secs > 0:
+        done = await runtime.await_terminal(row.task_id, timeout=body.wait_secs)
+        if done is not None:
+            data = {**await _detail(done), "reused": not created}
+    return ok_envelope(data, valuetype="json")
+
+
+@router.get("/api/ai/tasks")
+async def list_tasks(
+    type: str | None = Query(default=None, alias="type"),
+    status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict:
+    rows = await task_repo.list_tasks(type, status, limit=limit, offset=offset)
+    return ok_envelope(
+        {"total": len(rows), "items": [_brief(r) for r in rows],
+         "counts": await task_repo.count_by_status()},
+        valuetype="json",
+    )
+
+
+@router.get("/api/ai/tasks/{task_id}")
+async def get_task(task_id: str) -> dict:
+    row = await task_repo.get(task_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"任务不存在: {task_id}")
+    return ok_envelope(await _detail(row), valuetype="json")
+
+
+@router.get("/api/ai/tasks/{task_id}/steps")
+async def list_task_steps(task_id: str) -> dict:
+    """步骤概览（名称、类型、字节数、预览）。正文不在这份响应里。"""
+    if await task_repo.get(task_id) is None:
+        raise HTTPException(status_code=404, detail=f"任务不存在: {task_id}")
+    return ok_envelope({"steps": await task_repo.step_summaries(task_id)},
+                       valuetype="json")
+
+
+@router.get("/api/ai/tasks/{task_id}/steps/{step_name}")
+async def get_task_step(task_id: str, step_name: str) -> dict:
+    """单步全文（解压 + 反序列化）。看板点「展开」时才打这个。"""
+    value = await task_repo.step_full(task_id, step_name)
+    if value is None:
+        raise HTTPException(status_code=404, detail=f"步骤不存在: {step_name}")
+    # 步骤表存的是 StepResult.to_dict()，对外和预览一样只给 data 那层
+    value = step_view.unwrap(value)
+    return ok_envelope({"task_id": task_id, "step": step_name, "data": value},
+                       valuetype="json")
+
+
+async def _detail(row) -> dict:
+    """任务详情：正文一律换成预览（见 :mod:`common.step_view`）。"""
+    result = row.result or {}
+    smap = await step_view.summaries(row.task_id)
+    return {
+        **_brief(row),
+        "input": row.input or {},
+        "result": step_view.result_view(smap) or result_refs.fallback_steps(result.get("steps")),
+        # trace/background 不再重复带预览：正文在这份响应里已经有 result 一处了
+        "background": step_view.decorate_items(result.get("background") or [], smap,
+                                                with_data=False),
+        "trace": step_view.decorate_trace(row.trace, smap, with_data=False),
+        "payload_keys": sorted(smap.keys()),
+    }
+
+
+@router.get("/api/ai/tasks/{task_id}/events")
+async def get_events(task_id: str, after: int = 0, limit: int = 200) -> dict:
+    """游标式事件拉取（不用 SSE 的调用方走这个）。"""
+    rows = await task_repo.read_events(task_id, after=after, limit=limit)
+    return ok_envelope(
+        {
+            "cursor": rows[-1].id if rows else after,
+            "events": [
+                {"id": e.id, "step": e.step, "status": e.status,
+                 "created_at": _iso(e.created_at), "data": e.data}
+                for e in rows
+            ],
+        },
+        valuetype="json",
+    )
+
+
+@router.post("/api/ai/tasks/{task_id}/resume")
+async def resume_task(task_id: str, body: TaskResume) -> dict:
+    """续跑：挂起(awaiting)或失败(failed)的任务重新排队，并注入人工决策。"""
+    row = await task_repo.get(task_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"任务不存在: {task_id}")
+    if row.status not in (task_db.AWAITING, task_db.FAILED, task_db.PENDING):
+        return fail_envelope(f"当前状态 {row.status} 不可续跑（只有挂起/失败的任务可以）")
+    await runtime.ensure_runtime()
+    requeued = await task_repo.requeue(task_id, decision=body.decision)
+    return ok_envelope(_brief(requeued or row), valuetype="json")
+
+
+@router.post("/api/ai/tasks/{task_id}/cancel")
+async def cancel_task(task_id: str) -> dict:
+    row = await task_repo.get(task_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"任务不存在: {task_id}")
+    status = await task_repo.request_cancel(task_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail=f"任务不存在: {task_id}")
+    return ok_envelope({"task_id": task_id, "status": status}, valuetype="json")
+
+
+# ---------------------------------------------------------------------------
+# SSE 订阅（纯订阅：不参与执行，断开不影响任务）
+# ---------------------------------------------------------------------------
+
+def _sse(event: dict, event_id: int | None = None) -> str:
+    head = f"id: {event_id}\n" if event_id else ""
+    return head + f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+
+async def stream_task_events(
+    task_id: str,
+    *,
+    after: int = 0,
+    poll: float = 0.4,
+    heartbeat_secs: float = 15.0,
+    max_secs: float = 1800.0,
+):
+    """把任务的事件流翻译成看板在用的 SSE 事件（progress/suspended/result/error/end）。
+
+    与旧实现的区别：这里**不启动流程**，只读事件表。执行者是 worker 池，所以
+    客户端断开、页面刷新、甚至服务重启都不会影响任务本身 —— 重连时带上
+    ``Last-Event-ID``（或 after 参数）就能从断点继续看。
+
+    为了不动前端代码，progress/suspended 帧里仍然附带 ``trace`` 与 ``current``
+    （取自本轮读到的 trace 快照，比事件本身「旧」最多一个轮询周期）。
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max_secs
+    cursor = int(after)
+    idle = 0.0
+    last_state: tuple = ()
+
+    smap: dict[str, dict] = {}
+    done_seen = -1  # 已落地的步骤数：预览只在它变化时回查，避免每个 tick 多打一次库
+
+    while loop.time() < deadline:
+        row = await task_repo.get(task_id)
+        if row is None:
+            yield _sse({"kind": "error", "task_id": task_id,
+                        "message": f"任务不存在: {task_id}"})
+            return
+        raw_trace = list(row.trace or [])
+        done_now = sum(1 for t in raw_trace
+                       if t.get("status") in ("ok", "failed", "cached"))
+        if done_now != done_seen:
+            done_seen = done_now
+            smap = await step_view.summaries(task_id)
+        trace = step_view.decorate_trace(raw_trace, smap)
+        current = _current_step(trace)
+        rows = await task_repo.read_events(task_id, after=cursor, limit=200)
+        for e in rows:
+            cursor = e.id
+            frame: dict[str, Any] = {
+                "kind": _kind_of(e.status), "id": e.id, "step": e.step,
+                "status": e.status, "task_id": task_id,
+                "current": e.step if e.status in ("start", "retry") else current,
+                "trace": trace,
+            }
+            if isinstance(e.data, dict):
+                frame.update(e.data)
+            yield _sse(frame, e.id)
+
+        if row.status in task_db.TERMINAL:
+            yield _sse(await _terminal_event(row))
+            break
+
+        if row.status == task_db.AWAITING:
+            # 挂起：在人工决策之前这条时间线不会再有新事件，关掉流而不是空转
+            # 几小时占着连接（生产上反向代理也会先把这种空闲连接掐掉）。
+            # 前端的 EventSource 在收到 end 时若本轮见过 suspended，会保留
+            # 「等待确认」状态；点「确认」时另开一条流续跑。
+            yield _sse({"kind": "end", "task_id": task_id, "status": row.status,
+                        "cursor": cursor, "awaiting": True})
+            return
+
+        state = (row.status, len(trace), current)
+        if state != last_state:  # 只在状态真的变化时发，避免每轮推一份全量 trace
+            last_state = state
+            yield _sse({"kind": "state", "status": row.status, "task_id": task_id,
+                        "trace": trace, "current": current})
+
+        idle = 0.0 if rows else idle + poll
+        if idle >= heartbeat_secs:
+            yield f": ping {int(loop.time())}\n\n"
+        await asyncio.sleep(poll)
+    else:
+        yield _sse({"kind": "error", "task_id": task_id,
+                    "message": "订阅超时，任务仍在继续执行"})
+        return
+
+    # 只有「任务到终态」才会走到这里（break 出来的）
+    yield _sse({"kind": "end", "task_id": task_id, "cursor": cursor})
+
+
+def _kind_of(status: str) -> str:
+    return {
+        "start": "progress",
+        "done": "progress",
+        "retry": "progress",
+        "awaiting": "suspended",
+    }.get(status, "progress")
+
+
+def _current_step(trace: list) -> str | None:
+    """从 trace 末尾猜「当前在跑哪一步」，给前端高亮用。"""
+    for item in reversed(trace or []):
+        if item.get("status") in ("ok", "failed", "cached"):
+            return None
+        if item.get("step"):
+            return item.get("step")
+    return None
+
+
+async def _terminal_event(row) -> dict:
+    result = row.result or {}
+    if row.status == task_db.SUCCEEDED:
+        smap = await step_view.summaries(row.task_id)
+        steps = step_view.result_view(smap) or result_refs.fallback_steps(result.get("steps"))
+        return {
+            "kind": "result",
+            "ok": True,
+            "status": row.status,
+            "task_id": row.task_id,
+            "extracted": steps.get("extract"),
+            "qc": steps.get("qc_score"),
+            "saved": steps.get("save_report"),
+            "steps": steps,
+            # result 里不再重复存 trace，trace 取主表列（每步只带元信息）；
+            # 预览只在 steps 一处出现，trace/background 只报字节数与是否截断
+            "trace": step_view.decorate_trace(row.trace, smap, with_data=False),
+            "background": step_view.decorate_items(result.get("background") or [], smap,
+                                                   with_data=False),
+            "elapsed_ms": result.get("elapsed_ms"),
+        }
+    return {
+        "kind": "error",
+        "ok": False,
+        "status": row.status,
+        "task_id": row.task_id,
+        "message": row.error or f"任务未成功：{row.status}",
+    }
+
+
+@router.get("/api/ai/tasks/{task_id}/stream")
+async def task_stream(
+    request: Request,
+    task_id: str,
+    after: int = Query(default=-1, description="事件游标；-1=自动取 Last-Event-ID"),
+):
+    if await task_repo.get(task_id) is None:
+        raise HTTPException(status_code=404, detail=f"任务不存在: {task_id}")
+    if after < 0:
+        header = request.headers.get("last-event-id")
+        try:
+            after = int(header) if header else 0
+        except ValueError:
+            after = 0
+    return StreamingResponse(
+        stream_task_events(task_id, after=after),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
+
+
+@router.get("/api/ai/runtime")
+async def runtime_status() -> dict:
+    """运行时自描述：worker 数、在跑任务、回调投递计数、当前 store 后端。"""
+    rt = runtime.get_runtime()
+    counts = await task_repo.count_by_status()
+    return ok_envelope(
+        {"runtime": rt.status() if rt else None, "task_counts": counts},
+        valuetype="json",
+    )

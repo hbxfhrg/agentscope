@@ -1,7 +1,11 @@
 import axios from "axios";
 
-// 统一在请求头带 X-User-ID（后端鉴权用）。dev 时由 vite proxy 转发到 :8000。
-const client = axios.create({ headers: { "X-User-ID": "demo" } });
+// 统一在请求头带 X-User-ID（后端用）与 X-API-Key（内部接口鉴权）。
+// dev 时由 vite proxy 转发到 :8000。密钥与后端 .env 的 API_KEY 保持一致。
+const API_KEY = "qWU1L5xreCEM7bucos_Hk-PExJ2Tnet1";
+const client = axios.create({
+  headers: { "X-User-ID": "demo", "X-API-Key": API_KEY },
+});
 
 export async function listFlows() {
   const { data } = await client.get("/api/flow/list");
@@ -29,6 +33,8 @@ export function runStreamUrl(type, flowId, fileId, opts = {}) {
   if (opts.text) qs.set("text", opts.text);
   if (opts.resume) qs.set("resume", "1");
   if (opts.decision) qs.set("decision", opts.decision);
+  // EventSource 无法自定义请求头，API Key 走查询参数兜底
+  qs.set("api_key", API_KEY);
   return `/api/flow/stream?${qs.toString()}`;
 }
 

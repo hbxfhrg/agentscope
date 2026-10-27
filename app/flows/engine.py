@@ -17,6 +17,7 @@ import time
 from typing import Any, Awaitable, Callable
 
 from common.result import Result as StepResult  # 统一返回结构（全工程共用，见 common/result.py）
+from common.flow_store import MemoryStore  # 状态存储实现（内存版；DB 版见 DbStore）
 
 StepFn = Callable[[dict], Awaitable[Any]]
 
@@ -29,9 +30,26 @@ class FlowSuspend(Exception):
     人工决策注入 ``ctx["__decision__"]`` 供挂起步骤读取。
     """
 
-    def __init__(self, reason: str = ""):
+    def __init__(self, reason: str = "", options: list | None = None):
         super().__init__(reason)
         self.reason = reason
+        # 可选的候选回答（如澄清问题的快捷选项），随 suspended 事件下发给前端
+        self.options = list(options) if options else None
+
+
+class FlowFailure(RuntimeError):
+    """步骤重试耗尽后由引擎抛出（worker 据此收尾）。
+
+    ``retryable`` 区分两种「失败」，队列层据此决定要不要重跑：
+      * True  —— 步骤抛的异常（网络抖动、模型超时、进程被杀），换个时间再试有意义；
+      * False —— 步骤自己 return StepResult.fail，那是业务判定「这事做不成」
+        （如需求超出能力范围）。重跑只会再烧一次模型调用，还会把同步接口
+        按退避表（30s/120s/…）卡住好几分钟，调用方拿到的是「还在跑」这种误导。
+    """
+
+    def __init__(self, message: str, *, retryable: bool = True) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 def _safe_validate(validate, data) -> bool:
@@ -59,26 +77,13 @@ def _unwrap(val: Any) -> Any:
     return val
 
 
-class MockStore:
-    """内存版状态存储（仅演示）。生产请换成 Redis。"""
+class MockStore(MemoryStore):
+    """兼容旧名字：真实实现已收敛到 :class:`common.flow_store.MemoryStore`。
 
-    def __init__(self) -> None:
-        self._data: dict[str, dict] = {}
-
-    async def has(self, fid: str, name: str) -> bool:
-        return fid in self._data and name in self._data[fid]
-
-    async def get(self, fid: str, name: str) -> Any:
-        return self._data[fid][name]
-
-    async def put(self, fid: str, name: str, val: Any) -> None:
-        self._data.setdefault(fid, {})[name] = val
-
-    async def mark_failed(self, fid: str, name: str, err: str) -> None:
-        self._data.setdefault(fid, {})[f"{name}__error"] = err
-
-    def snapshot(self, fid: str) -> dict:
-        return self._data.get(fid, {})
+    进程内 store 现在只有一个全局单例（``common.flow_store.get_store()``），
+    历史上 ``api/flow.py`` 与 ``common/flow_runner.py`` 各 new 一份、断点互不相通
+    的 bug 就是这么来的。这里保留类名只为兼容既有 import。
+    """
 
 
 def step(desc: str = "", requires: list[str] | None = None) -> Callable[[StepFn], StepFn]:
@@ -370,7 +375,7 @@ class Flow:
                         ctx[spec["name"]] = _unwrap(sd)
                         trace.append({"step": spec["name"], "status": "cached",
                                       "valuetype": sd.get("valuetype", "object"),
-                                      "duration_ms": 0, "data": sd.get("data")})
+                                      "duration_ms": 0})
                 elif spec["kind"] == "parallel":
                     group_trace = []
                     for f in spec["steps"]:
@@ -379,8 +384,7 @@ class Flow:
                             sd = await store.get(fid, sn)
                             ctx[sn] = _unwrap(sd)
                             group_trace.append({"step": sn, "status": "cached",
-                                                "valuetype": sd.get("valuetype", "object"),
-                                                "data": sd.get("data")})
+                                                "valuetype": sd.get("valuetype", "object")})
                     trace.append({"step": spec["name"], "status": "cached",
                                   "group": group_trace, "duration_ms": 0})
                 else:  # background
@@ -397,12 +401,13 @@ class Flow:
                 if await store.has(fid, name):  # 已完成则取缓存
                     sd = await store.get(fid, name)
                     ctx[name] = _unwrap(sd)
-                    trace.append({"step": name, "status": "cached", "duration_ms": 0,
-                                  "data": sd.get("data")})
+                    trace.append({"step": name, "status": "cached", "duration_ms": 0})
                     _emit(name, "done")
                     continue
                 attempt = 0
                 last_err = None
+                # 每次尝试都会重写：异常来的（True）还是步骤自己返回失败（False）
+                last_from_exc = False
                 while attempt < max_a:
                     attempt += 1
                     _emit(name, "start")
@@ -415,16 +420,21 @@ class Flow:
                         await store.put(fid, "__suspend_index__", i)
                         await store.put(fid, "__suspend_step__", name)
                         trace.append({"step": name, "status": "awaiting",
-                                      "reason": susp.reason, "duration_ms": dur})
+                                      "reason": susp.reason,
+                                      "options": getattr(susp, "options", None),
+                                      "duration_ms": dur})
                         _emit(name, "awaiting")
                         ctx["_suspended"] = True
                         ctx["_suspend_step"] = name
                         ctx["_suspend_reason"] = susp.reason
+                        ctx["_suspend_options"] = getattr(susp, "options", None)
                         break  # 跳出 while，外层 for 检测到 _suspended 后结束
                     except Exception as e:
                         sr = StepResult.fail(str(e))
+                        last_from_exc = True
                     else:
                         sr = _wrap(res)
+                        last_from_exc = False
                     dur = int((time.monotonic() - ts) * 1000)
                     passed = sr.ok and (validate is None or _safe_validate(validate, sr.data))
                     if passed:
@@ -432,7 +442,7 @@ class Flow:
                         await store.put(fid, name, sr.to_dict())
                         item = {"step": name, "status": "ok" if sr.ok else "failed",
                                 "valuetype": sr.valuetype, "duration_ms": dur,
-                                "attempts": attempt, "data": sr.data}
+                                "attempts": attempt}
                         if sr.error:
                             item["error"] = sr.error
                         trace.append(item)
@@ -452,8 +462,11 @@ class Flow:
                                   "valuetype": sr.valuetype, "duration_ms": dur,
                                   "attempts": attempt, "error": last_err})
                     _emit(name, "done")
-                    raise RuntimeError(
-                        f"步骤[{name}]重试 {attempt} 次仍失败: {last_err}"
+                    # 步骤自己返回的失败 = 业务结论，不值得队列重跑；抛出来的异常
+                    # 才可能是抖动/超时，交给任务层按退避表重试。
+                    raise FlowFailure(
+                        f"步骤[{name}]重试 {attempt} 次仍失败: {last_err}",
+                        retryable=last_from_exc,
                     )
                 if ctx.get("_suspended"):
                     break  # 跳出 for 主循环，保留已完成步骤等待 resume
@@ -472,7 +485,7 @@ class Flow:
                         ctx[sn] = _unwrap(sd)
                         trace.append({"step": sn, "status": "cached",
                                       "valuetype": sd.get("valuetype", "object"),
-                                      "duration_ms": 0, "data": sd.get("data")})
+                                      "duration_ms": 0})
                     trace.append({"step": gname, "status": "cached", "duration_ms": 0})
                     _emit(gname, "done")
                     continue
@@ -486,10 +499,12 @@ class Flow:
                     dur = int((time.monotonic() - ts) * 1000)
                     group_trace: list[dict] = []
                     ok = True
+                    group_from_exc = False  # 组里有子步是「抛异常失败」还是「自己返回失败」
                     for f, res in zip(steps, results):
                         sn = _step_meta(f)["name"]
                         if isinstance(res, Exception):
                             ok = False
+                            group_from_exc = True
                             await store.mark_failed(fid, sn, str(res))
                             group_trace.append(
                                 {"step": sn, "status": "failed", "error": str(res)}
@@ -499,7 +514,7 @@ class Flow:
                             ctx[sn] = sr.data
                             await store.put(fid, sn, sr.to_dict())
                             item = {"step": sn, "status": "ok" if sr.ok else "failed",
-                                    "valuetype": sr.valuetype, "data": sr.data}
+                                    "valuetype": sr.valuetype}
                             if sr.error:
                                 item["error"] = sr.error
                             group_trace.append(item)
@@ -514,7 +529,10 @@ class Flow:
                             {"step": gname, "status": "failed",
                              "group": group_trace, "duration_ms": dur}
                         )
-                        raise RuntimeError(f"并行组[{gname}]存在失败步骤")
+                        raise FlowFailure(
+                            f"并行组[{gname}]存在失败步骤",
+                            retryable=group_from_exc,
+                        )
                     for gtr in group_trace:
                         trace.append(dict(gtr))
                     trace.append(
@@ -544,20 +562,14 @@ class Flow:
                 if isinstance(res, Exception):
                     bg_results.append({"step": name, "status": "failed", "error": str(res)})
                 else:
-                    sd = await store.get(fid, name)  # 从 store 取权威结果（含 data）
+                    # 正文已经由 _run_bg 写进步骤表，这里只记元信息；读侧按需补预览
                     item = {"step": name, "status": "ok" if res[1] else "failed",
-                            "valuetype": res[3], "data": sd.get("data")}
+                            "valuetype": res[3]}
                     if res[2]:
                         item["error"] = res[2]
                     bg_results.append(item)
                 _emit(name, "done")
         ctx["_trace"] = trace
-        # 把后台任务的真实结果（含 data）写回 trace 的 background_started 占位项，
-        # 否则前端 trace 里后台步骤永远只是无 data 的占位，看不到输出。
-        bg_by_name = {b["step"]: b for b in bg_results}
-        for t in trace:
-            if t["step"] in bg_by_name:
-                t["data"] = bg_by_name[t["step"]].get("data")
         ctx["_background"] = bg_results
         ctx["_elapsed_ms"] = int((time.monotonic() - t0) * 1000)
         return ctx

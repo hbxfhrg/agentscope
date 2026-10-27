@@ -9,7 +9,7 @@ import asyncio
 import os
 
 from flows.engine import Flow, StepResult, step
-from api._client import chat_completion, _safe_json
+from common.llm_client import chat_completion, _safe_json
 
 
 @step(desc="接收用户提供的待质检文本")

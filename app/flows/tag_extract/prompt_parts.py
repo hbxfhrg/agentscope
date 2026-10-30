@@ -319,8 +319,10 @@ SUMMARY_PARTS: list[dict] = [
 # 维度级结构化段：part 名 → dimensions.py 里的字段名
 DIM_PARTS: list[dict] = [
     {"key": "spec", "label": "提取规则原文", "field": "spec", "kind": "text",
-     "shared": False, "max_chars": 6000,
-     "hint": "业务文档「维度值说明」那一整段，逐字照抄即可，程序不改写。"},
+     "shared": False, "max_chars": 6000, "placeholders": ("值域",),
+     "hint": "业务文档「维度值说明」那一整段，逐字照抄即可，程序不改写。"
+             "正文里那串合法取值写 ``{值域}``，由「值域」那一格现场填进来（用 | 分隔）："
+             "两处各抄一遍，改值域时就会只剩一半是新的。"},
     {"key": "mode", "label": "单值/多值", "field": "mode", "kind": "enum",
      "choices": ("single", "multi", "open"), "shared": False, "max_chars": 20,
      "hint": "single=只留 1 个对象；multi=闭集可多选、按条数上限裁；open=不校验值域、"
@@ -685,6 +687,25 @@ def render(node: str, part: str, default: str,
 
 _DIM_CACHE: dict[str, tuple[int, dict]] = {}
 
+# 维度规则原文里的值域槽位。业务文档在「维度值说明」正文中又把合法取值抄了一遍
+# （「取值限制在[10万内|10-15万|…]范围内」），那是第二份事实：人改「值域」那一格、
+# 模型改这段正文，各改一半就分家，落库以后谁也不知道该信哪一份。所以代码默认值里
+# 这一串写成 {值域}，取值时由生效 values 现填 —— 和 {品牌名} 是同一套写法，只是填的
+# 源头是这一维自己的值域格，不是参数页。
+VALUES_SLOT = "{值域}"
+
+
+def fill_values_slot(spec_text: str, values: list[str]) -> str:
+    """只把 ``{值域}`` 换成生效值域（``|`` 分隔，与文档原来那份写法一致），其余原样留着。
+
+    不整段 ``format``：正文里全是「- 10万内：客户明确提及…」这种带冒号的人话，
+    一次 ``format`` 要么炸在半路（那次模型钱已经付了），要么把没抄对的花括号吞成 KeyError。
+    """
+    if VALUES_SLOT not in spec_text:
+        return spec_text
+    return spec_text.replace(VALUES_SLOT, "|".join(values or []))
+
+
 
 def parse_field(spec: dict, raw: str) -> Any:
     """把一段覆盖文本按段规格解析成 dimensions.py 里的字段值。"""
@@ -748,6 +769,8 @@ def get_dim(did: str) -> dict:
             d.pop(field, None)
             continue
         d[field] = parse_field(spec, substitute(raw, params))
+    if d.get("spec"):
+        d["spec"] = fill_values_slot(str(d["spec"]), d.get("values") or [])
     _DIM_CACHE[did] = (ver, d)
     return d
 

@@ -383,6 +383,38 @@ class OneSourceTest(_Cache):
         user = rules.build_group_prompt("money", "x")[1]
         self.assertIn("只按客户说出口的整数万位归档", user)
 
+    def test_values_override_reaches_the_spec_sentence_too(self):
+        """业务文档在规则原文里又抄了一遍合法取值 —— 那一串现在跟着值域格现算。
+
+        钉住的是走查抓到的那条：只改「值域」、不勾「提取规则原文」，落库以后正文里那句
+        「取值限制在[10万内|10-15万|…]」还停在旧四档，人和模型各改一半，谁也不知道信哪份。
+        """
+        self.assertIn("取值限制在[10万内|10-15万|15-20万|20万以上|未提及]范围内",
+                      rules.defs_text("money"))
+        self.put("dim:1672", "values",
+                 "10万内\n10-15万\n15-20万\n20-30万\n30万以上\n未提及")
+        line = next(ln for ln in rules.defs_text("money").splitlines() if "取值限制在" in ln)
+        self.assertEqual(line.strip(),
+                         "提取客户购车预算区间。取值限制在"
+                         "[10万内|10-15万|15-20万|20-30万|30万以上|未提及]范围内")
+
+    def test_no_slot_left_in_prompt_but_still_visible_on_the_page(self):
+        """模型收到的那一段不该有花括号；页面上的格子偏要留着，人才看得出它是现算的。"""
+        got = rules.defs_text("money")
+        self.assertNotIn(pp.VALUES_SLOT, got)
+        self.assertIn(pp.VALUES_SLOT, pp.default_text("dim:1672", "spec"))
+        self.assertIn(pp.VALUES_SLOT, pp.raw_text("dim:1672", "spec",
+                                                  pp.default_text("dim:1672", "spec")))
+
+    def test_own_spec_may_use_the_values_slot(self):
+        """自己重写这段时也能写 {值域}：保存不拦（它在程序槽位里），取值时一样填上。"""
+        clean = pp.validate("dim:1672", "spec",
+                            "预算只看客户说出口的整数万。取值限制在[{值域}]范围内。")
+        self.put("dim:1672", "spec", clean)
+        self.assertIn("取值限制在[10万内|10-15万|15-20万|20万以上|未提及]范围内",
+                      rules.defs_text("money"))
+        self.assertIn("值域", pp.reserved_placeholder_names())  # 参数页不能占用这个名字
+
     def test_alias_override_changes_normalisation(self):
         self.put("dim:1672", "aliases", "预算不设上限=>20万以上")
         items, notes, _m = self._repair(

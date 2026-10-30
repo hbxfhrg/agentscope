@@ -1,0 +1,463 @@
+# -*- coding: utf-8 -*-
+"""模型档位公共解析层的测试：一次调用到底打给谁，六层回落要说得出口。
+
+跑法::
+
+    python app/tests/runtime_nodes_test.py
+
+这层是 2026-10-28 从 ``flows/tag_extract`` 里抽出来的。抽出来之前「按节点换档」只有
+标签提取一条流程有，其余流程的调用点连 ``model=`` 都不传，业务想在页面上把某一步换
+便宜档，改不动。用例盯的是四件事：
+
+1. **回落链**：本节点 → 公共段 → 流程专属设置项 → 设置中心·默认大模型 → ``.env`` →
+   代码兜底，每一层都要能在 ``model_from`` 上说出是谁给的（把两层设置都报成「网关
+   默认」正是上一轮修掉的那个「我设了怎么没效果」）；
+2. **不表态 ≠ 表态成 False**：模型名留空、思考选 follow，都必须继续往下落，尤其是
+   没有专属设置项的流程 —— follow 的语义是「别发这个键」，压成 False 会改变请求体；
+3. **runtime-only 流程的清单契约**：只列 model/thinking 两段，正文分段一个都不许冒出来
+   （否则页面让人改一段程序根本不读的正文）；
+4. **调用点真的吃到档位**：把 ``chat_completion`` 替掉，看传进去的 kwargs，而不是只看
+   解析函数自己算得对不对。
+"""
+import os
+import sys
+import unittest
+from unittest import mock
+
+_APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _APP_ROOT not in sys.path:
+    sys.path.insert(0, _APP_ROOT)
+
+from common import node_runtime as nr          # noqa: E402
+from common import prompt_overrides as po      # noqa: E402
+from common import settings as st              # noqa: E402
+from flows.badge_qc import prompt_parts as badge_pp  # noqa: E402
+from flows.alarm_config import prompt_parts as alarm_pp  # noqa: E402
+from flows.text_qc import prompt_parts as text_pp      # noqa: E402
+
+
+class _Clean(unittest.TestCase):
+    """进程缓存清空再用：档位读数只该由这一条用例写进去的东西决定。"""
+
+    def setUp(self):
+        self._po = dict(po._vals)
+        self._st = dict(st._vals)
+        po._vals.clear()
+        st._vals.clear()
+
+        def restore():
+            po._vals.clear()
+            po._vals.update(self._po)
+            st._vals.clear()
+            st._vals.update(self._st)
+
+        self.addCleanup(restore)
+
+
+# ---------------------------------------------------------------------------
+# 1. 六层回落
+# ---------------------------------------------------------------------------
+
+class ModelLayerTest(_Clean):
+    def test_node_wins_and_is_named_as_the_source(self):
+        with mock.patch.dict(os.environ, {"DASHSCOPE_MODEL": "qwen-max"}):
+            name, src = nr.model_layers("qwen3.7-plus", "node", "TAG_LLM_MODEL")
+        self.assertEqual((name, src), ("qwen3.7-plus", "node"))
+
+    def test_segment_level_beats_everything_below_it(self):
+        st._vals["TAG_LLM_MODEL"] = "qwen3.8-flash"
+        name, src = nr.model_layers("qwen3.7-plus", "flow", "TAG_LLM_MODEL")
+        self.assertEqual((name, src), ("qwen3.7-plus", "flow"))
+
+    def test_an_empty_override_is_not_a_declaration(self):
+        """节点存了空串 = 「这一层明确说要跟随」，来源不能还算本节点。
+
+        存储层里空串是一次真实覆盖（不是「没写」），但它表达的内容就是往下落；把它
+        报成「本节点给的」，页面上就会出现「档位来自本节点，值却是设置中心那个」。
+        """
+        st._vals["TAG_LLM_MODEL"] = "qwen3.8-flash"
+        name, src = nr.model_layers("", "node", "TAG_LLM_MODEL")
+        self.assertEqual((name, src), ("qwen3.8-flash", "settings"))
+
+    def test_flow_specific_settings_key_is_named_apart(self):
+        st._vals["TAG_LLM_MODEL"] = "qwen3.8-flash"
+        st._vals["DASHSCOPE_MODEL"] = "qwen3.7-plus"
+        with_key = nr.model_layers("", "", "TAG_LLM_MODEL")
+        without_key = nr.model_layers("", "", "")
+        self.assertEqual(with_key, ("qwen3.8-flash", "settings"))
+        # 没有专属设置项的流程直接落「默认大模型」那一层，不会冒充标签提取那一档
+        self.assertEqual(without_key, ("qwen3.7-plus", "global"))
+
+    def test_env_is_a_layer_of_its_own(self):
+        with mock.patch.dict(os.environ, {"DASHSCOPE_MODEL": "qwen3.8-flash"}):
+            name, src = nr.model_layers("", "", "")
+        self.assertEqual((name, src), ("qwen3.8-flash", "env"))
+
+    def test_the_last_resort_is_named_default_not_env(self):
+        """三层都没有 = 代码兜底，要说成「代码兜底」，不能说成 .env 里配的。"""
+        with mock.patch.dict(os.environ, {}, clear=True):
+            name, src = nr.model_layers("", "", "")
+        self.assertEqual((name, src), ("qwen-max", "default"))
+
+    def test_blank_db_row_does_not_shadow_env(self):
+        """设置中心留空是一次删除，不是把 .env 挡在后面的一次空值。"""
+        st._vals["DASHSCOPE_MODEL"] = ""
+        with mock.patch.dict(os.environ, {"DASHSCOPE_MODEL": "qwen3.8-flash"}):
+            name, src = nr.model_layers("", "", "")
+        self.assertEqual((name, src), ("qwen3.8-flash", "env"))
+
+    def test_the_settings_layer_names_which_key_it_was(self):
+        """两个专属键同名一族，来源里必须带键名。
+
+        标签提取在设置中心有 TAG_LLM_MODEL 和 TAG_LLM_THINKING 两档；页面上只写
+        「设置中心」，思考那行就会被读成模型那档。别的流程没有专属键，这两个字段
+        留空，来源也就到「默认大模型 / .env / 代码兜底」为止。
+        """
+        st._vals["TAG_LLM_MODEL"] = "qwen3.8-flash"
+        st._vals["TAG_LLM_THINKING"] = "false"
+        rt = nr.resolve_runtime(model_key="TAG_LLM_MODEL",
+                                thinking_key="TAG_LLM_THINKING")
+        self.assertEqual((rt["model_from"], rt["model_from_key"]),
+                         ("settings", "TAG_LLM_MODEL"))
+        self.assertEqual((rt["thinking_from"], rt["thinking_from_key"]),
+                         ("settings", "TAG_LLM_THINKING"))
+        own = nr.resolve_runtime(declared_model="qwen3.8-flash", model_source="node")
+        self.assertEqual(own["model_from_key"], "")
+        self.assertEqual(own["thinking_from_key"], "")
+
+
+class ThinkingLayerTest(_Clean):
+    def test_model_family_that_does_not_accept_the_switch_gets_none(self):
+        """qwen-max 收到 enable_thinking 实测会拖到 210 秒并返回非法 JSON：不发。"""
+        st._vals["TAG_LLM_THINKING"] = "true"
+        sent, src = nr.thinking_layers(True, "node", "qwen-max", "TAG_LLM_THINKING")
+        self.assertIsNone(sent)
+        # 值不发，但来源照说 —— 账上看得懂「配了思考却没生效」
+        self.assertEqual(src, "node")
+
+    def test_explicit_on_off_for_qwen3(self):
+        self.assertEqual(nr.thinking_layers(True, "node", "qwen3.8-flash"), (True, "node"))
+        self.assertEqual(nr.thinking_layers(False, "flow", "qwen3.8-flash"), (False, "flow"))
+
+    def test_follow_falls_to_the_flow_settings_key(self):
+        st._vals["TAG_LLM_THINKING"] = "true"
+        sent, src = nr.thinking_layers(None, "default", "qwen3.8-flash",
+                                       "TAG_LLM_THINKING")
+        self.assertEqual((sent, src), (True, "settings"))
+
+    def test_follow_without_a_settings_key_does_not_send_the_key(self):
+        """没有专属思考设置项的流程：follow 就是不发这个键，保持接线前的行为。
+
+        这一条守的是「接线的这一步不许顺手改业务结果」—— 想关思考要在页面上写 off。
+        """
+        sent, src = nr.thinking_layers(None, "default", "qwen3.8-flash", "")
+        self.assertIsNone(sent)
+        self.assertEqual(src, "default")
+
+    def test_settings_silence_is_reported_as_default_not_settings(self):
+        """设置中心没这一行和「写了关」是两回事，来源要说得出差别。"""
+        sent, src = nr.thinking_layers(None, "default", "qwen3.8-flash",
+                                       "TAG_LLM_THINKING")
+        self.assertFalse(sent)          # SPEC 默认就是关
+        self.assertEqual(src, "default")
+        st._vals["TAG_LLM_THINKING"] = "false"
+        self.assertEqual(nr.thinking_layers(None, "default", "qwen3.8-flash",
+                                            "TAG_LLM_THINKING")[1], "settings")
+
+
+class ModelNameCheckTest(unittest.TestCase):
+    def test_empty_is_legal_and_short_names_pass(self):
+        self.assertEqual(nr.check_model_name(""), "")
+        self.assertEqual(nr.check_model_name(" qwen3.8-flash "), "qwen3.8-flash")
+
+    def test_prose_and_spaces_are_rejected_at_write_time(self):
+        for bad in ("通义千问", "qwen max", "qwen-plus, qwen-max"):
+            with self.assertRaises(po.PromptConfigError) as got:
+                nr.check_model_name(bad)
+            self.assertIn("不是模型名", str(got.exception))
+
+    def test_overlong_is_rejected_with_the_length_in_the_message(self):
+        with self.assertRaises(po.PromptConfigError) as got:
+            nr.check_model_name("qwen" + "x" * 80)
+        self.assertIn("超过上限", str(got.exception))
+
+
+# ---------------------------------------------------------------------------
+# 2. runtime-only 流程的清单契约
+# ---------------------------------------------------------------------------
+
+class RuntimeNodesContractTest(_Clean):
+    CFG = text_pp._cfg
+    TYPE = "text_qc"
+    NODES = {"llm.*", "extract", "sensitive_check"}
+
+    def test_node_list_is_the_flow_llm_nodes_plus_a_segment_level(self):
+        got = {n["node"] for n in self.CFG.nodes()}
+        self.assertEqual(got, self.NODES)
+        for n in self.CFG.nodes():
+            self.assertTrue(n["label"] and n["desc"], n["node"])
+            self.assertEqual(n["kind"], "llm")
+            self.assertTrue(n["applies_label"], n["node"])
+
+    def test_only_the_two_runtime_parts_are_offered(self):
+        rows = self.CFG.parts_of("extract")
+        self.assertEqual([r["key"] for r in rows], ["model", "thinking"])
+        for r in rows:
+            self.assertTrue(r["runtime"], r["key"])
+            self.assertEqual(r["scope"], "runtime")
+            self.assertTrue(r["follow_label"], f"{r['key']} 没说跟随落到哪一层")
+        self.assertNotIn("persona", [r["key"] for r in rows])
+
+    def test_follow_label_differs_between_the_two_parts(self):
+        """模型名往下落还有层，思考不表态是「不发这个键」：一句话不能通用。
+
+        给 thinking 也标「跟随默认大模型」，业务会以为选了 follow 就等于关思考 ——
+        实际这一档压根不进请求体。
+        """
+        rows = {r["key"]: r for r in self.CFG.parts_of("extract")}
+        self.assertEqual(rows["model"]["follow_label"], "跟随设置中心 · 默认大模型")
+        self.assertIn("不发这个键", rows["thinking"]["follow_label"])
+
+    def test_chain_skips_the_layer_this_flow_does_not_have(self):
+        got = self.CFG.runtime_chain()
+        self.assertEqual(got[0], "本节点")
+        self.assertNotIn("设置中心 TAG_LLM_MODEL", got)   # 这条流程没有专属键
+        self.assertIn("设置中心 DASHSCOPE_MODEL（默认大模型）", got)
+        self.assertEqual(len(got), 5)
+        self.assertEqual(self.CFG.runtime_note(), "")     # 没实测过就别在页面上编
+
+    def test_a_flow_with_its_own_settings_key_has_one_more_layer(self):
+        cfg = nr.RuntimeNodes("demo", [{"node": "a", "label": "A"}],
+                              model_key="DEMO_MODEL", thinking_key="DEMO_THINKING",
+                              runtime_note="这条流程实测换档省一半钱。")
+        self.assertIn("设置中心 DEMO_MODEL", cfg.runtime_chain())
+        self.assertEqual(len(cfg.runtime_chain()), 6)
+        self.assertEqual(cfg.runtime_note(), "这条流程实测换档省一半钱。")
+        rows = {r["key"]: r for r in cfg.parts_of("a")}
+        self.assertEqual(rows["model"]["follow_label"], "跟随设置中心 DEMO_MODEL")
+        self.assertEqual(rows["thinking"]["follow_label"], "跟随设置中心 DEMO_THINKING")
+
+    def test_unknown_node_is_rejected_not_ignored(self):
+        with self.assertRaises(KeyError):
+            self.CFG.parts_of("qc_score")        # 这一步不打模型，不在清单里
+        with self.assertRaises(po.PromptConfigError):
+            self.CFG.validate("qc_score", "model", "qwen3.8-flash")
+
+    def test_unknown_part_is_rejected(self):
+        with self.assertRaises(po.PromptConfigError) as got:
+            self.CFG.validate("extract", "persona", "你是质检员")
+        self.assertIn("没有「persona」这一段", str(got.exception))
+
+    def test_write_read_round_trip_through_the_override_cache(self):
+        po._vals[(self.TYPE, "llm.*", "model")] = "qwen3.7-plus"
+        self.assertEqual(self.CFG.node_model("extract"), "qwen3.7-plus")
+        row = {r["key"]: r for r in self.CFG.parts_of("extract")}["model"]
+        self.assertEqual(row["source"], "flow")
+        self.assertEqual(row["inherited_from"], "llm.*")
+        # 本节点那一份压过公共段
+        po._vals[(self.TYPE, "extract", "model")] = "qwen3.8-flash"
+        self.assertEqual(self.CFG.node_model("extract"), "qwen3.8-flash")
+        self.assertEqual(self.CFG.resolved_runtime("extract")["model_from"], "node")
+
+    def test_unspecified_node_falls_to_env_default(self):
+        """用户要的那条规则：这一段没指定过任何东西 → 落 .env 的默认大模型。"""
+        with mock.patch.dict(os.environ, {"DASHSCOPE_MODEL": "qwen3.8-flash"}):
+            rt = self.CFG.resolved_runtime("extract")
+        self.assertEqual((rt["model"], rt["model_from"]), ("qwen3.8-flash", "env"))
+
+    def test_preview_says_there_is_no_editable_body(self):
+        with mock.patch.dict(os.environ, {"DASHSCOPE_MODEL": "qwen3.8-flash"}):
+            p = self.CFG.preview("extract")
+        self.assertEqual(p["system"], "")
+        self.assertEqual(p["overridden"], [])
+        self.assertIn("没有可改的分段", p["note"])
+        self.assertEqual(p["runtime"]["model"], "qwen3.8-flash")
+        with self.assertRaises(KeyError):
+            self.CFG.preview("qc_score")
+
+    def test_validate_normalises_and_rejects(self):
+        self.assertEqual(self.CFG.validate("extract", "model", " qwen3.8-flash "),
+                         "qwen3.8-flash")
+        self.assertEqual(self.CFG.validate("extract", "model", ""), "")
+        self.assertEqual(self.CFG.validate("extract", "thinking", "off"), "off")
+        with self.assertRaises(po.PromptConfigError):
+            self.CFG.validate("extract", "thinking", "maybe")
+
+
+class OtherFlowsDeclarationTest(unittest.TestCase):
+    """另外两条流程各自的节点名必须和步骤名一致，否则编排台点不到。"""
+
+    def test_badge_qc_declares_its_only_llm_step(self):
+        self.assertEqual({n["node"] for n in badge_pp.nodes()}, {"llm.*", "extract"})
+
+    def test_alarm_config_declares_the_two_llm_steps(self):
+        self.assertEqual({n["node"] for n in alarm_pp.nodes()},
+                         {"llm.*", "understand", "clarify_time"})
+
+    def test_flow_type_matches_the_package_name(self):
+        """flow_type 就是表里的 flow_type 列，写错了覆盖行永远读不到（静默失效）。"""
+        self.assertEqual(text_pp.FLOW_TYPE, "text_qc")
+        self.assertEqual(badge_pp.FLOW_TYPE, "badge_qc")
+        self.assertEqual(alarm_pp.FLOW_TYPE, "alarm_config")
+
+    def test_every_flow_can_answer_the_chains_question(self):
+        """接口按约定名字找 ``runtime_chain`` / ``runtime_note``；缺一个页面就说错话。
+
+        页面不再自己写「本节点 → 公共段 → TAG_LLM_MODEL → …」那串字：三条新流程根本
+        没有 TAG_LLM_MODEL 这一层，照抄就是把业务往一个不存在的设置项上引。
+        """
+        for mod in (text_pp, badge_pp, alarm_pp):
+            self.assertTrue(callable(mod.runtime_chain), mod.FLOW_TYPE)
+            self.assertTrue(callable(mod.runtime_note), mod.FLOW_TYPE)
+            self.assertGreaterEqual(len(mod.runtime_chain()), 5, mod.FLOW_TYPE)
+
+
+class TagExtractChainStillSaysItsOwnLayers(unittest.TestCase):
+    """标签提取委托公共层以后，那条链上多出来的两层专属设置项仍要说得出名字。"""
+
+    def test_six_layers_and_a_measured_note(self):
+        from flows.tag_extract import prompt_parts as tag_pp
+
+        chain = tag_pp.runtime_chain()
+        self.assertEqual(len(chain), 6)
+        self.assertIn("设置中心 TAG_LLM_MODEL", chain)
+        self.assertIn("设置中心 DASHSCOPE_MODEL（默认大模型）", chain)
+        self.assertIn("实测", tag_pp.runtime_note())
+
+
+# ---------------------------------------------------------------------------
+# 3. 调用点真的吃到档位
+# ---------------------------------------------------------------------------
+
+class _CaptureCall(_Clean):
+    """替掉 ``chat_completion``，看 kwargs；不打模型、不花钱。"""
+
+    MODULE = None
+    CALL = "chat_completion"
+
+    def capture(self, coro):
+        import asyncio
+
+        seen: dict = {}
+
+        async def fake(system, user, **kw):
+            seen.update(kw)
+            seen["system"] = system
+            return "{}"
+
+        with mock.patch.object(self.MODULE, self.CALL, fake), \
+                mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": "k"}):
+            asyncio.run(coro)
+        return seen
+
+
+class TextQcWiringTest(_CaptureCall):
+    MODULE = None      # 延迟到 setUp：顶层 import 流程模块会把发现流程的动作提前
+
+    def setUp(self):
+        super().setUp()
+        from flows.text_qc import steps
+        type(self).MODULE = steps
+
+    def test_extract_takes_the_node_tier(self):
+        po._vals[("text_qc", "extract", "model")] = "qwen3.7-plus"
+        with mock.patch.dict(os.environ, {"DASHSCOPE_MODEL": "qwen3.8-flash"}):
+            seen = self.capture(self.MODULE.extract({"receive_text": "客户：看看GL8"}))
+        self.assertEqual(seen["model"], "qwen3.7-plus")
+
+    def test_two_steps_can_take_two_different_tiers(self):
+        """整条流程一起吃一档 → 逐步各吃一档，是这次改动唯一要证明的事。"""
+        po._vals[("text_qc", "extract", "model")] = "qwen3.7-plus"
+        po._vals[("text_qc", "sensitive_check", "model")] = "qwen3.8-flash"
+        ctx = {"receive_text": "客户：看看GL8",
+               "extract": {"participants": [], "topics": [], "summary": "x"}}
+        with mock.patch.dict(os.environ, {"DASHSCOPE_MODEL": "qwen-max"}):
+            a = self.capture(self.MODULE.extract(ctx))
+            b = self.capture(self.MODULE.sensitive_check(ctx))
+        self.assertEqual(a["model"], "qwen3.7-plus")
+        self.assertEqual(b["model"], "qwen3.8-flash")
+
+    def test_unspecified_falls_to_env_and_thinks_nothing(self):
+        """没配过的步骤：模型落 .env，且不发 enable_thinking（接线前后请求体一致）。"""
+        with mock.patch.dict(os.environ, {"DASHSCOPE_MODEL": "qwen3.8-flash"}):
+            seen = self.capture(self.MODULE.extract({"receive_text": "客户：看看GL8"}))
+        self.assertEqual(seen["model"], "qwen3.8-flash")
+        self.assertIsNone(seen["enable_thinking"])
+
+    def test_explicit_off_on_the_segment_reaches_the_client(self):
+        po._vals[("text_qc", "llm.*", "thinking")] = "off"
+        with mock.patch.dict(os.environ, {"DASHSCOPE_MODEL": "qwen3.8-flash"}):
+            seen = self.capture(self.MODULE.extract({"receive_text": "客户：看看GL8"}))
+        self.assertIs(seen["enable_thinking"], False)
+
+
+class BadgeQcWiringTest(_CaptureCall):
+    MODULE = None
+
+    def setUp(self):
+        super().setUp()
+        from flows.badge_qc import steps
+        type(self).MODULE = steps
+
+    def test_extract_takes_the_node_tier(self):
+        po._vals[("badge_qc", "extract", "model")] = "qwen3.7-plus"
+        with mock.patch.dict(os.environ, {"DASHSCOPE_MODEL": "qwen3.8-flash"}):
+            seen = self.capture(self.MODULE.extract({"asr": "客服: 您好"}))
+        self.assertEqual(seen["model"], "qwen3.7-plus")
+
+
+class AlarmConfigWiringTest(_CaptureCall):
+    """alarm_core 同时被流程和同步接口用：档位只能由流程这一侧传进来。
+
+    这里替的是 ``alarm_core.chat_completion``（步骤自己不直接打模型，中间隔着一层共享
+    核心），所以不用 :meth:`_CaptureCall.capture` 那套按模块替的写法。
+    """
+
+    def _run(self, coro):
+        import asyncio
+
+        from common import alarm_core
+
+        seen: dict = {}
+
+        async def fake(system, user, **kw):
+            seen.update(kw)
+            return ('{"understood": true, "supported": true, '
+                    '"scene": "家庭", "summary": "s"}')
+
+        with mock.patch.object(alarm_core, "chat_completion", fake), \
+                mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": "k",
+                                             "DASHSCOPE_MODEL": "qwen-max"}):
+            asyncio.run(coro)
+        return seen
+
+    def test_understand_passes_the_tier_into_alarm_core(self):
+        from flows.alarm_config import steps
+
+        po._vals[("alarm_config", "understand", "model")] = "qwen3.7-plus"
+        seen = self._run(steps.understand({"text": "家里有宠物就提醒我"}))
+        self.assertEqual(seen["model"], "qwen3.7-plus")
+
+    def test_alarm_core_defaults_keep_the_old_request(self):
+        """接口 /api/ai/intent 那条路不传档位：两个键都留在默认上。"""
+        import asyncio
+
+        from common import alarm_core
+
+        seen: dict = {}
+
+        async def fake(system, user, **kw):
+            seen.update(kw)
+            return '{"understood": true, "supported": true, "summary": "s"}'
+
+        with mock.patch.object(alarm_core, "chat_completion", fake), \
+                mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": "k",
+                                             "DASHSCOPE_MODEL": "qwen3.8-flash"}):
+            st._vals.pop("DASHSCOPE_MODEL", None)
+            asyncio.run(alarm_core.extract_intent("晚上10点后提醒我有人进门"))
+        self.assertIsNone(seen.get("model"))
+        self.assertIsNone(seen.get("enable_thinking"))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

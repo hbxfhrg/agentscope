@@ -1,0 +1,550 @@
+# -*- coding: utf-8 -*-
+# pylint: disable=protected-access
+"""设置中心 + 后台管理接口的测试。
+
+跑法::
+
+    python app/tests/admin_api_test.py
+
+覆盖三块：
+  1. ``common/settings.py`` —— 优先级（DB > env > 默认）、校验、批量原子性、掩码、热生效；
+  2. 后台鉴权 —— 口令引导/修改、登录换 token、token 才能写、token 过期；
+  3. 后台读接口 —— 任务检索、回调重投、保留窗口 plan/apply、health 的密钥掩码与代码指纹；
+  4. 驱动兼容 —— MySQL 建库前把 aiomysql 断掉的 bytes 转义补上（步骤正文是 bytes）。
+
+用 sqlite 临时文件库，不启 worker（FLOW_RUNTIME=off），也不碰开发 MySQL。
+"""
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import timedelta
+from pathlib import Path
+from unittest.async_case import IsolatedAsyncioTestCase
+
+import httpx
+
+_APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _APP_ROOT not in sys.path:
+    sys.path.insert(0, _APP_ROOT)
+
+from common import code_stamp, result_refs, retention, settings, task_db, task_repo, worker  # noqa: E402
+from common.task_db import utcnow  # noqa: E402
+
+API_KEY = "***"
+PASSCODE = "admin-1234"
+
+# 这些 env 会干扰「默认值」断言，测试里统一清掉
+_ENV_NOISE = (
+    "FLOW_STEP_GZIP_MIN", "FLOW_STEP_PREVIEW_CHARS", "FLOW_RESULT_INLINE_MAX",
+    "FLOW_WORKER_CONCURRENCY", "FLOW_SWEEP_INTERVAL", "FLOW_RETRY_BACKOFF",
+    "CALLBACK_MAX_ATTEMPTS", "CALLBACK_RETRY_BACKOFF",
+    "FLOW_EVENT_RETENTION_SECS", "FLOW_STEP_RETENTION_DAYS", "FLOW_TASK_RETENTION_DAYS",
+)
+
+
+def _build_app():
+    from fastapi import FastAPI
+
+    from api import routers
+
+    app = FastAPI()
+    for r in routers:
+        app.include_router(r)
+    return app
+
+
+class AdminApiTest(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp(prefix="admin_api_test_")
+        db_path = os.path.join(self.tmpdir, "admin.db").replace("\\", "/")
+        os.environ["FLOW_DB_URL"] = f"sqlite+aiosqlite:///{db_path}"
+        os.environ["API_KEY"] = API_KEY
+        os.environ["FLOW_RUNTIME"] = "off"
+        for key in _ENV_NOISE:
+            os.environ.pop(key, None)
+
+        await task_db.init_db()
+        await settings.load(force=True)          # 空表 → 缓存清空，回到 env/默认
+        self.app = _build_app()
+        transport = httpx.ASGITransport(app=self.app)
+        self.client = httpx.AsyncClient(
+            transport=transport, base_url="http://svc",
+            headers={"X-API-Key": API_KEY}, timeout=30,
+        )
+
+    async def asyncTearDown(self) -> None:
+        await self.client.aclose()
+        os.environ.pop("FLOW_RUNTIME", None)
+        await task_db.dispose_db()
+        settings.invalidate()
+
+    # ------------------------------------------------------------------ 工具
+    async def api(self, method: str, url: str, *, token: str | None = None,
+                  json_body: dict | None = None):
+        headers = {"X-Admin-Token": token} if token else {}
+        return await self.client.request(method, url, json=json_body, headers=headers)
+
+    async def bootstrapped(self) -> str:
+        """设好口令并返回一个合法 admin token。"""
+        resp = await self.api("POST", "/api/admin/passcode",
+                              json_body={"new": PASSCODE})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        return resp.json()["data"]["token"]
+
+    async def drive(self, biz_key: str, *, flow_type: str = "badge_qc",
+                    callback_url: str | None = None, outcome: str = "succeeded",
+                    priority: int = 1) -> str:
+        """提交 → 认领 → 刷进度 → 收尾，造一条后台会看到的任务，返回 task_id。
+
+        收尾必须建立在「本节点持有租约」上（``_finish`` 会做 CAS 校验），所以这里
+        先 claim 再 finish —— 跟 worker 的真实顺序一致。``priority`` 默认 1：
+        ``claim_next`` 按 (priority, created_at) 升序取，样本里刻意留在 pending 的
+        任务（默认 priority=100）不会被误认领。
+        """
+        await task_repo.submit(flow_type, biz_key=biz_key, priority=priority,
+                               callback_url=callback_url)
+        row = await task_repo.claim_next("node-a", 60)
+        self.assertIsNotNone(row, f"{biz_key} 没被认领")
+        self.assertEqual(row.biz_key, biz_key)
+        await task_repo.save_progress(
+            row.task_id, "node-a",
+            trace=[{"step": "asr", "status": "done"}],
+            events=[{"task_id": row.task_id, "step": "asr", "status": "start"},
+                    {"task_id": row.task_id, "step": "asr", "status": "done"}])
+        if outcome == "succeeded":
+            await task_repo.finish_succeeded(row.task_id, "node-a", {"ok": 1})
+        elif outcome == "failed":
+            await task_repo.finish_failed(row.task_id, "node-a", "boom", permanent=True)
+        elif outcome == "awaiting":
+            await task_repo.finish_awaiting(row.task_id, "node-a", step="step-2", index=1)
+        return row.task_id
+
+    async def seed_step(self, task_id: str, *, created_at=None,
+                        size: int = 4000) -> str:
+        """往步骤表塞一行正文，模拟「跑过的大步骤」（保留窗口按 created_at 扫）。"""
+        from common.task_db import FlowTaskStepRow
+
+        body = "转写正文" * (size // 12 + 1)
+        raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        async with task_db.session() as s:
+            s.add(FlowTaskStepRow(
+                task_id=task_id, step_name="asr", valuetype="text", encoding="json",
+                data=raw, raw_bytes=len(raw), stored_bytes=len(raw),
+                preview=body[:60], truncated=1,
+                created_at=created_at or utcnow(), updated_at=created_at or utcnow()))
+            await s.commit()
+        return body
+
+    # ================================================================== 1 设置中心
+    async def test_spec_is_self_consistent(self) -> None:
+        """每一项都有分组/类型/是否热生效，kind 必须是已支持的几种。"""
+        kinds = {"int", "float", "bool", "text", "ints", "secret", "passcode"}
+        groups = set()
+        for key, spec in settings.SPEC.items():
+            self.assertTrue(key.replace("_", "").isupper(), f"{key} 应是环境变量名")
+            self.assertIn(spec["kind"], kinds, key)
+            self.assertTrue(spec.get("label"), key)
+            self.assertIn("hot", spec, key)
+            groups.add(spec["group"])
+        self.assertTrue({"存储", "执行", "回调", "保留", "鉴权"} <= groups)
+        # 密钥类一律不可回读，页面上只能是掩码
+        for it in settings.list_all():
+            if it["kind"] in ("secret", "passcode"):
+                self.assertTrue(it["masked"], it["key"])
+
+    async def test_priority_db_over_env_over_default(self) -> None:
+        key = "FLOW_STEP_PREVIEW_CHARS"
+        self.assertEqual(settings.raw_value(key), (None, "default"))
+        self.assertEqual(settings.get_int(key), 4096)
+
+        os.environ[key] = "2000"
+        self.assertEqual(settings.raw_value(key), ("2000", "env"))
+
+        await settings.set_many({key: "1500"})
+        self.assertEqual(settings.raw_value(key), ("1500", "db"))
+        self.assertEqual(settings.get_int(key), 1500)
+
+        n = await settings.reset([key])
+        self.assertEqual(n, 1)
+        self.assertEqual(settings.raw_value(key), ("2000", "env"))
+        os.environ.pop(key, None)
+        self.assertEqual(settings.get_int(key), 4096)
+
+    async def test_validate_normalizes_and_rejects(self) -> None:
+        self.assertEqual(settings.validate("FLOW_RUNTIME", "yes"), "true")
+        self.assertEqual(settings.validate("FLOW_RUNTIME", "off"), "false")
+        self.assertEqual(settings.validate("FLOW_RETRY_BACKOFF", "30, 120 ,600"),
+                         "30,120,600")
+
+        with self.assertRaises(settings.SpecError):
+            settings.validate("NOT_A_KEY", "1")           # 未知项
+        with self.assertRaises(settings.SpecError):
+            settings.validate("FLOW_DB_URL", "sqlite:///x")   # 只读项
+        with self.assertRaises(settings.SpecError):
+            settings.validate("ADMIN_PASSCODE", "123456")     # 走专用接口
+        with self.assertRaises(settings.SpecError):
+            settings.validate("FLOW_WORKER_CONCURRENCY", "999")  # 越界
+        with self.assertRaises(settings.SpecError):
+            settings.validate("FLOW_WORKER_CONCURRENCY", "abc")  # 类型不对
+        with self.assertRaises(settings.SpecError):
+            settings.validate("FLOW_RETRY_BACKOFF", "30,abc")
+
+    async def test_bad_value_in_batch_writes_nothing(self) -> None:
+        """整批校验过了才落库，避免改一半留下混合配置。"""
+        with self.assertRaises(settings.SpecError):
+            await settings.set_many({
+                "FLOW_STEP_PREVIEW_CHARS": "100",
+                "FLOW_WORKER_CONCURRENCY": "999",
+            })
+        self.assertEqual(settings.raw_value("FLOW_STEP_PREVIEW_CHARS"),
+                         (None, "default"))
+        self.assertEqual(settings.current_overrides(), {})
+
+    async def test_hot_value_reaches_the_reader_without_restart(self) -> None:
+        """热项：写完立刻被读侧看到（引用化阈值是同步读的）。"""
+        before = result_refs.inline_max()
+        await settings.set_many({"FLOW_RESULT_INLINE_MAX": "128"})
+        self.assertEqual(result_refs.inline_max(), 128)
+        self.assertNotEqual(result_refs.inline_max(), before)
+        # 关掉引用化 = 0，走 env 都没有时回默认
+        await settings.set_many({"FLOW_RESULT_INLINE_MAX": "0"})
+        self.assertEqual(result_refs.inline_max(), 0)
+        await settings.reset(["FLOW_RESULT_INLINE_MAX"])
+        self.assertEqual(result_refs.inline_max(), before)
+
+    async def test_worker_helper_reads_settings(self) -> None:
+        """worker 的取值助手改成走设置中心了 —— 池大小要重启才吃新值，但读侧口径要对。"""
+        await settings.set_many({"FLOW_SWEEP_INTERVAL": "45"})
+        self.assertEqual(worker._int_env("FLOW_SWEEP_INTERVAL", 30), 45)
+        self.assertFalse(settings.SPEC["FLOW_SWEEP_INTERVAL"]["hot"])
+        await settings.reset(["FLOW_SWEEP_INTERVAL"])
+        self.assertEqual(worker._int_env("FLOW_SWEEP_INTERVAL", 30), 30)
+
+    async def test_secrets_are_masked_and_write_only(self) -> None:
+        await settings.set_many({"CALLBACK_SIGN_SECRET": "sk-abcdefghijklmnop"})
+        item = next(i for i in settings.list_all()
+                    if i["key"] == "CALLBACK_SIGN_SECRET")
+        self.assertTrue(item["masked"])
+        self.assertTrue(item["has_value"])
+        self.assertNotIn("sk-abcdefghijklmnop", str(item["value"]))
+        self.assertEqual(settings.get_secret("CALLBACK_SIGN_SECRET"),
+                         "sk-abcdefghijklmnop")
+        await settings.reset(["CALLBACK_SIGN_SECRET"])
+
+    # ================================================================== 2 后台鉴权
+    async def test_admin_api_key_is_still_required(self) -> None:
+        # 另开一个不带默认 X-API-Key 的客户端：self.client 每次都带 key
+        transport = httpx.ASGITransport(app=self.app)
+        async with httpx.AsyncClient(transport=transport,
+                                     base_url="http://svc", timeout=10) as anon:
+            resp = await anon.get("/api/admin/settings")
+            self.assertEqual(resp.status_code, 401)
+            resp = await anon.get("/api/admin/settings", params={"api_key": API_KEY})
+            self.assertEqual(resp.status_code, 200, "SSE 兜底的 query 传 key 也要能用")
+
+    async def test_login_flow(self) -> None:
+        # 口令没设之前，登录接口只提示去设置，不接受任何口令
+        resp = await self.api("GET", "/api/admin/session")
+        self.assertFalse(resp.json()["data"]["passcode_set"])
+        resp = await self.api("POST", "/api/admin/login",
+                              json_body={"passcode": "whatever"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.json()["ok"])
+
+        token = await self.bootstrapped()
+        resp = await self.api("GET", "/api/admin/session")
+        self.assertTrue(resp.json()["data"]["passcode_set"])
+
+        resp = await self.api("POST", "/api/admin/login",
+                              json_body={"passcode": "wrong-pass"})
+        self.assertEqual(resp.status_code, 401)
+        resp = await self.api("POST", "/api/admin/login",
+                              json_body={"passcode": PASSCODE})
+        self.assertTrue(resp.json()["ok"], resp.text)
+        self.assertTrue(resp.json()["data"]["token"])
+
+        # 库里只有哈希，明文口令不能以任何形式出现在响应里
+        body = resp.text
+        self.assertNotIn(PASSCODE, body)
+        self.assertIn("pbkdf2$", settings.passcode_hash())
+        self.assertEqual(token.split(".")[0], "admin")
+
+    async def test_token_gates_writes(self) -> None:
+        token = await self.bootstrapped()
+        resp = await self.api("PUT", "/api/admin/settings",
+                              json_body={"values": {"FLOW_STEP_PREVIEW_CHARS": "999"}})
+        self.assertEqual(resp.status_code, 401, "没有 admin token 不该能写设置")
+
+        resp = await self.api("PUT", "/api/admin/settings", token=token,
+                              json_body={"values": {"FLOW_STEP_PREVIEW_CHARS": "999"}})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        data = resp.json()["data"]
+        self.assertEqual(data["written"]["FLOW_STEP_PREVIEW_CHARS"], "999")
+        self.assertEqual(settings.get_int("FLOW_STEP_PREVIEW_CHARS"), 999)
+        self.assertIn("全部热生效", data["note"])
+
+        # 冷项要在响应里明确说「要重启」
+        resp = await self.api("PUT", "/api/admin/settings", token=token,
+                              json_body={"values": {"FLOW_WORKER_CONCURRENCY": "8"}})
+        self.assertIn("FLOW_WORKER_CONCURRENCY",
+                      resp.json()["data"]["needs_restart"])
+
+        # 校验失败返回业务错误，不是 500
+        resp = await self.api("PUT", "/api/admin/settings", token=token,
+                              json_body={"values": {"FLOW_WORKER_CONCURRENCY": "999"}})
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.json()["ok"])
+
+    async def test_expired_and_forged_tokens_rejected(self) -> None:
+        token = await self.bootstrapped()
+        exp = int(asyncio.get_event_loop().time())  # 无关值，只为构造过期串
+        expired = settings.sign_token(f"admin.{exp - 10}", settings.token_secret())
+        forged = "admin.9999999999" + token[-8:]
+        for bad in (expired, forged, "nonsense"):
+            resp = await self.api("PUT", "/api/admin/settings", token=bad,
+                                  json_body={"values": {"FLOW_STEP_PREVIEW_CHARS": "1"}})
+            self.assertEqual(resp.status_code, 401, bad)
+
+    async def test_passcode_change_needs_old_or_token(self) -> None:
+        token = await self.bootstrapped()
+        # 已有口令：既不带对原口令也不带 token → 拒绝
+        resp = await self.api("POST", "/api/admin/passcode",
+                              json_body={"old": "bad", "new": "another-123"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.json()["ok"])
+        # 旧口令仍然可用，说明没有改成功
+        resp = await self.api("POST", "/api/admin/login",
+                              json_body={"passcode": PASSCODE})
+        self.assertTrue(resp.json()["ok"], resp.text)
+
+        # 带对原口令可以改
+        resp = await self.api("POST", "/api/admin/passcode",
+                              json_body={"old": PASSCODE, "new": "second-4567"})
+        self.assertTrue(resp.json()["ok"], resp.text)
+        # 库里还没有口令时，token 由 API_KEY 签；设过口令后仍然如此。
+        # 换口令不会让已登录会话失效，换 API_KEY 才会 —— 页面上要说清楚。
+        resp = await self.api("PUT", "/api/admin/settings", token=token,
+                              json_body={"values": {"FLOW_STEP_PREVIEW_CHARS": "88"}})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        resp = await self.api("POST", "/api/admin/login",
+                              json_body={"passcode": "second-4567"})
+        self.assertTrue(resp.json()["ok"], resp.text)
+
+    # ================================================================== 3 读接口
+    async def test_settings_list_shape(self) -> None:
+        resp = await self.api("GET", "/api/admin/settings")
+        data = resp.json()["data"]
+        self.assertEqual(len(data["items"]), len(settings.SPEC))
+        self.assertTrue(data["groups"])
+        self.assertEqual(
+            sum(len(v) for v in data["by_group"].values()), len(settings.SPEC))
+        self.assertNotIn("FLOW_DB_URL", [i["key"] for i in data["items"]
+                                        if i["editable"]])
+
+    async def test_task_search_and_pagination(self) -> None:
+        for i in range(3):
+            await task_repo.submit("badge_qc", biz_key=f"demo-{i}", priority=100 + i)
+        await self.drive("recog-1", flow_type="ai_recognize", outcome="failed")
+
+        resp = await self.api("GET", "/api/admin/tasks")
+        data = resp.json()["data"]
+        self.assertEqual(data["total"], 4)
+        self.assertEqual(len(data["items"]), 4)
+
+        resp = await self.api("GET", "/api/admin/tasks?type=badge_qc")
+        self.assertEqual(resp.json()["data"]["total"], 3)
+
+        resp = await self.api("GET", "/api/admin/tasks?status=failed")
+        self.assertEqual(resp.json()["data"]["total"], 1)
+
+        resp = await self.api("GET", "/api/admin/tasks?keyword=recog")
+        d = resp.json()["data"]
+        self.assertEqual(d["total"], 1)
+        self.assertEqual(d["items"][0]["flow_type"], "ai_recognize")
+
+        resp = await self.api("GET", "/api/admin/tasks?limit=2&offset=2")
+        d = resp.json()["data"]
+        self.assertEqual((d["total"], len(d["items"]), d["limit"]), (4, 2, 2))
+
+        resp = await self.api("GET", "/api/admin/tasks?limit=9999")
+        self.assertEqual(resp.json()["data"]["limit"], 200)
+
+    async def test_replay_callback(self) -> None:
+        task_id = await self.drive(
+            "cb-1", callback_url="http://127.0.0.1:9/receive")
+        token = await self.bootstrapped()
+
+        resp = await self.api("POST", f"/api/admin/tasks/{task_id}/replay_callback")
+        self.assertEqual(resp.status_code, 401, "重投是写操作")
+
+        resp = await self.api("POST", f"/api/admin/tasks/{task_id}/replay_callback",
+                              token=token)
+        self.assertTrue(resp.json()["ok"], resp.text)
+        again = await task_repo.get(task_id)
+        self.assertEqual(again.callback_status, task_repo.CALLBACK_PENDING)
+
+        running, _ = await task_repo.submit(
+            "badge_qc", biz_key="cb-2", callback_url="http://127.0.0.1:9/other")
+        resp = await self.api("POST", f"/api/admin/tasks/{running.task_id}/replay_callback",
+                              token=token)
+        self.assertFalse(resp.json()["ok"])
+        self.assertIn("终态", resp.json()["error"])
+
+        resp = await self.api("POST", "/api/admin/tasks/nope/replay_callback", token=token)
+        self.assertEqual(resp.status_code, 404)
+
+    async def test_cleanup_plan_then_apply(self) -> None:
+        old = utcnow() - timedelta(days=400)
+        stale = await self.drive("stale-1")
+        fresh = await self.drive("fresh-1")
+        await self.seed_step(stale, created_at=old)
+        fresh_body = await self.seed_step(fresh)
+
+        # 只把老任务这一条推到 400 天前。注意终态窗口看的是 finished_at
+        # （「跑完多久了」），不是 created_at —— 一个跑了 3 天的任务不该按提交时间被删。
+        from sqlalchemy import text
+
+        async with task_db.session() as s:
+            await s.execute(text("UPDATE flow_tasks SET created_at=:t, updated_at=:t, "
+                                 "finished_at=:t WHERE task_id=:i"), {"t": old, "i": stale})
+            await s.execute(text("UPDATE flow_task_events SET created_at=:t "
+                                 "WHERE task_id=:i"), {"t": old, "i": stale})
+            await s.commit()
+        self.assertGreater(await task_repo.max_event_id(stale), 0,
+                           "跑过的任务要有事件，不然这测的是空表")
+
+        token = await self.bootstrapped()
+        plan = (await self.api("GET", "/api/admin/cleanup/plan")).json()["data"]
+        self.assertEqual(plan["tasks"], 1, "只有 stale 落在 30 天窗口外")
+        self.assertGreaterEqual(plan["events_rows"], 1)
+        self.assertEqual(plan["steps_rows"], 1, "正文窗口 7 天：只有 stale 那步该被清")
+        self.assertGreater(plan["steps_stored_bytes"], 0)
+        self.assertGreater(plan["freed_bytes_est"], 0)
+
+        resp = await self.api("POST", "/api/admin/cleanup", token=token,
+                              json_body={"dry_run": True})
+        self.assertTrue(resp.json()["data"]["dry_run"])
+        self.assertIsNotNone(await task_repo.get(stale), "dry_run 不该删东西")
+
+        resp = await self.api("POST", "/api/admin/cleanup", token=token,
+                              json_body={"dry_run": False})
+        data = resp.json()["data"]
+        self.assertEqual(data["deleted"]["tasks"], 1)
+        self.assertIsNone(await task_repo.get(stale))
+        self.assertIsNotNone(await task_repo.get(fresh))
+        self.assertEqual(await task_repo.max_event_id(stale), 0,
+                         "任务删了，事件要跟着删干净")
+        self.assertGreater(await task_repo.max_event_id(fresh), 0,
+                           "新任务的事件不能跟着老任务一起被删")
+        self.assertEqual(await task_repo.step_full(fresh, "asr"), fresh_body,
+                         "新任务的步骤正文要留下")
+        self.assertEqual((await retention.plan())["events_rows"], 0)
+        self.assertLess(data["after"]["tasks"], data["before"]["tasks"])
+
+    async def test_cleanup_needs_token(self) -> None:
+        resp = await self.api("POST", "/api/admin/cleanup", json_body={"dry_run": True})
+        self.assertEqual(resp.status_code, 401)
+
+    async def test_overview_reports_without_starting_runtime(self) -> None:
+        await self.drive("ov-1", outcome="awaiting")
+        data = (await self.api("GET", "/api/admin/overview")).json()["data"]
+        self.assertEqual(data["task_counts"].get("awaiting"), 1)
+        self.assertEqual(data["awaiting_sample"][0]["suspend_step"], "step-2")
+        self.assertIsNone(data["runtime"], "FLOW_RUNTIME=off 时不该假装有池")
+        self.assertIn("windows", data["retention"])
+        self.assertIn("tasks", data["storage"])
+
+    async def test_health_exposes_sources_and_masks_db_url(self) -> None:
+        data = (await self.api("GET", "/api/admin/health")).json()["data"]
+        self.assertEqual(set(data["settings_source"]), set(settings.SPEC))
+        self.assertEqual(data["dialect"], "sqlite")
+        self.assertNotIn(API_KEY, str(data))
+        # sqlite 路径本来就没有密码可抹；带凭证的 URL 必须只留用户名
+        masked = task_db._masked_url(
+            "mysql+aiomysql://demo:SuperSecret@rm-x.mysql.rds.aliyuncs.com:3306/db")
+        self.assertEqual(masked,
+                         "mysql+aiomysql://demo:***@rm-x.mysql.rds.aliyuncs.com:3306/db")
+
+    def test_aiomysql_bytes_escape_shim(self) -> None:
+        """bytes 绑定参数在 aiomysql 0.3.2 + PyMySQL 1.2.x 上是坏的，建库前要补好。
+
+        不补的现场是「流程第一步只发了一个 start 事件就没下文」，看着像业务坏了；
+        真原因是 PyMySQL 把 ``escape_bytes_prefixed`` 换成了字符串常量，而 aiomysql
+        遇到 bytes 参数还在调用它。这里不依赖本机装的是哪一版驱动：先把名字改回
+        坏的样子，再验补丁之后能把 bytes 转成 MySQL 认的 ``_binary X'<hex>'``。
+        """
+        try:
+            import aiomysql.connection as amc
+        except ImportError:
+            self.skipTest("没装 aiomysql（这台机器只用 SQLite）")
+        original = amc.escape_bytes_prefixed
+        try:
+            amc.escape_bytes_prefixed = "DO NOT IMPORT THIS!!!"
+            self.assertTrue(task_db._patch_aiomysql_bytes_escape(), "坏样子该触发补丁")
+            self.assertTrue(callable(amc.escape_bytes_prefixed))
+            self.assertEqual(amc.escape_bytes_prefixed(b"\x01\x02"), "_binary X'0102'")
+            self.assertFalse(task_db._patch_aiomysql_bytes_escape(), "已经好了不该再补一次")
+        finally:
+            amc.escape_bytes_prefixed = original
+
+    async def test_health_reports_which_code_it_loaded(self) -> None:
+        """Windows 上入口不开 reload：改了 .py 不重启，服务里还是旧那一版。
+
+        以前只有等某个接口 404 才发现对不上，而那条红看着像代码坏了。指纹一进一出，
+        探针一比就知道差在哪一块，于是「重启一下」从口头约定变成当场能说的话。
+        """
+        data = (await self.api("GET", "/api/admin/health")).json()["data"]
+        code = data["code"]
+        self.assertEqual(code["stamp"], code_stamp.compute()["stamp"],
+                         "同一份仓库两次算必须得同一个值")
+        self.assertEqual(set(code["parts"]), {"main.py", "api", "common", "flows"})
+        self.assertGreater(code["files"], 40)
+        self.assertRegex(code["loaded_at"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+
+    def test_fingerprint_follows_content_not_mtime(self) -> None:
+        """指纹要认「内容变了」，不认「被碰过」，也不把改了不用重启的东西算进来。"""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "api").mkdir()
+            (root / "flows").mkdir()
+            (root / "tests").mkdir()
+            (root / "tmp").mkdir()
+            (root / "main.py").write_text("a = 1\n", encoding="utf-8")
+            (root / "api" / "x.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "tests" / "t.py").write_text("t = 1\n", encoding="utf-8")
+            (root / "tmp" / "s.py").write_text("s = 1\n", encoding="utf-8")
+            (root / "flows" / "__pycache__").mkdir()
+            (root / "flows" / "__pycache__" / "stale.py").write_text("o = 1\n",
+                                                                    encoding="utf-8")
+
+            first = code_stamp.compute(root)
+            self.assertEqual(first["files"], 2,
+                             "只有入口 + api/ 算进指纹：tests/、tmp/、__pycache__ 都该跳过")
+
+            (root / "api" / "x.py").touch()      # git checkout / 编辑器原地保存都会碰 mtime
+            self.assertEqual(code_stamp.compute(root)["stamp"], first["stamp"])
+
+            (root / "api" / "x.py").write_text("x = 2\n", encoding="utf-8")
+            second = code_stamp.compute(root)
+            self.assertNotEqual(second["stamp"], first["stamp"])
+            self.assertNotEqual(second["parts"]["api"], first["parts"]["api"])
+            self.assertEqual(second["parts"]["main.py"], first["parts"]["main.py"],
+                             "旧在哪一块要能单独说清，不然只有一句「不一致」")
+            self.assertEqual(second["files"], first["files"])
+
+    async def test_ints_override_is_hot(self) -> None:
+        await settings.set_many({"FLOW_RETRY_BACKOFF": "5, 10,15"})
+        self.assertEqual(settings.get_ints("FLOW_RETRY_BACKOFF"), (5, 10, 15))
+        self.assertEqual(task_repo.retry_delay(1), 5)   # attempt 从 1 开始
+        self.assertEqual(task_repo.retry_delay(2), 10)
+        self.assertEqual(task_repo.retry_delay(9), 15)  # 超出表长用最后一档
+        await settings.reset(["FLOW_RETRY_BACKOFF"])
+        self.assertEqual(settings.get_ints("FLOW_RETRY_BACKOFF"),
+                         (30, 120, 600, 1800, 7200))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

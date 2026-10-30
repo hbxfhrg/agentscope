@@ -14,6 +14,9 @@ from pathlib import Path
 from flows.engine import Flow, StepResult, step
 from common.llm_client import chat_completion, _safe_json
 
+# 档位按节点取：编排台给 extract 配过模型就用配的，没配过落到 .env 的默认大模型。
+from flows.badge_qc import prompt_parts as pp
+
 # 上传文件目录（与 api/upload.py 保持一致）：flows/badge_qc/ 上溯两级到 app/
 UPLOAD_DIR = Path(__file__).resolve().parents[2] / "uploads"
 
@@ -114,7 +117,8 @@ async def extract(ctx: dict) -> StepResult:
         return _mock_extract(ctx)
     try:
         raw = await chat_completion(
-            EXTRACT_SYSTEM, f"待抽取对话：\n{src}", temperature=0.3
+            EXTRACT_SYSTEM, f"待抽取对话：\n{src}", temperature=0.3,
+            **pp.llm_args("extract")
         )
         return StepResult.success(_safe_json(raw), valuetype="json")
     except Exception as e:

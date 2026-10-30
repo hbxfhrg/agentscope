@@ -1,0 +1,662 @@
+"""设置中心：把散在各模块的环境变量收成一份可查、可改、可校验的配置。
+
+优先级：**DB（flow_settings 表）> 环境变量（.env）> 代码默认值**。
+页面改一次就落库，进程重启不丢；env 仍然是有效的兜底和部署手段 ——
+容器里注入的 env 不会被「忘了改数据库」拖住，但一旦被页面改过就以页面为准。
+
+热生效怎么理解：读侧全部走 `get_*`（进程内缓存），写侧落库后本进程立即失效缓存，
+其他进程在各自的刷新周期内跟上（worker 每个轮询周期、接口每次请求）。所以
+「热生效」= 秒级~一个轮询周期内生效，不是「改完这一行的下一行代码就变」。
+标了 ``restart`` 的项改了只影响下次启动，页面上会同时显示「当前生效值」和
+「待重启生效值」，避免误以为改了并发就真的改了并发。
+
+密钥类（``secret``）只写不读：接口返回掩码，不回原文，也不写日志。
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import os
+import re
+import secrets as _secrets
+import time
+from typing import Any
+
+# ---------------------------------------------------------------------------
+# 规格表：一个 key 就是一个配置项，名字沿用原环境变量名，省得多一套映射
+# ---------------------------------------------------------------------------
+# kind: int / float / bool / text / ints（逗号分隔的退避表）/ secret
+# hot:  True=读侧每次取值都走这里；False=只在启动时读一次，改了要重启
+SPEC: dict[str, dict[str, Any]] = {
+    # --- 存储：正文怎么写、怎么截断 ---------------------------------------
+    "FLOW_STEP_GZIP_MIN": {
+        "label": "步骤正文压缩阈值", "group": "存储", "kind": "int", "default": 2048,
+        "min": 0, "max": 1_048_576, "unit": "字节", "hot": True,
+        "desc": "步骤正文超过这个字节数才 gzip。转写这类正文压缩比高，但几百字节的小"
+                "结果压了反而变大，所以留个下限。",
+    },
+    "FLOW_STEP_PREVIEW_CHARS": {
+        "label": "步骤预览长度", "group": "存储", "kind": "int", "default": 4096,
+        "min": 0, "max": 100_000, "unit": "字符", "hot": True,
+        "desc": "写步骤行时顺手截一份预览放 preview 列，列表和详情读它，不再解压正文。"
+                "调大等于把「响应体积」换回「点进去看全文的次数」。",
+    },
+    "FLOW_RESULT_INLINE_MAX": {
+        "label": "结果内联上限", "group": "存储", "kind": "int", "default": 8192,
+        "min": 0, "max": 1_048_576, "unit": "字节", "hot": True,
+        "desc": "主表 result.steps 里单步结果超过这个大小就只存引用（__ref + 字节数），"
+                "全文留在步骤表，回调和引擎读的时候按需展开。设 0 = 关掉引用化，全部内联。",
+    },
+    # --- 执行：worker 池与租约 -------------------------------------------
+    "FLOW_WORKER_CONCURRENCY": {
+        "label": "单节点 worker 数", "group": "执行", "kind": "int", "default": 3,
+        "min": 1, "max": 64, "unit": "个", "hot": False,
+        "desc": "并发上限即池大小，等于给下游模型限流。实测单条 SQL 往返约 25ms、"
+                "任务表吞吐上限 ~180 q/s，这里不是瓶颈，模型 QPS 才是。",
+    },
+    "FLOW_LEASE_SECS": {
+        "label": "租约时长", "group": "执行", "kind": "int", "default": 120,
+        "min": 10, "max": 3600, "unit": "秒", "hot": False,
+        "desc": "worker 认领任务后每隔一半时间续租。节点被 kill 掉，最多这么久后"
+                "sweeper 才会把任务判成孤儿重排。要大于「单步最长耗时 + 心跳间隔」。",
+    },
+    "FLOW_POLL_INTERVAL": {
+        "label": "worker 轮询间隔", "group": "执行", "kind": "float", "default": 0.5,
+        "min": 0.05, "max": 10, "unit": "秒", "hot": False,
+        "desc": "越小任务起步越快，但每个空闲 worker 每轮都要打一次库，乘上节点数是"
+                "实打实的 QPS。",
+    },
+    "FLOW_PROGRESS_FLUSH": {
+        "label": "进度刷盘间隔", "group": "执行", "kind": "float", "default": 0.25,
+        "min": 0.05, "max": 10, "unit": "秒", "hot": False,
+        "desc": "trace 快照多久覆盖写一次主表。步骤事件是即时追加的，这里只影响"
+                "「当前跑到哪一步」的刷新频率。",
+    },
+    "FLOW_SWEEP_INTERVAL": {
+        "label": "sweeper 扫描间隔", "group": "执行", "kind": "int", "default": 30,
+        "min": 5, "max": 3600, "unit": "秒", "hot": False,
+        "desc": "回收过期租约 + 按保留窗口清事件表的周期。",
+    },
+    "FLOW_SHUTDOWN_DRAIN_SECS": {
+        "label": "停机等待在跑任务", "group": "执行", "kind": "float", "default": 10,
+        "min": 0, "max": 600, "unit": "秒", "hot": False,
+        "desc": "超时后让出租约，由其他节点接着跑，任务不会丢。",
+    },
+    "FLOW_RUNTIME": {
+        "label": "启用任务运行时", "group": "执行", "kind": "bool", "default": True,
+        "hot": False,
+        "desc": "关掉就退回「接口里直接执行流程」的老语义（不建 worker/sweeper）。"
+                "灰度和排障用，正常运行应该是 on。",
+    },
+    "FLOW_RETRY_BACKOFF": {
+        "label": "任务重试退避表", "group": "执行", "kind": "ints",
+        "default": "30,120,600,1800,7200", "hot": True,
+        "desc": "第 N 次失败后隔这么多秒再排队，逗号分隔，超出长度用最后一档。",
+    },
+    # --- 回调：outbox 投递 -----------------------------------------------
+    "CALLBACK_TIMEOUT": {
+        "label": "回调请求超时", "group": "回调", "kind": "int", "default": 10,
+        "min": 1, "max": 120, "unit": "秒", "hot": False,
+        "desc": "第三方接口挂在这里的时长上限，超时按失败退避重投。",
+    },
+    "CALLBACK_POLL_INTERVAL": {
+        "label": "回调投递轮询间隔", "group": "回调", "kind": "float", "default": 2.0,
+        "min": 0.2, "max": 60, "unit": "秒", "hot": False,
+        "desc": "投递器多久扫一次到期的 outbox 行。",
+    },
+    "CALLBACK_BATCH": {
+        "label": "回调单轮批量", "group": "回调", "kind": "int", "default": 20,
+        "min": 1, "max": 500, "unit": "条", "hot": False,
+        "desc": "每轮最多 claim 多少条待投回调。",
+    },
+    "CALLBACK_MAX_ATTEMPTS": {
+        "label": "回调最大尝试次数", "group": "回调", "kind": "int", "default": 5,
+        "min": 1, "max": 20, "unit": "次", "hot": True,
+        "desc": "超过就把 callback_status 置成 failed 并停投，任务详情里可从后台手动重投。",
+    },
+    "CALLBACK_RETRY_BACKOFF": {
+        "label": "回调退避表", "group": "回调", "kind": "ints",
+        "default": "60,300,900,3600,21600", "hot": True,
+        "desc": "回调失败的退避秒数表。第三方恢复通常比任务本身慢，所以这里比任务退避长。",
+    },
+    # --- 保留：多久删一次（第二刀的保留窗口） -----------------------------
+    "FLOW_EVENT_RETENTION_SECS": {
+        "label": "事件保留时长", "group": "保留", "kind": "int", "default": 7 * 86400,
+        "min": 0, "max": 365 * 86400, "unit": "秒", "hot": True,
+        "desc": "flow_task_events 里超过这时长的行会被 sweeper 分批删掉。这是 append-only "
+                "表，不删就是无上限增长。设 0 = 不清理。",
+    },
+    "FLOW_EVENT_PURGE_EVERY": {
+        "label": "事件清理频率", "group": "保留", "kind": "int", "default": 20,
+        "min": 1, "max": 1000, "unit": "轮", "hot": True,
+        "desc": "sweeper 每 N 轮做一次清理，避免每轮都全表扫。",
+    },
+    "FLOW_TASK_RETENTION_DAYS": {
+        "label": "终态任务保留天数", "group": "保留", "kind": "int", "default": 30,
+        "min": 0, "max": 3650, "unit": "天", "hot": True,
+        "desc": "超过这么久且已终态的任务，连同步骤行一起删。0 = 不删。后台「清理」页"
+                "可以先 dry-run 看影响多少行、释放多少字节。",
+    },
+    "FLOW_STEP_RETENTION_DAYS": {
+        "label": "步骤正文保留天数", "group": "保留", "kind": "int", "default": 7,
+        "min": 0, "max": 3650, "unit": "天", "hot": True,
+        "desc": "只删步骤表里的正文（BLOB），保留任务行和预览。老任务还能在列表里看到，"
+                "但全文取不回来了 —— 取不到时接口标 unavailable，不报错。0 = 不删。",
+    },
+    # --- 鉴权：只写不读 ---------------------------------------------------
+    "API_KEY": {
+        "label": "接口 API Key", "group": "鉴权", "kind": "secret", "hot": True,
+        "desc": "所有 /api/* 的入口密钥。没配置时后端是开发直通模式（全部放行）。改了"
+                "立即影响校验，前端要同步换 key 否则全部 401。",
+    },
+    "CALLBACK_SIGN_SECRET": {
+        "label": "回调签名密钥", "group": "鉴权", "kind": "secret", "hot": True,
+        "desc": "回调体用 HMAC-SHA256 签名的密钥，第三方拿同一个密钥验签。没配置就不签名。",
+    },
+    "ADMIN_PASSCODE": {
+        "label": "后台口令", "group": "鉴权", "kind": "passcode", "hot": True,
+        "desc": "管理接口在 API Key 之外的第二道门。库里只存加盐哈希（PBKDF2），"
+                "不存明文、不可回读；忘了只能重新设置覆盖。",
+    },
+    "SESSION_TTL_SECS": {
+        "label": "后台会话有效期", "group": "鉴权", "kind": "int", "default": 8 * 3600,
+        "min": 60, "max": 30 * 86400, "unit": "秒", "hot": True,
+        "desc": "登录换来的 token 多久过期。",
+    },
+    # --- 模型调用：所有流程共用的 HTTP 层参数 -------------------------------
+    "DASHSCOPE_MODEL": {
+        "label": "默认大模型", "group": "模型调用", "kind": "text", "default": "",
+        "hot": True, "pattern": r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}",
+        "pattern_hint": "只能是字母、数字和 . _ : / -，比如 qwen3.8-flash",
+        "desc": "没写死模型名的文本调用都吃这一档：文本质检的抽取与合规、工牌质检的"
+                "抽取、打标接口两步、摘要接口一步。留空 = 用启动环境的 "
+                "DASHSCOPE_MODEL；在这儿设了值就以这儿为准，最迟 5 秒生效、不用重启"
+                "（以前只能改 .env 再重启，一次换档要等到下一次启动才认）。"
+                "标签提取不吃这儿，它有自己的「标签提取模型」，那一档还往上进一层到"
+                "编排台的段级/节点级覆盖；视觉调用另吃 DASHSCOPE_VL_MODEL，不在这儿。",
+    },
+    "PROMPT_PARSE_MODEL": {
+        "label": "提示词解析模型", "group": "模型调用", "kind": "text", "default": "",
+        "hot": True,
+        "desc": "编排台「贴一份提示词 → 让模型拆成可配格子」这一步吃哪一档。留空 = 用上面"
+                "的「默认大模型」。这一档刻意和流程自己的档位分开：换「标签提取模型」是为"
+                "了跑得起，换这一档是为了拆得准，凑在同一档上，改一个设置项会同时动两处"
+                "行为。解析只在人点「解析」时打一次，喂进去的是这条流程的全部可写格子加"
+                "现值（标签提取实测 7.2 万字 ≈3.5 万 token），只回它要改的那几十行，"
+                "实测一次 ≈0.03 元。",
+    },
+    "PROMPT_PARSE_TIMEOUT_SECS": {
+        "label": "提示词解析超时", "group": "模型调用", "kind": "int", "default": 300,
+        "min": 30, "max": 900, "unit": "秒", "hot": True,
+        "desc": "「贴一份提示词 → 拆成格子」这一步单独等多久，不吃上面的「模型调用超时」。"
+                "实测：贴 527 字时 57 秒就回，贴 5,466 字要 186 秒 —— 因为这一笔喂进去 3.8 万"
+                "token、模型还要先思考 3,500 多个 token 才吐 JSON，120 秒那条线会把第一遍掐掉、"
+                "重打一遍才成（掐掉那遍的钱照花）。这一档留 300 秒是让第一遍就能答完，不用"
+                "靠重试。真等到这个数还失败，界面会写「等了 N 秒」，那时再往上调。",
+    },
+    "LLM_TIMEOUT_SECS": {
+        "label": "模型调用超时", "group": "模型调用", "kind": "int", "default": 120,
+        "min": 5, "max": 900, "unit": "秒", "hot": True,
+        "desc": "单次请求等多久判失败。以前写死 60 秒：稍长一点的返回（思考模式、长对话）"
+                "全部超时，重试又把整条 prompt 重发一遍，钱照烧、结果照样缺。这里是所有"
+                "流程共用的读超时，标签提取这类长 prompt 的调用建议留到 120 秒以上；"
+                "改了它等于改了失败判定，不是改性能。",
+    },
+    # --- 标签提取：一次调用只管一组维度，字数预算按「组」算 -----------------
+    "TAG_LLM_MODEL": {
+        "label": "标签提取模型", "group": "标签提取", "kind": "text", "default": "",
+        "hot": True,
+        "desc": "留空 = 跟着上面那一档「默认大模型」（再往上是编排台的段级/节点级覆盖，"
+                "节点 > 公共段 > 这儿 > 默认大模型）。这里可以单独给标签提取换一个更便宜"
+                "或更听话的模型，不影响其他流程。实测同一条 1.9 万字对话：qwen-max 约 "
+                "0.43 元/条、168,962 token，qwen3.8-flash 约 0.04 元/条、84,752 token "
+                "且 21/21 维零兜底 —— 这条流程跑在后台、客户看不到，没必要用最贵那档。",
+    },
+    "TAG_LLM_ATTEMPTS": {
+        "label": "每组模型尝试次数", "group": "标签提取", "kind": "int", "default": 2,
+        "min": 1, "max": 5, "unit": "次", "hot": True,
+        "desc": "一组维度内部的重试上限（JSON 不合法、粗校验不过都算一次）。用完还"
+                "不合格就走定向追问一轮，再不行就按「未提及」补齐并记进 quality，"
+                "不会让整条流程失败。",
+    },
+    "TAG_LLM_THINKING": {
+        "label": "标签提取思考模式", "group": "标签提取", "kind": "bool", "default": False,
+        "hot": True,
+        "desc": "只对 qwen3.x 这一代模型下发 enable_thinking，上一代（qwen-max / qwen-plus）"
+                "不认这个参数，代码里会自动跳过。默认关：这条流程跑在后台、客户看不到思考"
+                "过程，实测同一个分组 prompt 开一次思考多写 6,600~8,800 个思维链 token、"
+                "单次耗时从 12 秒涨到 92~137 秒，交出来的维度数和程序修复次数却没变，"
+                "等于只买到等待和账单。真打开时代码把这次调用的超时兜到 240 秒下限，"
+                "不然「模型调用超时」的 120 秒默认值会把思考全掐成超时重试。",
+    },
+    "TAG_TARGETED_RETRY": {
+        "label": "缺项定向追问", "group": "标签提取", "kind": "bool", "default": True,
+        "hot": True,
+        "desc": "第一轮没答上的维度，只追问那几项并把不合格原因回灌给模型。关掉就"
+                "少一轮调用、直接补「未提及」，省 token 但缺项会变多。",
+    },
+    "TAG_INPUT_MAX_CHARS": {
+        "label": "对话输入上限", "group": "标签提取", "kind": "int", "default": 60000,
+        "min": 500, "max": 1_000_000, "unit": "字符", "hot": True,
+        "desc": "超过就整步失败、提示分段提交。实测一段 19 分钟的门店对话约 1.9 万字，"
+                "这里留的是三倍余量。",
+    },
+    "TAG_PROMPT_CHAR_BUDGET": {
+        "label": "单组 prompt 字数预算", "group": "标签提取", "kind": "int",
+        "default": 24000, "min": 2000, "max": 200_000, "unit": "字符", "hot": True,
+        "desc": "对话渲染进 prompt 的字数上限。超了按「先截单句、再删员工自说自话」"
+                "的顺序裁，裁剪统计写进 quality，方便核对是不是裁掉了证据。",
+    },
+}
+
+# 允许写进 DB 的 key（其余只读展示，改了也没人读）。
+# FLOW_DB_URL / FLOW_STORE_BACKEND 现在压根不在 SPEC 里 —— 连接串属于启动环境，
+# 页面既看不到也不接受；这里再减一次是防御，防止以后有人把它们加成只读展示项后
+# 顺手能从设置接口落库。
+WRITABLE = set(SPEC) - {"FLOW_STORE_BACKEND", "FLOW_DB_URL"}
+
+
+class SpecError(ValueError):
+    """配置项校验不通过。"""
+
+
+# ---------------------------------------------------------------------------
+# 进程内缓存
+# ---------------------------------------------------------------------------
+_vals: dict[str, str] = {}        # DB 里的覆盖值（已转字符串）
+_loaded_at = 0.0
+_TTL = 5.0                        # 其他进程最迟 5 秒内看到新值
+
+
+def _env(name: str) -> str | None:
+    raw = os.getenv(name)
+    if raw is None:
+        return None
+    raw = raw.strip()
+    return raw or None
+
+
+def _coerce(spec: dict, raw: str) -> Any:
+    """把字符串按 kind 转成值；不合法抛 SpecError。"""
+    kind = spec["kind"]
+    if kind in ("text", "secret", "passcode", "ints"):
+        return raw
+    if kind == "bool":
+        return raw.strip().lower() in ("1", "true", "yes", "y", "on")
+    try:
+        num = float(raw)
+    except ValueError:
+        raise SpecError(
+            f"{spec['label']} 要填数字（单位 {spec.get('unit') or '—'}），实为 {raw!r}") from None
+    if kind == "int":
+        num = int(num)
+        lo, hi = spec.get("min"), spec.get("max")
+        if lo is not None and num < lo or hi is not None and num > hi:
+            raise SpecError(f"{spec['label']} 应在 {lo}~{hi} 之间，实为 {num}")
+    return num
+
+
+def validate(key: str, raw: str) -> str:
+    """校验并规范化写入值，返回要落库的字符串。"""
+    spec = SPEC.get(key)
+    if spec is None:
+        raise SpecError(f"未知配置项: {key}")
+    if spec["kind"] == "passcode":
+        raise SpecError(f"{spec['label']} 要走专用接口设置（只存哈希，不接受原文落库）")
+    if key not in WRITABLE:
+        raise SpecError(f"{spec['label']} 只能在启动环境里配置，页面改了也没人读")
+    raw = (raw or "").strip()
+    if raw == "":
+        return ""                      # 空串表示删除覆盖、回落到 env/默认
+    # 形态校验放在删除语义之后：留空永远是合法的（那是「恢复默认」的写法，不是坏值）。
+    # 这层不是装饰：默认大模型这一档吃的是六个不带模型名的文本调用，填进去一个中文词
+    # 或带空格的名字，网关只会回「模型不存在」，报错点离改动点隔了三四个流程，排查起来
+    # 像是模型的问题而不是配置的问题——写入时就拒掉。
+    pat = spec.get("pattern")
+    if pat and not re.fullmatch(pat, raw):
+        raise SpecError(f"{spec['label']} 不像合法取值：{raw!r}。"
+                        f"{spec.get('pattern_hint') or '填写格式不对'}；"
+                        f"留空表示回落默认")
+    if spec["kind"] == "ints":
+        parts = [p.strip() for p in raw.split(",") if p.strip()]
+        try:
+            vals = [int(p) for p in parts]
+        except ValueError:
+            raise SpecError(f"{spec['label']} 要写成逗号分隔的整数") from None
+        if not vals or any(v < 0 for v in vals):
+            raise SpecError(f"{spec['label']} 每项都要是非负整数")
+        return ",".join(str(v) for v in vals)
+    if spec["kind"] == "bool":
+        return "true" if raw.lower() in ("1", "true", "yes", "y", "on") else "false"
+    _coerce(spec, raw)                 # 校验（越界会抛），落库统一存字符串
+    return raw
+
+
+# ---------------------------------------------------------------------------
+# 读侧（同步取值，走缓存；缓存由 async load 填）
+# ---------------------------------------------------------------------------
+def raw_value(key: str) -> tuple[str | None, str]:
+    """当前生效的原始字符串 + 来源（db / env / default）。"""
+    v = _vals.get(key)
+    if v is not None and v != "":
+        return v, "db"
+    v = _env(key)
+    if v is not None:
+        return v, "env"
+    return None, "default"
+
+
+def get_str(key: str, default: str = "") -> str:
+    spec = SPEC.get(key, {})
+    raw, src = raw_value(key)
+    if raw is not None:
+        return raw
+    d = spec.get("default", default)
+    return default if d is None else str(d)
+
+
+def get_bool(key: str) -> bool:
+    spec = SPEC[key]
+    raw, _ = raw_value(key)
+    if raw is None:
+        return bool(spec.get("default", False))
+    return raw.strip().lower() in ("1", "true", "yes", "y", "on")
+
+
+def get_int(key: str) -> int:
+    spec = SPEC[key]
+    raw, _ = raw_value(key)
+    if raw is None:
+        return int(spec.get("default", 0))
+    try:
+        return int(float(raw))
+    except ValueError:
+        return int(spec.get("default", 0))
+
+
+def get_float(key: str) -> float:
+    spec = SPEC[key]
+    raw, _ = raw_value(key)
+    if raw is None:
+        return float(spec.get("default", 0))
+    try:
+        return float(raw)
+    except ValueError:
+        return float(spec.get("default", 0))
+
+
+def get_ints(key: str) -> tuple[int, ...]:
+    """退避表：逗号分隔。非法值回落默认，不抛 —— 热路径上不能因为它挂掉。"""
+    raw, _ = raw_value(key)
+    raw = raw or str(SPEC[key].get("default", ""))
+    try:
+        vals = tuple(int(p) for p in raw.split(",") if p.strip() != "")
+    except ValueError:
+        return tuple(int(p) for p in str(SPEC[key]["default"]).split(","))
+    return vals or tuple(int(p) for p in str(SPEC[key]["default"]).split(","))
+
+
+def get_secret(key: str) -> str:
+    """密钥类：DB > env，取不到返回空串（调用方按「未配置」处理）。"""
+    raw, _ = raw_value(key)
+    return raw or ""
+
+
+# ---------------------------------------------------------------------------
+# 与 DB 的往来
+# ---------------------------------------------------------------------------
+async def load(force: bool = False) -> dict[str, str]:
+    """把 flow_settings 读进进程缓存。TTL 内重复调用直接返回旧值。"""
+    global _vals, _loaded_at
+    if not force and time.monotonic() - _loaded_at < _TTL:
+        return _vals
+    from common import task_db
+
+    try:
+        async with task_db.session() as s:
+            from sqlalchemy import text
+
+            rows = (await s.execute(
+                text("SELECT cfg_key, cfg_value FROM flow_settings"))).all()
+    except Exception:
+        # 表还没建（老库、或单测用的内存库）：只认 env，不能让读侧炸
+        return _vals
+    _vals = {k: v for k, v in rows}
+    _loaded_at = time.monotonic()
+    return _vals
+
+
+def invalidate() -> None:
+    """写完调用：让本进程立刻看到新值。"""
+    global _loaded_at
+    _loaded_at = 0.0
+
+
+async def set_many(vals: dict[str, str], updated_by: str = "admin") -> dict[str, str]:
+    """批量落库。先全量校验，有任何一项不合法就整批不写。"""
+    from sqlalchemy import text
+
+    from common import task_db
+
+    clean: dict[str, str] = {}
+    for key, raw in (vals or {}).items():
+        clean[key] = validate(key, "" if raw is None else str(raw))
+    if not clean:
+        return {}
+
+    async with task_db.session() as s:
+        for key, value in clean.items():
+            if value == "":
+                await s.execute(text("DELETE FROM flow_settings WHERE cfg_key=:k"),
+                                {"k": key})
+                continue
+            await _upsert(s, key, value, updated_by)
+        await s.commit()
+    # 写的那一端立刻要看到新值：同步读侧（result_refs / task_repo）不会去 await，
+    # 只 invalidate 等于「下一次 load 之后才生效」。所以先就地更新本进程缓存，
+    # 再 invalidate 让其他进程在 TTL 到期时重读。
+    for key, value in clean.items():
+        if value == "":
+            _vals.pop(key, None)
+        else:
+            _vals[key] = value
+    invalidate()
+    return clean
+
+
+async def _upsert(s, key: str, value: str, updated_by: str) -> None:
+    """一行设置的幂等写。方言分支照抄步骤表的做法（MySQL / SQLite 语法不同）。"""
+    from sqlalchemy.dialects import mysql, sqlite
+
+    from common import task_db
+
+    dialect = task_db.dialect_name()
+    if dialect == "mysql":
+        stmt = mysql.insert(task_db.FlowSettingRow).values(
+            cfg_key=key, cfg_value=value, updated_by=updated_by)
+        stmt = stmt.on_duplicate_key_update(
+            cfg_value=stmt.inserted.cfg_value, updated_by=stmt.inserted.updated_by)
+    elif dialect == "sqlite":
+        # SQLite 的「刚插入的那一行」叫 excluded（MySQL 那边叫 inserted），
+        # SQLAlchemy 2.0 的两个方言对象暴露的别名属性不一样，不能混用。
+        stmt = sqlite.insert(task_db.FlowSettingRow).values(
+            cfg_key=key, cfg_value=value, updated_by=updated_by)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["cfg_key"],
+            set_={"cfg_value": stmt.excluded.cfg_value,
+                  "updated_by": stmt.excluded.updated_by})
+    else:
+        raise SpecError(f"不支持的数据库方言: {dialect}")
+    await s.execute(stmt)
+
+
+# ---------------------------------------------------------------------------
+# 后台口令：库里只存哈希
+# ---------------------------------------------------------------------------
+def passcode_hash() -> str:
+    """当前存的口令哈希（只从 DB 取，env 里放哈希没有意义）。"""
+    return _vals.get("ADMIN_PASSCODE") or ""
+
+
+async def set_passcode(plain: str, updated_by: str = "admin") -> None:
+    """设置后台口令：算完 PBKDF2 再落库，原文不进 DB、不进日志、不返回。"""
+    from sqlalchemy import text
+
+    from common import task_db
+
+    if not (plain or "").strip():
+        raise SpecError("后台口令不能为空")
+    async with task_db.session() as s:
+        await _upsert(s, "ADMIN_PASSCODE", hash_passcode(plain), updated_by)
+        await s.commit()
+    invalidate()
+    await load(force=True)
+
+
+async def ensure_passcode(bootstrap: str) -> bool:
+    """库里还没有口令时，用引导口令建一个；已有则不动。返回这次是否新建。"""
+    await load(force=True)
+    if passcode_hash():
+        return False
+    await set_passcode(bootstrap)
+    return True
+
+
+def token_secret() -> str:
+    """登录 token 的签名密钥：用 API_KEY，没有就用口令哈希，都没有则每次进程随机
+    —— 也就是说没配任何密钥时 token 重启即失效，这符合「开发模式」的预期。"""
+    sec = get_secret("API_KEY") or passcode_hash()
+    if sec:
+        return sec
+    global _ephemeral_secret
+    if not _ephemeral_secret:
+        _ephemeral_secret = _secrets.token_hex(16)
+    return _ephemeral_secret
+
+
+_ephemeral_secret = ""
+
+
+async def reset(keys: list[str]) -> int:
+    """删掉 DB 覆盖，回落到 env / 默认值。"""
+    from sqlalchemy import text
+
+    from common import task_db
+
+    n = 0
+    async with task_db.session() as s:
+        for key in keys:
+            r = await s.execute(text("DELETE FROM flow_settings WHERE cfg_key=:k"),
+                                {"k": key})
+            n += r.rowcount or 0
+        await s.commit()
+    for key in keys:
+        _vals.pop(key, None)
+    invalidate()
+    return n
+
+
+def current_overrides() -> dict[str, str]:
+    """缓存里的 DB 覆盖值（密钥项在 list_all 里会被掩掉）。"""
+    return dict(_vals)
+
+
+# ---------------------------------------------------------------------------
+# 给页面看的清单
+# ---------------------------------------------------------------------------
+def _mask(raw: str) -> str:
+    if not raw:
+        return ""
+    if len(raw) <= 8:
+        return "*" * len(raw)
+    return f"{raw[:3]}{'*' * 6}{raw[-2:]}"
+
+
+def list_all() -> list[dict]:
+    """每一项：当前生效值 + 来源 + 默认值 + 是否热生效。密钥只给掩码。"""
+    out = []
+    for key, spec in SPEC.items():
+        raw, src = raw_value(key)
+        kind = spec["kind"]
+        if kind in ("secret", "passcode"):
+            cur = _mask(raw or "")
+            dft = _mask(str(spec.get("default", "") or ""))
+            editable = kind == "secret"        # passcode 走专用设置接口
+        else:
+            cur = raw if raw is not None else str(spec.get("default", ""))
+            dft = str(spec.get("default", ""))
+            editable = key in WRITABLE
+        cur_typed = dft_typed = None
+        if kind not in ("secret", "passcode"):
+            try:
+                cur_typed = _coerce(spec, cur) if cur != "" else None
+                dft_typed = spec.get("default")
+            except (SpecError, ValueError):
+                cur_typed = cur
+        out.append({
+            "key": key,
+            "label": spec["label"],
+            "group": spec["group"],
+            "kind": kind,
+            "unit": spec.get("unit", ""),
+            "value": cur_typed if cur_typed is not None else cur,
+            "default": dft_typed if dft_typed is not None else dft,
+            "source": src,
+            "hot": bool(spec.get("hot")),
+            "min": spec.get("min"),
+            "max": spec.get("max"),
+            "desc": spec.get("desc", ""),
+            "editable": editable,
+            "masked": kind in ("secret", "passcode"),
+            "has_value": bool(raw),
+        })
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 后台口令与登录 token
+# ---------------------------------------------------------------------------
+_PBKDF2_ROUNDS = 120_000
+
+
+def hash_passcode(plain: str) -> str:
+    """PBKDF2-SHA256 + 随机盐。库里只存这一串，不可逆推。"""
+    salt = _secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", plain.encode("utf-8"), salt, _PBKDF2_ROUNDS)
+    return f"pbkdf2${_PBKDF2_ROUNDS}${salt.hex()}${dk.hex()}"
+
+
+def verify_passcode(stored: str, plain: str) -> bool:
+    try:
+        scheme, rounds, salt_hex, hash_hex = (stored or "").split("$")
+        if scheme != "pbkdf2":
+            return False
+        dk = hashlib.pbkdf2_hmac("sha256", plain.encode("utf-8"),
+                                 bytes.fromhex(salt_hex), int(rounds))
+        return hmac.compare_digest(dk.hex(), hash_hex)
+    except Exception:
+        return False
+
+
+def sign_token(payload: str, secret: str) -> str:
+    body = payload.encode("utf-8")
+    sig = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()[:32]
+    return f"{payload}.{sig}"
+
+
+def verify_token(token: str, secret: str) -> str | None:
+    """返回 token 里的 payload（形如 ``admin.<过期时间戳>``），过期或伪造返回 None。"""
+    if not token or "." not in token:
+        return None
+    payload, sig = token.rsplit(".", 1)
+    expect = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"),
+                      hashlib.sha256).hexdigest()[:32]
+    if not hmac.compare_digest(expect, sig):
+        return None
+    try:
+        exp = int(payload.split(".")[-1])
+    except ValueError:
+        return None
+    if exp < int(time.time()):
+        return None
+    return payload

@@ -38,16 +38,10 @@ from common.task_db import (
 
 
 def _backoff_schedule() -> tuple[int, ...]:
-    """重试退避秒数表，可用 FLOW_RETRY_BACKOFF="30,120,600" 覆盖。"""
-    raw = (os.getenv("FLOW_RETRY_BACKOFF") or "").strip()
-    if raw:
-        try:
-            vals = tuple(int(x) for x in raw.split(",") if x.strip())
-            if vals:
-                return vals
-        except ValueError:
-            print(f"[task_repo] FLOW_RETRY_BACKOFF 非法，用默认表: {raw}", flush=True)
-    return (30, 120, 600, 1800, 7200)
+    """重试退避秒数表：走设置中心（DB > env FLOW_RETRY_BACKOFF > 默认表）。"""
+    from common import settings
+
+    return settings.get_ints("FLOW_RETRY_BACKOFF")
 
 
 def retry_delay(attempt: int) -> int:
@@ -870,3 +864,147 @@ def _plus(dt, seconds: int):
     from datetime import timedelta
 
     return dt + timedelta(seconds=seconds)
+
+
+# ---------------------------------------------------------------------------
+# 保留窗口：按时间清理（后台「存储」页与 sweeper 共用）
+# ---------------------------------------------------------------------------
+
+async def count_events_before(seconds: int) -> int:
+    """将要被清掉的事件行数（dry-run 用，不落 DELETE）。"""
+    cutoff = _plus(utcnow(), -abs(int(seconds)))
+    async with session() as s:
+        return int((await s.execute(
+            select(func.count()).select_from(FlowTaskEventRow)
+            .where(FlowTaskEventRow.created_at < cutoff)
+        )).scalar() or 0)
+
+
+async def count_steps_before(seconds: int) -> dict[str, int]:
+    """将要被清掉的步骤行数与字节数（dry-run 用）。"""
+    cutoff = _plus(utcnow(), -abs(int(seconds)))
+    async with session() as s:
+        row = (await s.execute(
+            select(func.count(), func.sum(FlowTaskStepRow.stored_bytes),
+                   func.sum(FlowTaskStepRow.raw_bytes))
+            .where(FlowTaskStepRow.created_at < cutoff)
+        )).one()
+    return {"rows": int(row[0] or 0), "stored_bytes": int(row[1] or 0),
+            "raw_bytes": int(row[2] or 0)}
+
+
+async def purge_terminal_tasks(seconds: int, *, dry_run: bool = False,
+                               batch: int = 500) -> dict[str, int]:
+    """删掉早于窗口的**终态**任务，连带它的步骤行与事件行。
+
+    只碰 succeeded/failed/canceled：pending/running/awaiting 的行即使很老也不能删，
+    那是「还活着」的凭据（awaiting 挂几天等人确认是正常业务）。删除顺序是子表在前，
+    中途失败也不会留下指向已消失主表的孤儿行。
+    """
+    cutoff = _plus(utcnow(), -abs(int(seconds)))
+    out = {"tasks": 0, "steps": 0, "events": 0, "stored_bytes": 0}
+    async with session() as s:
+        ids = [r[0] for r in (await s.execute(
+            select(FlowTaskRow.task_id)
+            .where(FlowTaskRow.status.in_(TERMINAL))
+            .where(FlowTaskRow.finished_at < cutoff)
+            .limit(batch)
+        )).all()]
+    if not ids:
+        return out
+    if dry_run:
+        async with session() as s:
+            out["tasks"] = len(ids)
+            row = (await s.execute(
+                select(func.count(), func.sum(FlowTaskStepRow.stored_bytes))
+                .where(FlowTaskStepRow.task_id.in_(ids))
+            )).one()
+            out["steps"] = int(row[0] or 0)
+            out["stored_bytes"] = int(row[1] or 0)
+            out["events"] = int((await s.execute(
+                select(func.count()).select_from(FlowTaskEventRow)
+                .where(FlowTaskEventRow.task_id.in_(ids))
+            )).scalar() or 0)
+        return out
+    async with session() as s:
+        r = await s.execute(delete(FlowTaskStepRow).where(
+            FlowTaskStepRow.task_id.in_(ids)))
+        out["steps"] = int(r.rowcount or 0)
+        r = await s.execute(delete(FlowTaskEventRow).where(
+            FlowTaskEventRow.task_id.in_(ids)))
+        out["events"] = int(r.rowcount or 0)
+        r = await s.execute(delete(FlowTaskRow).where(
+            FlowTaskRow.task_id.in_(ids)))
+        out["tasks"] = int(r.rowcount or 0)
+        await s.commit()
+    return out
+
+
+async def search_tasks(
+    *,
+    flow_type: str | None = None,
+    status: str | None = None,
+    keyword: str | None = None,
+    callback_status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[FlowTaskRow], int]:
+    """后台任务列表：筛选 + 分页 + 总数。
+
+    和 ``list_tasks`` 分开写是因为这里要同时给 total（分页器要用），而且关键词只允许
+    打在 task_id / biz_key 这两个有索引或基数极低的列上 —— 去 JSON 列里 LIKE 会让
+    列表接口变成全表扫，开发库上实测一次就是几百毫秒。
+    """
+    cond = []
+    if flow_type:
+        cond.append(FlowTaskRow.flow_type == flow_type)
+    if status:
+        cond.append(FlowTaskRow.status == status)
+    if callback_status:
+        cond.append(FlowTaskRow.callback_status == callback_status)
+    if keyword:
+        like = f"%{keyword.strip()}%"
+        cond.append(or_(FlowTaskRow.task_id.like(like), FlowTaskRow.biz_key.like(like)))
+    where = and_(*cond) if cond else True
+    limit = max(1, min(int(limit), 200))
+    async with session() as s:
+        total = int((await s.execute(
+            select(func.count()).select_from(FlowTaskRow).where(where)
+        )).scalar() or 0)
+        rows = list((await s.scalars(
+            select(FlowTaskRow).where(where)
+            .order_by(FlowTaskRow.created_at.desc())
+            .limit(limit).offset(max(0, int(offset)))
+        )).all())
+    return rows, total
+
+
+async def reset_callback(task_id: str) -> dict[str, Any] | None:
+    """手动重投回调：把 outbox 状态清回 pending、尝试次数归零。
+
+    只改投递账本，不动任务本身的状态；已经成功的任务重投是合法操作（第三方漏收、
+    或者他们那边改了接收端），但会再发一次，页面上要说清楚。
+    """
+    now = utcnow()
+    async with session() as s:
+        row = (await s.execute(
+            select(FlowTaskRow).where(FlowTaskRow.task_id == task_id)
+        )).scalar_one_or_none()
+        if row is None:
+            return None
+        if not row.callback_url:
+            return {"ok": False, "reason": "该任务没有 callback_url"}
+        if row.status not in TERMINAL:
+            return {"ok": False, "reason": f"任务还在 {row.status}，终态才会投递回调"}
+        await s.execute(
+            update(FlowTaskRow).where(FlowTaskRow.task_id == task_id).values(
+                callback_status=CALLBACK_PENDING,
+                callback_attempts=0,
+                callback_next_at=now,
+                callback_code=None,
+                callback_last_error=None,
+                updated_at=now,
+            )
+        )
+        await s.commit()
+    return {"ok": True, "task_id": task_id}

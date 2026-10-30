@@ -12,7 +12,7 @@ import os
 from typing import Any
 
 from common import callback as callback_mod
-from common import flow_store, task_db, task_repo
+from common import flow_store, prompt_overrides, task_db, task_repo
 from common.worker import FlowWorkerPool, Sweeper
 
 
@@ -42,9 +42,9 @@ _runtime: Runtime | None = None
 
 
 def _enabled() -> bool:
-    return (os.getenv("FLOW_RUNTIME") or "on").strip().lower() not in (
-        "off", "0", "false", "no"
-    )
+    from common import settings
+
+    return settings.get_bool("FLOW_RUNTIME")
 
 
 async def start_runtime() -> Runtime | None:
@@ -52,11 +52,21 @@ async def start_runtime() -> Runtime | None:
     global _runtime
     if _runtime is not None:
         return _runtime
+    from common import settings
+
+    # 库先连上：设置中心、「任务运维」接口、任务登记都靠它，和跑不跑后台协程无关。
+    # （以前这里先判 FLOW_RUNTIME 就 return，接口模式下 flow_settings 压根没建表，
+    #  管理页全部 500 —— 关掉运行时只是不拉 worker，不该把库也关掉。）
+    await task_db.init_db()
+    await settings.load(force=True)
+    # 提示词分段覆盖和设置中心一个节奏：启动读一遍，之后靠 TTL 跟上页面上的改动
+    await prompt_overrides.load(force=True)
+
     if not _enabled():
-        print("[runtime] FLOW_RUNTIME=off，跳过 worker/回调启动（仅接口模式）", flush=True)
+        # env 或设置里任一关掉都不拉协程：接口照常登记任务，等运行时开回来再执行
+        print("[runtime] FLOW_RUNTIME=off，仅接口模式（不启动 worker/回调；库仍可用）", flush=True)
         return None
 
-    await task_db.init_db()
     flow_store.set_store(flow_store.DbStore(), "db")
 
     pool = FlowWorkerPool()
@@ -81,10 +91,9 @@ async def stop_runtime(drain_secs: float | None = None) -> None:
     if _runtime is None:
         return
     if drain_secs is None:
-        try:
-            drain_secs = float(os.getenv("FLOW_SHUTDOWN_DRAIN_SECS") or 10)
-        except ValueError:
-            drain_secs = 10.0
+        from common import settings
+
+        drain_secs = settings.get_float("FLOW_SHUTDOWN_DRAIN_SECS")
     print(f"[runtime] 停机中，最多等在跑任务 {drain_secs:.0f}s ...", flush=True)
     # 顺序：先停投递/扫描（不再产生新副作用），再停 worker（会释放租约回 pending）
     await _runtime.dispatcher.stop()

@@ -8,11 +8,15 @@
 和 ``flows/__init__`` 的自动发现互相 import 成环（flows → steps → common.alarm_core
 → api 包 → api/__init__ → api.flow → flows，半初始化）。这里只是基础设施，不属于路由。
 """
+import asyncio
 import json
 import os
+import time
 from typing import Any, Callable, Optional
 
 import httpx
+
+from common import settings
 
 # 端点与模型名均来自环境变量，缺省为 DashScope 兼容模式 / qwen-max。
 # 想换模型或切到自建/第三方 OpenAI 兼容网关，只改环境变量即可，无需改代码。
@@ -21,6 +25,10 @@ DASHSCOPE_BASE_URL = os.getenv(
     "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
 )
 
+# 传输层重试的退避基数（第 n 次重试等 n×基数，封顶 5 秒）。单列成常量是为了让单测能
+# 把它设成 0，不然测一条「超时后原样重发」的用例要真等六秒。
+_RETRY_BACKOFF = 2.0
+
 
 def get_api_key() -> str | None:
     """Read the DashScope key from the environment."""
@@ -28,8 +36,15 @@ def get_api_key() -> str | None:
 
 
 def default_model() -> str:
-    """模型名来自环境变量 DASHSCOPE_MODEL，缺省 qwen-max。"""
-    return os.getenv("DASHSCOPE_MODEL", "qwen-max")
+    """不带模型名的文本调用用哪一档：**设置中心 > ``DASHSCOPE_MODEL`` > qwen-max**。
+
+    走设置中心是为了换档不用再重启进程：这一档管着文本质检、工牌质检、打标与摘要
+    这些**没有各自模型开关**的调用，以前只能改 ``.env`` 再重启，一次改动要等到下一
+    次启动才认。``settings`` 自己就按 DB > env > 代码默认 排，所以这里只补最后那一层。
+
+    每次调用都现读：进程缓存最迟 5 秒刷一次，页面上改完不必等重启。
+    """
+    return settings.get_str("DASHSCOPE_MODEL") or "qwen-max"
 
 
 def default_vl_model() -> str:
@@ -37,13 +52,110 @@ def default_vl_model() -> str:
     return os.getenv("DASHSCOPE_VL_MODEL", "qwen-vl-max")
 
 
+def accepts_thinking_switch(model: str) -> bool:
+    """这个模型认不认 ``enable_thinking``。
+
+    qwen3.x 这一代（qwen3.8-flash / qwen3.7-plus / qwen3-max…）**默认开思考**，
+    想让它是关的必须显式发 ``enable_thinking=false``；上一代（qwen-max、qwen-plus、
+    qwen-turbo）不认这个参数，实测硬塞给它会把单次调用拖到 210 秒、输出 8,192 个
+    token 还不合法 JSON。所以这个开关只能按模型族下发，不能全局设。
+    """
+    name = (model or "").lower()
+    return name.startswith("qwen3")
+
+
+# 开思考时的超时下限。实测同一个 1.7 万字分组 prompt，qwen3.8-flash 关思考 12 秒、
+# 开思考 92~137 秒：设置中心默认 120 秒根本兜不住，一开思考就整批超时重试，等于把
+# 这次修掉的坑重新挖回来。所以只要这次真要思考，代码先把下限抬到 240 秒。
+THINKING_TIMEOUT_FLOOR = 240.0
+
+
+def _request_timeout(override: float | None = None,
+                     thinking: bool | None = None) -> float:
+    """这次调用等多久：显式传参 > 设置中心 > 120 秒；开了思考再兜一个下限。
+
+    取值走设置中心的进程缓存（5 秒 TTL 内不查库），拿不到值也不炸——超时必须是个
+    能读到的数，读不到就退回代码默认，不能让一次配置读取把请求带上挂。
+    """
+    secs = float(override) if override else 120.0
+    if not override:
+        try:
+            from common import settings
+
+            secs = float(settings.get_int("LLM_TIMEOUT_SECS"))
+        except Exception:
+            secs = 120.0
+    if thinking:
+        secs = max(secs, THINKING_TIMEOUT_FLOOR)
+    return secs
+
+
+def add_usage(bucket: dict | None, data: dict) -> None:
+    """把一次响应的 token 账记进 bucket（就地累加）。
+
+    为什么要有这个：整条链路的成本估算之前全靠「字数 × 系数」倒推，缓存到底命中没有
+    只能信文档。OpenAI 兼容模式把真实数字放在 ``usage.prompt_tokens_details`` 里，
+    取出来记进 ``quality`` 才知道「对话前置」那一刀是不是白改的。
+
+    累加而不是覆盖：一次 ``chat_with_retry`` 可能真打了 2~3 遍，重试那几遍的钱
+    也得算在这次调用头上，不然「重试很便宜」这个错觉会一直留在报表里。
+    """
+    if bucket is None:
+        return
+    usage = data.get("usage") or {}
+    for src, dst in (("prompt_tokens", "prompt"), ("completion_tokens", "completion"),
+                     ("total_tokens", "total")):
+        if isinstance(usage.get(src), (int, float)):
+            bucket[dst] = bucket.get(dst, 0) + int(usage[src])
+    details = usage.get("prompt_tokens_details") or {}
+    if isinstance(details.get("cached_tokens"), (int, float)):
+        bucket["cached"] = bucket.get("cached", 0) + int(details["cached_tokens"])
+    out_details = usage.get("completion_tokens_details") or {}
+    if isinstance(out_details.get("reasoning_tokens"), (int, float)):
+        bucket["reasoning"] = bucket.get("reasoning", 0) + int(out_details["reasoning_tokens"])
+    if data.get("model"):
+        # 服务端回的名字为准：别名（qwen-max 这种）展开成哪一代，账上要说实话
+        bucket["model"] = data["model"]
+    bucket["calls"] = bucket.get("calls", 0) + 1
+
+
+def merge_usage(dst: dict | None, src: dict | None) -> dict:
+    """把另一个桶累加进来，返回 dst（一次节点里打了好几遍时的合账）。
+
+    数字全相加，``model`` 以最后一次为准：一次调用真换了模型（定向重试那轮配了别的
+    档）本来就该以实际出结果的那个为准，模型名混在一条记录里反而没法读。
+    """
+    out = dst if dst is not None else {}
+    for k, v in (src or {}).items():
+        if k == "model":
+            if v:
+                out["model"] = v
+        elif isinstance(v, (int, float)):
+            out[k] = out.get(k, 0) + int(v)
+    return out
+
+
 async def chat_completion(
     system: str,
     user: str,
     model: str | None = None,
     temperature: float = 0.3,
+    timeout: float | None = None,
+    enable_thinking: bool | None = None,
+    usage_out: dict | None = None,
 ) -> str:
-    """Call a DashScope chat model and return the assistant text."""
+    """Call a DashScope chat model and return the assistant text.
+
+    ``timeout`` 留空走设置中心的 ``LLM_TIMEOUT_SECS``（默认 120 秒）。以前这里是写死的
+    60 秒，长 prompt / 思考模式的正常返回会被掐断成「调用失败」，然后按重试次数把整条
+    prompt 重发几遍——钱花了，拿到的还是残缺结果。
+
+    ``enable_thinking`` 只有在上层明确传 True/False、且这个模型认这个参数时才下发；
+    不传 = 不碰这个键，保持老模型的行为。
+
+    ``usage_out`` 传一个 dict 就往里累加这次的 token 账（见 :func:`add_usage`）。
+    用出参而不是改返回类型：调用方一大半只吃正文，把返回换成元组会把它们全炸了。
+    """
     api_key = get_api_key()
     if not api_key:
         raise RuntimeError(
@@ -58,14 +170,19 @@ async def chat_completion(
         ],
         "temperature": temperature,
     }
+    sent_thinking = (enable_thinking is not None and accepts_thinking_switch(model)
+                     and bool(enable_thinking))
+    if enable_thinking is not None and accepts_thinking_switch(model):
+        payload["enable_thinking"] = bool(enable_thinking)
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-    async with httpx.AsyncClient(timeout=60) as client:
+    async with httpx.AsyncClient(timeout=_request_timeout(timeout, sent_thinking)) as client:
         resp = await client.post(DASHSCOPE_BASE_URL, json=payload, headers=headers)
         resp.raise_for_status()
         data = resp.json()
+    add_usage(usage_out, data)
     return data["choices"][0]["message"]["content"]
 
 
@@ -81,6 +198,17 @@ def _safe_json(text: str) -> Any:
     return json.loads(text.strip())
 
 
+def _describe_call_failure(exc: Exception, waited: float) -> str:
+    """把一次没成功的调用说成人话。
+
+    httpx 那几个超时异常的 ``str()`` 是空的（``ReadTimeout('')``），以前拼出来的就是
+    「调用失败: 」后面什么都没有，界面上只能写成「模型没答上」这种猜的话。异常类名 +
+    实际等了多久，才分得清「等太久被掐」和「压根没连上」——前者要抬超时，后者要查网络。
+    """
+    detail = str(exc).strip() or type(exc).__name__
+    return f"调用失败: {detail}（等了 {waited:.0f} 秒）"
+
+
 async def chat_with_retry(
     system: str,
     user: str,
@@ -91,26 +219,42 @@ async def chat_with_retry(
     parse: Optional[Callable[[str], Any]] = None,
     validate: Optional[Callable[[Any], bool]] = None,
     retry_prompt: str = "请严格按照要求重新输出。",
+    timeout: float | None = None,
+    enable_thinking: bool | None = None,
+    usage_out: dict | None = None,
 ) -> dict:
     """带重试 / 格式校验 / 结果检查的 LLM 调用。
 
     适用于「大模型只是流程中的一步」的场景：
-    - 模型 API 报错                                  -> 重试
+    - 模型 API 报错（超时、限流、5xx）               -> 退避后用**原样的 prompt** 重试
     - parse(raw) 抛异常（格式不对，如不是合法 JSON）  -> 重试，并把错误回灌给模型
     - validate(parsed) 返回 False（结果不符合标准）   -> 重试
 
-    返回 {"ok": True, "result": ..., "attempts": n}
-    或   {"ok": False, "error": ..., "attempts": max_retries}
+    两类重试刻意分开：传输层的失败跟模型答得好不好无关，把「调用失败: ReadTimeout」
+    拼进 user 只会让 prompt 一轮比一轮长——多花的输入 token 全砸在错误文本上，还把
+    公共前缀改掉（隐式缓存再也命中不了）。只有模型真答坏了才回灌错误。
+
+    返回 {"ok": True, "result": ..., "attempts": n, "usage": {...}}
+    或   {"ok": False, "error": ..., "attempts": max_retries, "usage": {...}}
+
+    ``usage`` 是这几遍真花掉的 token（见 :func:`add_usage`）：重试的那几遍也在里面，
+    所以「一次任务多少钱」拿它算比拿字数乘系数准。调用方不关心可以不看这个键。
     """
     last_error = None
+    bucket = usage_out if usage_out is not None else {}
     for attempt in range(1, max_retries + 1):
         try:
+            started = time.perf_counter()
             raw = await chat_completion(
-                system, user, model=model, temperature=temperature
+                system, user, model=model, temperature=temperature,
+                timeout=timeout, enable_thinking=enable_thinking,
+                usage_out=bucket,
             )
         except Exception as exc:
-            last_error = f"调用失败: {exc}"
-            user += f"\n\n{retry_prompt}（错误：{last_error}）"
+            last_error = _describe_call_failure(exc, time.perf_counter() - started)
+            if attempt < max_retries:
+                # 原样重发，不动 user；给瞬时故障留个间隔
+                await asyncio.sleep(min(_RETRY_BACKOFF * attempt, 5.0))
             continue
         # 1) 格式解析（如要求 JSON）
         if parse is not None:
@@ -130,8 +274,8 @@ async def chat_with_retry(
             last_error = "结果不符合标准"
             user += "\n\n[上次结果不符合要求，请重新生成]"
             continue
-        return {"ok": True, "result": parsed, "attempts": attempt}
-    return {"ok": False, "error": last_error, "attempts": max_retries}
+        return {"ok": True, "result": parsed, "attempts": attempt, "usage": bucket}
+    return {"ok": False, "error": last_error, "attempts": max_retries, "usage": bucket}
 
 
 async def vl_completion(
@@ -169,7 +313,7 @@ async def vl_completion(
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-    async with httpx.AsyncClient(timeout=60) as client:
+    async with httpx.AsyncClient(timeout=_request_timeout()) as client:
         resp = await client.post(DASHSCOPE_BASE_URL, json=payload, headers=headers)
         resp.raise_for_status()
         data = resp.json()

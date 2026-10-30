@@ -237,6 +237,23 @@ class Flow:
                             "desc": spec.get("desc", "")})
         return out
 
+    def find_step(self, name: str):
+        """按步骤名找回函数对象（并行子步也算），找不到返回 None。
+
+        DAG 节点标签用的是注册名，注册名可以被 ``add(fn, name=...)`` 覆盖，
+        所以从标签反查实现必须走这里，不能假设标签 == 函数名。
+        """
+        for spec in self._steps:
+            if spec["kind"] == "parallel":
+                if spec["name"] == name:
+                    return None  # 组本身没有实现函数
+                for fn in spec["steps"]:
+                    if _step_meta(fn)["name"] == name:
+                        return fn
+            elif spec["name"] == name:
+                return spec["fn"]
+        return None
+
     def _label(self, name: str, desc: str) -> str:
         """Mermaid 节点文本：名称 + 灰色小字描述（<br/> 换行）。"""
         return name + (f'<br/><span style="font-size:11px;color:#57606a">{desc}</span>' if desc else "")

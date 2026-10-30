@@ -109,15 +109,25 @@ def norm_tr(tr) -> dict | None:
     return {"start": s, "end": e} if ok(s) and ok(e) else None
 
 
-async def extract_intent(message: str, draft=None, pending=None) -> dict:
-    """LLM 意图理解（含能力边界判断）。输出非法时回灌重试，最终失败抛 ValueError。"""
+async def extract_intent(message: str, draft=None, pending=None, *,
+                         model: str | None = None,
+                         enable_thinking: bool | None = None) -> dict:
+    """LLM 意图理解（含能力边界判断）。输出非法时回灌重试，最终失败抛 ValueError。
+
+    ``model`` / ``enable_thinking`` 是给流程按**节点**传档用的：``flows/alarm_config``
+    在编排台上配了这一步打哪个模型，就把解析出来的档位传进来；同步接口
+    ``/api/ai/intent`` 不传，两个默认值保持今天的行为（落默认大模型、不碰思考这个键）。
+    共享核心的这两个函数同时被流程和接口用，档位不能在这里自己读配置 —— 那样一改
+    就是两条路一起改，而这两条路的成本和延迟要求并不一样。
+    """
     system = _INTENT_SYSTEM.format(
         scenes="、".join(SUPPORTED_SCENES), events="、".join(SUPPORTED_EVENTS),
         draft=draft or draft_default(), pending=pending,
     )
     msg, last = message, ""
     for _ in range(3):
-        raw = await chat_completion(system, f"用户输入：{msg}", temperature=0.1)
+        raw = await chat_completion(system, f"用户输入：{msg}", temperature=0.1,
+                                    model=model, enable_thinking=enable_thinking)
         try:
             cand = _safe_json(raw)
             if not isinstance(cand, dict) or "understood" not in cand:
@@ -161,10 +171,17 @@ def confirm_text(draft: dict) -> str:
     return f"你希望设置为：{t}，" + "；".join(parts) + region + "。"
 
 
-async def extract_time(text: str) -> dict | None:
-    """从一句话中抽取时间段（澄清回答用）；无法解析返回 None。"""
+async def extract_time(text: str, *, model: str | None = None,
+                       enable_thinking: bool | None = None) -> dict | None:
+    """从一句话中抽取时间段（澄清回答用）；无法解析返回 None。
+
+    ``model`` / ``enable_thinking`` 与 :func:`extract_intent` 同一个意思：流程按节点
+    传档，不传就照旧。
+    """
     try:
-        d = _safe_json(await chat_completion(_TIME_SYSTEM, text, temperature=0.0))
+        d = _safe_json(await chat_completion(_TIME_SYSTEM, text, temperature=0.0,
+                                             model=model,
+                                             enable_thinking=enable_thinking))
     except Exception:
         return None
     return norm_tr(d) if isinstance(d, dict) else None

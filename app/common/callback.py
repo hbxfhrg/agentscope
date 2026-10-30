@@ -35,6 +35,10 @@ _warned_no_secret = False
 
 
 def _int_env(name: str, default: int) -> int:
+    from common import settings
+
+    if name in settings.SPEC:
+        return settings.get_int(name)
     try:
         return int(os.getenv(name, "") or default)
     except ValueError:
@@ -42,15 +46,17 @@ def _int_env(name: str, default: int) -> int:
 
 
 def callback_backoff() -> tuple[int, ...]:
-    raw = (os.getenv("CALLBACK_RETRY_BACKOFF") or "").strip()
-    if raw:
-        try:
-            vals = tuple(int(x) for x in raw.split(",") if x.strip())
-            if vals:
-                return vals
-        except ValueError:
-            pass
-    return (60, 300, 900, 3600, 21600)
+    """退避表走设置中心（DB > env > 默认），非法值由 settings.get_ints 兜回默认。"""
+    from common import settings
+
+    return settings.get_ints("CALLBACK_RETRY_BACKOFF")
+
+
+def _secret(name: str) -> str:
+    """密钥类配置：DB 覆盖 env。没配置就返回空串，调用方按「不签名」处理。"""
+    from common import settings
+
+    return settings.get_secret(name)
 
 
 def build_payload(task, result: Any = None) -> dict[str, Any]:
@@ -95,7 +101,7 @@ async def deliver(task, *, client: httpx.AsyncClient | None = None) -> tuple[boo
         task, result=await result_refs.expand(task.result, task.task_id))
     body = json.dumps(payload, ensure_ascii=False, default=str)
     headers = {"Content-Type": "application/json; charset=utf-8"}
-    secret = (os.getenv("CALLBACK_SIGN_SECRET") or "").strip()
+    secret = _secret("CALLBACK_SIGN_SECRET")
     if secret:
         ts = str(int(time.time()))
         headers["X-Task-Timestamp"] = ts
@@ -135,11 +141,16 @@ class CallbackDispatcher:
             os.getenv("CALLBACK_POLL_INTERVAL") or 2.0
         )
         self.batch = batch or _int_env("CALLBACK_BATCH", 20)
-        self.max_attempts = max_attempts or _int_env("CALLBACK_MAX_ATTEMPTS", 5)
+        # 显式传参（单测/特殊部署）就固定；否则每轮现读，页面上改完不用重启投递器
+        self._max_attempts = max_attempts
         self.delivered = 0
         self.failed = 0
         self._task: asyncio.Task | None = None
         self._client: httpx.AsyncClient | None = None
+
+    @property
+    def max_attempts(self) -> int:
+        return self._max_attempts or _int_env("CALLBACK_MAX_ATTEMPTS", 5)
 
     async def start(self) -> None:
         if self._task is None:

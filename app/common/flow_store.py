@@ -230,6 +230,11 @@ class DbStore:
 # ---------------------------------------------------------------------------
 
 def _env_int(name: str, default: int) -> int:
+    """取值走设置中心（DB 覆盖 env 覆盖默认），env 兜底保留给设置表还没建的时候。"""
+    from common import settings
+
+    if name in settings.SPEC:
+        return settings.get_int(name)
     try:
         return int(os.getenv(name, "") or default)
     except ValueError:

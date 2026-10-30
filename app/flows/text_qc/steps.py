@@ -11,6 +11,10 @@ import os
 from flows.engine import Flow, StepResult, step
 from common.llm_client import chat_completion, _safe_json
 
+# 档位按节点取：编排台上给 extract / sensitive_check 配过模型就用配的，没配过一路
+# 落到 .env 的默认大模型（见 flows/text_qc/prompt_parts.py）。
+from flows.text_qc import prompt_parts as pp
+
 
 @step(desc="接收用户提供的待质检文本")
 async def receive_text(ctx: dict) -> StepResult:
@@ -62,7 +66,8 @@ async def extract(ctx: dict) -> StepResult:
         return _mock_extract(ctx)
     try:
         raw = await chat_completion(
-            EXTRACT_SYSTEM, f"待抽取文本：\n{src}", temperature=0.3
+            EXTRACT_SYSTEM, f"待抽取文本：\n{src}", temperature=0.3,
+            **pp.llm_args("extract")
         )
         data = _safe_json(raw)  # 非法 JSON 抛异常 → 引擎重试
         return StepResult.success(data, valuetype="json")
@@ -93,7 +98,8 @@ async def sensitive_check(ctx: dict) -> StepResult:
         return _mock_sensitive()
     try:
         raw = await chat_completion(
-            SENSITIVE_SYSTEM, f"待检测文本：\n{src}", temperature=0.1
+            SENSITIVE_SYSTEM, f"待检测文本：\n{src}", temperature=0.1,
+            **pp.llm_args("sensitive_check")
         )
         data = _safe_json(raw)
         if not isinstance(data, dict) or "sensitive" not in data:

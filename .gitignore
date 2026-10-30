@@ -159,6 +159,7 @@ uv.lock
 *.local
 .eslintcache
 .vite/
+.ssr-smoke-*/
 npm-debug.log*
 pnpm-debug.log*
 yarn-debug.log*
@@ -166,3 +167,7 @@ yarn-error.log*
 lerna-debug.log*
 
 **/workspaces/
+
+# 本地探针、走查脚本与其跑出的日志：一次性，不进仓库
+tmp/
+app/tmp/

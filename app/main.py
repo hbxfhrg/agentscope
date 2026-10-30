@@ -189,13 +189,33 @@ for _router in routers:
 # `npm run dev` 自带代理；生产/演示直接由本服务在 /web 下托管，同源免跨域。
 # ---------------------------------------------------------------------------
 import os
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
 _static_web = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "static", "web"
 )
+
+
+class NoCacheHtmlStatic(StaticFiles):
+    """HTML 回 no-cache，带内容哈希的 js/css 不动，仍然让浏览器放心缓存。
+
+    不这么做就会白屏：StaticFiles 只发 ETag/Last-Modified，没有 Cache-Control 时
+    浏览器按启发式新鲜度（约 (now - Last-Modified)/10）决定要不要问服务器 ——
+    重建 bundle 后它手里那份旧的 index.html 还在有效期内，去要的是一个已经删掉的
+    哈希文件，页面就空了。no-cache 不是「不缓存」，是「每次先问一嘴」，
+    配合 ETag 命中就是 304，代价只有几个字节的往返。
+    """
+
+    async def get_response(self, path: str, scope) -> Response:
+        resp = await super().get_response(path, scope)
+        if resp.status_code < 400 and "text/html" in resp.headers.get("content-type", ""):
+            resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
 if os.path.isdir(_static_web):
-    app.mount("/web", StaticFiles(directory=_static_web, html=True), name="web")
+    app.mount("/web", NoCacheHtmlStatic(directory=_static_web, html=True), name="web")
 
 
 # ---------------------------------------------------------------------------

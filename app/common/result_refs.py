@@ -25,12 +25,14 @@ REF_KEY = "__ref"
 
 
 def inline_max() -> int:
-    """内联阈值（序列化后的 UTF-8 字节数）。<=0 表示禁用引用化，全部内联。"""
-    raw = (os.getenv("FLOW_RESULT_INLINE_MAX") or "").strip()
-    try:
-        return int(raw) if raw else 8192
-    except ValueError:
-        return 8192
+    """内联阈值（序列化后的 UTF-8 字节数）。<=0 表示禁用引用化，全部内联。
+
+    走设置中心：页面上调这个值就等于在「主表行大小」和「回调/引擎要不要多打一次库展开」
+    之间挪砝码，0 是把引用化整个关掉（回到 #12 之前的行为，排障时好用）。
+    """
+    from common import settings
+
+    return settings.get_int("FLOW_RESULT_INLINE_MAX")
 
 
 def is_ref(val: Any) -> bool:

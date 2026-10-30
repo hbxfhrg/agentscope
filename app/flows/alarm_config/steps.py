@@ -7,6 +7,10 @@ from flows.engine import Flow, FlowSuspend, StepResult, step
 
 from common import alarm_core as core
 
+# 档位按节点取：这里配的档只影响流程跑这一步的那一次调用。同一个抽取函数也被
+# 同步接口 /api/ai/intent 用，那条路不传档位、继续吃默认大模型。
+from flows.alarm_config import prompt_parts as pp
+
 _FALLBACK_TR = {"start": "00:00", "end": "23:59"}
 
 
@@ -16,7 +20,7 @@ async def understand(ctx: dict) -> StepResult:
     if not text:
         return StepResult.fail("缺少自然语言输入（text）")
     try:
-        ext = await core.extract_intent(text)
+        ext = await core.extract_intent(text, **pp.llm_args("understand"))
     except ValueError as e:
         return StepResult.fail(f"PARSE_FAILED: {e}")
     except Exception as e:
@@ -41,7 +45,7 @@ async def clarify_time(ctx: dict) -> StepResult:
         raise FlowSuspend("是否需要设置特定时间段？可点选下方选项，或直接输入回答",
                           options=["全天（每天24小时）", "晚上10点到早上8点"])
     ctx.pop("__decision__", None)  # 已消费，防同次续跑中 confirm_save 误读为已确认
-    tr = await core.extract_time(str(decision))
+    tr = await core.extract_time(str(decision), **pp.llm_args("clarify_time"))
     note = ""
     if tr is None:
         tr, note = dict(_FALLBACK_TR), "未能识别时间段，已默认全天"

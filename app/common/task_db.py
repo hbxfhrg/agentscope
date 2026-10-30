@@ -47,13 +47,18 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.dialects.mysql import LONGBLOB
+from sqlalchemy.dialects.mysql import LONGBLOB, LONGTEXT
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+# 长文本在两种库上的落差：SQLite 的 TEXT 没有实际上限，MySQL 的 TEXT 是 64KB**字节**
+# —— 中文 utf8mb4 三字节日语约两万个字就顶到了，而一份业务提示词动辄三五万字。
+# 统一在 MySQL 侧换 LONGTEXT，省掉「本地测得好好的、开发库默默截断」这一类账。
+_LONGTEXT = Text().with_variant(LONGTEXT, "mysql")
 
 # ---------------------------------------------------------------------------
 # 状态常量（字符串存库便于人肉排查；集中定义避免各处拼写漂移）
@@ -259,6 +264,137 @@ class FlowTaskEventRow(Base):
     )
 
 
+class FlowSettingRow(Base):
+    """设置中心的落库表：一行一个配置项，只存「覆盖值」。
+
+    优先级是 **本表 > 环境变量 > 代码默认值**，所以这里只登记被页面改过的项；
+    删掉一行就等于让该项回落到 env / 默认值（设置页上的「恢复默认」）。
+    值统一存字符串，类型和取值范围由 ``common/settings.py`` 的 SPEC 负责校验，
+    表本身不做类型约束 —— 加一项配置只改 SPEC，不动 DDL。
+    密钥类（API_KEY / CALLBACK_SIGN_SECRET）也存明文在这张表里，因为只有运行时需要
+    它原文；读侧接口一律掩码回显，且这张表不应开放给只读角色。后台口令例外，
+    存的是 PBKDF2 哈希（ADMIN_PASSCODE），不可逆推。
+    """
+
+    __tablename__ = "flow_settings"
+
+    cfg_key: Mapped[str] = mapped_column(String(64), primary_key=True, comment="配置键")
+    cfg_value: Mapped[str] = mapped_column(Text, nullable=False, comment="配置值")
+    updated_by: Mapped[str | None] = mapped_column(String(64), comment="修改人")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, comment="修改时间",
+    )
+
+    __table_args__ = ({"comment": "流程配置覆盖表"},)
+
+
+class FlowPromptOverrideRow(Base):
+    """提示词分段覆盖：主键 ``(flow_type, node, part)``，一行一段。
+
+    「分段」是指一条 prompt 拆成角色设定 / 红线 / 输出契约 / 提问模板 / 维度定义
+    这些可独立改写的块，而不是整条 prompt 一份副本 —— 六个分组共用同一条红线时，
+    表里只有 ``("tag_extract", "extract.*", "red_lines")`` 一行，改一次全组生效，
+    模型侧的公共前缀也还在。``node`` 允许伪节点名（``extract.*``、``summary.*``）
+    表示段级覆盖，``dim:1672`` 表示某个维度的值域这类结构化段。
+
+    ``content`` 存原文，**空串是一次真实覆盖**（这段就是要留空），回落默认值走
+    DELETE；这一点和 ``flow_settings`` 不同，那边空串等于删除。校验在
+    ``common/prompt_overrides.py`` + 各流程的 ``prompt_parts.py`` 里做，表本身
+    不约束内容。
+    """
+
+    __tablename__ = "flow_prompt_overrides"
+
+    flow_type: Mapped[str] = mapped_column(String(64), primary_key=True, comment="流程类型")
+    node: Mapped[str] = mapped_column(String(64), primary_key=True, comment="节点名")
+    part: Mapped[str] = mapped_column(String(32), primary_key=True, comment="段落名")
+    content: Mapped[str] = mapped_column(Text, nullable=False, comment="覆盖内容")
+    updated_by: Mapped[str | None] = mapped_column(String(64), comment="修改人")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, comment="修改时间",
+    )
+
+    __table_args__ = ({"comment": "提示词分段覆盖表"},)
+
+
+class FlowParamRow(Base):
+    """流程预设参数：主键 ``(flow_type, name)``，一行一个具名参数。
+
+    三类 ``kind`` 共用这张表：``prompt`` 是提示词正文里 ``{品牌名}`` 那种变量的
+    预设值；``input`` 是任务入参的默认值（提交时不传就用它，传了以传的为准）；
+    ``alias`` 是运行参数的只读别名 —— 那一类 ``value`` 恒为空，真正生效的值在
+    ``binds_to`` 指向的那一层（设置中心键或节点档位链）里，读的时候现取，绝不
+    抄一份进 ``value``，否则同一件事就有两处真相。
+
+    校验都不在表上做：名字合不合法、撞没撞程序自己要用占位符、还有没有提示词段
+    在引用它，全在 ``common/flow_params.py`` 与各流程的 ``prompt_parts.py`` 里判。
+    """
+
+    __tablename__ = "flow_params"
+
+    flow_type: Mapped[str] = mapped_column(String(64), primary_key=True, comment="流程类型")
+    name: Mapped[str] = mapped_column(String(64), primary_key=True, comment="参数名")
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, comment="prompt/input/alias")
+    value: Mapped[str] = mapped_column(Text, nullable=False, default="", comment="预设值")
+    label: Mapped[str | None] = mapped_column(String(64), comment="中文名")
+    note: Mapped[str | None] = mapped_column(String(255), comment="说明")
+    binds_to: Mapped[str | None] = mapped_column(String(128), comment="别名指向")
+    updated_by: Mapped[str | None] = mapped_column(String(64), comment="修改人")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, comment="修改时间",
+    )
+
+    __table_args__ = ({"comment": "流程预设参数表"},)
+
+
+class FlowPromptDocRow(Base):
+    """一次「贴一份提示词 → 大模型拆解」留一行，主键 ``(flow_type, doc_id)``。
+
+    为什么不直接写成覆盖、而要停一跳：一份原文能落到 221 个格子里的任意几个，一次
+    误解析等于同时改整条流程的判定口径。所以这一行是「还没生效的一次提议」——
+    ``state=pending`` 时库里只有这份草稿，``flow_prompt_overrides`` 一个字没动；
+    人在界面上逐条勾过、点了生效，才转成 ``applied`` 并把改动落进覆盖表。
+
+    ``raw`` 是业务给的那份原文，``rendered`` 是把勾中的改动机械回填出来的整份文档
+    （不是模型另写的一篇，也不是第二次调用 —— 界面上给人看的就是这一份，和运行时的
+    生效文本同一来源）。``rollback`` 存生效那一刻各格子的旧值（旧值不存在 = 该删），
+    「退回这一版」按它原样还原，不靠 git，也不靠人记得改过什么。
+    """
+
+    __tablename__ = "flow_prompt_docs"
+
+    flow_type: Mapped[str] = mapped_column(String(64), primary_key=True, comment="流程类型")
+    doc_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment="文档号")
+    state: Mapped[str] = mapped_column(String(16), nullable=False, default="pending",
+                                       comment="pending/applied/reverted/discarded")
+    # MySQL 的 TEXT 只有 64KB（≈2 万汉字），一份原文加回填出来的整份文档随便就超；
+    # 和步骤正文同一套处理，长文本在 MySQL 侧一律换 LONGTEXT。
+    raw: Mapped[str] = mapped_column(_LONGTEXT, nullable=False, comment="业务原文")
+    rendered: Mapped[str] = mapped_column(_LONGTEXT, nullable=False, default="",
+                                          comment="解析出的整份文档")
+    edits: Mapped[list[Any] | None] = mapped_column(JSON, comment="要落的格子")
+    blocked: Mapped[list[Any] | None] = mapped_column(JSON, comment="校验没过的行")
+    params: Mapped[list[Any] | None] = mapped_column(JSON, comment="预设变量改动")
+    notes: Mapped[list[Any] | None] = mapped_column(JSON, comment="需要改代码的说明")
+    usage: Mapped[dict[str, Any] | None] = mapped_column(JSON, comment="token 账")
+    rollback: Mapped[list[Any] | None] = mapped_column(JSON, comment="退回这一版的旧值")
+    model: Mapped[str | None] = mapped_column(String(64), comment="解析用的模型")
+    error: Mapped[str | None] = mapped_column(Text, comment="调用失败原因")
+    edit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, comment="改动行数")
+    blocked_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0,
+                                               comment="被拦行数")
+    updated_by: Mapped[str | None] = mapped_column(String(64), comment="操作人")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, comment="解析时间",
+    )
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime, comment="生效时间")
+
+    __table_args__ = (
+        Index("ix_prompt_docs_state", "flow_type", "state", "created_at"),
+        {"comment": "提示词解析草稿表"},
+    )
+
+
 # ---------------------------------------------------------------------------
 # 引擎 / 会话工厂（模块级单例，由 runtime 在启动时初始化）
 # ---------------------------------------------------------------------------
@@ -287,6 +423,35 @@ def resolve_url() -> str:
     )
 
 
+def _patch_aiomysql_bytes_escape() -> bool:
+    """把 aiomysql 与 PyMySQL 之间断掉的 bytes 转义补回去。
+
+    为什么必须补：步骤正文 ``flow_task_steps.data`` 存的是 JSON/gzip **字节**，
+    每一次步骤写入都带一个 bytes 绑定参数。PyMySQL 1.2 把历史别名
+    ``escape_bytes_prefixed`` 换成了字符串常量 ``"DO NOT IMPORT THIS!!!"``，
+    而 aiomysql 0.3.2 的 ``Connection.escape`` 仍然在模块顶层 import 它并在遇到
+    bytes 时直接调用 —— 于是抛 ``TypeError: 'str' object is not callable``。
+    表现完全不像是驱动问题：流程第一步 ``receive`` 只发出一个 start 事件就没了下文，
+    任务反复重跑、看板只剩「pending」。
+
+    两边都已是最新发行版（aiomysql 0.3.2 / PyMySQL 1.2.3），升级解决不了；
+    换回的实现就是 PyMySQL 自己的 ``escape_bytes``（产出 ``_binary X'<hex>'``），
+    与 aiomysql 当年想要的语义一致。只在名字确实坏了的时候才动手，
+    所以新旧 PyMySQL 上都是无害的。
+    """
+    try:
+        import aiomysql.connection as amc
+        from pymysql.converters import escape_bytes
+    except ImportError:  # 本机没装驱动（纯 SQLite 跑法）
+        return False
+    if callable(getattr(amc, "escape_bytes_prefixed", None)):
+        return False
+    amc.escape_bytes_prefixed = lambda obj: escape_bytes(obj)
+    print("[task_db] 已补上 aiomysql 的 bytes 转义（PyMySQL 1.2.x 把别名换成了字符串）",
+          flush=True)
+    return True
+
+
 async def init_db(url: str | None = None, *, create_tables: bool = True):
     """建引擎、（可选）建表。幂等：重复调用只在 URL 变化时重建。
 
@@ -304,6 +469,7 @@ async def init_db(url: str | None = None, *, create_tables: bool = True):
     if url.startswith("mysql"):
         # RDS 会掐空闲连接；不 pre_ping 的话 worker 空闲一阵后第一个任务必报错
         kwargs.update(pool_pre_ping=True, pool_recycle=3600, pool_size=5, max_overflow=10)
+        _patch_aiomysql_bytes_escape()
     _engine = create_async_engine(url, **kwargs)
     _resolved_url = url
     if create_tables:

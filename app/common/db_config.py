@@ -1,12 +1,15 @@
 """MySQL（阿里云 RDS）连接配置 —— 凭证全部来自环境变量，源码不存放任何密钥。
 
 推荐做法：在项目根目录 .env 中配置（.env 已被 .gitignore 忽略，不会提交）：
-    DB_HOST=rm-bp1dd16o34ktj6un0to.mysql.rds.aliyuncs.com
+    DB_HOST=<RDS 连接地址>
     DB_PORT=3306
-    DB_NAME=demo_dev_gp
-    DB_USER=dl
-    DB_PASSWORD=Unicz%sav42&sw#
+    DB_NAME=<库名>
+    DB_USER=<账号>
+    DB_PASSWORD=<口令>
     DB_ENABLED=true        # 设为 false 可关闭 MySQL、回退本地 Redis
+
+这里的示例值一律用占位符，不要把真实地址、账号、口令写进源码或注释 ——
+本文件在 git 跟踪范围内，仓库是公开的，写进来就等于把凭证公开。真实值只放 .env。
 
 也可在启动进程时直接 export / set 这些环境变量。
 本模块会用 python-dotenv 从项目根 .env 载入（若存在）。

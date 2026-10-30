@@ -34,6 +34,11 @@ from common.flow_store import get_store, store_kind
 
 
 def _int_env(name: str, default: int) -> int:
+    """整型配置：优先设置中心（DB > env > 默认），设置表不可用时退回 env 读法。"""
+    from common import settings
+
+    if name in settings.SPEC:
+        return settings.get_int(name)
     try:
         return int(os.getenv(name, "") or default)
     except ValueError:
@@ -41,6 +46,10 @@ def _int_env(name: str, default: int) -> int:
 
 
 def _float_env(name: str, default: float) -> float:
+    from common import settings
+
+    if name in settings.SPEC:
+        return settings.get_float(name)
     try:
         return float(os.getenv(name, "") or default)
     except ValueError:
@@ -146,6 +155,14 @@ class FlowWorkerPool:
     async def _execute(self, task) -> None:
         from flows import FlowFailure, get_flow  # 延迟导入：避免与流程注册互相依赖
 
+        # 每个任务开工前对齐一次提示词覆盖（TTL 5 秒内不打库）。放在这里而不是 worker
+        # 启动时：页面上改了红线，下一个任务就该用新的，不该等重启。
+        from common import flow_params as fpr
+        from common import prompt_overrides
+
+        await prompt_overrides.load()
+        await fpr.load()
+
         fid = task.task_id
         store = get_store()
         progress = _ProgressSink(fid, self.flush_secs, self.node_id)
@@ -157,6 +174,12 @@ class FlowWorkerPool:
         ctx: dict[str, Any] = dict(task.input or {})
         ctx.setdefault("flow_id", fid)
         ctx.setdefault("flow_type", task.flow_type)
+        # 流程预设参数的两处作用点，都只在「这一次没传」时兜底：入参默认值直接补进
+        # ctx 的空字段（提交时传了就以传的为准，预设不覆盖真实入参）；提示词变量的
+        # 覆盖值放进任务上下文，由 prompt 拼装和校验器同一个来源读。
+        for k, v in fpr.input_defaults(task.flow_type).items():
+            ctx.setdefault(k, v)
+        fpr.set_request_params(ctx.get("params") or {}, task.flow_type)
         decision = await task_repo.take_decision(fid)
         if decision is not None:
             ctx["__decision__"] = decision
@@ -435,6 +458,12 @@ class _ProgressSink:
 # ---------------------------------------------------------------------------
 
 class Sweeper:
+    """租约过期回收 + 按保留窗口清理。
+
+    每轮都重新读设置中心，所以保留窗口是热生效的：页面把事件保留从 7 天改成 1 天，
+    下一轮清理就按新窗口执行，不用重启。间隔本身改了要重启（协程已经在 sleep 里）。
+    """
+
     def __init__(self, interval: float | None = None, purge_days: int | None = None) -> None:
         self.interval = interval if interval is not None else _int_env("FLOW_SWEEP_INTERVAL", 30)
         self.purge_before = _int_env("FLOW_EVENT_RETENTION_SECS", 7 * 86400)
@@ -442,6 +471,7 @@ class Sweeper:
         self._task: asyncio.Task | None = None
         self._rounds = 0
         self.last_stats: dict[str, int] = {}
+        self.last_purge: dict[str, int] = {}
 
     async def start(self) -> None:
         if self._task is None:
@@ -454,17 +484,22 @@ class Sweeper:
             self._task = None
 
     async def _run(self) -> None:
+        from common import retention, settings
+
         while True:
             await asyncio.sleep(self.interval)
             try:
+                await settings.load()          # 让清理窗口跟上页面上的改动
                 self.last_stats = await task_repo.sweep_expired_leases()
                 if self.last_stats.get("requeued") or self.last_stats.get("failed"):
                     print(f"[sweeper] 回收过期租约: {self.last_stats}", flush=True)
                 self._rounds += 1
-                if self._rounds % self.purge_every == 0:
-                    n = await task_repo.purge_events(self.purge_before)
-                    if n:
-                        print(f"[sweeper] 清理过期事件 {n} 条", flush=True)
+                every = _int_env("FLOW_EVENT_PURGE_EVERY", 20)
+                if every > 0 and self._rounds % every == 0:
+                    n = await retention.apply()
+                    self.last_purge = n
+                    if any(n.values()):
+                        print(f"[sweeper] 按保留窗口清理: {n}", flush=True)
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # pragma: no cover

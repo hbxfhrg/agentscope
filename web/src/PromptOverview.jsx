@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import PromptPanel from "./PromptPanel.jsx";
 import PromptParse from "./PromptParse.jsx";
 import TemplateEditor from "./TemplateEditor.jsx";
-import Layer, { small } from "./Layer.jsx";
+import { small } from "./Layer.jsx";
 import { SOURCE_LABEL, isRuntime, usePromptMeta, wholeParts } from "./promptMeta.js";
 
 // 一条流程的提示词总览：进来看第一眼就知道「模型每一步读到的是哪份文字、现在是谁说了算」。
@@ -12,6 +12,10 @@ import { SOURCE_LABEL, isRuntime, usePromptMeta, wholeParts } from "./promptMeta
 // （extract_base 这种）是代码里的，业务人员没有理由知道。这一层把顺序反过来：先给全部
 // 步骤按跑的先后排开，每行直接说它有几份正文、多少字、代码默认还是已被改过，点进去就是
 // 那一整屏的模板编辑器。右栏那个页签没删，它管「我正在看这个结点，顺手改它」这条路。
+//
+// 挂的位置：编排台图上方大页签「提示词」的主区，不再是一整屏盖上去的弹层 —— 看流程、
+// 看配置是同一层的两种看法，切换不该连左边的流程清单一起盖掉；换一条流程不用先退出再进。
+// 里面的模板编辑器和解析层还是整屏壳（Layer）：单份正文、拆解确认要的是不被打扰的一屏。
 //
 // 三段的分法不是前端猜的：公共段是 node 以 .* 结尾那两行（流程自己声明的），模型调用步
 // 是有整份模板的那些，维度行管的是取值口径（值域/上限/同义词），它们不进正文、但被上面
@@ -32,6 +36,26 @@ const row = {
   padding: "8px 10px",
   margin: "6px 0",
   background: "#0d1117",
+};
+// 嵌在编排台中间那列的壳：深底、配色和原来那层整屏一致 —— 业务在页签和弹层之间跳，
+// 不该觉得自己换了工具。高度吃满父容器，滚动只发生在正文里，页签条永远露在头顶。
+const wrap = {
+  height: "100%",
+  display: "flex",
+  flexDirection: "column",
+  background: "#0d1117",
+  color: "#e6edf3",
+  overflow: "hidden",
+};
+const headBtn = {
+  marginLeft: "auto",
+  padding: "2px 10px",
+  fontSize: 13,
+  border: "1px solid #30363d",
+  borderRadius: 6,
+  background: "transparent",
+  color: "#8b949e",
+  cursor: "pointer",
 };
 
 function SourceTag({ source }) {
@@ -111,16 +135,16 @@ export default function PromptOverview({ type, flowName, msg, onMsg, onClose }) 
 
   if (err) {
     return (
-      <Layer flowName={flowName} type={type} onClose={onClose} listenEsc={false}>
+      <div style={{ ...wrap, padding: 16 }}>
         <div style={{ fontSize: 13, color: "#ff7b72" }}>{err}</div>
-      </Layer>
+      </div>
     );
   }
   if (!meta) {
     return (
-      <Layer flowName={flowName} type={type} onClose={onClose} listenEsc={false}>
+      <div style={{ ...wrap, padding: 16 }}>
         <div style={small}>段落清单加载中…</div>
-      </Layer>
+      </div>
     );
   }
 
@@ -184,7 +208,28 @@ export default function PromptOverview({ type, flowName, msg, onMsg, onClose }) 
   const sc = meta.selfCheck || {};
   const hasTextParts = (n) => (n.parts || []).some((p) => !isRuntime(p));
   return (
-    <Layer flowName={flowName} type={type} onClose={onClose} msg={msg} listenEsc={false}>
+    <div style={wrap}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          padding: "10px 16px",
+          borderBottom: "1px solid #30363d",
+          background: "#161b22",
+          flexShrink: 0,
+        }}
+      >
+        <b style={{ fontSize: 15 }}>提示词模板</b>
+        <span style={{ fontSize: 12, color: "#8b949e" }}>
+          {flowName || type} · <code>{type}</code>
+        </span>
+        {msg && <span style={{ fontSize: 12, color: "#7ee787", maxWidth: 460 }}>{msg}</span>}
+        <button style={headBtn} onClick={onClose}>
+          返回流程
+        </button>
+      </div>
+      <div style={{ overflowY: "auto", padding: "10px 16px 16px" }}>
       <div style={small}>
         这一层管<b style={{ color: "#e6edf3" }}>模型每一步读到什么文字</b>：改的是数据，落库后下一次运行就按这一版拼，
         「恢复默认」= 删掉那一行覆盖。校验在写入之前 —— 模板丢了占位符、值域漏了「未提及」、
@@ -280,7 +325,8 @@ export default function PromptOverview({ type, flowName, msg, onMsg, onClose }) 
           onClose={() => setParseOpen(false)}
         />
       )}
-    </Layer>
+      </div>
+    </div>
   );
 }
 
@@ -293,5 +339,5 @@ function SectionTitle({ title, note }) {
   );
 }
 
-// 那层壳（盖满整屏 + 顶部就地回话 + ESC 关闭）收在 Layer.jsx：总览层和它里面的解析层
-// 必须长得一样，业务在两层之间来回跳时不该以为自己换了工具。
+// 里面的解析层、模板编辑器那两块整屏壳（盖满整屏 + 顶部就地回话 + ESC 关闭）收在
+// Layer.jsx：它们必须长得一样，业务在两层之间来回跳时不该以为自己换了工具。

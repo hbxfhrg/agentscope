@@ -7,7 +7,7 @@ import PromptPanel from "./PromptPanel.jsx";
 import PromptOverview from "./PromptOverview.jsx";
 import ParamsPanel from "./ParamsPanel.jsx";
 
-// 流程卡片上那两个小按钮（提示词 / 参数）：浅底页面里的一枚小 chip，激活时反色。
+// 流程卡片上的小按钮（参数）：浅底页面里的一枚小 chip，激活时反色。
 const cardBtn = (active) => ({
   padding: "2px 8px",
   fontSize: 11,
@@ -171,7 +171,10 @@ export default function App({ mode = "run" }) {
   // 排在节点面板的页签条里会被读成「节点的第三层」；改成流程卡片上的弹层。
   const [panelTab, setPanelTab] = useState("code");
   const [paramsOpen, setParamsOpen] = useState(false);
-  const [promptOpen, setPromptOpen] = useState(false);
+  // 编排台主区的大页签：流程（图）/ 提示词（整条流程的配置总览）。这一屏管的是
+  // 「整条流程」，不是选中那个节点，所以排在图上方、占满中间整列；右栏那个 430px
+  // 面板是跟着选中节点走的，看配置时用不上，整个让开。
+  const [mainTab, setMainTab] = useState("flow");
   // 哪些流程开放了提示词配置：没声明段落清单的流程不该出现这个入口，否则点开是句
   // 「读不出来」，看着像坏了。读失败就当没有（少一个按钮，不影响跑流程）。
   const [promptable, setPromptable] = useState({});
@@ -269,7 +272,8 @@ export default function App({ mode = "run" }) {
     setSelected(null);
     setShowCode(false);
     setParamsOpen(false);
-    setPromptOpen(false);
+    // 大页签不跟着重置：在配置视图里换一条流程，配置视图就地换成那条的清单；
+    // 新流程不可配时由上面的派生守卫落回流程图，不需要这里抢先退页签。
     setMsg("");
     setText("");
     setFile(null);
@@ -628,6 +632,10 @@ export default function App({ mode = "run" }) {
     }
   };
 
+  // 大页签真正落在哪个：流程没声明段落清单时「提示词」点不开，页签条里也不会出现它，
+  // 这时就算状态停在 prompt（比如清单刚好加载完之前），主区也回流程图，不留一屏空。
+  const tab = mainTab === "prompt" && promptable[type] == null ? "flow" : mainTab;
+
   return (
     <div style={{ display: "flex", height: "100%", overflow: "hidden" }}>
       {/* 列1：树型（仅流程名称） */}
@@ -660,22 +668,10 @@ export default function App({ mode = "run" }) {
               {f.description}
             </div>
             {type === f.key && mode === "edit" && (
-              /* 这两个入口管的都是「一条流程」，不跟着选中节点走，所以挂在卡片上，
-                 点开是一整屏：右侧那列只有 430px，装不下整份模板，也装不下三类参数。
-                 提示词那层管模型每一步读到什么文字，参数那层管正文里花括号的值。 */
+              /* 「参数」管的也是「一条流程」，不跟着选中节点走，所以挂在卡片上，
+                 点开是一整屏：右侧那列只有 430px，装不下三类参数。
+                 提示词不再放这张卡片：它升成了图上方的大页签，和「流程」对着切。 */
               <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
-                {promptable[f.key] != null && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setMsg("");
-                      setPromptOpen(true);
-                    }}
-                    style={cardBtn(promptOpen)}
-                  >
-                    提示词 · {promptable[f.key]} 项
-                  </button>
-                )}
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
@@ -713,9 +709,10 @@ export default function App({ mode = "run" }) {
       </div>
 
       {/* 列2（运行台）：输入参数 + 运行过程 + 最终结果 */}
-      {mode === "edit" ? (
+      {mode === "edit" && tab === "flow" ? (
         /* 编排台的节点相关方法面板挪到最右：中间那列是流程图，改代码时一边看图
-           一边看源码，图占的位置越大越好读。 */
+           一边看源码，图占的位置越大越好读。大页签切到「提示词」时整块让开 ——
+           那一屏管的是整条流程，右栏这 430px 只会把它挤窄。 */
         <div
           style={{
             width: 430,
@@ -765,7 +762,7 @@ export default function App({ mode = "run" }) {
           {panelTab === "prompt" && (
             <div style={{ fontSize: 12, color: "#8b949e", lineHeight: 1.7 }}>
               这两个页签改的都是<b>选中那个节点</b>的东西。想先看整条流程每一步读到什么文字，
-              走左侧流程卡片上的「提示词」；正文里花括号的值在那一屏里就能改，
+              走图上方的大页签「提示词」；正文里花括号的值在那一屏里就能改，
               「参数」页是同一行数据的另一个入口。
             </div>
           )}
@@ -1294,14 +1291,51 @@ export default function App({ mode = "run" }) {
           <div
             style={{
               display: "flex",
-              alignItems: "center",
-              gap: 8,
-              padding: "6px 8px",
+              flexDirection: "column",
+              gap: 2,
               borderBottom: "1px solid #e5e7eb",
               background: "#fff",
               flex: "0 0 auto",
             }}
           >
+            {/* 大页签占一行、节点行另起一行：页签管「这一屏看什么」，节点行管「看流程时
+                挑哪个节点」，两件事不挤一行 —— 标签提取 19 个节点名，挤在同一行页签就被
+                挤到看不见了。没声明段落清单的流程只有流程一个页签，页签条不空着也不假装能点。 */}
+            {promptable[type] != null && (
+              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px" }}>
+                <div style={{ display: "flex", gap: 4, flex: "0 0 auto" }}>
+                  {[
+                    ["flow", "流程"],
+                    ["prompt", `提示词 · ${promptable[type]} 项`],
+                  ].map(([k, label]) => (
+                    <button
+                      key={k}
+                      onClick={() => setMainTab(k)}
+                      style={{
+                        padding: "6px 16px",
+                        fontSize: 13,
+                        fontWeight: 600,
+                        whiteSpace: "nowrap",
+                        cursor: "pointer",
+                        borderRadius: 6,
+                        border: `1px solid ${tab === k ? "#0969da" : "#d0d7de"}`,
+                        background: tab === k ? "#eef4ff" : "#fff",
+                        color: tab === k ? "#0969da" : "#57606a",
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {tab === "prompt" && (
+                  <span style={{ fontSize: 12, color: "#57606a", flex: "1 1 auto" }}>
+                    看配置：这条流程每一步读到什么文字、现在是谁说了算；改完落库，下一次运行就按这一版拼。
+                  </span>
+                )}
+              </div>
+            )}
+            {tab === "flow" && (
+              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px" }}>
             {/* 节点名那一排自己横向滚动：标签提取有 19 个可编辑节点，一排放不下；
                 右边的取景按钮不参与滚动，什么时候都点得到。 */}
             <div
@@ -1382,9 +1416,22 @@ export default function App({ mode = "run" }) {
                 原始大小
               </button>
             </span>
+              </div>
+            )}
           </div>
         )}
         <div style={{ flex: 1, minHeight: 0, position: "relative" }}>
+          {mode === "edit" && tab === "prompt" ? (
+            /* 提示词那屏占满中间整列：左边流程清单还在，换一条流程继续配；
+               右栏节点面板是「选中节点」的东西，这一屏整个让开（见下面的右栏条件）。 */
+            <PromptOverview
+              type={type}
+              flowName={flows.find((f) => f.key === type)?.name || type}
+              msg={msg}
+              onMsg={setMsg}
+              onClose={() => setMainTab("flow")}
+            />
+          ) : (
           <ReactFlow
             nodes={rfNodes}
             edges={rfEdges}
@@ -1407,6 +1454,7 @@ export default function App({ mode = "run" }) {
             <Controls />
             <MiniMap pannable zoomable />
           </ReactFlow>
+          )}
         </div>
       </div>
 
@@ -1742,17 +1790,6 @@ export default function App({ mode = "run" }) {
         </div>
       )}
 
-      {/* 流程提示词总览：一屏看完这条流程每一步读到什么文字，点「改这份正文」进整屏模板。
-          和右栏那个「提示词」页签是同一份底账（promptMeta），改完两边状态一起刷新。 */}
-      {promptOpen && (
-        <PromptOverview
-          type={type}
-          flowName={flows.find((f) => f.key === type)?.name || type}
-          msg={msg}
-          onMsg={setMsg}
-          onClose={() => setPromptOpen(false)}
-        />
-      )}
     </div>
   );
 }

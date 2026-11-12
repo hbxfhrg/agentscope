@@ -29,6 +29,7 @@ if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
 from common import node_runtime as nr          # noqa: E402
+from common import models as md                # noqa: E402
 from common import prompt_overrides as po      # noqa: E402
 from common import settings as st              # noqa: E402
 from flows.badge_qc import prompt_parts as badge_pp  # noqa: E402
@@ -87,6 +88,41 @@ class ModelLayerTest(_Clean):
         self.assertEqual(with_key, ("qwen3.8-flash", "settings"))
         # 没有专属设置项的流程直接落「默认大模型」那一层，不会冒充标签提取那一档
         self.assertEqual(without_key, ("qwen3.7-plus", "global"))
+
+    def test_flow_specific_key_written_in_env_is_that_layer(self):
+        """专属键写在 ``.env`` 就说成 .env 那一层，不说成「设置中心」。
+
+        ``.env.example`` 就教人写 ``DASHSCOPE_VL_MODEL=qwen-vl-max``；把它报成设置中心
+        给的，等于把回落链上那一层 ``.env`` 藏起来 —— 业务会去设置中心找一个只写在启动
+        文件里的键，然后认定「页面上说的落点没用」。
+        """
+        with mock.patch.dict(os.environ, {"TAG_LLM_MODEL": "qwen3.8-flash"}):
+            name, src = nr.model_layers("", "", "TAG_LLM_MODEL")
+        self.assertEqual((name, src), ("qwen3.8-flash", "env"))
+        # 写在设置中心仍然算设置中心，两层同时有时设置中心优先
+        st._vals["TAG_LLM_MODEL"] = "qwen-max"
+        with mock.patch.dict(os.environ, {"TAG_LLM_MODEL": "qwen3.8-flash"}):
+            self.assertEqual(nr.model_layers("", "", "TAG_LLM_MODEL"),
+                             ("qwen-max", "settings"))
+
+    def test_the_env_layer_names_which_key_it_read(self):
+        """落到 .env 时还要说是**哪个** .env 键：识别流程读的是 DASHSCOPE_VL_MODEL。
+
+        页面上那行「来自 .env 的 xxx」只有键名跟着档位一起回，才不至于把视觉档说成
+        文本档 —— 回落链上明明写着 ``.env DASHSCOPE_VL_MODEL``，来源却报 DASHSCOPE_MODEL
+        的话，业务照着去找就找错那一格。
+        """
+        with mock.patch.dict(os.environ, {"DASHSCOPE_VL_MODEL": "qwen3-vl-plus"},
+                             clear=True):
+            rt = nr.resolve_runtime(model_key="DASHSCOPE_VL_MODEL", vl=True)
+        self.assertEqual((rt["model_from"], rt["model_from_key"]),
+                         ("env", "DASHSCOPE_VL_MODEL"))
+        self.assertEqual(rt["model"], "qwen3-vl-plus")
+        with mock.patch.dict(os.environ, {"DASHSCOPE_MODEL": "qwen3.8-flash"},
+                             clear=True):
+            rt2 = nr.resolve_runtime(model_key="TAG_LLM_MODEL")
+        self.assertEqual((rt2["model_from"], rt2["model_from_key"]),
+                         ("env", "DASHSCOPE_MODEL"))
 
     def test_env_is_a_layer_of_its_own(self):
         with mock.patch.dict(os.environ, {"DASHSCOPE_MODEL": "qwen3.8-flash"}):
@@ -180,6 +216,36 @@ class ModelNameCheckTest(unittest.TestCase):
         with self.assertRaises(po.PromptConfigError) as got:
             nr.check_model_name("qwen" + "x" * 80)
         self.assertIn("超过上限", str(got.exception))
+
+    def test_length_cap_is_the_same_one_the_registry_and_settings_use(self):
+        """三处上限必须是同一条，否则清单里登记得进去的名字在编排台选得到、存不进去。
+
+        候选下拉就是从 ``common/models`` 那份清单来的，设置项那六格用的是
+        ``settings.MODEL_NAME_PATTERN``。这里以前写死 60，比另外两处窄 4 个字：
+        接上候选之前没人碰得到，接上之后就是一条能走通再撞墙的路。
+        """
+        import re
+
+        cap = md.MAX_NAME_CHARS
+        ok = "m" * cap
+        too_long = "m" * (cap + 1)
+        self.assertEqual(nr.check_model_name(ok), ok)
+        self.assertEqual(md.check_name(ok), ok)
+        self.assertTrue(re.match(st.MODEL_NAME_PATTERN, ok))
+        for check, err in ((nr.check_model_name, po.PromptConfigError),
+                           (md.check_name, md.ModelError)):
+            with self.assertRaises(err):
+                check(too_long)
+        self.assertIsNone(re.match(st.MODEL_NAME_PATTERN, too_long))
+        # 四条流程各声明各的档位：tag_extract 那两份是自己写的表，不走公共层的默认值，
+        # 所以逐条扫，别只验公共层那一处。
+        from flows.tag_extract import prompt_parts as tag_pp
+        for pp in (text_pp, badge_pp, alarm_pp, tag_pp):
+            for n in pp.nodes():
+                for r in pp.parts_of(n["node"]):
+                    if r.get("kind") == "model":
+                        self.assertEqual(r["max_chars"], cap,
+                                         f"{pp.__name__} / {n['node']} 的模型名上限和清单不一致")
 
 
 # ---------------------------------------------------------------------------
@@ -330,13 +396,23 @@ class TagExtractChainStillSaysItsOwnLayers(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class _CaptureCall(_Clean):
-    """替掉 ``chat_completion``，看 kwargs；不打模型、不花钱。"""
+    """替掉 ``chat_completion``，看 kwargs；不打模型、不花钱。
+
+    替的名字只有一个，替的位置有两种：流程自己直接调 ``chat_completion`` 的，替流程模块
+    里那个名字；经公共层 ``model_json`` 调的（文本质检 / 工牌质检 —— 那段「调 → 解析 →
+    降级」以前两条流程各抄一份，现在并成一份），流程模块里已经没有 ``chat_completion``
+    了，得替 ``common.llm_client`` 里的。这类事正是接线之后最容易悄悄失效的地方，所以
+    两种位置都留在这一个 harness 里，而不是各写一套。
+    """
 
     MODULE = None
     CALL = "chat_completion"
+    VIA_CLIENT = False      # True = 这一条流程经公共层 model_json 打模型
 
     def capture(self, coro):
         import asyncio
+
+        from common import llm_client
 
         seen: dict = {}
 
@@ -345,7 +421,8 @@ class _CaptureCall(_Clean):
             seen["system"] = system
             return "{}"
 
-        with mock.patch.object(self.MODULE, self.CALL, fake), \
+        target = llm_client if self.VIA_CLIENT else self.MODULE
+        with mock.patch.object(target, self.CALL, fake), \
                 mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": "k"}):
             asyncio.run(coro)
         return seen
@@ -353,6 +430,7 @@ class _CaptureCall(_Clean):
 
 class TextQcWiringTest(_CaptureCall):
     MODULE = None      # 延迟到 setUp：顶层 import 流程模块会把发现流程的动作提前
+    VIA_CLIENT = True
 
     def setUp(self):
         super().setUp()
@@ -393,6 +471,7 @@ class TextQcWiringTest(_CaptureCall):
 
 class BadgeQcWiringTest(_CaptureCall):
     MODULE = None
+    VIA_CLIENT = True
 
     def setUp(self):
         super().setUp()

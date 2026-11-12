@@ -15,7 +15,7 @@
 from typing import Any
 from uuid import uuid4
 
-from common import result_refs, runtime, task_db, task_repo
+from common import flow_store, result_refs, runtime, step_view, task_db, task_repo
 from flows import get_flow
 
 
@@ -38,6 +38,7 @@ async def run_flow(
     callback_url: str | None = None,
     session_id: str | None = None,
     dedupe_key: str | None = None,
+    tenant_id: str | None = None,
 ) -> dict:
     """提交并等待流程到终态/挂起点，返回结果 ctx。
 
@@ -62,7 +63,7 @@ async def run_flow(
         else:
             row, _ = await task_repo.submit(
                 ftype, input=ctx, biz_key=key, callback_url=callback_url,
-                session_id=session_id, dedupe_key=dedupe_key,
+                session_id=session_id, dedupe_key=dedupe_key, tenant_id=tenant_id,
             )
 
     finished = await runtime.await_terminal(
@@ -75,11 +76,23 @@ async def run_flow(
     return await _to_ctx_dict(finished, key)
 
 
+async def _suspended_steps(task_id: str) -> dict[str, Any]:
+    """挂起中的任务：把步骤表拼回 ctx 形状（``步骤名 -> 输出``），与终态读法一致。"""
+    data = await flow_store.get_store().snapshot(task_id)
+    return {k: step_view.unwrap(v)
+            for k, v in data.items() if not flow_store.is_engine_internal(k)}
+
+
 async def _to_ctx_dict(row: Any, key: str) -> dict:
     """任务行 → 引擎 ctx 形状（保持老调用方读法不变）。"""
     # 大正文在主表里只是引用，老调用方读的是 ctx["步骤名"]["字段"]，这里换回全文
     result = await result_refs.expand(row.result or {}, row.task_id)
     out: dict[str, Any] = dict(result.get("steps") or {})
+    if not out and row.status == task_db.AWAITING:
+        # 挂起时主表的 result 还没写（只有 finish_succeeded 才落），已完成步骤只存在
+        # 步骤表里。不补这一刀，/api/ai/intent 在 clarify / pending_confirm 两态读到
+        # 的就是空 ctx，回给调用方的永远是「一份空配置 + 你希望设置为：全天。」。
+        out = await _suspended_steps(row.task_id)
     out["_fid"] = row.task_id
     out["_biz_key"] = key
     out["_status"] = row.status

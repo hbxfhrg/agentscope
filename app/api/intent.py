@@ -8,8 +8,13 @@ status 映射（文档 3.3.2.2 A/B/C + 保存）：
     clarify          任务挂起于 clarify_time（缺时间等）  -> 返回问题等回答
     pending_confirm  任务挂起于 confirm_save（配置完整）  -> 返回复述文案等确认
     saved            任务完成                            -> 返回最终配置
-    unsupported      任务失败（能力边界外/无法理解）      -> 返回引导文案
+    unsupported      任务失败                            -> 返回引导文案
     running          同步等待超时，任务仍在跑            -> 返回 task_id 供轮询
+
+``unsupported`` 里其实混着两回事，用 ``data.code`` 分：``null`` 是这句需求本身超出能力
+边界（该引导），非 ``null`` 是这次调用真出事了（文档 §5.4.4.5 的七类之一，该按码兜底）。
+加这一格而不是新加一个 status，是因为 APP 侧已经按这四个 status 画流程了，多一个值
+等于让每条客户端都要重新分支。
 会话状态不再放进程内存（原来是一个 dict，重启即丢、多实例不共享），
 改为 session_id -> 任务行 直接查库。
 """
@@ -17,13 +22,16 @@ import time
 import uuid
 from typing import Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from common import alarm_core as core
+from common import error_codes as ec
 from common import task_db, task_repo
 from common.flow_runner import FlowTimeout, run_flow
 from common.result import ok_envelope
+
+from ._auth import tenant_id_of
 
 router = APIRouter()
 
@@ -44,10 +52,12 @@ def _strip_engine_prefix(msg: str) -> str:
 
 
 @router.post("/api/ai/intent")
-async def ai_intent(req: IntentRequest) -> dict:
+async def ai_intent(request: Request, req: IntentRequest) -> dict:
     start = time.time()
+    # 归属按请求携带的密钥记，body 里没有这个字段，也不许有
+    who = tenant_id_of(request)
     sid = req.session_id or uuid.uuid4().hex[:12]
-    sess = await task_repo.latest_by_session(sid, _CONFIG_FLOW)
+    sess = await task_repo.latest_by_session(sid, _CONFIG_FLOW, tenant_id=who)
     resume = sess is not None and sess.status == task_db.AWAITING
     key = sess.biz_key if sess is not None else f"intent:{sid}"
 
@@ -60,7 +70,7 @@ async def ai_intent(req: IntentRequest) -> dict:
         result = await run_flow(
             _CONFIG_FLOW, {"text": req.message}, key,
             resume=resume, decision=decision,
-            wait_secs=req.wait_secs, session_id=sid,
+            wait_secs=req.wait_secs, session_id=sid, tenant_id=who,
         )
     except FlowTimeout as e:
         return ok_envelope({
@@ -70,9 +80,11 @@ async def ai_intent(req: IntentRequest) -> dict:
             "elapsed_ms": int((time.time() - start) * 1000),
         }, valuetype="json")
     except RuntimeError as e:
+        # 「超出能力边界」那句是模型给的业务文案，不带码；带 CODE 前缀的是这次调用坏了
+        code, reply = ec.split(_strip_engine_prefix(str(e)))
         return ok_envelope({
-            "session_id": sid, "status": "unsupported",
-            "reply": _strip_engine_prefix(str(e)),
+            "session_id": sid, "status": "unsupported", "code": code,
+            "reply": reply,
             "config": core.draft_default(), "clarify": None, "confirm_text": None,
             "elapsed_ms": int((time.time() - start) * 1000),
         }, valuetype="json")

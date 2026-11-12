@@ -30,8 +30,10 @@ import re
 from typing import Any
 
 from common import flow_params as fpr
+from common import models as md
 from common import prompt_overrides as po
 from common import prompt_template as pt
+from common.tag_pipeline import REMARK_MAX_CHARS, SUPPORTING_REFS_MAX
 
 from .dimensions import (
     DIMENSIONS,
@@ -78,9 +80,19 @@ UNMARKED_SPEAKERS = "【注意】本文未标注说话人，把提问的一方�
 OUTPUT_SHAPE = (
     "只输出一个 JSON 对象，不要代码块、不要解释、不要思维链：\n"
     '{"items": [{"id": "维度编号", "value": "取值", "is_match": true, '
-    '"remarks": "为什么这么判（一句话）", "refs": [证据句子编号]}]}\n'
-    "refs 里填对话每行开头的 [数字]，照抄编号即可，不要复述原文 —— 原文由程序回填。"
-    "没有证据就填 []。"
+    '"remarks": "一句话结论", "refs": [最能佐证的一句编号], '
+    '"supporting_refs": [其余编号]}]}\n'
+    "refs 里填对话每行开头的 [数字]，照抄编号即可，不要复述原文 —— 原文由程序回填。\n"
+    "remarks 只挑重点，一句话讲清「判成什么、凭哪一点」，"
+    f"不超过 {REMARK_MAX_CHARS} 字。"
+    "不要复述对话（原文另有字段给）、不要写推演过程、这句话里不要夹 [编号]，"
+    "证据一律走 refs。\n"
+    "取值是「未提及」时 remarks 就直说没提到，不要论证为什么没提到 —— "
+    "没提到就是没提到，不需要拿别的句子来证明。\n"
+    f"refs 只放一个编号：从这些句子里挑最直接证明这个取值的那一句，业务看的就是这一句。"
+    f"确实还要别的句子撑着，把编号写进 supporting_refs（最多 {SUPPORTING_REFS_MAX} 个），"
+    "不需要就不写这个字段。\n"
+    "没有证据就 refs 填 []。"
 )
 
 EXTRACT_USER_SCAFFOLD = (
@@ -102,21 +114,28 @@ SUMMARY_PERSONA = (
 )
 
 SUMMARY_REQUIREMENTS = (
-    "要求：2~4 句、连贯、只写取值里有依据的内容，括号里标注证据编号；"
-    "相关维度全是「未提及」时 value 给空字符串、is_match 给 false，不要编。"
+    "要求：2~4 句、连贯；只能说下面清单里出现过的取值和数字 —— 清单里没有的具体金额、"
+    "车型、颜色、动作、品牌，一个字都不要补。相关维度全是「未提及」时 value 给空字符串、"
+    "is_match 给 false，不要编。总结句是给业务读的通顺文字：不要标证据编号、不要贴对话原话，"
+    "依据看 detailed_extraction 那一份结果。"
 )
 
 SUMMARY_OUTPUT_SHAPE = (
     "只输出一个 JSON 对象："
-    '{"value": "总结句（标注[编号]）", "remarks": "一句话说明", "refs": [证据句子编号]}，'
-    "不要代码块和多余文字。"
+    '{"value": "总结句", "remarks": "一句话说明"}，不要代码块和多余文字。\n'
+    f"remarks 只挑重点，不超过 {REMARK_MAX_CHARS} 字，说清这个标签判成了什么 "
+    "—— 不要复述总结句、不要写推演过程。\n"
+    "相关维度全是「未提及」时 remarks 就直说没提到，不要论证为什么没提到 —— "
+    "没提到就是没提到，不需要引原话来证明一件事没发生。"
 )
 
 SUMMARY_USER_SCAFFOLD = (
     # 默认不带对话原文。每个总结调用各带一份 1.5 万字，实测是整条链路一半的输入 token，
-    # 而它们判的是已经校验过的全部维度取值 —— 编号就在 {facts} 每行末尾，证据原文由
-    # 程序按编号回填，模型再读一遍原文不改变任何结论。要带回去就在页面上把
+    # 而 {facts} 只有已校验的取值 —— 七次调用加起来实测 498 字。带回去就在页面上把
     # {dialogue} 写回这一段（占位符声明成可选就是留给这个的）。
+    # 取值以外的东西不进这份清单：提取时写的 remarks 是模型的判断句，实测会和取值打架
+    # （一条冒出「全程深度参与试驾」，而体验动作那维的取值里没试驾），给它开第二条入口
+    # 就等于把业务置疑的「总结和提取对不上」重新引回来。
     "标签名称：{name}\n"
     "这个标签要讲什么：{desc}\n\n"
     "【已提取维度取值】\n{facts}\n"
@@ -260,7 +279,7 @@ EXTRACT_PARTS: list[dict] = [
      "default": UNMARKED_SPEAKERS, "max_chars": 500,
      "hint": "只在转写里认不出「客户：/员工：」时才拼进 system，其余情况这段不出现。"},
     {"key": "model", "label": "本节点用哪个模型", "kind": "model", "scope": "runtime",
-     "shared": True, "max_chars": 60, "default": "",
+     "shared": True, "max_chars": md.MAX_NAME_CHARS, "default": "",
      "hint": "留空 = 用设置中心的 TAG_LLM_MODEL。实测同一份分组 prompt：qwen3.8-flash"
              " 关思考 20/21 维约 0.07 元，qwen-max 只交回 11/21 维（撞 8,192 输出上限）"
              "—— 那一次是 21 维清单，维度增减后这两个数只用来比模型、不用来看现在齐不齐。"
@@ -287,7 +306,7 @@ SUMMARY_PARTS: list[dict] = [
              f"{len(checklist_ids())} 项取值，不是重读原文。"},
     {"key": "requirements", "label": "总结要求", "kind": "text", "scope": "system",
      "default": SUMMARY_REQUIREMENTS, "max_chars": 1500,
-     "hint": "句数、要不要标编号、全未提及怎么给，都在这段。"},
+     "hint": "句数、要不要带依据、全未提及怎么给，都在这段。"},
     {"key": "output_shape", "label": "输出契约", "kind": "text", "scope": "system",
      "default": SUMMARY_OUTPUT_SHAPE, "max_chars": 2000,
      "hint": "字段名和 rules.repair_summary 读的那几个 key 对应。"},
@@ -298,16 +317,19 @@ SUMMARY_PARTS: list[dict] = [
      "optional": ("dialogue",), "max_chars": 6000,
      "hint": f"默认不写 {{dialogue}}：{len(SUMMARY_TAGS)} 个总结调用各带一份 1.5 万字对话，"
              f"实测占整条链路一半的输入 token，而它们判的是已校验的 "
-             f"{len(checklist_ids())} 项取值，证据编号就列在 {{facts}} 每行末尾，"
-             "原文回填由程序按编号做。想让模型再核对一遍原文就把 {dialogue} 写回来"
+             f"{len(checklist_ids())} 项取值。想让模型再核对一遍原文就把 {{dialogue}} 写回来"
              "（连同上面那行小标题），这一次改动会同时反映到计费上。\n"
+             "{facts} 每行只有「编号 维度：取值」这一件事，证据编号和提取时的说明都不再进"
+             "这一份 —— 说明是模型的判断句，实测会和取值自相矛盾，给它开第二条入口就等于把"
+             "「总结和提取对不上」重新引回来。程序还会拿总结句去比对这份清单，说出清单里没有"
+             "的数字或取值词就当场退回重写一次。想改这一口径去「总结要求」「输出契约」两段。\n"
              "{facts} 是程序按已校验的取值现填的：要换成自己写的文字，保存时勾一次确认，"
              "但这个标签涉及的维度编号得一个不少地留在正文里，少一个当场拒。"},
     {"key": "desc", "label": "这个标签讲什么", "kind": "text", "scope": "user",
      "default": "", "max_chars": 800, "shared": False,
      "hint": "每个标签各写各的，不参与段级继承。"},
     {"key": "model", "label": "本节点用哪个模型", "kind": "model", "scope": "runtime",
-     "shared": True, "max_chars": 60, "default": "",
+     "shared": True, "max_chars": md.MAX_NAME_CHARS, "default": "",
      "hint": "留空 = 用设置中心的 TAG_LLM_MODEL。总结是「把已判好的取值串成话」，"
              f"比提取更吃表述质量，可以让 {len(SUMMARY_TAGS)} 个标签走强一档、"
              f"{len(GROUPS)} 组提取留便宜档。"},
@@ -1075,7 +1097,7 @@ def _validate_model(spec: dict, raw: str) -> str:
     """
     from common import node_runtime as nr
 
-    return nr.check_model_name(raw, spec["label"], spec.get("max_chars", 60))
+    return nr.check_model_name(raw, spec["label"], spec.get("max_chars", md.MAX_NAME_CHARS))
 
 
 def _validate_pairs(spec: dict, raw: str, node: str) -> str:
@@ -1213,6 +1235,40 @@ def unresolved_refs() -> list[dict]:
                 out.append({"node": node, "node_label": n["label"],
                             "part": p["key"], "part_label": p["label"], "name": name})
     return out
+
+
+def param_slots() -> list[dict]:
+    """正文里出现的每一个 ``{空}``：在哪几段、参数页上建没建、现在填的是什么。
+
+    参数那一屏以前只报「已定义的变量被几处引用」，于是没建过任何变量的业务看到的是三栏
+    「0 个」，看不出这一页跟自己有什么关系。这里把方向反过来：先扫正文真正留了哪些空，
+    再回头看每个空建没建 —— 空位在正文里，这个事实不该由参数表那一侧说了算。
+
+    程序自己填的那批占位符（``{对话}`` ``{值域}`` 那些）不进清单：列出来会让人以为填了
+    就能改模型看到的内容，而它们运行时会由程序覆盖回去。
+    """
+    reserved = set(reserved_placeholder_names())
+    values = fpr.prompt_values(FLOW_TYPE)
+    where: dict[str, list[dict]] = {}
+    for n in nodes():
+        node = n["node"]
+        try:
+            parts = parts_of(node)
+        except Exception:
+            continue
+        for p in parts:
+            if p.get("runtime"):
+                continue
+            for name in sorted(set(fpr.VAR_REF_RE.findall(p.get("effective") or ""))):
+                if name in reserved:
+                    continue
+                place = {"node": node, "node_label": n["label"],
+                         "part": p["key"], "part_label": p["label"]}
+                at = where.setdefault(name, [])
+                if place not in at:
+                    at.append(place)
+    return [{"name": name, "defined": name in values, "value": values.get(name, ""),
+             "refs": locs} for name, locs in where.items()]
 
 
 def detached_refs() -> list[dict]:

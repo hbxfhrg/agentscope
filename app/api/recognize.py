@@ -8,18 +8,22 @@ alarm_recognize，接口按需要「等结果」或「立即回执 + 回调」�
 宏视侧 HTTP 超时会重推，重推又起一次模型调用。现在用 event_id 做幂等键，
 重复推送只会命中同一条任务。
 
-错误码（文档 5.4.4.5）：IMAGE_UNAVAILABLE / MODEL_TIMEOUT / MODEL_ERROR / PARSE_FAILED。
+错误码（文档 5.4.4.5 的七类异常，码表见 :mod:`common.error_codes`）：失败信封多带一格
+``code``，``error`` 只留可读原因 —— 宏视按码分支，不能靠读中文句子。
 """
 import json
 import time
 from typing import Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
+from common import error_codes as ec
 from common import result_refs, runtime, task_repo
 from common.flow_runner import FlowTimeout, run_flow
 from common.result import fail_envelope, ok_envelope
+
+from ._auth import tenant_id_of, tenant_of
 
 router = APIRouter()
 
@@ -36,6 +40,12 @@ class AlarmConfig(BaseModel):
     """用户自定义告警配置（意图理解确认保存后的结构化规则）。"""
     focus_events: list[str] = Field(default_factory=list, description="重点关注事件")
     mute_events: list[str] = Field(default_factory=list, description="勿扰事件")
+    # 环境/画面质量类干扰（镜头起雾、光线反光、风吹晃动）：不列具体事件，整类勿扰。
+    # 文档 5.2.4.2 第二类的原意是「画面里没有有价值的目标就别告警」，落在 has_valuable_target
+    # 那一格，不是「有目标也压掉」—— 真有人在镜头里，勾了这一项也照样提醒。
+    mute_abstract: bool = Field(
+        default=False,
+        description="环境类干扰勿扰（起雾/反光等）：画面无有效目标时不告警，不压掉真实目标")
     time_range: Optional[TimeRange] = None
     region: Optional[str] = None
 
@@ -83,10 +93,12 @@ async def _receipt(row) -> dict:
 
 
 @router.post("/api/ai/recognize")
-async def ai_recognize(req: RecognizeRequest) -> dict:
+async def ai_recognize(request: Request, req: RecognizeRequest) -> dict:
     """报警图片识别：登记任务 → worker 执行；可同步等结果，也可回调通知。"""
     await runtime.ensure_runtime()
     start = time.time()
+    # 归属按请求携带的密钥记，body 里没有这个字段，也不许有
+    who = tenant_id_of(request)
     payload = _payload(req)
     key = req.event_id or f"recognize:{req.device_id or 'anon'}:{int(start * 1000)}"
     dedupe = f"recognize:{req.event_id}" if req.event_id else None
@@ -96,13 +108,14 @@ async def ai_recognize(req: RecognizeRequest) -> dict:
     if req.callback_url or req.wait_secs <= 0:
         row, _ = await task_repo.submit(
             _RECOGNIZE_FLOW, input=ctx, biz_key=key, dedupe_key=dedupe,
-            session_id=req.device_id, callback_url=req.callback_url,
+            session_id=req.device_id, callback_url=req.callback_url, tenant_id=who,
         )
         return await _receipt(row)
 
     try:
         result = await run_flow(
             _RECOGNIZE_FLOW, ctx, key, wait_secs=req.wait_secs, dedupe_key=dedupe,
+            tenant_id=who,
         )
     except FlowTimeout as e:
         # 等待超时 ≠ 失败：任务还在跑，转成异步回执，结果走查询/回调
@@ -115,7 +128,7 @@ async def ai_recognize(req: RecognizeRequest) -> dict:
                        f"可轮询 /api/ai/tasks/{row.task_id}",
         }, valuetype="json")
     except RuntimeError as e:
-        return fail_envelope(_strip_engine_prefix(str(e)))
+        return ec.fail_envelope(_strip_engine_prefix(str(e)))
 
     data = _data_from(result)
     data["elapsed_ms"] = int((time.time() - start) * 1000)
@@ -123,15 +136,21 @@ async def ai_recognize(req: RecognizeRequest) -> dict:
 
 
 @router.get("/api/ai/recognize/{event_id}")
-async def recognize_result(event_id: str) -> dict:
+async def recognize_result(request: Request, event_id: str) -> dict:
     """按 event_id 取识别结果（异步模式下用这个，或自己订阅回调）。"""
     row = await task_repo.get_by_biz_key(_RECOGNIZE_FLOW, event_id)
+    # 带租户密钥时查不到别家的任务：回的还是同一句「未找到」，不替别人确认这个 ID 存在
+    rec = tenant_of(request)
+    if row is not None and rec is not None and row.tenant_id != rec["tenant_id"]:
+        row = None
     if row is None:
         return fail_envelope(f"未找到 event_id 对应的任务: {event_id}")
     # result 里大正文只是引用，取 match_rules 前要按步回表换成全文
     result = await result_refs.expand(row.result or {}, row.task_id)
+    # 任务行只有 error 一个字符串列（里面是「CODE: 原因」），对外拆成两格
+    code, detail = ec.split(row.error)
     return ok_envelope({
-        "task_id": row.task_id, "status": row.status, "error": row.error,
+        "task_id": row.task_id, "status": row.status, "error": detail, "code": code,
         "match_rules": (result.get("steps") or {}).get("match_rules"),
         "elapsed_ms": result.get("elapsed_ms"),
         "callback_status": row.callback_status,

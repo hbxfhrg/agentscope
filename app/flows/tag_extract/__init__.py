@@ -18,6 +18,13 @@ FLOW_META = {
     ),
     "input": "text",
     "api": "POST /api/ai/tags",
+    # 对外只给这两块。``assemble_result`` 的 quality / meta（生效提示词指纹、每组每标签
+    # 的 token 与模型档、程序动过哪儿的记账）照样落进步骤表，编排台「步骤全文」看得到，
+    # 只是不再跟着回调体和直调回执发给客户。
+    "output": {
+        "node": "assemble_result",
+        "fields": ["detailed_extraction", "summary_tags"],
+    },
 }
 
 __all__ = ["build_flow", "FLOW_META"]

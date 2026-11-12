@@ -33,7 +33,8 @@
     running  -> canceling -> canceled      （已开跑，worker 在步骤边界协作退出）
 """
 import os
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import (
@@ -86,6 +87,59 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+# 起止筛选只到「日」这一档：运营在页面上选的是日历上的两天，库里那一列是 UTC naive
+# 刻度，中间必须换算一次。换算只留下面这一个入口，接口和用例都点它，不留第二份口径。
+_WHEN_DAY = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+_WHEN_STAMP = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:?\d{2})?$")
+
+
+def service_offset_minutes() -> int:
+    """这台机器相对 UTC 的分钟偏移（+480 = UTC+8）。回给页面，时区不一致时看得见。"""
+    return int(datetime.now().astimezone().utcoffset().total_seconds() // 60)
+
+
+def _offset_minutes(raw: str | None) -> int:
+    if not raw:
+        return service_offset_minutes()
+    if raw == "Z":
+        return 0
+    sign = 1 if raw[0] == "+" else -1
+    body = raw[1:].replace(":", "")
+    return sign * (int(body[:2]) * 60 + int(body[2:]))
+
+
+def when_to_utc(text: str, *, end: bool = False) -> datetime:
+    """把「起/止日期」读成能直接和 ``created_at`` 比的 UTC naive datetime。
+
+    - ``YYYY-MM-DD``：起 = 当天 00:00，止 = **次日** 00:00。右开，所以「11-04 ~ 11-04」
+      正好是那一天。把止读成当天 00:00 是这种筛选最阴的一次错：当天跑的全部漏掉，页面上
+      看着像「那天没任务」。
+    - ``YYYY-MM-DDTHH:MM[:SS]``（``T`` 或空格分隔）：按那一刻，``end`` 不再加一天。
+    - 末尾可带偏移（``Z`` / ``+08:00``）：带了就按它换算，调用方跨时区部署时自己说清。
+      没带就按**服务本地时区**理解 —— 这台机器和运营在同一个时区，页面直接发日期就够，
+      接口再把展开后的 UTC 区间和这个偏移一起回显。
+
+    读不出来抛 ``ValueError``，由接口层换成给业务看的那句话。
+    """
+    s = str(text or "").strip()
+    day = _WHEN_DAY.match(s)
+    stamp = None if day else _WHEN_STAMP.match(s)
+    if not day and not stamp:
+        raise ValueError(f"时间格式看不懂：{text!r}（要用 YYYY-MM-DD 或 YYYY-MM-DDTHH:MM）")
+    m = day or stamp
+    groups = m.groups()
+    parts = [int(x) for x in groups[:3]] + ([int(groups[3]), int(groups[4]),
+                                             int(groups[5] or 0)] if stamp else [0, 0, 0])
+    try:
+        naive = datetime(*parts)
+    except ValueError as exc:
+        raise ValueError(f"日期不存在：{text!r}") from exc
+    if day and end:
+        naive += timedelta(days=1)
+    return naive - timedelta(minutes=_offset_minutes(groups[6] if stamp else None))
+
+
 class Base(DeclarativeBase):
     """业务表自己的声明式基类（与框架存储层完全隔离）。"""
 
@@ -114,6 +168,9 @@ class FlowTaskRow(Base):
     session_id: Mapped[str | None] = mapped_column(String(64), comment="会话ID")
     # 提交人/租户标识，仅用于查询与配额归属，调度本身不关心。
     user_id: Mapped[str | None] = mapped_column(String(64), comment="用户ID")
+    # 哪一家调用方提交的：由服务端按请求携带的密钥解析出来写死，调用方在 body 里填的不算
+    # （否则谁都能把自己的账单挂到别人头上）。看板自己跑的流程为 NULL。
+    tenant_id: Mapped[str | None] = mapped_column(String(32), comment="租户ID")
 
     # 状态机见模块 docstring；默认 pending。
     status: Mapped[str] = mapped_column(
@@ -170,6 +227,8 @@ class FlowTaskRow(Base):
         UniqueConstraint("dedupe_key", name="uq_flow_tasks_dedupe_key"),
         Index("ix_flow_type_biz_key", "flow_type", "biz_key"),
         Index("ix_session_id_created", "session_id", "created_at"),
+        # 按调用方查：租户门户的列表和汇总都是「这一家 + 这段时间」，没这条索引就是全表扫
+        Index("ix_tenant_created", "tenant_id", "created_at"),
         # worker 抢活：WHERE status='pending' AND next_retry_at<=now
         Index("ix_status_next_retry", "status", "next_retry_at"),
         # sweeper 收尸：WHERE status='running' AND lease_expires_at<now
@@ -317,6 +376,45 @@ class FlowPromptOverrideRow(Base):
     __table_args__ = ({"comment": "提示词分段覆盖表"},)
 
 
+class FlowPromptOverrideHistRow(Base):
+    """覆盖表每被写或被删一次，追加一行流水（旧值 + 新值都在）。
+
+    为什么覆盖表自己不够：它按 ``(flow_type, node, part)`` 存「现在这一版」，同一段改第二次
+    就把第一次冲掉 —— 业务把预算值域改坏了，界面上既看不到上一版长什么样，也说不出是谁
+    哪天改的，只能凭记忆重打。``flow_prompt_docs.rollback`` 那一列只在「贴整份提示词让模型
+    拆」那条路上记账，手改一格不留痕，所以补一张只追加的流水表。
+
+    旧值/新值都存，不靠「下一行的旧值 = 上一行的新值」串链：链一断（清理、迁移、漏写）
+    整条历史就错位，而这一屏要的只是「把这一格退回那一版」，一行自足最省事。
+    ``old_content`` 为 NULL 表示改之前没有覆盖（这一格此前吃代码默认值），``new_content``
+    为 NULL 表示这次是删除（回落到段级或默认）。
+    """
+
+    __tablename__ = "flow_prompt_override_hist"
+
+    # 和 flow_task_events 同款：SQLite 只有 INTEGER PRIMARY KEY 才自增，BIGINT 会退化成
+    # NOT NULL 且不自增（插入即报错），MySQL 侧要 BIGINT 才够长期累积。
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True, autoincrement=True,
+    )
+    flow_type: Mapped[str] = mapped_column(String(64), nullable=False, comment="流程类型")
+    node: Mapped[str] = mapped_column(String(64), nullable=False, comment="节点名")
+    part: Mapped[str] = mapped_column(String(32), nullable=False, comment="段落名")
+    action: Mapped[str] = mapped_column(String(8), nullable=False, comment="set/delete")
+    old_content: Mapped[str | None] = mapped_column(_LONGTEXT, comment="改之前")
+    new_content: Mapped[str | None] = mapped_column(_LONGTEXT, comment="改之后")
+    updated_by: Mapped[str | None] = mapped_column(String(64), comment="操作人")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, comment="改动时间",
+    )
+
+    __table_args__ = (
+        Index("ix_override_hist_target", "flow_type", "node", "part", "created_at"),
+        {"comment": "提示词覆盖改动流水表"},
+    )
+
+
 class FlowParamRow(Base):
     """流程预设参数：主键 ``(flow_type, name)``，一行一个具名参数。
 
@@ -395,6 +493,314 @@ class FlowPromptDocRow(Base):
     )
 
 
+class FlowTenantRow(Base):
+    """一家调用方（租户）：一行一个可发出去的密钥。
+
+    ``key_hash`` 存的是密钥明文的 SHA-256（十六进制小写），**库里不存原文**，所以
+    这一列不能按可逆字段处理：``key_hint`` 只是给后台认人用的前几位的摘要，
+    明文只在发放或轮换那一次回显。身份识别走「按 hash 查这一行」，不引入第二套
+    token 机制 —— 密钥本身就是凭证。
+
+    ``tenant_id`` 是 ``flow_tasks.tenant_id`` 的归属值，由服务端按请求携带的密钥解析
+    后写死，调用方在 body 里填什么都不算。停用只改 ``status`` 与 ``disabled_at``，
+    行不删：删了以后这条任务上的归属就查不到名字了，历史账单变成一堆匿名 ID。
+    """
+
+    __tablename__ = "flow_tenants"
+
+    tenant_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment="租户ID")
+    name: Mapped[str] = mapped_column(String(64), nullable=False, comment="租户名")
+    key_hash: Mapped[str] = mapped_column(String(64), nullable=False, comment="密钥哈希")
+    key_hint: Mapped[str | None] = mapped_column(String(16), comment="密钥前缀")
+    # enabled / disabled：只有 enabled 的密钥能用。
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="enabled",
+                                        comment="启用状态")
+    contact: Mapped[str | None] = mapped_column(String(128), comment="对接人")
+    note: Mapped[str | None] = mapped_column(String(255), comment="备注")
+    created_by: Mapped[str | None] = mapped_column(String(64), comment="发放人")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, comment="创建时间")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, comment="更新时间",
+    )
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime, comment="停用时间")
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, comment="最近调用时间")
+
+    __table_args__ = (
+        # 鉴权每次请求都要按 hash 命中这一行，唯一约束同时承担索引和「一把钥匙不撞两家」
+        UniqueConstraint("key_hash", name="uq_flow_tenants_key_hash"),
+        {"comment": "租户表"},
+    )
+
+
+class FlowModelRow(Base):
+    """大模型清单：一行一个登记过的模型名，主键就是名字本身。
+
+    为什么要有这张表：模型名今天散在 28 个自由文本框里（编排台 23 个 + 设置中心 5 个），
+    没有一份清单 —— 打错一个字符要等跑一次任务才由网关回「模型不存在」，而「认不认
+    ``enable_thinking``」靠 ``name.startswith("qwen3")`` 猜，加一个非 qwen 的模型就会
+    出现「页面上开了思考、程序静默不发这个参数」。清单把这两件事变成登记出来的事实。
+
+    **清单是候选，不是闸门**：档位里存的仍是名字字符串，删一行不改变已经在跑的行为，
+    所以删之前接口先报「N 处正在用这个名字」。也因此这里和租户表不一样，可以真删：
+    历史任务的 ``quality`` 里记的是模型名字面量，不靠这张表反查名字。
+
+    ``thinking`` 三态刻意保留 ``auto``：没登记能力就退回前缀判，与清单上线之前逐字节
+    相同。压成 bool 会让「这一行还没表态」和「明确不认」看起来一模一样。
+    """
+
+    __tablename__ = "flow_models"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True, comment="模型名")
+    label: Mapped[str | None] = mapped_column(String(64), comment="中文名")
+    # text / vision：都走 chat/completions 这条端点，分开只为了下拉里别把视觉档选进文本步
+    purpose: Mapped[str] = mapped_column(String(16), nullable=False, default="text",
+                                         comment="用途")
+    # auto / on / off：auto = 退回代码里的模型族判断
+    thinking: Mapped[str] = mapped_column(String(8), nullable=False, default="auto",
+                                          comment="思考开关")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="enabled",
+                                        comment="启用状态")
+    note: Mapped[str | None] = mapped_column(String(255), comment="备注")
+    created_by: Mapped[str | None] = mapped_column(String(64), comment="登记人")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, comment="创建时间")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, comment="更新时间",
+    )
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime, comment="停用时间")
+
+    __table_args__ = ({"comment": "大模型清单表"},)
+
+
+# ---------------------------------------------------------------------------
+# 合规数字员工（PIA 预审）知识底座
+# ---------------------------------------------------------------------------
+#
+# 这四张表存的是「业务口径」，不是代码。客户 11.10–11.14 规则冻结会之前，仓库里
+# 只有一份标明 ``demo`` 的结构示例，用来验证链路通不通；真材料到了从后台导入即生效，
+# 不需要改任何 .py。所以：
+#
+# - 每个判断点都要能说出「这条依据来自哪份文件的哪一段」，于是几乎每张表都带
+#   ``source_ref``；
+# - 口径会改，改完不能悄悄生效，于是每张表都有 ``status``（draft / active / retired）
+#   和 ``version``：**主键是「编号 + 版本」，一个编号在库里是一串行而不是一个行**。
+#   草稿随便改（写新版本行），推生效时同编号的旧 active 自动退成 retired，退回就是把
+#   上一行再推上去。为什么不另开 hist 表：hist 是「当前行的历史副本」，读生效口径要
+#   join 或者取最新，等于同一个事实两种查法；这里按版本摊开行，``status='active'``
+#   一条 where 就是全部真相。``pia_questions.qno`` 这类编号因此不再是唯一行，
+#   「一个编号只有一行生效」由 ``common/pia_knowledge.promote`` 保证。
+# - ``flow_tasks`` 那一行只多记一个「这次吃的是哪一版知识底座」的指纹（见
+#   ``common/pia_knowledge.fingerprint``），回溯时能对上。
+
+
+class PiaScenarioRow(Base):
+    """PIA 场景：首期是 1/9 固定 + 6/8/15 择一，择一那三个里只有被确认的那个放开。
+
+    ``tree`` 是审批必要性判断的决策树：一串可枚举条件，规则引擎按结构化字段直接比
+    （零误判、零成本、可解释），只有语义模糊的子问题才交给大模型。形状见
+    ``common/pia_knowledge.evaluate_tree`` 的文档 —— 这一列的形状是程序和业务之间
+    唯一的契约，页面上编辑它时也是照这个形状读写，不留第二种写法。
+    """
+
+    __tablename__ = "pia_scenarios"
+
+    code: Mapped[str] = mapped_column(String(16), primary_key=True, comment="场景编号")
+    label: Mapped[str] = mapped_column(String(64), nullable=False, comment="场景名")
+    # fixed：1/9 这种一定适用；choice：6/8/15 这种择一，首期只放开被确认的那个
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="choice",
+                                      comment="适用方式")
+    enabled: Mapped[int] = mapped_column(Integer, nullable=False, default=0,
+                                         comment="是否纳入首期")
+    tree: Mapped[list | None] = mapped_column(JSON, comment="决策树条件")
+    summary: Mapped[str | None] = mapped_column(String(255), comment="一句话说明")
+    source_ref: Mapped[str | None] = mapped_column(String(255), comment="原文出处")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft",
+                                        comment="状态")
+    version: Mapped[int] = mapped_column(Integer, primary_key=True, default=1,
+                                         comment="版本号（与场景编号共同构成主键）")
+    demo: Mapped[int] = mapped_column(Integer, nullable=False, default=0,
+                                      comment="结构示例")
+    note: Mapped[str | None] = mapped_column(String(255), comment="备注")
+    updated_by: Mapped[str | None] = mapped_column(String(64), comment="最近修改人")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, comment="创建时间")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, comment="更新时间",
+    )
+
+    __table_args__ = ({"comment": "PIA 场景表"},)
+
+
+class PiaQuestionRow(Base):
+    """一个 PIA 问题项：56–58 问里的一问，预填写与预审都要逐条吃它。
+
+    刻意把「问题原文」和「判定口径」分成两列：前者是给模型照抄的题面，后者是业务
+    写在评审记录里的「满足/不满足/不适用各是什么情形」。混成一列的话，模型会把判据
+    当题面复述，理由阐述里全是题干回声。
+
+    ``group_key`` 决定这一问和谁一起进同一次调用 —— 方案里「每 6–8 问一组、组间并行」
+    的那一组。分组是数据不是代码，所以问题项增减、重新分组都不动流程实现。
+    """
+
+    __tablename__ = "pia_questions"
+
+    qno: Mapped[str] = mapped_column(String(16), primary_key=True, comment="问题编号")
+    group_key: Mapped[str] = mapped_column(String(32), nullable=False, comment="主题组")
+    group_label: Mapped[str | None] = mapped_column(String(64), comment="主题组名")
+    seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0, comment="组内顺序")
+    text: Mapped[str] = mapped_column(Text, nullable=False, comment="问题原文")
+    criteria: Mapped[str | None] = mapped_column(Text, comment="判定口径")
+    # 这一问要看哪几类材料：["方案","名单","合同"] 这种业务叫法，映射表由客户签字
+    materials: Mapped[list | None] = mapped_column(JSON, comment="材料映射")
+    # 表单位置（预审报告按它高亮），如 "第3部分-2.1"
+    position: Mapped[str | None] = mapped_column(String(64), comment="表单位置")
+    scenarios: Mapped[list | None] = mapped_column(JSON, comment="适用场景")
+    required: Mapped[int] = mapped_column(Integer, nullable=False, default=1,
+                                          comment="必答")
+    source_ref: Mapped[str | None] = mapped_column(String(255), comment="原文出处")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft",
+                                        comment="状态")
+    version: Mapped[int] = mapped_column(Integer, primary_key=True, default=1,
+                                         comment="版本号（与问题编号共同构成主键）")
+    demo: Mapped[int] = mapped_column(Integer, nullable=False, default=0,
+                                      comment="结构示例")
+    note: Mapped[str | None] = mapped_column(String(255), comment="备注")
+    updated_by: Mapped[str | None] = mapped_column(String(64), comment="最近修改人")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, comment="创建时间")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, comment="更新时间",
+    )
+
+    __table_args__ = (
+        Index("ix_pia_questions_group", "group_key", "status"),
+        {"comment": "PIA 问题项表"},
+    )
+
+
+class PiaRuleRow(Base):
+    """一条审查规则：确定性检查或语义审查的依据，红线与建议分两档。
+
+    ``kind=hard`` 的规则必须带 ``check``（一个结构化比较式），由规则引擎自己判 ——
+    「表单填的人数与附件名单条数是否一致」「勾了否却附了境外酒店合同」这类硬冲突
+    走这一路，零漏报、不花钱、结论可复算。``kind=soft`` 的只带正文，交给大模型判
+    「理由是否成立、材料是否支撑」。两档分开是因为方案里那条「风险等级最终由人判」：
+    硬冲突是程序抓的，等级是建议。
+
+    ``check`` 的形状与决策树条件同一套（见 ``pia_knowledge.evaluate_tree``），
+    写两份比较语法迟早会判得不一样。
+    """
+
+    __tablename__ = "pia_rules"
+
+    rid: Mapped[str] = mapped_column(String(32), primary_key=True, comment="规则号")
+    label: Mapped[str] = mapped_column(String(128), nullable=False, comment="规则名")
+    scenarios: Mapped[list | None] = mapped_column(JSON, comment="适用场景")
+    question_ids: Mapped[list | None] = mapped_column(JSON, comment="关联问题项")
+    # hard：规则引擎判；soft：大模型判
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="soft",
+                                      comment="检查级别")
+    # 红线 redline / 建议 advice —— 决定页面上标红还是提示，不决定审批权
+    grade: Mapped[str] = mapped_column(String(16), nullable=False, default="advice",
+                                       comment="分级")
+    check: Mapped[list | None] = mapped_column(JSON, comment="确定性比较式")
+    text: Mapped[str | None] = mapped_column(Text, comment="规则正文")
+    # escalate 转人工 / conflict 标硬冲突 / warn 提示 / downgrade 降级
+    action: Mapped[str] = mapped_column(String(16), nullable=False, default="warn",
+                                        comment="命中动作")
+    source_ref: Mapped[str | None] = mapped_column(String(255), comment="原文出处")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft",
+                                        comment="状态")
+    version: Mapped[int] = mapped_column(Integer, primary_key=True, default=1,
+                                         comment="版本号（与规则号共同构成主键）")
+    demo: Mapped[int] = mapped_column(Integer, nullable=False, default=0,
+                                      comment="结构示例")
+    note: Mapped[str | None] = mapped_column(String(255), comment="备注")
+    updated_by: Mapped[str | None] = mapped_column(String(64), comment="最近修改人")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, comment="创建时间")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, comment="更新时间",
+    )
+
+    __table_args__ = (
+        Index("ix_pia_rules_kind", "kind", "status"),
+        {"comment": "PIA 审查规则表"},
+    )
+
+
+class PiaCaseRow(Base):
+    """历史审批案例：客户经 MaxCompute→Hollow 链路同步过来的案例文本与结论。
+
+    这一张表是「案例库」的结构化那一半。向量检索（Qdrant）是可选的第二路：客户环境
+    里往哪儿部署还没定，而且方案自己写了退路 —— 「收益不足则退回结构化案例表精确
+    匹配」。所以这里只存能被精确匹配的字段（活动类型、要素、结论、金标），embedding
+    不落在 MySQL 里：一列几千维的浮点数组既进不了索引也读不回可用速度，那是向量库的
+    活。``indexed`` 只记「这条案例向量化过没有、在哪一版 embedding 上」，用于重跑判断。
+
+    ``gold=0`` 的案例不进 few-shot，只当参考 —— 会议纪要定的口径是有金标才用。
+    """
+
+    __tablename__ = "pia_cases"
+
+    case_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment="案例号")
+    scenario: Mapped[str | None] = mapped_column(String(16), comment="场景编号")
+    activity_type: Mapped[str | None] = mapped_column(String(64), comment="活动类型")
+    title: Mapped[str | None] = mapped_column(String(128), comment="标题")
+    facts: Mapped[dict | None] = mapped_column(JSON, comment="关键要素")
+    text: Mapped[str | None] = mapped_column(_LONGTEXT, comment="案例文本")
+    # approved 通过 / rejected 驳回 / after_fix 整改后通过
+    verdict: Mapped[str | None] = mapped_column(String(16), comment="历史结论")
+    reason: Mapped[str | None] = mapped_column(Text, comment="结论理由")
+    gold: Mapped[int] = mapped_column(Integer, nullable=False, default=0, comment="金标准")
+    indexed: Mapped[int] = mapped_column(Integer, nullable=False, default=0,
+                                         comment="已向量化")
+    embed_model: Mapped[str | None] = mapped_column(String(64), comment="向量化模型")
+    source_ref: Mapped[str | None] = mapped_column(String(255), comment="原文出处")
+    demo: Mapped[int] = mapped_column(Integer, nullable=False, default=0,
+                                      comment="结构示例")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active",
+                                        comment="状态")
+    note: Mapped[str | None] = mapped_column(String(255), comment="备注")
+    updated_by: Mapped[str | None] = mapped_column(String(64), comment="最近修改人")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, comment="创建时间")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, comment="更新时间",
+    )
+
+    __table_args__ = (
+        Index("ix_pia_cases_scenario", "scenario", "gold"),
+        {"comment": "PIA 历史案例表"},
+    )
+
+
+class PiaFeedbackRow(Base):
+    """人工对 AI 预审结论的表态：采纳 / 不采纳 / 改判。
+
+    这张表存在的理由是会议纪要里那句「准确率、误报率双口径评估」—— 那两个数只能从
+    「AI 说了什么 × 人最后判了什么」这对差值算出来，而这对差值只在审批发生的那一刻
+    存在于人脑里。不落这一行，评估就永远只能靠回忆，规则与提示词的每周归因也没有
+    输入。``item`` 是问题编号或规则号，所以误报 TOP 项是按它 group by 出来的。
+    """
+
+    __tablename__ = "pia_feedback"
+
+    fb_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment="反馈号")
+    task_id: Mapped[str | None] = mapped_column(String(32), comment="来源任务")
+    form_id: Mapped[str | None] = mapped_column(String(64), comment="表单实例")
+    item: Mapped[str] = mapped_column(String(32), nullable=False, comment="问题项或规则号")
+    # accept 采纳 / reject 不采纳 / override 改判
+    action: Mapped[str] = mapped_column(String(16), nullable=False, comment="表态")
+    ai_answer: Mapped[str | None] = mapped_column(String(32), comment="AI 结论")
+    human_answer: Mapped[str | None] = mapped_column(String(32), comment="人工结论")
+    reason: Mapped[str | None] = mapped_column(Text, comment="理由")
+    # 归因结论：rule 改规则 / prompt 改提示词 / model 升档位 —— 每周归因的出口
+    root_cause: Mapped[str | None] = mapped_column(String(16), comment="归因")
+    created_by: Mapped[str | None] = mapped_column(String(64), comment="反馈人")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, comment="反馈时间")
+
+    __table_args__ = (
+        Index("ix_pia_feedback_item", "item", "action"),
+        {"comment": "PIA 采纳回流标注表"},
+    )
+
+
 # ---------------------------------------------------------------------------
 # 引擎 / 会话工厂（模块级单例，由 runtime 在启动时初始化）
 # ---------------------------------------------------------------------------
@@ -452,12 +858,151 @@ def _patch_aiomysql_bytes_escape() -> bool:
     return True
 
 
+def _sql_literal(value: Any) -> str:
+    """把标量默认值 / DDL 注释拼成两边方言都吃的 SQL 字面量。"""
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, (int, float)):
+        return str(value)
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _ddl_reason(exc: Exception) -> str:
+    """把驱动那句长长的报错收成一行能读的话（权限不足要说成「缺哪个权限」）。
+
+    ``pymysql.err.OperationalError`` 的 ``args[0]`` 是 ``(1142, "ALTER command denied to
+    user 'dl'@… for table 'flow_tasks'")``：错误号 1142/1143 就是权限被拒，直接抄的话
+    运维还得自己查号。
+    """
+    raw = " ".join(str(a) for a in getattr(exc, "args", ()) if a) or str(exc)
+    raw = " ".join(raw.split())[:240]
+    if "denied to user" in raw or "command denied" in raw:
+        need = raw.split(" command denied")[0] if "command denied" in raw else raw.split("denied")[0]
+        return f"账号权限不够（需要 {need.strip().split()[-1] if need.strip().split() else '对应'} 权限）：{raw}"
+    return raw
+
+
+class SchemaBlocked(RuntimeError):
+    """旧表要补的**列**补不上（多半是账号没有 DDL 权限），当场说清要人工跑哪几句。
+
+    为什么不吞掉继续跑：库里少了 ``tenant_id`` 这一列，映射类里带着它的每一条
+    SELECT/INSERT 都会报错；而 ``init_db`` 抛异常时 ``session()`` 只会说「任务库未初始化」，
+    于是运维中心、设置页、租户门户、提交任务一起 500，日志里只有一行 OperationalError ——
+    看着像服务坏了，其实是一条 DDL 没落。把「缺什么、谁去跑、跑完重启」写进异常，
+    下一次不用从 21 个 500 反推回来。
+
+    缺**索引**不走这里：索引只决定查询快慢，读写照常，为它把整个服务停掉是拿
+    「慢」换「不能用了」。索引补不上在启动日志里单独打一行（见 :func:`_ensure_schema`）。
+    """
+
+    def __init__(self, items: list[tuple[str, str]]) -> None:
+        lines = "\n".join(f"  {sql};      —— {why}" for sql, why in items)
+        super().__init__(
+            f"任务库缺 {len(items)} 个列且补不上，服务不能读写任务。"
+            f"这几句要由有 DDL 权限的账号（RDS 控制台/DMS）执行，跑完重启"
+            f"（清单随时可再取：python scripts/schema_ddl.py）：\n{lines}"
+        )
+
+
+def _pending_ddl(sync_conn) -> list[tuple[str, str, str]]:
+    """只读地列出「映射类里有、库里还没有」的加法式 DDL：``[(语句, 补的是什么, 种类)]``。
+
+    为什么单独一步：启动时由 :func:`_ensure_schema` 逐条执行；账号没有 DDL 权限时，
+    同一份清单要能不改代码直接打印给人工执行（``scripts/schema_ddl.py``）。写了
+    两份就会漂，漂的那一份正是「服务说缺 A，人工跑了 B」。
+
+    种类是 ``column`` / ``index``：前者缺了读写必错，后者只影响快慢，
+    因此一个停机、一个只报警（见 :func:`_ensure_schema`）。
+
+    只做加法是刻意的：不 MODIFY 已有列（改类型/改长度在 MySQL 上是整表重建，还会
+    静默截断），不 DROP（库里多出来的列说明代码比库旧，或有人手工加过，都不该动）。
+    所以映射类里删掉一个字段不会让库上真的少一列，要清理得单独走人工迁移。
+
+    表本身不在这里出现：新表由 ``create_all`` 负责，这里只处理旧表缺列/缺索引。
+    """
+    from sqlalchemy import inspect as sqlalchemy_inspect
+
+    insp = sqlalchemy_inspect(sync_conn)
+    dialect = sync_conn.dialect
+    statements: list[tuple[str, str, str]] = []
+    for table in Base.metadata.sorted_tables:
+        if not insp.has_table(table.name):
+            continue
+        existing = {c["name"].lower() for c in insp.get_columns(table.name)}
+        for col in table.columns:
+            if col.name.lower() in existing:
+                continue
+            piece = f"{col.name} {col.type.compile(dialect=dialect)}"
+            label = f"{table.name}.{col.name}"
+            if col.nullable:
+                piece += " NULL"
+            elif col.default is not None and col.default.is_scalar:
+                # 非空列要有值可填，否则非空表上这条 ALTER 直接报错
+                piece += f" NOT NULL DEFAULT {_sql_literal(col.default.arg)}"
+            else:
+                # 非空但默认值是 Python 侧的可调用对象（JSON 列写 ``default=dict``）：
+                # 没有能在 DDL 里写死的常量，非空表加不出 NOT NULL 列（SQLite 直接拒，
+                # MySQL 的 JSON 列也不接受 DEFAULT）。退化成可空列，值仍由 ORM 写入时
+                # 填；只有「代码加了非空列、库里这张表已经有行」才会走到这里。
+                piece += " NULL"
+                label += "(退成可空)"
+            if col.comment and dialect.name == "mysql":
+                # 注释只在 CREATE TABLE 时自动带上，ALTER 补的列要显式写才看得见
+                piece += f" COMMENT {_sql_literal(col.comment)}"
+            statements.append(
+                (f"ALTER TABLE {table.name} ADD COLUMN {piece}", label, "column"))
+        indexed = {i["name"].lower() for i in insp.get_indexes(table.name)}
+        for index in table.indexes:
+            if index.name.lower() in indexed:
+                continue
+            cols = ", ".join(c.name for c in index.columns)
+            statements.append(
+                (f"CREATE INDEX {index.name} ON {table.name} ({cols})",
+                 f"{table.name}.{index.name}", "index"))
+    return statements
+
+
+def _ensure_schema(sync_conn) -> list[str]:
+    """给**已存在**的旧表补上代码里有、库里还没有的列和索引。
+
+    为什么必须有这一步：``create_all`` 的语义是 ``CREATE TABLE IF NOT EXISTS``，
+    表一旦建好，之后再往映射类里加字段它一个 ``ALTER`` 都不会发。开发库上已经躺着
+    历史任务，靠「删表重建」把列补出来等于把别人的账单清空。
+
+    返回补过的对象清单（``表名.列名`` / ``表名.索引名``），启动日志里看得见，
+    免得「页面读不出这一列」查半天才发现是 DDL 没落。
+
+    补不上时按「服务还起不起来」分两档，不合并成一句「结构没对齐」：缺列抛
+    :class:`SchemaBlocked`（带着这一列的每条读写都会报错，服务确实用不了）；缺索引
+    只在启动日志打一行警告 —— 索引决定的是快慢，为它停掉整个服务是拿「慢」换
+    「不能用了」。两种情况的完整清单都由 :func:`_pending_ddl` 出
+    （``scripts/schema_ddl.py`` 就是把它原样打印出来，随时可取，不用翻启动日志）。
+    """
+    added: list[str] = []
+    blocked_cols: list[tuple[str, str]] = []
+    for sql, label, kind in _pending_ddl(sync_conn):
+        try:
+            sync_conn.exec_driver_sql(sql)
+        except Exception as exc:
+            if kind == "column":
+                blocked_cols.append((sql, _ddl_reason(exc)))
+            else:
+                print(f"[task_db] 索引没补上，服务照跑、只是按这张表查得慢："
+                      f"{sql};      —— {_ddl_reason(exc)}", flush=True)
+            continue
+        added.append(label)
+    if blocked_cols:
+        raise SchemaBlocked(blocked_cols)
+    return added
+
+
 async def init_db(url: str | None = None, *, create_tables: bool = True):
-    """建引擎、（可选）建表。幂等：重复调用只在 URL 变化时重建。
+    """建引擎、（可选）建表并补齐旧表缺的列/索引。幂等：重复调用只在 URL 变化时重建。
 
     建表用的是 ``CREATE TABLE IF NOT EXISTS`` 语义：列/表注释（``comment=``）只在
     **首次建表**时进 DDL。已经建好的旧表要补注释，得对空表 drop+create，或对每列
     ``ALTER TABLE ... MODIFY COLUMN``；改了 ``comment=`` 却发现库里没变化就是这个原因。
+    旧表上**新增的列**走 ``_ensure_schema``（只在 MySQL 侧顺带补注释）。
     """
     global _engine, _session_factory, _resolved_url
     url = url or resolve_url()
@@ -475,6 +1020,9 @@ async def init_db(url: str | None = None, *, create_tables: bool = True):
     if create_tables:
         async with _engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            added = await conn.run_sync(_ensure_schema)
+        if added:
+            print(f"[task_db] 旧表补了 {len(added)} 项: {', '.join(added)}", flush=True)
     _session_factory = async_sessionmaker(_engine, expire_on_commit=False)
     print(f"[task_db] 任务库就绪: {_masked_url(url)}", flush=True)
     return _engine
@@ -493,7 +1041,11 @@ def _masked_url(url: str) -> str:
 def session() -> AsyncSession:
     """取一个业务会话。未初始化即调用属于编程错误，直接抛出不静默降级。"""
     if _session_factory is None:
-        raise RuntimeError("任务库未初始化（先 await task_db.init_db()）")
+        raise RuntimeError(
+            "任务库未初始化（先 await task_db.init_db()）—— "
+            "服务跑起来时这一句在启动钩子里做过，去看启动日志里 [runtime] 开头那行："
+            "它写的就是没初始化成的原因（多半是一条 DDL 没权限跑）"
+        )
     return _session_factory()
 
 

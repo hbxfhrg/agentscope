@@ -1,0 +1,294 @@
+import { useCallback, useEffect, useState } from "react";
+import * as api from "../api.js";
+import ModelSelect from "../ModelSelect.jsx";
+import { parseHash } from "../routeHash.js";
+import { buildConfigHash, configGroupView } from "../settingsSubs.js";
+import { Badge, Btn, C, MsgBar, Panel, inputStyle } from "../ui.jsx";
+
+const GROUP_HINT = {
+  存储: "正文怎么写、怎么截断 —— 直接影响响应体积和库的增长速度",
+  执行: "worker 池与租约 —— 改了要重启进程才生效（池大小是启动时定的）",
+  标签提取: "标签提取这条流程：模型、思考开关、追问、字数预算 —— 六项都热生效",
+  模型调用: "所有流程共用的模型 HTTP 层 —— 超时改这里，长 prompt 不再被掐成「调用失败」",
+  回调: "出站投递：超时、批量、退避",
+  保留: "清理窗口 —— 热生效，sweeper 下一轮就按新窗口删",
+  鉴权: "这一项是后台自己那把 API_KEY；发给调用方的租户钥匙在二级菜单「租户与密钥」那一屏发",
+  ASR: "录音转写：厂商、两个模型档位、超时与等待上限 —— 八项都热生效。它打的是另一套端点，模型名不从「大模型」那份清单里选",
+};
+
+function Editor({ item, value, onChange }) {
+  const v = value === undefined || value === null ? "" : String(value);
+  if (item.kind === "bool") {
+    return (
+      <select
+        value={v}
+        onChange={(e) => onChange(e.target.value)}
+        style={{ ...inputStyle, width: 110 }}
+      >
+        <option value="">{item.default ? "true（默认）" : "false（默认）"}</option>
+        <option value="true">true</option>
+        <option value="false">false</option>
+      </select>
+    );
+  }
+  if (item.kind === "secret") {
+    return (
+      <input
+        type="password"
+        value={v}
+        placeholder={item.has_value ? "已设置（只写不读），输入新值覆盖" : "未设置，输入以覆盖 env"}
+        onChange={(e) => onChange(e.target.value)}
+        style={{ ...inputStyle, width: 220 }}
+      />
+    );
+  }
+  const numeric = item.kind === "int" || item.kind === "float";
+  if (item.is_model) {
+    // 值是模型名的那几格从清单取候选（后端标的 is_model，前端不抄「键名以 MODEL 结尾」那条规则）。
+    // 留空在这一层的含义是「不覆盖」，往下落哪一档由「当前生效值」和说明那两列说。
+    return (
+      <ModelSelect
+        value={v}
+        onChange={onChange}
+        emptyLabel="留空（这一层不覆盖）"
+        style={{ width: 220, fontSize: 12 }}
+      />
+    );
+  }
+  return (
+    <input
+      type={numeric ? "number" : "text"}
+      step={item.kind === "float" ? "any" : "1"}
+      min={item.min ?? undefined}
+      max={item.max ?? undefined}
+      value={v}
+      placeholder={`${item.default}${item.unit ? " " + item.unit : ""}（默认）`}
+      onChange={(e) => onChange(e.target.value)}
+      style={{ ...inputStyle, width: numeric ? 140 : 220 }}
+    />
+  );
+}
+
+// 一组一屏之后，「这一组里有几项还没保存」必须写在分组条上：不然在「存储」改了三项、
+// 翻到「回调」看一眼，回来只看见一个数字，谁也说不清那三项还在不在。
+function dirtyCount(draft, items) {
+  return items.filter((it) => draft[it.key] !== undefined && draft[it.key] !== "").length;
+}
+
+export default function SettingsConfig() {
+  const [groups, setGroups] = useState({});
+  const [meta, setMeta] = useState({ pending_restart: [], dialect: "" });
+  const [draft, setDraft] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(null);
+  // 分组是这一屏内部的第三级：地址栏上写了 ?group=… 就从那一组打开（和编排台同一套写法）
+  const [group, setGroup] = useState(
+    () => parseHash(window.location.hash).params.group || ""
+  );
+
+  const reload = useCallback(async () => {
+    const r = await api.adminSettings();
+    if (!r.ok) {
+      setMsg({ tone: "err", text: r.error || "读取设置失败" });
+      return;
+    }
+    setGroups(r.data.by_group || {});
+    setMeta(r.data);
+    setDraft({});
+  }, []);
+
+  useEffect(() => {
+    reload();
+  }, [reload]);
+
+  const dirty = Object.keys(draft).filter((k) => draft[k] !== "");
+  const savedCold = meta.pending_restart || [];
+  const gv = configGroupView(groups, group);
+  const items = groups[gv.active] || [];
+
+  function pickGroup(key) {
+    setGroup(key);
+    const next = buildConfigHash(key, gv.keys[0]);
+    if (window.location.hash !== next) window.history.replaceState(null, "", next);
+  }
+
+  async function save() {
+    if (!dirty.length) return;
+    setBusy(true);
+    try {
+      const r = await api.adminSaveSettings(
+        Object.fromEntries(dirty.map((k) => [k, draft[k]])),
+      );
+      if (!r.ok) {
+        setMsg({ tone: "err", text: r.error || "保存失败" });
+      } else {
+        const cold = r.data.needs_restart || [];
+        setMsg({
+          tone: cold.length ? "warn" : "ok",
+          text: `已写入 ${Object.keys(r.data.written).length} 项：${r.data.note}`,
+        });
+        await reload();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resetOne(key) {
+    await api.adminResetSettings([key]);
+    setMsg({ tone: "ok", text: `${key} 已恢复默认（删掉 DB 覆盖）` });
+    await reload();
+  }
+
+  return (
+    <div>
+      {msg && <MsgBar msg={msg} />}
+
+      {savedCold.length > 0 && (
+        <Panel title={`${savedCold.length} 项待重启生效`} style={{ marginBottom: 12 }}>
+          <div style={{ fontSize: 12, color: C.dim, lineHeight: 1.8 }}>
+            这些值已经写进库，但当前进程用的还是启动时那一套：
+            {savedCold.map((k) => (
+              <code
+                key={k}
+                style={{ background: "#f6f8fa", padding: "1px 5px", borderRadius: 4, marginRight: 4 }}
+              >
+                {k}
+              </code>
+            ))}
+            <div>重启方式：停掉服务再起来（<code style={{ background: "#f6f8fa", padding: "1px 5px", borderRadius: 4 }}>cd app && python main.py</code>）—— 仓库根那个 dev.ps1 起的是 examples/agent_service，不是这个服务。</div>
+          </div>
+        </Panel>
+      )}
+
+      <div style={{ display: "flex", gap: 12, alignItems: "center", marginBottom: 10, flexWrap: "wrap" }}>
+        <Btn tone="primary" onClick={save} disabled={!dirty.length || busy}>
+          {busy ? "处理中…" : `保存 ${dirty.length} 项改动`}
+        </Btn>
+        <Btn onClick={reload}>重新读取</Btn>
+        <span style={{ fontSize: 12, color: C.mute }}>
+          优先级：DB 覆盖 &gt; 环境变量 &gt; 代码默认；留空 = 不改。方言：{meta.dialect}
+        </span>
+      </div>
+
+      <div
+        style={{
+          display: "flex",
+          gap: 6,
+          flexWrap: "wrap",
+          marginBottom: 12,
+          paddingBottom: 8,
+          borderBottom: `1px solid ${C.line}`,
+        }}
+      >
+        {gv.keys.map((g) => {
+          const n = dirtyCount(draft, groups[g] || []);
+          const on = g === gv.active;
+          return (
+            <button
+              key={g}
+              type="button"
+              onClick={() => pickGroup(g)}
+              style={{
+                fontSize: 12,
+                padding: "5px 10px",
+                borderRadius: 6,
+                cursor: "pointer",
+                border: `1px solid ${on ? C.blue : C.line}`,
+                background: on ? "#eef4ff" : "#fff",
+                color: on ? C.blue : C.dim,
+                fontWeight: on ? 600 : 400,
+              }}
+            >
+              {g} {(groups[g] || []).length}
+              {n > 0 && <span style={{ color: C.amber }}> · 待保存 {n}</span>}
+            </button>
+          );
+        })}
+      </div>
+
+      <Panel title={`${gv.active}（${items.length} 项）`} style={{ marginBottom: 12 }}>
+        <div style={{ fontSize: 12, color: C.mute, marginBottom: 8 }}>
+          {GROUP_HINT[gv.active]}
+        </div>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+          <thead>
+            <tr style={{ textAlign: "left", color: C.dim, fontSize: 12 }}>
+              <th style={{ padding: "4px 6px" }}>配置项</th>
+              <th style={{ padding: "4px 6px", width: 300 }}>当前生效值 / 修改</th>
+              <th style={{ padding: "4px 6px", width: 70 }}>来源</th>
+              <th style={{ padding: "4px 6px", width: 70 }}>生效</th>
+              <th style={{ padding: "4px 6px" }}>说明</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((it) => (
+              <tr key={it.key} style={{ borderTop: `1px solid ${C.line}` }}>
+                <td style={{ padding: "6px" }}>
+                  <div style={{ fontWeight: 600 }}>{it.label}</div>
+                  <div style={{ fontSize: 11, color: C.mute }}>{it.key}</div>
+                </td>
+                <td style={{ padding: "6px" }}>
+                  {it.editable ? (
+                    <div>
+                      {/* 当前生效值和「准备写入的值」分开展示：只看到输入框的话，
+                          改了热项不知道现在吃的是哪个，改了冷项不知道要重启才生效 */}
+                      <div style={{ fontSize: 12, color: C.dim, marginBottom: 4 }}>
+                        <span style={{ color: it.source === "default" ? C.mute : C.text }}>
+                          当前 {it.masked ? (it.has_value ? "已设置（掩码）" : "未设置")
+                            : `${it.value === "" ? "—" : it.value}${it.unit ? ` ${it.unit}` : ""}`}
+                        </span>
+                        {draft[it.key] !== undefined && draft[it.key] !== "" && (
+                          <span style={{ color: C.amber }}>
+                            {" "}→ 待写入 {draft[it.key]}
+                            {it.hot ? "" : "（重启后生效）"}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        <Editor
+                          item={it}
+                          value={draft[it.key]}
+                          onChange={(v) => setDraft((d) => ({ ...d, [it.key]: v }))}
+                        />
+                        {it.source === "db" && (
+                          <Btn onClick={() => resetOne(it.key)} title="删掉 DB 覆盖，回到 env/默认">
+                            恢复默认
+                          </Btn>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <span style={{ color: C.mute }}>
+                      {it.kind === "passcode" ? "这一项在上面的「后台口令」那一屏改" : `只读（${it.value}）`}
+                    </span>
+                  )}
+                </td>
+                <td style={{ padding: "6px" }}>
+                  <Badge
+                    color={it.source === "db" ? C.blue : it.source === "env" ? C.amber : C.mute}
+                  >
+                    {it.source === "db" ? "DB 覆盖" : it.source === "env" ? "环境变量" : "默认"}
+                  </Badge>
+                </td>
+                <td style={{ padding: "6px" }}>
+                  <Badge color={it.hot ? C.green : C.red}>
+                    {it.hot ? "热生效" : "需重启"}
+                  </Badge>
+                </td>
+                <td style={{ padding: "6px", color: C.dim, fontSize: 12, lineHeight: 1.6 }}>
+                  <div>
+                    默认 <b>{String(it.default)}</b>
+                    {it.unit ? ` ${it.unit}` : ""}
+                    {it.min != null || it.max != null ? `（可填 ${it.min ?? "—"}~${it.max ?? "—"}）` : ""}
+                  </div>
+                  <div style={{ marginTop: 2 }}>{it.desc}</div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Panel>
+    </div>
+  );
+}

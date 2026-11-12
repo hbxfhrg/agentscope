@@ -18,7 +18,9 @@
    从 ``usage`` / ``prompt_tokens_details.cached_tokens`` 取，重试的每一遍都算进同一个
    桶 —— 网关没回这个字段时记「没统计到」，不记成「命中率 0」；
 5. **默认档从哪来**：不带模型名的调用吃 ``default_model()``，取值是
-   设置中心 DASHSCOPE_MODEL > ``.env`` > qwen-max，换档不用重启进程。
+   设置中心 DASHSCOPE_MODEL > ``.env`` > qwen-max，换档不用重启进程；
+6. **``model_json`` 的失败形态**：文本质检 / 工牌质检共用的那一条腿，四种「没拿到」
+   （没有 key、接口报错、JSON 不合法、缺必需的 key）都只报 ``ok=False`` 加一句原因。
 
 不起网络：httpx.AsyncClient 整个换掉，只验发出去的 payload 和超时值。
 """
@@ -442,6 +444,73 @@ class UsageThroughRetryTest(IsolatedAsyncioTestCase):
         with mock.patch.object(ll, "chat_completion", ok):
             res = await ll.chat_with_retry("s", "u", parse=ll._safe_json)
         self.assertEqual(res["usage"], {"prompt": 1, "calls": 1})
+
+
+class ModelJsonTest(IsolatedAsyncioTestCase):
+    """``model_json``：非标签形状的流程（文本质检 / 工牌质检）共用的那一条腿。
+
+    钉的是四件以前各抄一份、漂过一件事：没 key / 接口报错 / JSON 不合法 / 少了必需的
+    key 全都只报 ``ok=False`` 不抛异常（流程的降级是业务口径，不是故障），以及档位关键字
+    原样传到 ``chat_completion``。
+    """
+
+    async def asyncSetUp(self):
+        self.seen: dict = {}
+
+    async def _with(self, reply, **kw):
+        async def fake(system, user, **call_kw):
+            self.seen.update(call_kw)
+            if isinstance(reply, Exception):
+                raise reply
+            if call_kw.get("usage_out") is not None:
+                ll.add_usage(call_kw["usage_out"],
+                             {"usage": {"prompt_tokens": 10, "completion_tokens": 2}})
+            return reply
+        with mock.patch.object(ll, "chat_completion", fake):
+            return await ll.model_json("sys", "user", **kw)
+
+    async def test_a_plain_object_passes_through(self):
+        out = await self._with('{"sensitive": false, "hits": []}')
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["data"], {"sensitive": False, "hits": []})
+        self.assertEqual(out["usage"], {"prompt": 10, "completion": 2, "calls": 1})
+
+    async def test_code_block_wrapped_json_is_still_parsed(self):
+        out = await self._with('```json\n{"summary": "一句话"}\n```')
+        self.assertTrue(out["ok"], out["error"])
+        self.assertEqual(out["data"], {"summary": "一句话"})
+
+    async def test_runtime_args_reach_the_call_untouched(self):
+        await self._with('{"a": 1}', runtime={"model": "qwen3.8-flash",
+                                             "enable_thinking": False},
+                         temperature=0.1)
+        self.assertEqual(self.seen["model"], "qwen3.8-flash")
+        self.assertIs(self.seen["enable_thinking"], False)
+        self.assertEqual(self.seen["temperature"], 0.1)
+
+    async def test_missing_required_key_is_reported_but_data_survives(self):
+        """缺 key 不等于什么都没拿到：流程还要用已经抽到的那部分补默认值。"""
+        out = await self._with('{"participants": ["客服"]}', require=("sensitive",))
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["data"], {"participants": ["客服"]})
+        self.assertIn("sensitive", out["error"])
+
+    async def test_invalid_json_is_not_an_exception(self):
+        out = await self._with("模型返回了一段散文")
+        self.assertFalse(out["ok"])
+        self.assertIsNone(out["data"])
+        self.assertIn("不是合法 JSON", out["error"])
+
+    async def test_an_array_is_not_an_object(self):
+        out = await self._with('[{"summary": "x"}]')
+        self.assertFalse(out["ok"])
+        self.assertIn("不是 JSON 对象", out["error"])
+
+    async def test_a_failed_call_degrades_with_a_readable_reason(self):
+        """没有 DASHSCOPE_API_KEY 时 chat_completion 抛的就是这个：流程不必再探测环境变量。"""
+        out = await self._with(RuntimeError("DASHSCOPE_API_KEY 未设置（启动服务前请 set/export 该环境变量）"))
+        self.assertFalse(out["ok"])
+        self.assertIn("DASHSCOPE_API_KEY", out["error"])
 
 
 if __name__ == "__main__":

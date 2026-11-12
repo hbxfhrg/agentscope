@@ -13,8 +13,10 @@
 :meth:`common.flow_store.FlowStore.get` → ``StepResult.to_dict()`` → ``data`` 层），
 和 ``result`` 内联时读到的形状一致。
 
-对外契约不能变：回调体、``flow_runner`` 的 ctx 都要拿到全文，所以那两个出口
-:func:`expand` 之后再发。接口详情/看板走的是 ``step_view`` 的预览，本来就不读这一列。
+引用化只是存储上的事，读侧要全文随时能回表：``flow_runner`` 的 ctx 照旧用
+:func:`expand` 展开全部步骤；回调体改由 :mod:`common.outward` 按流程声明只取输出节点
+那一步（没声明的流程就是 ``expand`` 那份，一个字节没变）。接口详情/看板走的是
+``step_view`` 的预览，本来就不读这一列。
 """
 import json
 import os
@@ -94,6 +96,15 @@ async def expand(result: Any, task_id: str) -> Any:
             for it in bg
         ]
     return out
+
+
+async def step_value(val: Any, task_id: str) -> Any:
+    """引用就回表取全文、内联值原样给。
+
+    :func:`expand` 一次展开全部步骤，而对外结果只要输出节点那一步 —— 逐键取用比先把
+    17 步正文全捞进内存再扔掉 16 步省。
+    """
+    return await _resolve(val, task_id) if is_ref(val) else val
 
 
 async def _resolve(val: Any, task_id: str) -> Any:

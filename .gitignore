@@ -171,3 +171,5 @@ lerna-debug.log*
 # 本地探针、走查脚本与其跑出的日志：一次性，不进仓库
 tmp/
 app/tmp/
+# 服务的运行日志统一在根目录 logs/（scripts/restart.ps1 重定向到这里），整目录不进仓库
+logs/

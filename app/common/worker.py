@@ -158,10 +158,15 @@ class FlowWorkerPool:
         # 每个任务开工前对齐一次提示词覆盖（TTL 5 秒内不打库）。放在这里而不是 worker
         # 启动时：页面上改了红线，下一个任务就该用新的，不该等重启。
         from common import flow_params as fpr
-        from common import prompt_overrides
+        from common import models, prompt_overrides, settings
 
         await prompt_overrides.load()
         await fpr.load()
+        # 设置中心与模型清单同一节奏：任务执行不经过接口那道鉴权依赖（缓存在那儿刷新），
+        # 多节点部署时 worker 还可能是另一个进程。少了这两行，后台换的模型钥匙与
+        # 「认不认思考」的声明要等重启才进得了任务。
+        await settings.load()
+        await models.load()
 
         fid = task.task_id
         store = get_store()

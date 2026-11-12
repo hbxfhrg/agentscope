@@ -23,6 +23,15 @@ from common.task_db import RUNNING, FlowTaskRow, FlowTaskStepRow, session
 _ERROR_SUFFIX = "__error"
 
 
+def is_engine_internal(name: str) -> bool:
+    """步骤表里不是业务输出的键：断点标记（``__suspend_index__`` 这类）+ 失败原因副本。
+
+    读侧要把步骤表还原成引擎 ctx 时必须跳过它们，否则「有哪些步骤」这一问就混进了
+    引擎自己的记账。
+    """
+    return name.startswith("__") or name.endswith(_ERROR_SUFFIX)
+
+
 def _json_safe(val: Any, _depth: int = 0) -> Any:
     """把任意步骤返回值转成可 JSON 落库的结构。
 

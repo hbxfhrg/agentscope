@@ -2,6 +2,7 @@
 
 - chat_completion: 单次调用
 - chat_with_retry: 带重试 / 格式校验 / 结果检查（流程编排用）
+- model_json: 单次调用 + 解析成 JSON 对象，没拿到只报原因不抛错（不是标签形状的流程用）
 
 为什么在 ``common`` 而不是 ``api``：路由（api/*）、流程（flows/*）、业务核心
 （common/alarm_core）都要用它。放在 ``api`` 包里会让 ``api/__init__`` 的自动发现
@@ -16,7 +17,7 @@ from typing import Any, Callable, Optional
 
 import httpx
 
-from common import settings
+from common import models, settings
 
 # 端点与模型名均来自环境变量，缺省为 DashScope 兼容模式 / qwen-max。
 # 想换模型或切到自建/第三方 OpenAI 兼容网关，只改环境变量即可，无需改代码。
@@ -25,14 +26,24 @@ DASHSCOPE_BASE_URL = os.getenv(
     "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
 )
 
+# 代码兜底那一层的两个名字。单列成常量是因为「谁正在用这个模型名」要把这一层也算进去
+# （common/models.references_all）：删掉 qwen-max 的登记行，不带模型名的调用照样发它。
+FALLBACK_MODEL = "qwen-max"
+FALLBACK_VL_MODEL = "qwen-vl-max"
+
 # 传输层重试的退避基数（第 n 次重试等 n×基数，封顶 5 秒）。单列成常量是为了让单测能
 # 把它设成 0，不然测一条「超时后原样重发」的用例要真等六秒。
 _RETRY_BACKOFF = 2.0
 
 
 def get_api_key() -> str | None:
-    """Read the DashScope key from the environment."""
-    return os.getenv("DASHSCOPE_API_KEY")
+    """模型侧那把钥匙：**设置中心（DB）> .env > 没配**。
+
+    走设置中心是为了换钥匙不用再重启进程，和腾讯那两把凭证同一口径。取不到回
+    ``None`` 而不是空串：调用方判的是 ``if not api_key``，两种写法今天等价，但
+    ``None`` 说的是「没配」，空串容易被当成「配了一个空值」。
+    """
+    return settings.get_secret("DASHSCOPE_API_KEY") or None
 
 
 def default_model() -> str:
@@ -44,24 +55,30 @@ def default_model() -> str:
 
     每次调用都现读：进程缓存最迟 5 秒刷一次，页面上改完不必等重启。
     """
-    return settings.get_str("DASHSCOPE_MODEL") or "qwen-max"
+    return settings.get_str("DASHSCOPE_MODEL") or FALLBACK_MODEL
 
 
 def default_vl_model() -> str:
-    """视觉理解模型名来自环境变量 DASHSCOPE_VL_MODEL，缺省 qwen-vl-max。"""
-    return os.getenv("DASHSCOPE_VL_MODEL", "qwen-vl-max")
+    """视觉理解模型名：设置中心 > ``.env`` 的 DASHSCOPE_VL_MODEL > qwen-vl-max。"""
+    return settings.get_str("DASHSCOPE_VL_MODEL") or FALLBACK_VL_MODEL
 
 
 def accepts_thinking_switch(model: str) -> bool:
-    """这个模型认不认 ``enable_thinking``。
+    """这个模型认不认 ``enable_thinking``：**清单声明 > 模型族前缀判**。
 
     qwen3.x 这一代（qwen3.8-flash / qwen3.7-plus / qwen3-max…）**默认开思考**，
     想让它是关的必须显式发 ``enable_thinking=false``；上一代（qwen-max、qwen-plus、
     qwen-turbo）不认这个参数，实测硬塞给它会把单次调用拖到 210 秒、输出 8,192 个
     token 还不合法 JSON。所以这个开关只能按模型族下发，不能全局设。
+
+    前缀判只覆盖 qwen 这一家：登记一个别家的模型时，前缀会把它判成「不认」，于是
+    业务在页面上开了思考、程序静默不发这个参数。清单那一行把能力写成事实就不必猜；
+    没登记（或登记成 auto）的名字仍走前缀，与清单上线之前逐字节相同。
     """
-    name = (model or "").lower()
-    return name.startswith("qwen3")
+    declared = models.thinking_of(model)
+    if declared is not None:
+        return declared
+    return (model or "").lower().startswith("qwen3")
 
 
 # 开思考时的超时下限。实测同一个 1.7 万字分组 prompt，qwen3.8-flash 关思考 12 秒、
@@ -209,6 +226,51 @@ def _describe_call_failure(exc: Exception, waited: float) -> str:
     return f"调用失败: {detail}（等了 {waited:.0f} 秒）"
 
 
+async def model_json(
+    system: str, user: str, *, runtime: dict | None = None,
+    temperature: float = 0.3, require: tuple[str, ...] = (),
+) -> dict:
+    """一次「送 prompt → 拿回一个 JSON 对象」，没拿到就如实说原因，不抛异常。
+
+    这是标签骨架（``common.tag_pipeline``）四段里的后两段 —— 执行大模型、处理返回 JSON
+    —— 单独拿出来给**不是标签形状**的流程用：文本质检、工牌质检抽的是一个临时对象
+    （participants / topics / summary），没有维度清单也不做总结，套不进那套骨架，但
+    「取档位 → 调 → 解析 → 形状不够就当没拿到 → 降级」这一段和骨架里那份是同一件事。
+    此前这三处各抄一份（text_qc 两步、badge_qc 一步），已经漂过一次：一份记得查
+    ``sensitive`` 在不在，另一份连 JSON 不合法都当成成功。
+
+    ``runtime`` 是 ``node_runtime.llm_args`` 的结果，原样 splat 进 ``chat_completion`` ——
+    档位怎么算出来不归这里管。``require`` 列必须出现的 key，缺了就 ``ok=False``，
+    调用方决定降级还是让引擎按 ``max_attempts`` 重跑。
+
+    没配 ``DASHSCOPE_API_KEY`` 走的是同一条 ``ok=False`` 分支（``chat_completion`` 自己
+    报），所以调用方不必再各写一次环境变量探测：那两句在两条流程里是逐字符重复的。
+    返回 ``{"ok": bool, "data": 解析结果或 None, "error": str, "usage": dict}``。
+    """
+    usage: dict = {}
+    started = time.monotonic()
+    raw: str | None = None
+    try:
+        raw = await chat_completion(system, user, temperature=temperature,
+                                    usage_out=usage, **(runtime or {}))
+    except Exception as exc:
+        return {"ok": False, "data": None, "usage": usage,
+                "error": _describe_call_failure(exc, time.monotonic() - started)}
+    try:
+        data = _safe_json(raw)
+    except Exception as exc:
+        return {"ok": False, "data": None, "usage": usage,
+                "error": f"回来的不是合法 JSON（{type(exc).__name__}）"}
+    if not isinstance(data, dict):
+        return {"ok": False, "data": None, "usage": usage,
+                "error": f"回来的是 {type(data).__name__}，不是 JSON 对象"}
+    missing = [k for k in require if k not in data]
+    if missing:
+        return {"ok": False, "data": data, "usage": usage,
+                "error": f"回来的 JSON 里少了 {'、'.join(missing)}"}
+    return {"ok": True, "data": data, "usage": usage, "error": ""}
+
+
 async def chat_with_retry(
     system: str,
     user: str,
@@ -284,10 +346,19 @@ async def vl_completion(
     image_url: str,
     model: str | None = None,
     temperature: float = 0.1,
+    usage_out: dict | None = None,
+    enable_thinking: bool | None = None,
 ) -> str:
     """调用 DashScope 视觉理解模型（图片 URL + 文本 → 文本）。
 
     与 chat_completion 同一兼容模式端点，模型侧用 qwen-vl 系列。
+
+    ``usage_out`` 与其它调用点同义：这一路今天只服务 PIA 的扫描件兜底，转一张图
+    几分钱，不记账就没人知道「一个附件三张截图」比读 docx 贵在哪里。
+
+    ``enable_thinking`` 与 :func:`chat_completion` 同规则：只有 ``accepts_thinking_switch``
+    认的模型族才下发。qwen-vl-max 这一代塞进去会把调用拖长还回不合法的 JSON，
+    qwen3-vl 那一代反过来默认开思考 —— 所以判据只能按模型名，不能全局发或不全局发。
     """
     api_key = get_api_key()
     if not api_key:
@@ -309,12 +380,16 @@ async def vl_completion(
         ],
         "temperature": temperature,
     }
+    if enable_thinking is not None and accepts_thinking_switch(model):
+        payload["enable_thinking"] = bool(enable_thinking)
+    sent_thinking = bool(payload.get("enable_thinking"))
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-    async with httpx.AsyncClient(timeout=_request_timeout()) as client:
+    async with httpx.AsyncClient(timeout=_request_timeout(thinking=sent_thinking)) as client:
         resp = await client.post(DASHSCOPE_BASE_URL, json=payload, headers=headers)
         resp.raise_for_status()
         data = resp.json()
+    add_usage(usage_out, data)
     return data["choices"][0]["message"]["content"]

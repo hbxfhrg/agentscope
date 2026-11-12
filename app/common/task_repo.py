@@ -11,6 +11,7 @@
     按步骤一行写 ``flow_task_steps``（:class:`DbStore` 负责），互不干扰。
 """
 import os
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import and_, delete, func, insert, or_, select, update
@@ -62,6 +63,7 @@ async def submit(
     dedupe_key: str | None = None,
     session_id: str | None = None,
     user_id: str | None = None,
+    tenant_id: str | None = None,
     callback_url: str | None = None,
     max_attempts: int = 3,
     priority: int = 100,
@@ -108,6 +110,7 @@ async def submit(
             dedupe_key=dedupe_key,
             session_id=session_id,
             user_id=user_id,
+            tenant_id=tenant_id,
             status=PENDING,
             priority=priority,
             input=input or {},
@@ -156,13 +159,35 @@ async def get_by_biz_key(flow_type: str, biz_key: str) -> FlowTaskRow | None:
         )
 
 
+async def latest_for_flow(flow_type: str) -> FlowTaskRow | None:
+    """这条流程最近提交的一次运行（提示词配置屏用它答「我改完跑过没有」）。
+
+    只取一行、不算 total：这一列在页面加载时打，配置屏不该为它付一次 COUNT 的代价。
+    ``WHERE flow_type`` 走 ``ix_flow_type_biz_key`` 的前导列，排序在筛出来的那一小撮里做。
+    """
+    async with session() as s:
+        return await s.scalar(
+            select(FlowTaskRow)
+            .where(FlowTaskRow.flow_type == flow_type)
+            .order_by(FlowTaskRow.created_at.desc())
+            .limit(1)
+        )
+
+
 async def latest_by_session(
-    session_id: str, flow_type: str | None = None
+    session_id: str, flow_type: str | None = None,
+    tenant_id: str | None = None,
 ) -> FlowTaskRow | None:
-    """会话最近一条任务（intent 用它替代原来的内存 dict）。"""
+    """会话最近一条任务（intent 用它替代原来的内存 dict）。
+
+    带 ``tenant_id`` 时只在这一家的任务里找：会话 ID 是调用方自己起的字符串，撞名或
+    被别人猜到，就能把别人的挂起会话续跑掉。
+    """
     cond = [FlowTaskRow.session_id == session_id]
     if flow_type:
         cond.append(FlowTaskRow.flow_type == flow_type)
+    if tenant_id:
+        cond.append(FlowTaskRow.tenant_id == tenant_id)
     async with session() as s:
         return await s.scalar(
             select(FlowTaskRow)
@@ -185,7 +210,7 @@ async def list_tasks(
         cond.append(FlowTaskRow.status == status)
     stmt = (
         select(FlowTaskRow)
-        .where(and_(*cond))
+        .where(and_(*cond) if cond else True)
         .order_by(FlowTaskRow.created_at.desc())
         .limit(max(1, min(int(limit), 200)))
         .offset(max(0, int(offset)))
@@ -194,11 +219,14 @@ async def list_tasks(
         return list((await s.scalars(stmt)).all())
 
 
-async def count_by_status() -> dict[str, int]:
+async def count_by_status(tenant_id: str | None = None) -> dict[str, int]:
+    """按状态数任务。给 ``tenant_id`` 就只数这一家的（租户门户看的是自己的盘子）。"""
+    cond = [FlowTaskRow.tenant_id == tenant_id] if tenant_id else []
     async with session() as s:
         rows = (
             await s.execute(
-                select(FlowTaskRow.status, func.count()).group_by(FlowTaskRow.status)
+                select(FlowTaskRow.status, func.count())
+                .where(*cond).group_by(FlowTaskRow.status)
             )
         ).all()
     return {st: int(n) for st, n in rows}
@@ -946,6 +974,10 @@ async def search_tasks(
     status: str | None = None,
     keyword: str | None = None,
     callback_status: str | None = None,
+    tenant_id: str | None = None,
+    no_tenant: bool = False,
+    created_from: datetime | None = None,
+    created_to: datetime | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[FlowTaskRow], int]:
@@ -954,6 +986,10 @@ async def search_tasks(
     和 ``list_tasks`` 分开写是因为这里要同时给 total（分页器要用），而且关键词只允许
     打在 task_id / biz_key 这两个有索引或基数极低的列上 —— 去 JSON 列里 LIKE 会让
     列表接口变成全表扫，开发库上实测一次就是几百毫秒。
+
+    ``created_from`` / ``created_to`` 是**左闭右开**的 UTC naive 区间（页面选的是日期，
+    换算在 ``task_db.when_to_utc`` 里做，接口层不许自己猜时区）。这里不校验谁大谁小：
+    区间反了查出来是空，接口那层会当场拒掉，不让页面显示一个看起来正常的空列表。
     """
     cond = []
     if flow_type:
@@ -962,6 +998,16 @@ async def search_tasks(
         cond.append(FlowTaskRow.status == status)
     if callback_status:
         cond.append(FlowTaskRow.callback_status == callback_status)
+    if tenant_id:
+        cond.append(FlowTaskRow.tenant_id == tenant_id)
+    if no_tenant:
+        # 「后台/未登记」那一档：看板自己跑的流程和历史上没有归属的任务都是 NULL，
+        # 不给这条筛选就没法把它们和「有租户的」分开数。
+        cond.append(FlowTaskRow.tenant_id.is_(None))
+    if created_from:
+        cond.append(FlowTaskRow.created_at >= created_from)
+    if created_to:
+        cond.append(FlowTaskRow.created_at < created_to)
     if keyword:
         like = f"%{keyword.strip()}%"
         cond.append(or_(FlowTaskRow.task_id.like(like), FlowTaskRow.biz_key.like(like)))

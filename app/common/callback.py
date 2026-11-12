@@ -29,7 +29,7 @@ from typing import Any
 
 import httpx
 
-from common import result_refs, task_repo
+from common import error_codes, outward, task_repo
 
 _warned_no_secret = False
 
@@ -62,8 +62,10 @@ def _secret(name: str) -> str:
 def build_payload(task, result: Any = None) -> dict[str, Any]:
     """回调体：只带第三方判断结果所需的最小信息。
 
-    ``result`` 由调用方传入「引用已换回全文」的那份（见 :mod:`common.result_refs`）；
-    不传则退回列里存的原样，方便单测直接构造行。
+    ``result`` 由调用方传入 :func:`common.outward.public_result` 算好的那份 ——
+    声明了 ``FLOW_META["output"]`` 的流程只给业务要的字段（``tag_extract`` 就是
+    ``detailed_extraction`` + ``summary_tags``），没声明的照旧给全部步骤全文。
+    不传则退回 ``result`` 列里存的原样，方便单测直接构造行。
     """
 
     def _iso(v: datetime | None) -> str | None:
@@ -71,6 +73,7 @@ def build_payload(task, result: Any = None) -> dict[str, Any]:
             return None
         return v.isoformat(timespec="seconds") + "Z"
 
+    code, detail = error_codes.split(task.error)
     return {
         "task_id": task.task_id,
         "flow_type": task.flow_type,
@@ -78,7 +81,11 @@ def build_payload(task, result: Any = None) -> dict[str, Any]:
         "session_id": task.session_id,
         "status": task.status,
         "result": task.result if result is None else result,
-        "error": task.error,
+        # error 只留可读原因，CODE 前缀搬到下面这一格：任务表里只有 error 一个字符串列，
+        # 所以内部仍写「CODE: 原因」，到这里才拆。摘不出码就是 null —— 业务性失败
+        # （需求超出能力边界）本就没有码，宏视按 null 走业务兜底、按码走 §5.4.4.5 的异常兜底。
+        "error": detail,
+        "code": code,
         "attempt": task.attempt,
         "created_at": _iso(task.created_at),
         "finished_at": _iso(task.finished_at),
@@ -97,8 +104,7 @@ async def deliver(task, *, client: httpx.AsyncClient | None = None) -> tuple[boo
     """投递一次。返回 ``(是否成功, HTTP 状态码, 错误信息)``。2xx 记成功。"""
     global _warned_no_secret
 
-    payload = build_payload(
-        task, result=await result_refs.expand(task.result, task.task_id))
+    payload = build_payload(task, result=await outward.public_result(task))
     body = json.dumps(payload, ensure_ascii=False, default=str)
     headers = {"Content-Type": "application/json; charset=utf-8"}
     secret = _secret("CALLBACK_SIGN_SECRET")

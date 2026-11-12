@@ -15,6 +15,10 @@ const cache = new Map(); // type -> meta；同一流程只拉一次，保存后�
 export const metaOf = (d) => ({
   nodes: d.nodes || [],
   overrides: d.overrides || {},
+  // 每格「谁在什么时候改的」+ 这条流程最近一次运行：配置屏角落那句生效对照靠这两样，
+  // 都由后端现算，页面不写死流程名、也不自己去翻任务列表。
+  stamps: d.stamps || {},
+  lastRun: d.last_run || {},
   chain: d.runtime_chain || [],
   note: d.runtime_note || "",
   params: d.params || { vars: [], dangling: [] },
@@ -76,9 +80,9 @@ export function usePromptMeta(type) {
 
 // 来源只有三种，但这一层每个视图都要说它，所以说法收在这里一份。
 export const SOURCE_LABEL = {
-  default: { text: "代码默认", color: "#8b949e" },
-  flow: { text: "公共段", color: "#d29922" },
-  node: { text: "本节点已覆盖", color: "#7ee787" },
+  default: { text: "代码默认", color: "#57606a" },
+  flow: { text: "公共段", color: "#9e6a03" },
+  node: { text: "本节点已覆盖", color: "#1a7f37" },
 };
 
 export const isRuntime = (p) => p.scope === "runtime";

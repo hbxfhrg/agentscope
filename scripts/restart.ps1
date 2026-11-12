@@ -26,10 +26,18 @@ param(
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 $App = Join-Path $Root "app"
+# 日志落在仓库根的 logs/，不落 app/：app/ 是源码目录，里面躺几十个 .log 会被当成源码
+# 一起被搜索、被 review、被打包，「这个文件是干什么的」还得先点开看。
+$Logs = Join-Path $Root "logs"
 $HealthUrl = "http://127.0.0.1:$Port/api/admin/health"
 
 function Get-ListenerPid([int]$Port) {
-  (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+  # 不按 State 过滤。占着端口的套接字未必报 Listen：2026-11-09 那次 :8000 的 State 是空的
+  # （进程还在、HTTP 还应答），加了 -State Listen 就查成「没人监听」—— 脚本于是跳过停旧
+  # 进程直接起新的，新的撞 10048 当场退出，健康检查却由旧进程答了 200，整条链看着像重启
+  # 成功，服务里跑的还是两天前那一版。TimeWait 不挡 bind，PID 0 是残留表项，两者都排掉。
+  (Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue |
+      Where-Object { $_.OwningProcess -gt 0 -and $_.State -ne "TimeWait" } |
       Select-Object -First 1).OwningProcess
 }
 
@@ -142,7 +150,7 @@ $local = Invoke-LocalInfo
 function Show-Status {
   $procId = Get-ListenerPid $Port
   if (-not $procId) {
-    Write-Host "  :$Port 没人监听" -ForegroundColor DarkGray
+    Write-Host "  :$Port 空着（没有进程占它）" -ForegroundColor DarkGray
     return
   }
   $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
@@ -191,17 +199,39 @@ if ($procId) {
   if (Get-ListenerPid $Port) { throw "PID $procId 没让出 :$Port" }
   Write-Host "[restart] :$Port 已释放" -ForegroundColor DarkGray
 } else {
-  Write-Host "[restart] :$Port 本来没人监听，直接起" -ForegroundColor DarkGray
+  Write-Host "[restart] :$Port 本来空着，直接起" -ForegroundColor DarkGray
 }
 
 # 日志按次留名：上一个进程还握着旧句柄时，同名重定向会让 Start-Process 直接失败。
 $ts = Get-Date -Format "yyyyMMdd-HHmmss"
-$outLog = Join-Path $App "server.$ts.out.log"
-$errLog = Join-Path $App "server.$ts.err.log"
+if (-not (Test-Path $Logs)) { New-Item -ItemType Directory -Path $Logs | Out-Null }
+# app/ 里那些是这次改目录之前留下的：能搬就搬走，正在写的那一两个搬不动就等下次重启再搬
+# （Windows 上文件被进程握着时 Move 会失败，这里不是报错，是「还没搬完」）。
+Get-ChildItem $App -Filter "server.*.log" -ErrorAction SilentlyContinue |
+  Move-Item -Destination $Logs -Force -ErrorAction SilentlyContinue
+$outLog = Join-Path $Logs "server.$ts.out.log"
+$errLog = Join-Path $Logs "server.$ts.err.log"
 # 解释器要说出来：仓库的 .venv 和机器上的全局 python 装的是两套依赖（这次 bytes 转义
 # 一坏一好就是这么来的）。看不见用的是哪一个，「测试全绿」就描述不了这个在跑的服务。
 $py = Get-Python
 Write-Host "[restart] 解释器：$py" -ForegroundColor DarkGray
+
+# 环境里带方括号的 NO_PROXY 项要摘掉再交给子进程。httpx 0.28.1 构造 client 时把清单里
+# 每一项都当 URL 解析，`[::1]` 被切成 host=空 port=`:1]`，当场抛 InvalidURL —— 而这一次
+# 是在框架 lifespan 里抛的，uvicorn 直接「Application startup failed. Exiting」，:8000 根本
+# 没监听。裸写 `::1` 是好的，所以只摘方括号那几项， localhost / 网段那些原样留着。
+# 这个坑只存在于「由 agent 的 shell 起服务」这条路：那份 NO_PROXY 是 IDE 注进它自己环境的，
+# 用户级和机器级都没有（2026-11-06 量过），他自己 cmd 里起的那个进程从来没沾到过。
+if ($env:NO_PROXY) {
+  $kept = @($env:NO_PROXY -split "," | Where-Object { $_ -notmatch "[\[\]]" -and $_.Trim() })
+  if ($kept.Count -lt (($env:NO_PROXY -split ",").Count)) {
+    Write-Host ("[restart] NO_PROXY 里的方括号项（httpx 解析不了）已摘掉：{0} -> {1}" -f
+                $env:NO_PROXY, ($kept -join ",")) -ForegroundColor DarkGray
+    $env:NO_PROXY = $kept -join ","
+    if ($env:no_proxy) { $env:no_proxy = $env:NO_PROXY }
+  }
+}
+
 $how = Start-Server -Exe $py -ExeArgs @("-u", "main.py") -WorkDir $App -OutLog $outLog -ErrLog $errLog
 if ($how -ne "Start-Process") {
   # 这条不是报错，是「换了一条路起，已经起来了」。下面那行「与仓库一致 OK」才是判成功的依据。
@@ -215,17 +245,36 @@ for ($i = 0; $i -lt 60; $i++) {
 }
 if (-not $up) {
   # 到这里老进程一定已经被停掉了，说清楚「现在是断的」并把手工命令给出来，别让人去猜端口。
+  # 顺手把日志尾巴抄进这段：起不来的原因基本都写在最后几行（上面那次 httpx 报错就是靠它
+  # 一次看到的），但要挑非空行抄 —— 空尾巴会让这段读起来像「没查到原因」。
+  $tail = @(Get-Content $errLog -Tail 40 -ErrorAction SilentlyContinue |
+            Where-Object { $_.Trim() } | Select-Object -Last 4)
   throw @"
 :$Port 一分钟内没起来（老进程已被本脚本停掉，服务现在是断的）。看 $errLog / $outLog
-  （DB 不通时接口照样能起，所以这里多半是导入错误）。手工起并看回显：
+  最后几行：
+$($tail -join "`n")
+  （DB 不通时接口照样能起，所以这里多半是导入错误或环境里某个值把依赖炸了）。手工起并看回显：
       cd /d $App && "$py" -u main.py
 "@
 }
 
 Show-Status
+# 重启成功的判据不是「端口有人应答」，而是「应答的这一版就是仓库这一版」。只看前者的话，
+# 旧进程答 200、新进程其实已经撞 10048 退出，这条链照样走完并回显日志路径 —— 那次假成功
+# 就是这么来的。取不到指纹（请求没过鉴权）时不判，上面 Show-Status 已经明说「没验过」。
+$served = (Invoke-Http $HealthUrl $hdr).data.code.stamp
+if ($local -and $served -and $served -ne $local.stamp) {
+  throw @"
+:$Port 应答的还是旧那一版（服务 $served / 仓库 $($local.stamp)），这次重启没换成。
+  多半是端口被另一个 main.py 进程占着、新进程起不来。先看谁占着：
+      Get-NetTCPConnection -LocalPort $Port | Select-Object LocalAddress,State,OwningProcess
+  再起并看回显：
+      cd /d $App && "$py" -u main.py
+"@
+}
 Write-Host "[restart] 日志：$outLog" -ForegroundColor DarkGray
 
 # 顺手把日志收在 20 份以内：本脚本每次留一份，攒一年就是几百个文件。
-Get-ChildItem $App -Filter "server.*.log" -ErrorAction SilentlyContinue |
+Get-ChildItem $Logs -Filter "server.*.log" -ErrorAction SilentlyContinue |
   Sort-Object LastWriteTime -Descending | Select-Object -Skip 20 |
   Remove-Item -Force -ErrorAction SilentlyContinue

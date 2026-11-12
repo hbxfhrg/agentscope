@@ -9,17 +9,24 @@
 
 四层的分工：
 
-- **contract**：内存 SQLite 跑 `app/tests` 十二套用例，验的是「接口给的形状对不对」——
+- **contract**：内存 SQLite 跑 `app/tests` 二十套用例，验的是「接口给的形状对不对」——
   大正文收成引用、回调拿到全文、步骤条单条 upsert、详情 trace 不再重复带预览、
   节点相关方法的解析与按符号保存、设置中心的优先级与校验、标签提取那条流程的
   补齐与就地修复、新流程目录重扫就能挂上、提示词按段拆开后默认值与审查过的那版
   逐字相同且「值域改一处、prompt 与校验器一起变」、整份模板的默认正文由块清单推导且
   与逐段拼装逐字节相同、MySQL 建库前把驱动断掉的 bytes 转义补上、贴一份提示词让模型
   拆解那一层「草稿不写库 / 出处与白名单拦得住 / 生效前再验一次（人在界面上重打的那版
-  才是最终落库、也是给人看的那一版文字）/ 退回按旧值还原」。最后一项不在 python 里：
+  才是最终落库、也是给人看的那一版文字）/ 退回按旧值还原」、租户层「旧表幂等补列补索引 /
+  一把钥匙只认一家、停用与轮换当场认不出 / 门户每个查询都钉死自己那家、越权回 404」。
+  用例之外还有一项不在 python 里：
   ``web/ssr_smoke.mjs`` 用 react-dom/server 把 ``web/src`` 每个组件空跑一遍，专抓
   「构建成功、契约全绿、浏览器一开是白屏」那一类（用了个没声明的名字，vite 一声不响）；
-  环境里没有 node 就按 WARN 说「这一屏没验过」，不冒充通过。
+  空跑只走到 render 函数体的初始状态，「点一下才出现」那一屏里的名字它读不到 ——
+  cardBtn@App.jsx 那次就是这么躲过去、把整页打空的，所以那脚本另有第二遍：静态扫每个
+  被引用的标识符能不能在作用域里找到声明，不看渲染、条件分支一并覆盖；
+  环境里没有 node 就按 WARN 说「这一屏没验过」，不冒充通过。node 之下另有两份离线断言：
+  ``web/tabs_smoke.mjs`` 钉大页签的判据与深链读写，``web/contrast_smoke.mjs`` 钉配色
+  （深色主题色值清零 + 同一块 style 里字与底的 WCAG 配对，抓「浅字落浅底」那类看不见）。
   不碰网络、不碰开发库，改坏了会立刻红。
 - **e2e**：真实服务 + 真实 worker + 真实回调验签，覆盖「提交即返回 → 挂起 → 续跑 →
   成功 → 回调」这条链路，看板那套 URL 没被我改坏，以及新流程挂不挂得上编排台
@@ -36,6 +43,11 @@
 - **admin**：真实服务的 `/api/admin/*`，覆盖「两道门（API Key + 后台口令/token）、
   配置改了立刻生效、报表只读」。**写过的项在收尾全部 reset**，临时引导的口令也删掉，
   跑完开发库回到跑前状态；清理只调 plan / dry_run，绝不真删。
+  这一层里另有一段租户：在真 MySQL 上把「发钥匙 → 拿这把钥匙提交一条 ``passenger_flow``
+  （一步模型都不调、挂起在人工确认，是唯一免费落 ``tenant_id`` 的入口）→ 门户只看得到自己
+  → 越权 404 → 停用后钥匙认不出」走一遍。它会**留下**一行「探针自测（verify_flow）」的租户
+  （收尾停用、不删行：删了它那几条任务的归属就查不到名字）和每轮一条的探针任务，
+  这是这一层唯一不清场的写入，看到的名字是设计好的。
 - **size**：同一份 9 步 × ~150 KB 的数据，分别按「改造前的写路径」和「现在的写路径」
   落到开发库上，逐条 SQL 记账比体积。**会真连开发 MySQL**，测完自清理。
 
@@ -142,7 +154,15 @@ def layer_contract(rep: Report) -> bool:
                         ("tests.prompt_template_test", 16),
                         ("tests.prompt_agent_test", 18),
                         ("tests.prompt_parse_test", 26),
-                        ("tests.prompt_parse_flow_test", 15)):
+                        ("tests.prompt_parse_flow_test", 15),
+                        ("tests.flow_api_doc_test", 6),
+                        ("tests.outward_test", 10),
+                        ("tests.asr_test", 47),
+                        ("tests.alarm_api_test", 54),
+                        ("tests.tenant_test", 11),
+                        ("tests.tenant_api_test", 15),
+                        ("tests.models_test", 29),
+                        ("tests.model_api_test", 13)):
         t0 = time.time()
         r = subprocess.run(
             [sys.executable, "-m", "unittest", mod],
@@ -178,11 +198,44 @@ def layer_contract(rep: Report) -> bool:
         out = (r.stdout or "") + (r.stderr or "")
         tail = [ln for ln in out.splitlines() if ln.strip()]
         rep.check(
-            "web/src 每个组件渲染得起来（无未声明的名字）",
+            "web/src 组件渲染得起来 + 引用的名字都有声明（含点开才出现的那一屏）",
             r.returncode == 0,
             " / ".join(tail[-4:])[:400] if r.returncode else "",
         )
         rep.note("组件空跑用时", f"{time.time() - t0:.1f}s")
+        # 大页签那四条判据（给不给入口、页签上写什么、状态停在不可配的流程上落在哪儿），
+        # 加上接口示例那一屏「调试」的判据（什么时候该跟任务、内容塞进哪个字段）。
+        # 抽成纯函数是为了在这里逐条钉住：组件空跑只会走默认那条分支，覆盖不到这些。
+        t1 = time.time()
+        r2 = subprocess.run(
+            [node, "tabs_smoke.mjs"], cwd=str(_ROOT / "web"),
+            capture_output=True, text=True, timeout=120,
+        )
+        out2 = (r2.stdout or "") + (r2.stderr or "")
+        tail2 = [ln for ln in out2.splitlines() if ln.startswith("FAIL")]
+        rep.check(
+            "编排台大页签判据断言（web/tabs_smoke.mjs）",
+            r2.returncode == 0,
+            " / ".join(tail2[:3])[:400] if r2.returncode
+            else out2.strip().splitlines()[-1][:120],
+        )
+        rep.note("页签判据断言用时", f"{time.time() - t1:.1f}s")
+        # 配色：换浅色那条批量 hex→hex 只改单边，看不见「底和字是一对」，浅字落浅底
+        # 构建、空跑、页签三层都不响。这里把深色色值清零和 WCAG 配对钉成机械断言。
+        t2 = time.time()
+        r3 = subprocess.run(
+            [node, "contrast_smoke.mjs"], cwd=str(_ROOT / "web"),
+            capture_output=True, text=True, timeout=120,
+        )
+        out3 = (r3.stdout or "") + (r3.stderr or "")
+        tail3 = [ln for ln in out3.splitlines() if ln.startswith("FAIL")]
+        rep.check(
+            "编排台配色断言（web/contrast_smoke.mjs）",
+            r3.returncode == 0,
+            " / ".join(tail3[:3])[:400] if r3.returncode
+            else out3.strip().splitlines()[-1][:120],
+        )
+        rep.note("配色断言用时", f"{time.time() - t2:.1f}s")
     return ok
 
 
@@ -759,12 +812,22 @@ def layer_e2e(rep: Report) -> bool:
         #      「不指定就走 .env」，所以判死而不是判活。
         cfg_all = c.get("/api/flow/config/flows").json()["data"]["flows"]
         open_now = sorted(f["key"] for f in cfg_all if f.get("configurable"))
-        rep.check("能配档位的流程是 4 条（标签提取 + 三条只有运行参数的）",
-                  open_now == ["alarm_config", "badge_qc", "tag_extract", "text_qc"],
+        rep.check("能配档位的流程是 8 条（标签提取 + 四条只有运行参数的 + 三条 PIA）",
+                  open_now == ["alarm_config", "alarm_recognize", "badge_qc",
+                               "pia_necessity", "pia_prefill", "pia_prereview",
+                               "tag_extract", "text_qc"],
                   open_now)
         want_nodes = {"text_qc": {"llm.*", "extract", "sensitive_check"},
                       "badge_qc": {"llm.*", "extract"},
-                      "alarm_config": {"llm.*", "understand", "clarify_time"}}
+                      "alarm_config": {"llm.*", "understand", "clarify_time"},
+                      "alarm_recognize": {"vl.*", "perceive_image"},
+                      "pia_necessity": {"llm.*", "judge_semantics"},
+                      "pia_prefill": {"llm.*", "read_material", "extract_elements",
+                                      "answer_questions"},
+                      "pia_prereview": {"llm.*", "read_material", "semantic_review"}}
+        # 「代价那句」按流程分开判：PIA 三条真跑过、要把话说出来，其余四条没测过就必须
+        # 留空 —— 页面上编一句「换档省一半钱」比不写更糟。一刀切要求空会把前者判红。
+        measured = {"pia_necessity", "pia_prefill", "pia_prereview"}
         for t_, want in want_nodes.items():
             nd = c.get(f"/api/flow/config/nodes?type={t_}").json()
             data = nd.get("data") or {}
@@ -774,11 +837,21 @@ def layer_e2e(rep: Report) -> bool:
                       and all(p["scope"] == "runtime"
                               for n in data.get("nodes", []) for p in n["parts"]),
                       {"节点": sorted(got), "覆盖": data.get("overrides")})
-            rep.check(f"{t_}：回落链里没有别人的设置项，也没编实测代价",
-                      "TAG_LLM_MODEL" not in " ".join(data.get("runtime_chain") or [])
-                      and len(data.get("runtime_chain") or []) == 5
-                      and data.get("runtime_note") == "",
-                      data.get("runtime_chain"))
+            chain = data.get("runtime_chain") or []
+            note = data.get("runtime_note") or ""
+            rep.check(f"{t_}：回落链里没有别人的设置项，代价那句该说的说、没测的别编",
+                      "TAG_LLM_MODEL" not in " ".join(chain)
+                      and len(chain) == 5
+                      and (bool(note) if t_ in measured else note == ""),
+                      {"链": chain, "代价": note[:24]})
+        # 识别流程那一条链必须是视觉档：文本的「默认大模型」是 qwen3.8-flash 这类名字，
+        # 发给视觉接口只会回「模型不存在」。链说错一层，页面上就会把人往那一层引。
+        rec_chain = (c.get("/api/flow/config/nodes?type=alarm_recognize").json()
+                     .get("data") or {}).get("runtime_chain") or []
+        rep.check("alarm_recognize：回落链走视觉档，不落文本的默认大模型",
+                  rec_chain == ["本节点", "公共段", "设置中心 DASHSCOPE_VL_MODEL",
+                               ".env DASHSCOPE_VL_MODEL", "代码兜底 qwen-vl-max"],
+                  rec_chain)
         probe_type, probe_node = "text_qc", "extract"
         pv0 = c.get(f"/api/flow/config/prompt/preview?type={probe_type}"
                    f"&node={probe_node}").json()["data"]
@@ -998,6 +1071,39 @@ def layer_e2e(rep: Report) -> bool:
         rep.check("跑完开发库回到跑前状态（只多不少也不丢）", left == base_overrides,
                   {"跑前": sorted((k, sorted(v)) for k, v in base_overrides.items()),
                    "跑后": sorted((k, sorted(v)) for k, v in left.items())})
+
+        # 10f. 对外结果只给业务声明要的字段。用库里最近一条跑成的标签提取任务来比，
+        #      不新起任务（一次模型调用约两三分钱、一分多钟）。这一条只验活服务的读侧；
+        #      回调体和这个端点走的是同一个函数（common.outward.public_result），所以
+        #      两端不会各说各话 —— 发出去的那份里真没有诊断，就靠这一个判定钉住。
+        done_id = ((c.get("/api/ai/tasks", params={"type": "tag_extract",
+                                                   "status": "succeeded", "limit": 1})
+                    .json()["data"]["items"]) or [{}])[0].get("task_id")
+        if not done_id:
+            rep.skip("对外结果只含声明的字段",
+                     "开发库里没有跑成的 tag_extract 任务；先提交一条再重跑这一层")
+        else:
+            sent = c.get(f"/api/ai/tasks/{done_id}/result").json()["data"]
+            full_r = c.get(f"/api/ai/tasks/{done_id}/steps/assemble_result").json()
+            # 任务行留 30 天、步骤正文只留 7 天（FLOW_STEP_RETENTION_DAYS）。库里最近一条
+            # 跑成的任务可能正文已经过期，这时拿不到全文不是回归，跳过并说清是谁过期了。
+            if not full_r.get("ok"):
+                rep.skip("对外结果只含声明的字段",
+                         f"最近一条跑成的 tag_extract（{done_id[:8]}）步骤正文已过保留窗口"
+                         "（默认 7 天），全文取不回来；先提交一条新的再重跑这一层")
+            else:
+                full = full_r["data"]["data"]
+                rep.check("对外结果只有声明的两块（quality/meta 不跟着发出去）",
+                          set(sent["result"]) == {"detailed_extraction", "summary_tags"},
+                          sorted(sent["result"]))
+                rep.check("排障用的诊断仍在步骤全文里（这一刀没砍到看板）",
+                          {"quality", "meta"} <= set(full), sorted(full))
+                body_bytes = sum(s["bytes"] for s in
+                                 c.get(f"/api/ai/tasks/{done_id}/steps").json()["data"]["steps"])
+                rep.note("同一条任务的三份体积",
+                         f"对外 {len(json.dumps(sent['result'], ensure_ascii=False))} 字 / "
+                         f"收尾这步全文 {len(json.dumps(full, ensure_ascii=False))} 字 / "
+                         f"全部步骤正文合计 {body_bytes:,} 字节")
 
         # 11. 运行时自描述
         rt = c.get("/api/ai/runtime").json()["data"]
@@ -1293,6 +1399,11 @@ def layer_admin(rep: Report) -> bool:
             tid0 = ts["items"][0]["task_id"]
             det = c.get(f"/api/ai/tasks/{tid0}")
             rep.check("后台点开任务详情 200", det.status_code == 200, det.status_code)
+
+        # 7. 租户：真库上「归属列能用」+「一家只看得到自己」
+        _tenant_live(rep, c, auth, token)
+        # 8. 模型清单：新表在真库上建起来了 + 登记/改/停用/真删这一条链
+        _models_live(rep, c, auth, token)
     finally:
         keys = list(dict.fromkeys(wrote))
         if bootstrapped:
@@ -1323,6 +1434,240 @@ def _get_json(c, url) -> dict:
         return c.get(url).json()
     except (httpx.HTTPError, ValueError):
         return {}
+
+
+def _json_body(r) -> dict:
+    """写接口的回包。非 JSON（500 的 HTML 错误页、网关插一页）时给空字典，让判据红在
+    「形状不对」上，而不是探针自己抛一个 JSONDecodeError 把整层打断。"""
+    try:
+        return r.json() if "json" in (r.headers.get("content-type") or "") else {}
+    except ValueError:
+        return {}
+
+
+#: 探针自己在开发库上占的那一家。名字是它唯一的身份：每轮跑完把它停用，下一轮按名字
+#: 找回来、重新启用并轮换钥匙 —— 明文只在发放那一次回显，第二轮拿不到上一轮那把。
+PROBE_TENANT_NAME = "探针自测（verify_flow）"
+
+
+def _tenant_live(rep: Report, c, auth: dict, token: str) -> None:
+    """租户那一段：归属列在**真 MySQL** 上能用吗，一家是不是只看得到自己。
+
+    第 1 层 ``tests.tenant_api_test`` 那十五项在隔离 SQLite 上跑，验的是形状；这一处
+    只补 SQLite 给不了的两件事：
+
+    1. ``flow_tasks.tenant_id`` 这条 ``ALTER`` 真的落了。列不在时 ORM 的每条 SELECT
+       都会报错，运维中心、门户、提交任务一起 500，日志里只有一行 OperationalError，
+       看着像服务坏了 —— 所以这里把「列读得到」和「写得进去」分开钉。
+    2. 真库上的按家聚合（``GROUP BY tenant_id``）跑不跑得动。
+
+    落库那条用 ``passenger_flow``：它一步大模型都不调、挂起在人工确认，是唯一能免费
+    往 ``flow_tasks`` 插一行的入口。全程不打印密钥明文，只打印长度和 ``key_hint``。
+    """
+    import httpx
+
+    d = _get_json(c, "/api/admin/tenants").get("data") or {}
+    rep.check("GET /api/admin/tenants 回 items / unassigned / key_shape",
+              {"items", "unassigned", "key_shape"} <= set(d), list(d))
+    one = (_get_json(c, "/api/admin/tasks?limit=1").get("data") or {}).get("items") or []
+    rep.check("flow_tasks.tenant_id 在真库上读得到（缺这列时这条查询直接 500）",
+              bool(one) and {"tenant_id", "tenant_name"} <= set(one[0]),
+              list(one[0])[:14] if one else "任务表是空的")
+    un = (_get_json(c, "/api/admin/tasks?tenant=unassigned&limit=1").get("data") or {})
+    if not token:
+        rep.skip("发钥匙 → 认钥匙 → 落归属 → 隔离 → 停用",
+                 "要登录 token；同一条链在第 1 层 tests.tenant_api_test 对着隔离库全跑过")
+        return
+
+    probe = next((it for it in (d.get("items") or [])
+                  if it.get("name") == PROBE_TENANT_NAME), None)
+    if probe:
+        if probe.get("status") != "enabled":
+            c.patch(f"/api/admin/tenants/{probe['tenant_id']}", headers=auth,
+                    json={"status": "enabled"})
+        r = c.post(f"/api/admin/tenants/{probe['tenant_id']}/rotate_key", headers=auth)
+        action = "轮换"
+    else:
+        r = c.post("/api/admin/tenants", headers=auth,
+                   json={"name": PROBE_TENANT_NAME,
+                         "note": "探针每轮跑都会轮换这把钥匙，跑完停用"})
+        action = "发放"
+    body = r.json() if "json" in (r.headers.get("content-type") or "") else {}
+    data = body.get("data") or {}
+    key = str(data.get("api_key") or "")
+    if not rep.check(f"{action}钥匙 200、标着 once、明文形状是 qk-+32 位十六进制",
+                     body.get("ok") is True and data.get("once") is True
+                     and re.fullmatch(r"qk-[0-9a-f]{32}", key) is not None,
+                     f"{r.status_code} {str(body)[:160]}"):
+        return
+    tid = str(data.get("tenant_id") or "")
+    rep.note("探针租户", f"{tid}（key_hint={data.get('key_hint')}，明文长 {len(key)}，不打印）")
+    lst_after = c.get("/api/admin/tenants").text
+    rep.check("后台列表只回 key_hint，全响应里查不到那把明文", key not in lst_after,
+              f"明文出现在列表回参里（长度 {len(lst_after)}）")
+
+    tc = httpx.Client(base_url=_BASE, headers={"X-API-Key": key}, timeout=30)
+    task_id = ""
+    try:
+        # 1. 这把钥匙在门户层是有效凭证，且认得出是哪家
+        me = tc.get("/api/tenant/me")
+        md = (me.json().get("data") or {}) if me.status_code == 200 else {}
+        rep.check("租户密钥进 /api/tenant/me 200 且 tenant_id 对得上",
+                  me.status_code == 200 and md.get("tenant_id") == tid,
+                  f"{me.status_code} {str(md)[:140]}")
+        rep.check("key_hint 就是明文前 11 个字符（够认领、不够调用）",
+                  md.get("key_hint") == key[:11],
+                  {"hint": md.get("key_hint"), "head": key[:11]})
+        rep.check("门户回参里不回明文钥匙（库里只有 SHA-256，读不回来）",
+                  key not in me.text, len(me.text))
+        # 2. 两道方向相反的挡：租户钥匙不许进后台控制台，后台钥匙没有「哪家」
+        rep.check("租户密钥调后台控制台 403",
+                  tc.get("/api/admin/settings").status_code == 403)
+        rep.check("全局 API_KEY 进门户层 403", c.get("/api/tenant/me").status_code == 403)
+        # 3. 真库写归属：这一行落不进 tenant_id，后面每一屏都是空的
+        sub = tc.post("/api/ai/tasks", json={
+            "type": "passenger_flow", "biz_key": f"verify-tenant-{int(time.time())}"})
+        task_id = str(((sub.json().get("data") or {}).get("task_id")) or "")
+        if rep.check("租户密钥提交一条任务 200",
+                     sub.status_code == 200 and task_id, f"{sub.status_code} {sub.text[:160]}"):
+            # 抢不到 worker（服务把 FLOW_RUNTIME 关了）时任务会一直 pending；这里只等
+            # 「这一行带着 tenant_id 落库」，那在提交当场就写完，不等执行。
+            got = _get_json(c, f"/api/admin/tasks?tenant={tid}&limit=20").get("data") or {}
+            mine = {str(it.get("task_id")) for it in (got.get("items") or [])}
+            rep.check("按这家筛任务列表筛得到刚提交的那条（tenant_id 真落库了）",
+                      task_id in mine,
+                      {"total": got.get("total"), "head": list(mine)[:2]})
+            # 4. 门户只看得到自己：别人家（这里是「后台/未登记」那档）的任务回 404
+            other = str((((un.get("items") or [{}])[0]).get("task_id")) or "")
+            if other:
+                r404 = tc.get(f"/api/tenant/tasks/{other}")
+                rep.check("越权读别人那条任务 404（不是 403，不替别人确认 ID 存在）",
+                          r404.status_code == 404, r404.status_code)
+            else:
+                rep.skip("越权读别人那条任务 404", "「后台/未登记」那档现在没有任务行")
+            own = _get_json(tc, "/api/tenant/tasks?limit=10").get("data") or {}
+            rep.check("门户任务列表里只有自己的任务",
+                      task_id in {str(it.get("task_id")) for it in (own.get("items") or [])},
+                      {"total": own.get("total")})
+            usage = _get_json(tc, "/api/tenant/usage").get("data") or {}
+            rep.check("门户按家数账在真库上聚得出来",
+                      int(((usage.get("usage") or {}).get("tasks")) or 0) >= 1, usage)
+    finally:
+        # 收尾停用（不删行：删了这条任务的归属就查不到名字）。顺带验停用后钥匙立刻认不出。
+        dr = c.patch(f"/api/admin/tenants/{tid}", headers=auth, json={"status": "disabled"})
+        rep.check("收尾：探针租户停用", dr.json().get("ok") is True, dr.text[:140])
+        # 同进程写库会 invalidate，立刻生效；跨进程最迟一个缓存 TTL，所以给几次重试
+        dead = False
+        for _ in range(6):
+            dead = tc.get("/api/tenant/me").status_code == 401
+            if dead:
+                break
+            time.sleep(1.5)
+        rep.check("收尾：停用后这把钥匙认不出 401", dead,
+                  "钥匙还能用（缓存没过期？）" if not dead else "")
+        if task_id:
+            rep.note("探针任务", f"{task_id}（挂起在人工确认，passenger_flow 一步模型都不调）")
+        tc.close()
+
+
+
+#: 探针在模型清单上占的那一行。跑完真删（和租户不同：清单不是账本，历史任务存的是
+#: 模型名那个字符串，删登记行不会让老任务查不到自己用的是哪个模型）。
+PROBE_MODEL_NAME = "verify-probe-model"
+
+
+def _models_live(rep: Report, c, auth: dict, token: str) -> None:
+    """模型清单那一段：``flow_models`` 这张新表在**真 MySQL** 上落没落、CRUD 走不走得通。
+
+    第 1 层 ``tests.models_test`` / ``tests.model_api_test`` 在隔离 SQLite 上验形状，以及
+    「改完能力声明本进程当场生效」；这一处只补 SQLite 给不了的三件事：
+
+    1. 表是 ``create_all`` 建的，重启才落。表不在时整屏 500，日志里只有一行
+       OperationalError，看着像服务坏了 —— 所以「这一屏读得到」本身就是建表成功的判据。
+    2. ``references_all()`` 扫的是真库里的节点覆盖行和真设置行，不是测试摆的假数据。
+    3. 设置接口那份 ``is_model`` 标注在真清单上仍然只标文本/视觉那四项。
+
+    全程只动探针自己那一行，收尾真删；不碰任何档位，也不往清单里写种子。
+    """
+    from common import llm_client
+
+    d = _get_json(c, "/api/admin/models").get("data") or {}
+    if not rep.check("GET /api/admin/models 200（flow_models 在真库上建起来了）",
+                     {"items", "total", "registered", "unregistered"} <= set(d),
+                     str(d)[:160] or "回包是空的：服务还没重启到这一版？"):
+        return
+    items = d.get("items") or []
+    rep.check("登记数 + 在用未登记数 = 行数",
+              int(d["registered"]) + int(d["unregistered"]) == len(items) == int(d["total"]),
+              {k: d[k] for k in ("total", "registered", "unregistered")})
+    rep.note("模型清单起始状态", f"登记 {d['registered']} · 在用未登记 {d['unregistered']}")
+    # 代码兜底那一层不来自任何表：扫不到它就说明 references_all 的第四层断了
+    fb = next((r for r in items if r.get("name") == llm_client.FALLBACK_MODEL), None)
+    rep.check("代码兜底那一档被扫成引用（没登记也看得见）",
+              fb is not None and bool(fb.get("refs")),
+              f"{llm_client.FALLBACK_MODEL} 不在清单里" if fb is None else str(fb.get("refs"))[:160])
+
+    rows = (_get_json(c, "/api/flow/config/models").get("data") or {}).get("items") or []
+    want = {"name", "label", "purpose", "thinking", "status", "registered",
+            "purpose_label", "thinking_label"}
+    rep.check("GET /api/flow/config/models 只给下拉要的八个字段（不带 refs）",
+              bool(rows) and all(set(r) == want for r in rows),
+              sorted(set(rows[0]) ^ want) if rows else "回包是空的")
+
+    by = {it["key"]: it for it in
+          ((_get_json(c, "/api/admin/settings").get("data") or {}).get("items") or [])}
+    llm_keys = ("DASHSCOPE_MODEL", "DASHSCOPE_VL_MODEL", "PROMPT_PARSE_MODEL", "TAG_LLM_MODEL")
+    rep.check("四个文本/视觉模型项标着 is_model，ASR 那两档不标（它打另一个端点）",
+              all(by.get(k, {}).get("is_model") is True for k in llm_keys)
+              and by.get("ASR_MODEL", {}).get("is_model") is False
+              and by.get("ASR_PARAFORMER_MODEL", {}).get("is_model") is False,
+              {k: by.get(k, {}).get("is_model") for k in (*llm_keys, "ASR_MODEL")})
+
+    if not token:
+        rep.skip("登记 → 改能力声明 → 停用 → 真删",
+                 "要登录 token；同一条链在第 1 层 tests.model_api_test 对着隔离库全跑过")
+        return
+
+    base_registered = int(d["registered"])
+    name = PROBE_MODEL_NAME
+    created = False
+    # 上一轮要是崩在半路，这一行可能还在：先清掉再开始，判据才不受上一轮影响
+    c.delete(f"/api/admin/models/{name}", headers=auth, params={"force": "true"})
+    try:
+        r = c.post("/api/admin/models", headers=auth,
+                   json={"name": name, "label": "探针自测", "purpose": "text",
+                         "thinking": "auto", "note": "verify_flow 每轮跑完真删"})
+        body = _json_body(r)
+        row = body.get("data") or {}
+        created = body.get("ok") is True
+        if not rep.check("登记一行 200、registered=true、没人引用它",
+                         created and row.get("registered") is True and not row.get("refs"),
+                         f"{r.status_code} {str(body)[:160]}"):
+            return
+        r = c.patch(f"/api/admin/models/{name}", headers=auth,
+                    json={"thinking": "off", "label": "探针自测（改过）"})
+        row = _json_body(r).get("data") or {}
+        rep.check("改中文名与思考能力声明 200，回包就是新值",
+                  row.get("thinking") == "off" and row.get("label") == "探针自测（改过）"
+                  and row.get("thinking_label") == "不认这个参数", str(row)[:180])
+        r = c.patch(f"/api/admin/models/{name}", headers=auth, json={"status": "disabled"})
+        row = _json_body(r).get("data") or {}
+        rep.check("停用 200，能力声明照旧给（停用只挪出推荐位，不是闸门）",
+                  row.get("status") == "disabled" and row.get("thinking") == "off",
+                  str(row)[:180])
+        r = c.patch(f"/api/admin/models/{name}", headers=auth, json={})
+        rep.check("空 PATCH 被拒并说清要改哪一格",
+                  _json_body(r).get("ok") is False and bool(_json_body(r).get("error")),
+                  r.text[:140])
+    finally:
+        if created:
+            r = c.delete(f"/api/admin/models/{name}", headers=auth)
+            rep.check("收尾：没人引用的行不带 force 就删得掉",
+                      _json_body(r).get("ok") is True, r.text[:140])
+        after = _get_json(c, "/api/admin/models").get("data") or {}
+        rep.check("收尾：登记数回到起始值",
+                  int(after.get("registered") if after.get("registered") is not None else -1)
+                  == base_registered, after.get("registered"))
 
 
 def _code_stamp(rep: Report, c) -> None:
@@ -1756,7 +2101,28 @@ async def _cleanup(tid):
 # ---------------------------------------------------------------------------
 # 入口
 # ---------------------------------------------------------------------------
+def _clean_no_proxy() -> None:
+    """摘掉 NO_PROXY 里带方括号的项 —— httpx 0.28.1 解析不了它们。
+
+    它构造 client 时把清单里每一项都当 URL 解析，``[::1]`` 被切成 host=空、port=``:1]``，
+    当场抛 InvalidURL，探针连第一个请求都发不出去。裸写 ``::1`` 是好的，所以只摘方括号那
+    几项，localhost / 网段原样留着。restart.ps1 给服务进程做的是同一件事；探针自己也是一个
+    httpx 入口，从 agent 的 shell 起时沾到的是同一份脏环境（IDE 注进它自己环境的，用户级
+    和机器级都没有），所以这里也得做一次，不能指望调用方先手工 export 一遍。
+    """
+    for var in ("NO_PROXY", "no_proxy"):
+        raw = os.environ.get(var) or ""
+        if not raw:
+            continue
+        parts = raw.split(",")
+        kept = [p for p in parts if p.strip() and not re.search(r"[\[\]]", p)]
+        if len(kept) < len(parts):
+            os.environ[var] = ",".join(kept)
+            print(f"[env] {var} 里的方括号项（httpx 解析不了）已摘掉：{raw} -> {os.environ[var]}")
+
+
 def main() -> int:
+    _clean_no_proxy()
     venv = _venv_python()
     if venv and Path(sys.executable).resolve() != venv and not os.environ.get("VERIFY_FLOW_VENV"):
         os.environ["VERIFY_FLOW_VENV"] = "1"

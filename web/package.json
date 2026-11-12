@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "smoke": "node ssr_smoke.mjs",
+    "smoke-tabs": "node tabs_smoke.mjs",
+    "smoke-contrast": "node contrast_smoke.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

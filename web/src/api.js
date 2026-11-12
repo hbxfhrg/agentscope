@@ -68,6 +68,13 @@ export async function getDag(type) {
   return data.data; // { nodes, edges }
 }
 
+// 语音转写那条流程的厂商清单。前端一个厂商名都不写死：「缺凭证」和「默认档」是环境
+// 当下的事实，写死就会出现「key 配好了但页面上还挂着缺凭证」那种漂。
+export async function asrProviders() {
+  const { data } = await client.get("/api/flow/asr/providers");
+  return data; // { ok, data:[{key,label,inline,supports_diarization,credential,note,available,default}] }
+}
+
 export async function getTrace(type, flowId) {
   const { data } = await client.get("/api/flow/trace", {
     params: { type, flow_id: flowId || "" },
@@ -148,11 +155,21 @@ export async function savePrompt(payload) {
 }
 
 // 回落：删一段（part 传了就删那一段）
-export async function resetPrompt(type, node, part) {
+export async function resetPrompt(type, node, part, updatedBy = "编排台") {
   const { data } = await client.delete("/api/flow/config/prompt", {
-    params: { type, node, part },
+    params: { type, node, part, updated_by: updatedBy },
   });
   return data;
+}
+
+// 这一格最近的改动流水（新的在前）：覆盖表只存现在这一版，改第二次就把第一次冲掉了，
+// 「上一版长什么样、谁哪天改的」只能问这张流水表。回参里每行带 revert_to —— 把它原样
+// PUT 回去就是一次正常改动，校验、记账走的是同一条路，没有绕过校验的第二个入口。
+export async function promptHistory(type, node, part, limit = 8) {
+  const { data } = await client.get("/api/flow/config/prompt/history", {
+    params: { type, node, part, limit },
+  });
+  return data; // { ok, data:{history:[{action,by,at,old,new,revert_to,...}]} }
 }
 
 // 按当前配置拼出真实 prompt（不打模型、不花钱），改一段立刻看见整体变成什么样
@@ -242,6 +259,13 @@ export async function deleteParam(type, name) {
   return data;
 }
 
+// 一条流程的两种调用方式（/api/flow/config/api）：直调接口和任务登记的字段，
+// 都由后端从接口自己那份声明（/openapi.json）里现读，前端不写死任何字段名。
+export async function configApi(type) {
+  const { data } = await client.get("/api/flow/config/api", { params: { type } });
+  return data; // { ok, data: { direct, task, read_back, preset_input, input_fields, prompt_vars } }
+}
+
 // ---------------------------------------------------------------------------
 // 后台管理（/api/admin/*）
 // ---------------------------------------------------------------------------
@@ -290,6 +314,64 @@ export async function adminTasks(params = {}) {
   return data;
 }
 
+// ---------------------------------------------------------------------------
+// 租户与密钥（后台侧写操作在 /api/admin/tenants*，要 X-Admin-Token）
+// ---------------------------------------------------------------------------
+
+// 列表是只读的那一屏（和 /api/admin/tasks 同一口径），所以不要 token；
+// 它不含密钥明文，只有 key_hint 前缀。
+export async function adminTenants(range = {}) {
+  const { data } = await client.get("/api/admin/tenants", { params: range });
+  return data; // { ok, data:{items,total,unassigned,range,key_shape} }
+}
+
+export async function adminCreateTenant(body) {
+  const { data } = await client.post("/api/admin/tenants", body);
+  return data; // 成功时 data.api_key 是明文，只有这一次
+}
+
+export async function adminPatchTenant(tenantId, body) {
+  const { data } = await client.patch(`/api/admin/tenants/${tenantId}`, body);
+  return data;
+}
+
+export async function adminRotateTenantKey(tenantId) {
+  const { data } = await client.post(`/api/admin/tenants/${tenantId}/rotate_key`);
+  return data;
+}
+
+// 大模型清单。读接口不要 X-Admin-Token（这一屏没有凭证明文），写接口 interceptor 会带上。
+export async function adminModels() {
+  const { data } = await client.get("/api/admin/models");
+  return data; // { ok, data:{items,total,registered,unregistered,purposes,thinking_choices,note} }
+}
+
+export async function adminCreateModel(body) {
+  const { data } = await client.post("/api/admin/models", body);
+  return data;
+}
+
+export async function adminPatchModel(name, body) {
+  const { data } = await client.patch(`/api/admin/models/${encodeURIComponent(name)}`, body);
+  return data;
+}
+
+// force 只在人对着「谁正在用」那一列点过确认之后才给：接口自己还会再拦一次，
+// 因为确认框弹出之后别人可能刚把某个档位指过来。
+export async function adminDeleteModel(name, force = false) {
+  const { data } = await client.delete(`/api/admin/models/${encodeURIComponent(name)}`, {
+    params: { force },
+  });
+  return data;
+}
+
+// 档位下拉的候选。前端一个模型名都不写死：清单随时加减，写死就会出现
+// 「后台登记了新模型、下拉里选不到」。
+export async function modelChoices() {
+  const { data } = await client.get("/api/flow/config/models");
+  return data; // { ok, data:{items:[{name,label,purpose,purpose_label,thinking,thinking_label,status,registered}]} }
+}
+
 export async function adminReplay(taskId) {
   const { data } = await client.post(`/api/admin/tasks/${taskId}/replay_callback`);
   return data;
@@ -329,4 +411,132 @@ export async function taskEvents(taskId, after = 0) {
 export async function listTasks(type, limit = 5) {
   const { data } = await client.get("/api/ai/tasks", { params: { type, limit } });
   return data; // { ok, data:{items:[{task_id,status,biz_key,...}]} }
+}
+
+// ---------------------------------------------------------------------------
+// 接口示例那一屏的「调试」：把这一屏上的请求体原样发出去
+// ---------------------------------------------------------------------------
+
+// 例子来自后端现读的接口声明，所以这里不收字段名，只收 method + path + body。
+// 只放开 GET/POST：这一屏上没有该用 PUT/DELETE 的东西，而一个能发任意方法的口子
+// 留在前端里，将来谁改一行就能拿它打删库的接口。
+//
+// 4xx/5xx 不抛出去，而是连响应体一起回 —— 参数校验被拒的那句 reason（422 的 detail、
+// 404 的「未知流程」）正是调试要给人看的东西，吞掉就只剩一个红码。
+//
+// timeoutMs 只有轮询和回填会传：开发库上出现过「SELECT 主键都挂住 7 分钟然后 1236 断连」，
+// 那种时候不设超时，2 秒一次的跟随会把几十个悬着的请求叠在同一个连接池上。
+// 发送本身故意不设：同步等（wait_secs 最大 300）就是要让它等满。
+export async function postRaw(method, path, body, { timeoutMs = 0 } = {}) {
+  const m = String(method || "POST").toUpperCase();
+  if (m !== "GET" && m !== "POST") {
+    return { ok: false, httpStatus: 0, ms: 0, data: null, error: `调试只发 GET/POST，这里是 ${m}` };
+  }
+  const cfg = timeoutMs ? { timeout: timeoutMs } : {};
+  const t0 = Date.now();
+  try {
+    const resp = m === "GET"
+      ? await client.get(path, { ...cfg, params: body })
+      : await client.post(path, body, cfg);
+    return { ok: true, httpStatus: resp.status, ms: Date.now() - t0, data: resp.data, error: "" };
+  } catch (e) {
+    const resp = e.response;
+    if (!resp) {
+      const why = e.code === "ECONNABORTED"
+        ? `${Math.round(timeoutMs / 1000)} 秒没回（这一屏不再等它，可能是库那条连接挂了）`
+        : `请求没发出去（${e.message}）—— 服务没起还是这个路径不存在？`;
+      return { ok: false, httpStatus: 0, ms: Date.now() - t0, data: null, error: why };
+    }
+    return { ok: false, httpStatus: resp.status, ms: Date.now() - t0, data: resp.data, error: "" };
+  }
+}
+
+export async function cancelTask(taskId) {
+  const { data } = await client.post(`/api/ai/tasks/${taskId}/cancel`);
+  return data;
+}
+
+// 一条任务的成品结果（和回调体里的 result 同一份算法）。
+export async function taskResult(taskId) {
+  const { data } = await client.get(`/api/ai/tasks/${taskId}/result`);
+  return data;
+}
+
+// ---------------------------------------------------------------------------
+// AI 值守「模拟实际操作」（/api/ai/sim/*）—— 只读，剧本清单与时间戳都在后端现算
+// ---------------------------------------------------------------------------
+
+// 可推的替身剧本 + 场景/事件清单。前端一份事件名都不写死：加一个支持事件，
+// 这一屏自动多一张卡，不会出现「前端少了个标签」那种漂。
+export async function simScripts(scene) {
+  const { data } = await client.get("/api/ai/sim/scripts", {
+    params: scene ? { scene } : {},
+  });
+  return data;
+}
+
+// 按当前时间段给出「时段内 / 时段外」两个可点的时间戳（判定规则只在后端那一处）。
+export async function simTimes(start, end) {
+  const { data } = await client.get("/api/ai/sim/times", { params: { start, end } });
+  return data;
+}
+
+// ---------------------------------------------------------------------------
+// 租户门户（/api/tenant/*）—— 另一套凭证，不复用上面那个 client
+// ---------------------------------------------------------------------------
+//
+// 为什么不搭在 `client` 上：那个实例的请求拦截器会把后台的 API_KEY 和 X-Admin-Token
+// 一并带上。门户那一侧要的是「这一家」的身份，后台的钥匙在 /api/tenant 那边直接 403
+// （「这一家有多少量」对它没有答案）；两套凭证塞进同一个请求头，读起来就是「到底哪把
+// 算数」，而 403 那句原因又会被当成「门户坏了」。
+//
+// 这把钥匙只在使用者自己输入后存本机 localStorage，源码和 bundle 里都没有明文。
+const TENANT_KEY_STORE = "qc.tenant_key";
+
+export function getTenantKey() {
+  return localStorage.getItem(TENANT_KEY_STORE) || "";
+}
+
+export function setTenantKey(v) {
+  const val = (v || "").trim();
+  if (val) localStorage.setItem(TENANT_KEY_STORE, val);
+  else localStorage.removeItem(TENANT_KEY_STORE);
+}
+
+export const portalClient = axios.create();
+
+portalClient.interceptors.request.use((cfg) => {
+  const key = getTenantKey();
+  if (key) cfg.headers["X-API-Key"] = key;
+  return cfg;
+});
+
+// 门户这一侧的接口都是 GET，所以只写一个读助手。
+// 错误把响应体里的原因带回来：403「要租户密钥」、404「任务不存在」、401「钥匙不对」
+// 是三种不同的话，各自要让人看见的那句不一样，只回一个状态码等于让人猜。
+async function portalGet(path, params) {
+  try {
+    const { data } = await portalClient.get(path, { params });
+    return data; // { ok, data } / { ok:false, error }
+  } catch (e) {
+    const body = e.response && e.response.data;
+    const why = (body && (body.detail || body.error)) || e.message;
+    return { ok: false, error: why, httpStatus: (e.response && e.response.status) || 0 };
+  }
+}
+
+export function tenantMe() {
+  return portalGet("/api/tenant/me");
+}
+
+export function tenantUsage(range = {}) {
+  return portalGet("/api/tenant/usage", range);
+}
+
+export function tenantTasks(params = {}) {
+  return portalGet("/api/tenant/tasks", params);
+}
+
+export function tenantTask(taskId) {
+  return portalGet(`/api/tenant/tasks/${taskId}`);
 }

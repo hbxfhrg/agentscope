@@ -75,9 +75,13 @@ class ResolveTest(_Cache):
         self.assertIn("你是绝对客观的文本分析机器", system)
         self.assertIn("【红线】以下三条是硬性要求", system)
         self.assertIn('"items": [{"id": "维度编号"', system)
+        self.assertIn("refs 只放一个编号", system)     # 一条取值一句证据，不是一大堆
         self.assertIn("【维度定义】", user)
         self.assertIn("【销售对话】", user)
-        self.assertEqual(rules.skeleton_chars(), 554)   # 字数预算按它扣，漂了要说
+        # 说明的字数只在提示词里要求，程序不按它截（截出来是半句，比长更莫名）
+        self.assertIn(f"不超过 {pp.REMARK_MAX_CHARS} 字", system)
+        self.assertIn("不要论证为什么没提到", system)
+        self.assertEqual(rules.skeleton_chars(), 830)   # 字数预算按它扣，漂了要说
 
     def test_extract_default_puts_the_dialogue_first(self):
         """对话必须在最前面：六组的 system 段 + 这段对话是公共前缀，隐式缓存按前缀命中。
@@ -115,8 +119,8 @@ class ResolveTest(_Cache):
     def test_summary_default_does_not_carry_the_dialogue(self):
         """总结默认不带对话原文：七个标签各背一份 1.5 万字是实测整条链路一半的输入量。
 
-        它们判的是已校验的 21 项取值，证据编号就写在 {facts} 每行末尾，原文由程序按
-        编号回填 —— 所以删掉这一段不改变任何结论，只改账单。
+        它们判的是已校验的 21 项取值，输出按业务口径就是一段通顺的话（不标编号、不贴
+        原话）—— 所以删掉这一段不改变任何结论，只改账单。
         """
         self.assertNotIn("{dialogue}", pp.SUMMARY_USER_SCAFFOLD)
         tag = pp.get_tag("核心需求")
@@ -138,6 +142,67 @@ class ResolveTest(_Cache):
         user = rules.build_group_prompt("money", "[1] 客户：二十二万")[1]
         self.assertIn("20-30万", user)
         self.assertNotIn("20-30万", rules.build_group_prompt("need", "x")[1])
+
+
+# ---------------------------------------------------------------------------
+# 1b. 零覆盖正文的冻结基线
+# ---------------------------------------------------------------------------
+
+class PromptBaselineTest(_Cache):
+    """13 个结点在「一条覆盖都没存」时的正文，逐字节钉死在这一版。
+
+    ``test_defaults_reproduce_the_reviewed_prompt`` 守的是关键词在不在，这里守的是**没有
+    多余的字节变化**：把编排骨架抽到公共层（``common/tag_pipeline``）那一次改造，验收
+    证据就是这张表 —— 13 个 sha1 一个都不许动。以后谁挪动拼装代码、改一处默认措辞，
+    契约层当场红，而不是等跑任务时看结果不像再倒查。
+
+    数字是 ``prompt_parts.preview()`` 在 sqlite 空库 + 清掉进程缓存下算出来的，所以它
+    和共享开发库上的分段覆盖（业务在页面上改过的那 12 段）无关：那条路另有
+    ``PreviewTest`` 的用例在管。
+
+    2026-11-03 重冻结一次：输出契约改成「一条取值一句证据」（``refs`` 只放最能佐证的那
+    一个编号，其余进 ``supporting_refs``），六个提取分组的 system 段各多 133 字，
+    ``user`` 段一个字节没动 —— 所以这六个 sha 变了、六组字数还是老的。总结那七个结点的
+    契约没改，整行照旧。
+
+    2026-11-04 再冻结一次：``remarks`` 加了「一句结论、不超过 50 字、不复述原文、不夹
+    [编号]」这条硬约束（程序那边同时有 50 字兜底截）。提取六个结点 687→768 字、总结七个
+    结点 272→321 字，13 个 ``user`` 段仍一个字节没动 —— 改的只有输出契约那一句。
+
+    同日又冻结一次：50 字兜底截撤了（截出来是半句被劈开的话，业务读着比长更莫名），
+    字数只留在提示词里，并补上「未提及就直说没提到、不要论证为什么没提到」。提取 768→830
+    字、总结 321→394 字，``user`` 段照旧一个字节没动。
+    """
+
+    FROZEN = {
+        "extract_base": ("39d10a6ebcc5", 830, 1927),
+        "extract_intent": ("58dd0eeb55f3", 830, 1994),
+        "extract_money": ("d61a70556e69", 830, 1460),
+        "extract_need": ("bada4f5b727e", 830, 1300),
+        "extract_rival": ("d38bfc282d6d", 830, 777),
+        "extract_action": ("c0c6c810f356", 830, 1301),
+        "summary_base": ("1bcccd42082f", 394, 151),
+        "summary_intent": ("9d907778c6f5", 394, 132),
+        "summary_money": ("53e0f3d658f2", 394, 134),
+        "summary_need": ("8f0213a799d7", 394, 87),
+        "summary_rival": ("abeec836cde1", 394, 99),
+        "summary_decision": ("0af1dcfe7ec2", 394, 111),
+        "summary_service": ("10bacd5ba484", 394, 92),
+    }
+
+    def test_thirteen_nodes_match_the_frozen_bytes(self):
+        from flows.tag_extract import dimensions as dm
+        want = [f"extract_{g['key']}" for g in dm.GROUPS]
+        want += [dm.summary_node(t) for t in dm.SUMMARY_TAGS]
+        self.assertEqual(sorted(self.FROZEN), sorted(want))   # 结点清单也得齐
+        drifted = []
+        for node in want:
+            got = pp.preview(node)
+            sha, sys_chars, user_chars = self.FROZEN[got["node"]]
+            if (got["sha1"], got["system_chars"], got["user_chars"]) != (sha, sys_chars, user_chars):
+                drifted.append(f"{got['node']}: {got['sha1']} ≠ {sha}"
+                               f"（{got['system_chars']}+{got['user_chars']} 字 vs {sys_chars}+{user_chars}）")
+        self.assertEqual(drifted, [], "零覆盖正文漂了：\n  " + "\n  ".join(drifted))
 
 
 # ---------------------------------------------------------------------------
@@ -982,7 +1047,11 @@ class ApiTest(IsolatedAsyncioTestCase):
                          set())
         self.assertEqual(by_key["tag_extract"]["nodes"], len(rows))
         self.assertTrue(by_key["text_qc"]["configurable"])
-        self.assertFalse(by_key["alarm_recognize"]["configurable"])
+        # 识别流程只有一次视觉调用，补上清单以后卡片上就要给入口：两条数进来是
+        # 「公共段 + perceive_image」，缺一个就是清单和流程步骤对不上。
+        self.assertTrue(by_key["alarm_recognize"]["configurable"])
+        self.assertEqual(by_key["alarm_recognize"]["nodes"], 2)
+        self.assertFalse(by_key["asr_transcribe"]["configurable"])
 
     async def test_get_one_prompt_returns_default_and_effective(self):
         body = (await self.get("/api/flow/config/prompt"
@@ -1051,16 +1120,17 @@ class ApiTest(IsolatedAsyncioTestCase):
     async def test_flow_without_parts_module_says_not_open(self):
         """还没声明档位清单的流程：要说「未开放」，不能给一个空壳让人以为能改。
 
-        2026-10-28 之前这条用例是拿 badge_qc 写的，那天它确实没有清单；现在工牌质检
-        有了自己的两个运行参数段，就换成 alarm_recognize —— 那条流程只有视觉调用
-        （``perceive`` 走 ``DASHSCOPE_VL_MODEL``，还是 .env 专属），没有文本模型节点。
+        这条用例换过两次探针：2026-10-28 之前拿 badge_qc 写，那天它确实没有清单；
+        工牌质检有了运行参数段以后换成 alarm_recognize（那时识别流程只有一次视觉调用，
+        档位还只读 ``DASHSCOPE_VL_MODEL``）；识别流程补上清单以后换成 asr_transcribe ——
+        它的模型调用在 ASR 厂商层（``ASR_MODEL`` 那一档），今天没有大模型档位可配。
         """
-        out = await self.get("/api/flow/config/nodes?type=alarm_recognize")
+        out = await self.get("/api/flow/config/nodes?type=asr_transcribe")
         self.assertFalse(out["ok"])
         self.assertIn("未开放提示词配置", out["error"])
 
     async def test_runtime_only_flows_are_now_configurable(self):
-        """档位解析升成公共能力以后，三条流程各有自己的节点清单，且只有运行参数两段。
+        """档位解析升成公共能力以后，各条流程都有自己的节点清单，且只有运行参数两段。
 
         这条用例盯的是「别把正文分段也一起漏声明」：清单里如果冒出一段 scope 不是
         runtime 的，页面就会让人改一段程序根本不读的正文。
@@ -1068,7 +1138,8 @@ class ApiTest(IsolatedAsyncioTestCase):
         for type_, expect_nodes in (("text_qc", {"llm.*", "extract", "sensitive_check"}),
                                     ("badge_qc", {"llm.*", "extract"}),
                                     ("alarm_config", {"llm.*", "understand",
-                                                      "clarify_time"})):
+                                                      "clarify_time"}),
+                                    ("alarm_recognize", {"vl.*", "perceive_image"})):
             out = await self.get(f"/api/flow/config/nodes?type={type_}")
             self.assertTrue(out["ok"], type_ + ": " + str(out.get("error")))
             got = out["data"]["nodes"]
@@ -1110,6 +1181,27 @@ class ApiTest(IsolatedAsyncioTestCase):
                                "?type=tag_extract&node=extract_need&part=model"))["data"]
         self.assertIn("TAG_LLM_MODEL", trow["follow_label"])
 
+        # 识别流程那一条链必须是视觉档：文本的「默认大模型」存的是 qwen3.8-flash 这类
+        # 名字，发给视觉接口只会回「模型不存在」。链上少一层或多一层，页面就会把人往
+        # 一个不存在的设置项上引。
+        rec = (await self.get("/api/flow/config/nodes?type=alarm_recognize"))["data"]
+        self.assertEqual(rec["runtime_chain"],
+                         ["本节点", "公共段", "设置中心 DASHSCOPE_VL_MODEL",
+                          ".env DASHSCOPE_VL_MODEL", "代码兜底 qwen-vl-max"])
+        self.assertEqual(rec["runtime_note"], "")
+        rrow = (await self.get("/api/flow/config/prompt"
+                               "?type=alarm_recognize&node=perceive_image&part=model"))["data"]
+        self.assertIn("DASHSCOPE_VL_MODEL", rrow["follow_label"])
+        pv = (await self.get("/api/flow/config/prompt/preview"
+                             "?type=alarm_recognize&node=perceive_image"))["data"]
+        rt = pv["runtime"]
+        # 视觉档不许在任何一层冒充文本档：报「默认大模型」就是把 qwen3.8-flash 这类
+        # 名字发给了视觉接口，网关只会回「模型不存在」。
+        self.assertNotEqual(rt["model_from"], "global", rt)
+        self.assertNotEqual(rt["model_from_key"], "DASHSCOPE_MODEL", rt)
+        self.assertTrue(rt["model"].startswith("qwen-vl") or rt["model"].startswith("qwen3-vl"),
+                        rt["model"])
+
     async def test_the_data_self_check_travels_with_the_node_list(self):
         """清单接口顺带回一份「这份数据现在讲不讲得圆」，页面不用另开接口。
 
@@ -1142,6 +1234,86 @@ class ApiTest(IsolatedAsyncioTestCase):
         await po.load(force=True)
         self.assertEqual(po.get(pp.FLOW_TYPE, "dim:1669", "cap"), "4")
         self.assertEqual(pp.get_dim("1669")["max"], 4)
+
+    async def test_who_and_when_reaches_the_page(self):
+        """改一格要留下「谁、什么时候」：界面上那枚「已改过」以前只说得出改过。"""
+        await self.put({"type": "tag_extract", "node": "extract.*", "part": "model",
+                        "content": "qwen3.8-flash", "updated_by": "业务-张三"})
+        stamps = (await self.get("/api/flow/config/nodes?type=tag_extract"))["data"]["stamps"]
+        self.assertEqual(stamps["extract.*"]["model"]["by"], "业务-张三")
+        self.assertRegex(stamps["extract.*"]["model"]["at"], r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
+        one = (await self.get("/api/flow/config/prompt"
+                              "?type=tag_extract&node=extract.*&part=model"))["data"]
+        self.assertEqual(one["changed_by"]["by"], "业务-张三")
+        # 没改过的段不硬造一个空壳，页面按「没有归因」处理
+        self.assertEqual(stamps.get("extract_base", {}).get("model", {}), {})
+
+    async def test_second_write_keeps_the_first_version_reachable(self):
+        """覆盖表只存现在这一版，第二次写不能把第一次冲掉 —— 否则改坏了只能凭记忆重打。"""
+        await self.put({"type": "tag_extract", "node": "dim:1669", "part": "cap",
+                        "content": "4", "updated_by": "李四"})
+        await self.put({"type": "tag_extract", "node": "dim:1669", "part": "cap",
+                        "content": "9", "updated_by": "王五"})
+        rows = (await self.get("/api/flow/config/prompt/history"
+                               "?type=tag_extract&node=dim:1669&part=cap"))["data"]["history"]
+        self.assertEqual([r["new"] for r in rows], ["9", "4"])       # 新的在前
+        self.assertEqual([r["by"] for r in rows], ["王五", "李四"])
+        self.assertIsNone(rows[-1]["old"])                           # 第一次之前吃默认值
+        self.assertEqual(rows[0]["old"], "4")
+        # 「回到那一版」就是把它 PUT 回去：不另开一条绕过校验的路
+        await self.put({"type": "tag_extract", "node": "dim:1669", "part": "cap",
+                        "content": rows[0]["old"], "updated_by": "李四"})
+        self.assertEqual(pp.get_dim("1669")["max"], 4)
+        self.assertEqual(len((await self.get("/api/flow/config/prompt/history"
+                                             "?type=tag_extract&node=dim:1669"))["data"]
+                             ["history"]), 3)
+
+    async def test_reset_to_default_is_recorded_too(self):
+        """「恢复默认」本身是一次改动：不记这一笔，删掉的那一版就彻底找不回来。"""
+        await self.put({"type": "tag_extract", "node": "dim:1669", "part": "cap",
+                        "content": "4", "updated_by": "赵六"})
+        await self.client.delete("/api/flow/config/prompt"
+                                 "?type=tag_extract&node=dim:1669&part=cap"
+                                 "&updated_by=赵六")
+        await po.load(force=True)
+        self.assertIsNone(po.get(pp.FLOW_TYPE, "dim:1669", "cap"))
+        rows = (await self.get("/api/flow/config/prompt/history"
+                               "?type=tag_extract&node=dim:1669&part=cap"))["data"]["history"]
+        self.assertEqual(rows[0]["action"], "delete")
+        self.assertEqual(rows[0]["old"], "4")
+        self.assertIsNone(rows[0]["new"])
+        self.assertEqual(rows[0]["revert_to"], "4")                  # 还能一键捞回来
+        self.assertEqual((await self.get("/api/flow/config/nodes?type=tag_extract"))
+                         ["data"]["stamps"].get("dim:1669", {}), {})
+
+    async def test_flows_says_whether_text_is_editable(self):
+        """入口判据是「有没有能改的正文」，不是「有没有段落清单」：文本质检只有档位，
+        入口若还写成「提示词」，点进去第一屏就说改不到正文。"""
+        data = (await self.get("/api/flow/config/flows"))["data"]["flows"]
+        tag = next(f for f in data if f["key"] == "tag_extract")
+        qc = next(f for f in data if f["key"] == "text_qc")
+        self.assertTrue(tag["editable_text"])
+        self.assertFalse(qc["editable_text"])
+        self.assertTrue(qc["configurable"])          # 清单是有的，能改的只是档位
+        self.assertEqual(tag["overridden"], 0)       # 用例跑在空库上
+        await self.put({"type": "tag_extract", "node": "dim:1669", "part": "cap",
+                        "content": "4"})
+        after = next(f for f in (await self.get("/api/flow/config/flows"))["data"]["flows"]
+                     if f["key"] == "tag_extract")
+        self.assertEqual(after["overridden"], 1)
+
+    async def test_last_run_is_reported_without_breaking_the_list(self):
+        """最近一次运行只是配置屏角上的一句对照话，查不到就回空，不能带走整份清单。"""
+        data = (await self.get("/api/flow/config/nodes?type=tag_extract"))["data"]
+        self.assertEqual(data["last_run"], {})       # 空库里没跑过
+        from common import task_repo
+
+        await task_repo.submit("tag_extract", input={"text": "x"})
+        row = await task_repo.latest_for_flow("tag_extract")
+        self.assertIsNotNone(row)
+        again = (await self.get("/api/flow/config/nodes?type=tag_extract"))["data"]
+        self.assertEqual(again["last_run"]["task_id"], row.task_id)
+        self.assertEqual(again["last_run"]["status"], row.status)
 
 
 if __name__ == "__main__":

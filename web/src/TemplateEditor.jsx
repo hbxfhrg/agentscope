@@ -13,13 +13,14 @@ import * as api from "./api.js";
 // 槽位少了不报错（format 会原样留着），所以少写一个花括号这种事由服务端的写入校验挡；
 // 页面上再把「这次会脱钩的块」当场列出来，不等人去对两份正文。
 
-const small = { fontSize: 11, color: "#8b949e", lineHeight: 1.7 };
+const small = { fontSize: 11, color: "#57606a", lineHeight: 1.7 };
 const btn = (primary, disabled) => ({
   padding: "4px 10px",
-  border: primary ? "0" : "1px solid #30363d",
+  border: primary ? "0" : "1px solid #d0d7de",
   borderRadius: 6,
-  background: primary ? (disabled ? "#30363d" : "#1f6feb") : "transparent",
-  color: "#e6edf3",
+  background: primary ? (disabled ? "#eaeef2" : "#1f6feb") : "transparent",
+  // 白字只配蓝底；置灰以后底变浅，字必须跟着换成浅底上的深灰字
+  color: primary ? (disabled ? "#57606a" : "#fff") : "#1f2328",
   cursor: disabled ? "not-allowed" : "pointer",
   fontSize: 12,
 });
@@ -59,6 +60,10 @@ export default function TemplateEditor({
   const [varDrafts, setVarDrafts] = useState({}); // 变量名 -> 正在打的值
   const [varBusy, setVarBusy] = useState(false);
   const [varMsg, setVarMsg] = useState("");
+  // 这一格的改动流水：覆盖表只存现在这一版，改第二次就把第一次冲掉了，「上一版写了
+  // 什么」只能问流水表。默认不拉（一次改动可能带几万字旧正文），点了才取。
+  const [hist, setHist] = useState(null);
+  const [histErr, setHistErr] = useState("");
   const areaRef = useRef(null);
 
   useEffect(() => {
@@ -66,6 +71,8 @@ export default function TemplateEditor({
     setDetail(null);
     setErr("");
     setOk(false);
+    setHist(null);
+    setHistErr("");
     api
       .configPrompt(type, owner.node, part.key)
       .then((r) => {
@@ -176,6 +183,35 @@ export default function TemplateEditor({
     onClose();
   };
 
+  // 取回某一版：只把它填进正文框，不直接落库 —— 校验、字面化确认、和当前版的对比
+  // 都还得让人在这屏上看一眼再点「保存并生效」。
+  const takeBack = (h) => {
+    if (h.revert_to == null) {
+      setHistErr("这一版没留下可取回的文字（删除之前也没有覆盖值），请走「恢复默认」或直接重写。");
+      return;
+    }
+    setDraft(h.revert_to);
+    setHistErr("");
+    setOk(false);
+  };
+
+  const loadHistory = async () => {
+    if (hist) {
+      setHist(null); // 再点一次是收起
+      return;
+    }
+    setHistErr("");
+    const r = await api
+      .promptHistory(type, owner.node, part.key)
+      .catch((e) => ({ ok: false, error: e.message }));
+    if (!r.ok) {
+      setHistErr(r.error || "改动记录读不出来");
+      setHist([]);
+      return;
+    }
+    setHist(r.data.history || []);
+  };
+
   // 变量值就地改：以前这一屏底下只留一句「值在隔壁参数页配」，结果是改一份正文的人
   // 要跳到另一个层里找那个花括号，再跳回来对。存的是同一行 flow_params，两个入口
   // 读的是同一份底账，所以这里写完照样要重拉段清单（字数、引用数都会跟着变）。
@@ -203,14 +239,14 @@ export default function TemplateEditor({
   if (loadErr) {
     return (
       <Layer onClose={onClose} title="整份模板">
-        <div style={{ fontSize: 13, color: "#ff7b72" }}>{loadErr}</div>
+        <div style={{ fontSize: 13, color: "#cf222e" }}>{loadErr}</div>
       </Layer>
     );
   }
   if (!detail) {
     return (
       <Layer onClose={onClose} title="整份模板">
-        <div style={{ fontSize: 12, color: "#8b949e" }}>正文读取中…</div>
+        <div style={{ fontSize: 12, color: "#57606a" }}>正文读取中…</div>
       </Layer>
     );
   }
@@ -228,10 +264,18 @@ export default function TemplateEditor({
         </>
       }
       badge={
-        <span style={{ ...small, color: detail.overridden ? "#7ee787" : "#8b949e" }}>
-          {detail.source === "flow" ? "现在生效的是公共段那一份"
-            : detail.source === "node" ? "本节点已覆盖" : "代码默认"}
-        </span>
+        <>
+          <span style={{ ...small, color: detail.overridden ? "#1a7f37" : "#57606a" }}>
+            {detail.source === "flow" ? "现在生效的是公共段那一份"
+              : detail.source === "node" ? "本节点已覆盖" : "代码默认"}
+          </span>
+          {/* 改过的那一格要当场说得出「谁、什么时候」：出事时先知道找谁问，而不是挨个猜 */}
+          {detail.changed_by?.at && (
+            <span style={{ ...small, color: "#57606a" }}>
+              · {detail.changed_by.by || "没记账"} 于 {detail.changed_by.at}
+            </span>
+          )}
+        </>
       }
     >
       <div style={{ ...small, marginTop: 0 }}>{detail.hint}</div>
@@ -248,8 +292,8 @@ export default function TemplateEditor({
                 ...code,
                 fontSize: 11,
                 padding: "3px 7px",
-                border: `1px solid ${s.kept ? "#30363d" : "#9e6a03"}`,
-                color: s.kept ? "#8b949e" : "#e3b341",
+                border: `1px solid ${s.kept ? "#d0d7de" : "#9e6a03"}`,
+                color: s.kept ? "#57606a" : "#9e6a03",
                 borderRadius: "6px 0 0 6px",
               }}
             >
@@ -266,7 +310,7 @@ export default function TemplateEditor({
                   fontSize: 11,
                   padding: "3px 7px",
                   borderRadius: "0 6px 6px 0",
-                  border: "1px solid #30363d",
+                  border: "1px solid #d0d7de",
                   borderLeft: "0",
                 }}
               >
@@ -307,19 +351,19 @@ export default function TemplateEditor({
           resize: "vertical",
           fontSize: 12.5,
           lineHeight: 1.65,
-          color: "#e6edf3",
-          background: "#0d1117",
-          border: `1px solid ${over || dropped.length ? "#9e6a03" : "#30363d"}`,
+          color: "#1f2328",
+          background: "#fff",
+          border: `1px solid ${over || dropped.length ? "#9e6a03" : "#d0d7de"}`,
           borderRadius: 6,
           padding: 10,
         }}
       />
 
       <div style={{ ...small, marginTop: 4 }}>
-        上限 {detail.max_chars} 字，当前 <b style={{ color: over ? "#ff7b72" : "#e6edf3" }}>{draft.length}</b> 字
-        {over && <span style={{ color: "#ff7b72" }}> · 超了，保存会被拒</span>}
+        上限 {detail.max_chars} 字，当前 <b style={{ color: over ? "#cf222e" : "#1f2328" }}>{draft.length}</b> 字
+        {over && <span style={{ color: "#cf222e" }}> · 超了，保存会被拒</span>}
         {dirty && (
-          <span style={{ color: "#ff7b72" }}>
+          <span style={{ color: "#cf222e" }}>
             {" "}· 改了还没保存，库里生效的仍是上一版
           </span>
         )}
@@ -337,11 +381,11 @@ export default function TemplateEditor({
 
       {dropped.length > 0 && (
         <div style={{ border: "1px solid #9e6a03", borderRadius: 6, padding: 8, marginTop: 8 }}>
-          <div style={{ fontSize: 12, color: "#e3b341" }}>
+          <div style={{ fontSize: 12, color: "#9e6a03" }}>
             这份正文里没有 {dropped.map((s) => `{${s.name}}`).join(" ")} 了
           </div>
           <div style={small}>
-            这几块从此<b style={{ color: "#e6edf3" }}>不再跟随公共段</b>
+            这几块从此<b style={{ color: "#1f2328" }}>不再跟随公共段</b>
             ：改「角色设定」「三条红线」那类公共段、改维度值域，都不会再进到这一块里来；
             内容由这份文字负责。每次任务的 quality 会留一行「已字面化」的账，编排台的
             段清单上也会挂同样一句。
@@ -364,14 +408,63 @@ export default function TemplateEditor({
             {showDefault ? "收起代码里的默认正文" : "对照：代码里的默认正文"}
           </button>
           {showDefault && (
-            <pre style={{ ...small, ...code, whiteSpace: "pre-wrap", background: "#161b22", border: "1px solid #30363d", borderRadius: 6, padding: 8, maxHeight: 220, overflow: "auto" }}>
+            <pre style={{ ...small, ...code, whiteSpace: "pre-wrap", background: "#f6f8fa", border: "1px solid #d0d7de", borderRadius: 6, padding: 8, maxHeight: 220, overflow: "auto" }}>
               {detail.default}
             </pre>
           )}
         </div>
       )}
 
-      {err && <div style={{ fontSize: 12, color: "#ff7b72", marginTop: 8 }}>{err}</div>}
+      {/* 改坏了不用凭记忆重打：这一格的历次改动都在流水表里，取回哪一版就填回正文框，
+        再由「保存并生效」走同一条校验。「恢复默认」本身也算一次改动，所以删掉的那一版
+        同样能捞回来。 */}
+      <div style={{ marginTop: 8 }}>
+        <button style={btn(false)} onClick={loadHistory}>
+          {hist ? "收起改动记录" : "改动记录（这一格最近 8 次）"}
+        </button>
+        {hist && hist.length === 0 && (
+          <div style={small}>
+            {histErr || "这一格还没有流水：改动流水是这次才加上的，之前那几次没记账，从现在起每一次改动（含「恢复默认」）都会留一行。"}
+          </div>
+        )}
+        {hist && hist.length > 0 && (
+          <div style={{ marginTop: 6 }}>
+            {hist.map((h, i) => (
+              <div
+                key={`${h.at}-${i}`}
+                style={{
+                  display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap",
+                  borderTop: "1px solid #eaeef2", padding: "5px 0", fontSize: 11,
+                }}
+              >
+                <span style={{ ...code, color: "#57606a" }}>{h.at}</span>
+                <span>{h.by || "没记账"}</span>
+                <span style={{ color: h.action === "delete" ? "#9e6a03" : "#1a7f37" }}>
+                  {h.action === "delete"
+                    ? `恢复默认（删掉 ${h.old_chars} 字）`
+                    : `改成 ${h.new_chars} 字${h.old ? `（上一版 ${h.old_chars} 字）` : "（此前吃默认正文）"}`}
+                </span>
+                <button
+                  style={{ ...btn(false), fontSize: 11, padding: "2px 8px" }}
+                  onClick={() => takeBack(h)}
+                  title={h.revert_to == null ? "这一版没有可取回的文字" : "把这一版填回正文框，点保存才生效"}
+                >
+                  取回这一版
+                </button>
+                <span style={small}>
+                  {i === 0 ? "最近一次" : `往前第 ${i + 1} 次`}
+                </span>
+              </div>
+            ))}
+            {histErr && <div style={{ ...small, color: "#cf222e" }}>{histErr}</div>}
+            <div style={small}>
+              「取回」只填进上面的正文框，库里生效的仍是当前版；看完点「保存并生效」才算改回去。
+            </div>
+          </div>
+        )}
+      </div>
+
+      {err && <div style={{ fontSize: 12, color: "#cf222e", marginTop: 8 }}>{err}</div>}
 
       <div style={{ display: "flex", gap: 6, marginTop: 10, alignItems: "center" }}>
         <button
@@ -390,7 +483,7 @@ export default function TemplateEditor({
           <span style={small}>勾上上面那句确认才能保存</span>
         )}
         {detail.source === "flow" && (
-          <span style={{ color: "#d29922", fontSize: 11 }}>
+          <span style={{ color: "#9e6a03", fontSize: 11 }}>
             现在读的是公共段那一份，保存会只改 {owner.node} 这一个节点
           </span>
         )}
@@ -405,7 +498,7 @@ export default function TemplateEditor({
 function VarStrip({ vars, missing, drafts, onDraft, onSave, busy, msg, onInsert }) {
   if (!vars.length && !missing.length) return null;
   return (
-    <div style={{ border: "1px solid #30363d", borderRadius: 6, padding: 8, marginTop: 8 }}>
+    <div style={{ border: "1px solid #d0d7de", borderRadius: 6, padding: 8, marginTop: 8 }}>
       <div style={small}>
         这些是业务预设变量：正文里写 <code style={code}>{"{品牌名}"}</code>，跑的时候按这里的值填。
         值落在「流程预设参数」那一行，和卡片上「参数」页看到的是同一份，改哪边都一样；
@@ -438,7 +531,7 @@ function VarStrip({ vars, missing, drafts, onDraft, onSave, busy, msg, onInsert 
           busy={busy}
         />
       ))}
-      {msg && <div style={{ ...small, color: "#7ee787", marginTop: 6 }}>{msg}</div>}
+      {msg && <div style={{ ...small, color: "#1a7f37", marginTop: 6 }}>{msg}</div>}
     </div>
   );
 }
@@ -448,7 +541,7 @@ function VarRow({ name, value, refs, draft, undef, onDraft, onSave, onInsert, bu
   const dirty = cur !== value;
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
-      <code style={{ ...code, color: undef ? "#e3b341" : "#7ee787", fontSize: 11, minWidth: 96 }}>
+      <code style={{ ...code, color: undef ? "#9e6a03" : "#1a7f37", fontSize: 11, minWidth: 96 }}>
         {`{${name}}`}
       </code>
       <input
@@ -460,9 +553,9 @@ function VarRow({ name, value, refs, draft, undef, onDraft, onSave, onInsert, bu
           flex: "1 1 240px",
           fontSize: 12,
           padding: "3px 6px",
-          color: "#e6edf3",
-          background: "#161b22",
-          border: `1px solid ${dirty ? "#9e6a03" : "#30363d"}`,
+          color: "#1f2328",
+          background: "#f6f8fa",
+          border: `1px solid ${dirty ? "#9e6a03" : "#d0d7de"}`,
           borderRadius: 6,
         }}
       />
@@ -478,9 +571,9 @@ function VarRow({ name, value, refs, draft, undef, onDraft, onSave, onInsert, bu
       </button>
       <span style={small}>
         {dirty ? (
-          <span style={{ color: "#ff7b72" }}>改了还没存</span>
+          <span style={{ color: "#cf222e" }}>改了还没存</span>
         ) : undef ? (
-          <span style={{ color: "#e3b341" }}>没建这行时，模型会原样看到这个花括号</span>
+          <span style={{ color: "#9e6a03" }}>没建这行时，模型会原样看到这个花括号</span>
         ) : refs > 0 ? (
           `被 ${refs} 处正文引用`
         ) : (
@@ -494,11 +587,10 @@ function VarRow({ name, value, refs, draft, undef, onDraft, onSave, onInsert, bu
 function Layer({ title, subtitle, badge, onClose, children }) {
   return (
     <div
-      onClick={onClose}
       style={{
         position: "fixed",
         inset: 0,
-        background: "rgba(1,4,9,0.72)",
+        background: "rgba(27,31,36,.55)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -506,14 +598,13 @@ function Layer({ title, subtitle, badge, onClose, children }) {
       }}
     >
       <div
-        onClick={(e) => e.stopPropagation()}
         style={{
           width: "min(1120px, 96vw)",
           maxHeight: "92vh",
           display: "flex",
           flexDirection: "column",
-          background: "#0d1117",
-          border: "1px solid #30363d",
+          background: "#fff",
+          border: "1px solid #d0d7de",
           borderRadius: 10,
           padding: 14,
         }}

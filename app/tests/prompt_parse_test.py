@@ -494,8 +494,10 @@ class ApiTest(_Base):
         self.assertNotIn("钱", out["error"])   # 没落点的拒绝不许谎称花了钱
 
     async def test_flow_without_parts_module_says_so(self):
+        # 举例的流程必须真的没有 prompt_parts：alarm_recognize 补上档位清单后已经不满足
+        # 这个前提（它走的是「只有模型档位、没有正文格子」那条分支，上面另有一条测它）。
         out = await self.post("/api/flow/config/prompt/parse",
-                              {"type": "alarm_recognize", "raw": RAW})
+                              {"type": "asr_transcribe", "raw": RAW})
         self.assertFalse(out["ok"])
         self.assertIn("未开放提示词配置", out["error"])
         self.assertNotIn("钱", out["error"])

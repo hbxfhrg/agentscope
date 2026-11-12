@@ -33,7 +33,6 @@ from .dimensions import (
     SUMMARY_TAGS,
     checklist_ids,
     counts,
-    fallback_item,
     require_consistent,
     summary_node,
 )
@@ -125,28 +124,7 @@ async def merge_extraction(ctx: dict) -> StepResult:
     """
     ids = checklist_ids()
     by_step = {g["key"]: ctx.get(f"extract_{g['key']}") or {} for g in GROUPS}
-    grouped: dict[str, list[dict]] = {}
-    notes: list[dict] = []
-    for key, out in by_step.items():
-        for item in out.get("items") or []:
-            grouped.setdefault(item["id"], []).append(item)
-        for n in out.get("notes") or []:
-            notes.append({**n, "group": key})
-
-    detailed: list[dict] = []
-    filled: list[dict] = []
-    for did in ids:
-        d = pp.get_dim(did)
-        got = grouped.get(did)
-        if got:
-            detailed.extend(got)
-            continue
-        why = next((n["why"] for n in notes
-                    if n.get("id") == did and n.get("action") in ("missing", "drop")),
-                   f"组「{d['group']}」这一轮没给出该维度的取值")
-        item = fallback_item(d, why)
-        detailed.append(item)
-        filled.append({"id": did, "dimension": d["name"], "why": why})
+    detailed, filled, notes = rules.checklist_merge(by_step)
 
     actions: dict[str, int] = {}
     for n in notes:
@@ -215,8 +193,21 @@ def make_summary_step(tag: dict):
     )(summarize)
 
 
+def _public_shape(item: dict) -> dict:
+    """内部字段换成对外字段，别把下划线那套原样交给业务。
+
+    ``evidence_ref`` 是正文那一句在对话里的编号（业务要核到原句，报个号就行），
+    ``evidence_refs`` 是这条取值背后全部被接受的编号（辅助证据 + 程序挑剩的那几条）。
+    没给任何合法编号时 ``evidence_ref`` 是 ``null`` —— 那一格装的是模型自己复述的原话。
+    """
+    out = {k: v for k, v in item.items() if not k.startswith("_")}
+    out["evidence_ref"] = item.get("_primary")
+    out["evidence_refs"] = list(item.get("_refs") or [])
+    return out
+
+
 async def assemble_result(ctx: dict) -> StepResult:
-    """收成业务方要的 JSON 形状，顺带清掉内部字段（``_refs`` 这类下划线开头的）。"""
+    """收成业务方要的 JSON 形状：提取项换掉内部字段名，总结标签仍不带证据。"""
     merged = ctx["merge_extraction"]
     quality = dict(merged["quality"])
     summary_tags: dict[str, list[dict]] = {}
@@ -247,8 +238,7 @@ async def assemble_result(ctx: dict) -> StepResult:
         summary_chars += out.get("prompt_chars") or 0
         if out.get("issues"):
             issues[tag["name"]] = out["issues"]
-    detailed = [{k: v for k, v in item.items() if not k.startswith("_")}
-                for item in merged["detailed_extraction"]]
+    detailed = [_public_shape(item) for item in merged["detailed_extraction"]]
 
     group_calls = sum((g.get("attempts") or 0)
                       for g in (quality.get("groups") or {}).values())

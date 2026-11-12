@@ -1,15 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api.js";
-import { Badge, Btn, C, KB, Panel, STATUS_COLOR, STATUS_META, ago, inputStyle } from "../ui.jsx";
+import TaskRunLayer from "../TaskRunLayer.jsx";
+import {
+  Badge,
+  Btn,
+  C,
+  CALLBACK_META,
+  KB,
+  KV,
+  Panel,
+  STATUS_COLOR,
+  STATUS_META,
+  ago,
+  inputStyle,
+  when,
+} from "../ui.jsx";
 
 // 状态值要和 task_db 里的常量一致，否则筛出来永远是空的：
 // 任务态没有 "cancelled"，回调态没有 "sent"/"delivering"（投递中仍是 pending，
 // 投递成功才写 succeeded）。
 const STATUSES = ["", "pending", "running", "awaiting", "succeeded", "failed",
                   "canceling", "canceled"];
-const CB = {
-  pending: "待投", succeeded: "已送达", failed: "投递失败", skipped: "无需回调",
-};
 
 function Card({ label, value, sub, color }) {
   return (
@@ -31,40 +42,49 @@ function Card({ label, value, sub, color }) {
   );
 }
 
-function KV({ k, v, mono }) {
+// task_id 是 32 位定长串，也是唯一能拿去搜索/查详情的键。以前列表只显前 12 位，
+// 剩下 20 位没人看得见 —— 这一格的作用就是「认得出是哪一条」，缩了等于没有。
+// break-all：列被挤窄就换行显完，不做省略号。
+function TaskId({ id, style }) {
   return (
-    <div style={{ display: "flex", gap: 8, fontSize: 12, lineHeight: 1.9 }}>
-      <div style={{ width: 88, color: C.mute, flexShrink: 0 }}>{k}</div>
-      <div
-        style={{
-          color: C.text,
-          fontFamily: mono ? "Consolas, monospace" : undefined,
-          wordBreak: "break-all",
-        }}
-      >
-        {v ?? "-"}
-      </div>
-    </div>
+    <span style={{ fontFamily: "Consolas, monospace", wordBreak: "break-all", ...style }}>
+      {id}
+    </span>
   );
+}
+
+function offsetLabel(mins) {
+  if (mins == null) return "";
+  const m = Number(mins);
+  if (!m) return "UTC";
+  const h = Math.abs(m) / 60;
+  return `UTC${m > 0 ? "+" : "-"}${Number.isInteger(h) ? h : h.toFixed(1)}`;
 }
 
 export default function OpsPage() {
   const [ov, setOv] = useState(null);
   // 流程下拉从 /api/flow/list 取：写死一份的话，新流程上线就筛不到它的任务
   const [types, setTypes] = useState([""]);
-  const [filters, setFilters] = useState({ type: "", status: "", callback_status: "", keyword: "" });
+  // 调用方下拉同理从 /api/admin/tenants 取。「后台/未登记」那一档是保留值 unassigned，
+  // 不是某个租户的 ID —— 后台自己跑的、以及历史上没记归属的都在这档里。
+  const [tenantOpts, setTenantOpts] = useState([]);
+  const [filters, setFilters] = useState({
+    type: "", status: "", callback_status: "", keyword: "", tenant: "",
+    created_from: "", created_to: "",
+  });
+  const [range, setRange] = useState(null);
   const [rows, setRows] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
+  // sel 非空 == 那一整屏「任务运行详情」是开着的：列表行、「等待人工/执行中」样本都往这儿点。
   const [sel, setSel] = useState(null);
   const [detail, setDetail] = useState(null);
-  const [full, setFull] = useState({});
+  const [detailErr, setDetailErr] = useState("");
   const [auto, setAuto] = useState(true);
   const [note, setNote] = useState("");
   const [clean, setClean] = useState(null);
   const pageSize = 20;
   const timer = useRef(null);
-  const lastSel = useRef(null);
 
   const loadOv = useCallback(async () => {
     const r = await api.adminOverview();
@@ -80,6 +100,13 @@ export default function OpsPage() {
     if (r.ok) {
       setRows(r.data.items || []);
       setTotal(r.data.total || 0);
+      setRange(r.data.range || null);
+    } else {
+      // 区间反了/日期读不出来时不能把上一次的列表留在屏幕上：那看着像「筛选生效了」
+      setRows([]);
+      setTotal(0);
+      setRange(null);
+      setNote(r.error || "任务检索失败");
     }
   }, [filters, page]);
 
@@ -87,11 +114,11 @@ export default function OpsPage() {
     const r = await api.taskDetail(taskId);
     if (r.ok) {
       setDetail(r.data);
-      // 自动刷新会反复重读同一条详情：已经把某步全文展开的，不该被这一轮收回去
-      setFull((f) => (lastSel.current === taskId ? f : {}));
-      lastSel.current = taskId;
+      setDetailErr("");
     } else {
-      setNote(r.error || "详情读取失败");
+      // 自动刷新会反复重读：这一轮失败不清掉上一轮的内容，只把原因记下来交给那一屏说，
+      // 否则点开一条任务看着像「它没有正文」。
+      setDetailErr(r.error || "详情读取失败");
     }
   }, []);
 
@@ -105,13 +132,24 @@ export default function OpsPage() {
       catch(() => {});
   }, []);
   useEffect(() => {
+    // 这一屏只认「名字 → ID」这一件事，租户的账（那几列用量）在设置页看。
+    // 读失败就只留「后台/未登记」一档：任务列表照旧能筛，不该因为租户接口挂了而筛不了。
+    api.adminTenants({}).
+      then((r) => setTenantOpts(r.ok ? r.data.items || [] : [])).
+      catch(() => setTenantOpts([]));
+  }, []);
+  useEffect(() => {
     loadRows();
   }, [loadRows]);
   useEffect(() => {
-    if (sel) loadDetail(sel);
+    if (!sel) return;
+    // 上一条任务留下的「读不回来」不该跟着这一条：先擦掉，读回来再说
+    setDetailErr("");
+    loadDetail(sel);
   }, [sel, loadDetail]);
 
-  // 自动刷新：只在列表页刷，详情打开时不抢它的节奏
+  // 每 5 秒把这一屏重读一遍：开着的那一屏也跟着走 —— 排队/执行中的任务正是在这里看
+  // 它一步一步跑到终态的，不刷就停在点开那一刻，读起来像「卡住了」。
   useEffect(() => {
     if (!auto) return undefined;
     timer.current = setInterval(() => {
@@ -228,15 +266,32 @@ export default function OpsPage() {
               <option value="">
                 {k === "type" ? "全部流程" : k === "status" ? "全部状态" : "全部回调状态"}
               </option>
-              {(k === "type" ? types : k === "status" ? STATUSES : Object.keys(CB)).
+              {(k === "type" ? types : k === "status" ? STATUSES : Object.keys(CALLBACK_META)).
                 filter(Boolean).
                 map((v) => (
                   <option key={v} value={v}>
-                    {k === "status" ? STATUS_META[v] : k === "callback_status" ? CB[v] : v}
+                    {k === "status" ? STATUS_META[v] : k === "callback_status" ? CALLBACK_META[v] : v}
                   </option>
                 ))}
             </select>
           ))}
+          <select
+            value={filters.tenant}
+            onChange={(e) => {
+              setPage(0);
+              setFilters((f) => ({ ...f, tenant: e.target.value }));
+            }}
+            style={{ ...inputStyle, width: 170 }}
+          >
+            <option value="">全部调用方</option>
+            {tenantOpts.map((t) => (
+              <option key={t.tenant_id} value={t.tenant_id}>
+                {t.name}
+                {t.status === "enabled" ? "" : "（已停用）"}
+              </option>
+            ))}
+            <option value="unassigned">后台/未登记</option>
+          </select>
           <input
             placeholder="按 task_id / 业务键搜索"
             value={filters.keyword}
@@ -246,6 +301,35 @@ export default function OpsPage() {
             }}
             style={{ ...inputStyle, width: 240 }}
           />
+          {[["created_from", "起"], ["created_to", "止"]].map(([k, label]) => (
+            <label
+              key={k}
+              style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, color: C.mute }}
+            >
+              {label}
+              <input
+                type="date"
+                value={filters[k]}
+                min={k === "created_to" ? filters.created_from || undefined : undefined}
+                max={k === "created_from" ? filters.created_to || undefined : undefined}
+                onChange={(e) => {
+                  setPage(0);
+                  const v = e.target.value;
+                  setFilters((f) => ({
+                    ...f,
+                    [k]: v,
+                    // 止比起还早是个空区间，但页面不该显示一个「查不到」的空列表：
+                    // 当场把另一头挪过来，接口那道反向区间的拒绝只留给手打参数的人
+                    ...(k === "created_from" && v && f.created_to && v > f.created_to
+                      ? { created_to: v } : {}),
+                    ...(k === "created_to" && v && f.created_from && v < f.created_from
+                      ? { created_from: v } : {}),
+                  }));
+                }}
+                style={{ ...inputStyle, width: 150 }}
+              />
+            </label>
+          ))}
           <span style={{ fontSize: 12, color: C.mute, alignSelf: "center" }}>
             共 {total} 条，第 {page + 1} / {Math.max(1, Math.ceil(total / pageSize))} 页
           </span>
@@ -253,10 +337,20 @@ export default function OpsPage() {
           <Btn disabled={(page + 1) * pageSize >= total} onClick={() => setPage((p) => p + 1)}>下一页</Btn>
         </div>
 
+        {/* 库里那一列是 UTC naive，页面上选的是本地日历日：这里把接口展开的那两条边摊开，
+            查出来对不上时先看得见是按时区切的，而不是猜「那天是不是没跑」。 */}
+        {range && (range.created_from || range.created_to) && (
+          <div style={{ margin: "-4px 0 10px", fontSize: 11, color: C.dim }}>
+            {`按 ${offsetLabel(range.service_offset_minutes)} 展开成库里的创建时间：`}
+            {`${range.created_from || "（不限）"} ≤ 创建 < ${range.created_to || "（不限）"}`}
+            {"　左闭右开，止的那一天含整天"}
+          </div>
+        )}
+
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
           <thead>
             <tr style={{ textAlign: "left", color: C.dim }}>
-              {["任务", "流程", "状态", "尝试", "回调", "耗时", "创建", ""].map((h) => (
+              {["任务", "流程", "谁调的", "状态", "尝试", "回调", "耗时", "创建", ""].map((h) => (
                 <th key={h} style={{ padding: "6px 4px", borderBottom: `1px solid ${C.line}` }}>{h}</th>
               ))}
             </tr>
@@ -272,11 +366,26 @@ export default function OpsPage() {
                   borderBottom: `1px solid ${C.line}`,
                 }}
               >
-                <td style={{ padding: "6px 4px" }}>
-                  <div style={{ fontFamily: "Consolas, monospace" }}>{r.task_id.slice(0, 12)}</div>
+                <td style={{ padding: "6px 4px", minWidth: 220 }}>
+                  <TaskId id={r.task_id} />
                   <div style={{ color: C.mute }}>{r.biz_key || "-"}</div>
                 </td>
                 <td>{r.flow_type}</td>
+                <td>
+                  {/* 这一列的名字是后端整批从租户缓存取的（tenant_name），不在每行查一次库。
+                      没有归属不是「不知道是谁」：那一档真的是后台自己跑的，或者是还没记归属
+                      那批历史任务 —— 要有话，不能留空白让人以为漏了。 */}
+                  {r.tenant_name ? (
+                    <span>{r.tenant_name}</span>
+                  ) : (
+                    <span
+                      style={{ color: C.mute }}
+                      title={r.tenant_id ? "有归属，但这个名字这一轮没在租户缓存里（改名/停用后最迟 5 秒跟上）" : undefined}
+                    >
+                      {r.tenant_id ? r.tenant_id.slice(0, 11) : "后台/未登记"}
+                    </span>
+                  )}
+                </td>
                 <td>
                   <Badge color={STATUS_COLOR[r.status]}>{STATUS_META[r.status] || r.status}</Badge>
                   {r.status === "awaiting" && r.suspend_step && (
@@ -287,14 +396,17 @@ export default function OpsPage() {
                 <td>
                   {r.callback_status ? (
                     <Badge color={r.callback_status === "failed" ? C.red : r.callback_status === "succeeded" ? C.green : C.mute}>
-                      {CB[r.callback_status] || r.callback_status}
+                      {CALLBACK_META[r.callback_status] || r.callback_status}
                     </Badge>
                   ) : (
                     "-"
                   )}
                 </td>
                 <td>{r.elapsed_ms != null ? `${r.elapsed_ms} ms` : "-"}</td>
-                <td style={{ color: C.mute }}>{ago(r.created_at)}</td>
+                <td style={{ color: C.mute }}>
+                  <div>{ago(r.created_at)}</div>
+                  <div style={{ fontSize: 11, color: C.dim }}>{when(r.created_at)}</div>
+                </td>
                 <td>
                   {r.callback_url && r.callback_status !== "pending" && (
                     <Btn
@@ -311,172 +423,119 @@ export default function OpsPage() {
             ))}
             {!rows.length && (
               <tr>
-                <td colSpan={8} style={{ padding: 16, color: C.mute, textAlign: "center" }}>
+                <td colSpan={9} style={{ padding: 16, color: C.mute, textAlign: "center" }}>
                   没有符合条件的任务
                 </td>
               </tr>
             )}
           </tbody>
         </table>
+        <div style={{ marginTop: 8, fontSize: 11, color: C.dim }}>
+          点任意一行：一整屏看这条任务的运算过程（每一步的状态、类型、耗时、尝试次数、错误）和每一步的中间输出。
+          <br />
+          「谁调的」这一列读的是任务上记的归属 —— 按这次请求携带的钥匙认定，请求体里的 user_id 不参与；
+          「后台/未登记」是走全局 API_KEY 的那批，加上还没记归属的历史任务。
+        </div>
       </Panel>
 
-      <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
-        <Panel title="任务详情" style={{ flex: "2 1 480px" }}>
-          {!detail && <div style={{ fontSize: 12, color: C.mute }}>点上面任意一行选择任务。</div>}
-          {detail && (
-            <div>
-              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                <div style={{ flex: "1 1 260px" }}>
-                  <KV k="task_id" v={detail.task_id} mono />
-                  <KV k="流程 / 业务键" v={`${detail.flow_type} · ${detail.biz_key || "-"}`} />
-                  <KV k="状态" v={`${STATUS_META[detail.status] || detail.status}（第 ${detail.attempt} 次）`} />
-                  <KV k="回调" v={`${CB[detail.callback_status] || detail.callback_status || "-"}${detail.callback_code ? ` · HTTP ${detail.callback_code}` : ""}`} />
-                  <KV k="错误" v={detail.error ? String(detail.error).slice(0, 160) : "-"} />
-                </div>
-                <div style={{ flex: "1 1 220px" }}>
-                  <KV k="创建 / 开始" v={`${ago(detail.created_at)} / ${ago(detail.started_at)}`} />
-                  <KV k="结束" v={detail.finished_at ? ago(detail.finished_at) : "进行中"} />
-                  <KV k="耗时" v={detail.elapsed_ms != null ? `${detail.elapsed_ms} ms` : "-"} />
-                  <KV k="输入" v={JSON.stringify(detail.input).slice(0, 120)} mono />
-                </div>
-              </div>
-
-              <div style={{ marginTop: 10, fontWeight: 600, fontSize: 13 }}>步骤输出（预览）</div>
-              <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 6 }}>
-                {Object.entries(detail.result || {}).map(([name, val]) => {
-                  if (name.endsWith("__truncated")) return null;
-                  const ref = val && typeof val === "object" && val.__ref;
-                  const shown = full[name] !== undefined
-                    ? JSON.stringify(full[name], null, 2)
-                    : ref
-                      ? `（全文 ${KB(val.bytes)} 存在步骤表，点「取全文」）`
-                      : typeof val === "string" ? val : JSON.stringify(val, null, 2);
-                  return (
-                    <div key={name} style={{ border: `1px solid ${C.line}`, borderRadius: 6, padding: 8 }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                        <b style={{ fontSize: 12 }}>{name}</b>
-                        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                          {val && val.unavailable && <Badge color={C.amber}>正文已清理</Badge>}
-                          <Btn
-                            onClick={() => {
-                              // 「收起」不该又去取一遍全文：本地把这个键删掉就回到预览
-                              if (full[name] !== undefined) {
-                                setFull((f) => {
-                                  const n = { ...f };
-                                  delete n[name];
-                                  return n;
-                                });
-                                return;
-                              }
-                              api.taskStepFull(detail.task_id, name).then((r) => {
-                                if (r.ok) setFull((f) => ({ ...f, [name]: r.data.data }));
-                                else setNote(`${name}: ${r.error}`);
-                              });
-                            }}
-                            disabled={!!val && val.unavailable}
-                          >
-                            {full[name] !== undefined ? "收起" : "取全文"}
-                          </Btn>
-                        </div>
-                      </div>
-                      <pre
-                        style={{
-                          margin: "6px 0 0",
-                          fontSize: 11,
-                          whiteSpace: "pre-wrap",
-                          wordBreak: "break-all",
-                          maxHeight: full[name] !== undefined ? 260 : 80,
-                          overflow: "auto",
-                          background: "#f6f8fa",
-                          padding: 6,
-                          borderRadius: 4,
-                        }}
-                      >
-                        {shown}
-                      </pre>
-                    </div>
-                  );
-                })}
-                {!Object.keys(detail.result || {}).length && (
-                  <div style={{ fontSize: 12, color: C.mute }}>还没有步骤结果</div>
-                )}
-              </div>
-            </div>
+      {/* 三个面板并排吃满这一行。以前这行左边挂着一块「任务详情」面板、右边三块挤在一列里；
+          详情搬进点开任务的那一整屏之后，留着它只会让同一件事有两个地方、两种完整度。 */}
+      <div style={{ display: "flex", gap: 12, alignItems: "flex-start", flexWrap: "wrap" }}>
+        <Panel title="存储占用" style={{ flex: "1 1 320px" }}>
+          <KV k="任务行" v={storage.tasks ?? "-"} />
+          <KV k="事件行" v={storage.events ?? "-"} />
+          <KV k="步骤行" v={`${storage.step_rows ?? "-"}（正文 ${KB(storage.step_stored_bytes)} / 原始 ${KB(storage.step_raw_bytes)}）`} />
+          <KV k="压缩比" v={storage.step_raw_bytes ? `${(storage.step_raw_bytes / Math.max(1, storage.step_stored_bytes)).toFixed(1)}×` : "-"} />
+          <KV k="预览占用" v={KB(storage.preview_bytes)} />
+          <KV k="主表 JSON" v={`${KB(storage.main_json_bytes)}（正常是 KB 级，涨了就是有人把正文写回主表了）`} />
+          {storage.mysql_table_bytes && (
+            <KV
+              k="MySQL 表大小"
+              v={Object.entries(storage.mysql_table_bytes)
+                .map(([t, b]) => `${t} ${KB(b)}`)
+                .join(" · ")}
+            />
           )}
         </Panel>
 
-        <div style={{ flex: "1 1 300px", display: "flex", flexDirection: "column", gap: 12 }}>
-          <Panel title="存储占用">
-            <KV k="任务行" v={storage.tasks ?? "-"} />
-            <KV k="事件行" v={storage.events ?? "-"} />
-            <KV k="步骤行" v={`${storage.step_rows ?? "-"}（正文 ${KB(storage.step_stored_bytes)} / 原始 ${KB(storage.step_raw_bytes)}）`} />
-            <KV k="压缩比" v={storage.step_raw_bytes ? `${(storage.step_raw_bytes / Math.max(1, storage.step_stored_bytes)).toFixed(1)}×` : "-"} />
-            <KV k="预览占用" v={KB(storage.preview_bytes)} />
-            <KV k="主表 JSON" v={`${KB(storage.main_json_bytes)}（正常是 KB 级，涨了就是有人把正文写回主表了）`} />
-            {storage.mysql_table_bytes && (
-              <KV
-                k="MySQL 表大小"
-                v={Object.entries(storage.mysql_table_bytes)
-                  .map(([t, b]) => `${t} ${KB(b)}`)
-                  .join(" · ")}
-              />
-            )}
-          </Panel>
-
-          <Panel
-            title="保留窗口清理"
-            right={<Btn onClick={() => api.adminCleanupPlan().then((r) => setClean(r.data))}>重算影响面</Btn>}
-          >
-            {(() => {
-              const p = clean || retention.will_delete ? { ...retention.will_delete, windows: retention.windows } : null;
-              if (!p) return <div style={{ fontSize: 12, color: C.mute }}>点右上角读取一次。</div>;
-              return (
-                <div>
-                  <KV k="事件窗口" v={`${((p.windows?.events_secs ?? 0) / 86400).toFixed(1)} 天`} />
-                  <KV k="正文窗口" v={`${p.windows?.steps_secs ? p.windows.steps_secs / 86400 : 0} 天`} />
-                  <KV k="任务窗口" v={`${p.windows?.tasks_secs ? p.windows.tasks_secs / 86400 : 0} 天`} />
-                  <div style={{ height: 1, background: C.line, margin: "8px 0" }} />
-                  <KV k="将删任务" v={`${p.tasks ?? retention.tasks ?? 0} 条（连带步骤 ${p.task_steps ?? 0}、事件 ${p.task_events ?? 0}）`} />
-                  <KV k="将删步骤行" v={`${p.steps_rows ?? 0} 行`} />
-                  <KV k="将删事件行" v={`${p.events_rows ?? 0} 行`} />
-                  <KV k="预计释放" v={KB(p.freed_bytes_est ?? retention.freed_bytes_est)} />
-                  <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-                    <Btn onClick={() => cleanup(true)}>只看 dry-run</Btn>
-                    <Btn tone="danger" onClick={() => cleanup(false)} title="真删，不可回滚">执行清理</Btn>
-                  </div>
-                  <div style={{ fontSize: 11, color: C.mute, marginTop: 6 }}>
-                    sweeper 每 {`FLOW_EVENT_PURGE_EVERY`} 轮会自动做一次，窗口在「设置 → 保留」里改，改完热生效。
-                  </div>
+        <Panel
+          title="保留窗口清理"
+          style={{ flex: "1 1 320px" }}
+          right={<Btn onClick={() => api.adminCleanupPlan().then((r) => setClean(r.data))}>重算影响面</Btn>}
+        >
+          {(() => {
+            const p = clean || retention.will_delete ? { ...retention.will_delete, windows: retention.windows } : null;
+            if (!p) return <div style={{ fontSize: 12, color: C.mute }}>点右上角读取一次。</div>;
+            return (
+              <div>
+                <KV k="事件窗口" v={`${((p.windows?.events_secs ?? 0) / 86400).toFixed(1)} 天`} />
+                <KV k="正文窗口" v={`${p.windows?.steps_secs ? p.windows.steps_secs / 86400 : 0} 天`} />
+                <KV k="任务窗口" v={`${p.windows?.tasks_secs ? p.windows.tasks_secs / 86400 : 0} 天`} />
+                <div style={{ height: 1, background: C.line, margin: "8px 0" }} />
+                <KV k="将删任务" v={`${p.tasks ?? retention.tasks ?? 0} 条（连带步骤 ${p.task_steps ?? 0}、事件 ${p.task_events ?? 0}）`} />
+                <KV k="将删步骤行" v={`${p.steps_rows ?? 0} 行`} />
+                <KV k="将删事件行" v={`${p.events_rows ?? 0} 行`} />
+                <KV k="预计释放" v={KB(p.freed_bytes_est ?? retention.freed_bytes_est)} />
+                <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+                  <Btn onClick={() => cleanup(true)}>只看 dry-run</Btn>
+                  <Btn tone="danger" onClick={() => cleanup(false)} title="真删，不可回滚">执行清理</Btn>
                 </div>
-              );
-            })()}
-          </Panel>
+                <div style={{ fontSize: 11, color: C.mute, marginTop: 6 }}>
+                  sweeper 每 {`FLOW_EVENT_PURGE_EVERY`} 轮会自动做一次，窗口在「设置 → 保留」里改，改完热生效。
+                </div>
+              </div>
+            );
+          })()}
+        </Panel>
 
-          <Panel title="等待人工 / 执行中样本">
-            {(ov?.awaiting_sample || []).length === 0 && (ov?.running_sample || []).length === 0 && (
-              <div style={{ fontSize: 12, color: C.mute }}>没有挂起或在跑的任务</div>
-            )}
-            {(ov?.awaiting_sample || []).map((r) => (
-              <div key={r.task_id} style={{ fontSize: 12, lineHeight: 1.9 }}>
-                <Badge color={C.blue}>等待人工</Badge>{" "}
-                <span style={{ cursor: "pointer", textDecoration: "underline" }} onClick={() => setSel(r.task_id)}>
-                  {r.task_id.slice(0, 12)}
-                </span>{" "}
-                {r.flow_type} @ {r.suspend_step}
-              </div>
-            ))}
-            {(ov?.running_sample || []).map((r) => (
-              <div key={r.task_id} style={{ fontSize: 12, lineHeight: 1.9 }}>
-                <Badge color={C.amber}>执行中</Badge>{" "}
-                <span style={{ cursor: "pointer", textDecoration: "underline" }} onClick={() => setSel(r.task_id)}>
-                  {r.task_id.slice(0, 12)}
-                </span>{" "}
-                节点 {r.processing_node || "-"} · 租约到 {r.lease_expires_at || "-"}
-              </div>
-            ))}
-          </Panel>
-        </div>
+        <Panel title="等待人工 / 执行中样本" style={{ flex: "1 1 320px" }}>
+          {(ov?.awaiting_sample || []).length === 0 && (ov?.running_sample || []).length === 0 && (
+            <div style={{ fontSize: 12, color: C.mute }}>没有挂起或在跑的任务</div>
+          )}
+          {(ov?.awaiting_sample || []).map((r) => (
+            <div key={r.task_id} style={{ fontSize: 12, lineHeight: 1.9 }}>
+              <Badge color={C.blue}>等待人工</Badge>{" "}
+              <span
+                style={{ cursor: "pointer", textDecoration: "underline" }}
+                onClick={() => setSel(r.task_id)}
+              >
+                <TaskId id={r.task_id} />
+              </span>{" "}
+              {r.flow_type} @ {r.suspend_step}
+            </div>
+          ))}
+          {(ov?.running_sample || []).map((r) => (
+            <div key={r.task_id} style={{ fontSize: 12, lineHeight: 1.9 }}>
+              <Badge color={C.amber}>执行中</Badge>{" "}
+              <span
+                style={{ cursor: "pointer", textDecoration: "underline" }}
+                onClick={() => setSel(r.task_id)}
+              >
+                <TaskId id={r.task_id} />
+              </span>{" "}
+              节点 {r.processing_node || "-"} · 租约到 {r.lease_expires_at || "-"}
+            </div>
+          ))}
+        </Panel>
       </div>
+
+      {/* 点开一行就是这一整屏。关闭只有那一个出口（右上角「关闭（ESC）」和 ESC 键本身），
+          点空白处不关 —— 这一屏里可能正摊着一万六千字刚取回来的正文。
+          里面「看全文」再开一层时，ESC 先退最里面那层（Layer.jsx 里那个栈）。 */}
+      {sel && (
+        <TaskRunLayer
+          // 上一轮的详情不该在点开新一条时空转着显示：task_id 对不上就当还没读回来
+          detail={detail && detail.task_id === sel ? detail : null}
+          err={detailErr}
+          // 档案那一屏也要能回答「谁调的」：详情接口只回 tenant_id，名字在这儿按列表那行现算
+          who={(() => {
+            const hit = rows.find((x) => x.task_id === sel);
+            if (!hit) return null;
+            return hit.tenant_name || (hit.tenant_id ? hit.tenant_id : "后台/未登记");
+          })()}
+          onClose={() => setSel(null)}
+        />
+      )}
     </div>
   );
 }

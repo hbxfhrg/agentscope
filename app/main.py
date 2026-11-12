@@ -185,6 +185,25 @@ for _router in routers:
 
 
 # ---------------------------------------------------------------------------
+# MCP 反向发布：四条 PIA 工具挂在同一个进程的 /mcp 上（Streamable HTTP）。
+# 这一层是壳 —— 工具内部回打的就是上面那套受理接口，判定逻辑一格都不在这里重写，
+# 所以外部 Agent 拿到的结果和 OA 回调拿到的是同一份算法算出来的（见 app/mcp_server/）。
+# ---------------------------------------------------------------------------
+from mcp_server import (
+    MOUNT_PATH,
+    BareMountPath,
+    attach as mcp_attach,
+    build_mcp_app,
+    mcp_lifespan,
+)
+
+_mcp_app = build_mcp_app()
+mcp_attach(app)          # 工具自调用要打的就是这个 app
+app.add_middleware(BareMountPath, path=MOUNT_PATH)  # 外部客户端地址常写到 /mcp 为止
+app.mount(MOUNT_PATH, _mcp_app, name="mcp")
+
+
+# ---------------------------------------------------------------------------
 # 托管前端可视化应用（web/ 由 Vite 构建到 app/static/web）。开发期前端用
 # `npm run dev` 自带代理；生产/演示直接由本服务在 /web 下托管，同源免跨域。
 # ---------------------------------------------------------------------------
@@ -235,14 +254,17 @@ _inner_lifespan = app.router.lifespan_context
 @asynccontextmanager
 async def _lifespan_with_runtime(app_instance):
     async with _inner_lifespan(app_instance):
-        try:
-            await flow_runtime.start_runtime()
-        except Exception as e:  # DB 不通时不阻断启动：接口照样能起，任务留在库里等恢复
-            print(f"[runtime] 启动失败，任务不会自动执行: {e}", flush=True)
-        try:
-            yield
-        finally:
-            await flow_runtime.stop_runtime()
+        # 被 mount 的子应用不会被父应用代跑 lifespan：MCP 那一层的会话管理器
+        # 少了这一步就不启动，握手直接炸成「Session manager is not running」。
+        async with mcp_lifespan(_mcp_app):
+            try:
+                await flow_runtime.start_runtime()
+            except Exception as e:  # DB 不通时不阻断启动：接口照样能起，任务留在库里等恢复
+                print(f"[runtime] 启动失败，任务不会自动执行: {e}", flush=True)
+            try:
+                yield
+            finally:
+                await flow_runtime.stop_runtime()
 
 
 app.router.lifespan_context = _lifespan_with_runtime

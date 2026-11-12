@@ -6,38 +6,13 @@ import * as api from "./api.js";
 import PromptPanel from "./PromptPanel.jsx";
 import PromptOverview from "./PromptOverview.jsx";
 import ParamsPanel from "./ParamsPanel.jsx";
+import ApiExamples from "./ApiExamples.jsx";
+import ConfigScreen from "./ConfigScreen.jsx";
+import { tabView } from "./mainTabs.js";
+import { buildEditHash, parseHash } from "./routeHash.js";
+import StepValue from "./StepValue.jsx";
+import { STEP_COLOR as COLOR, STEP_META as META } from "./ui.jsx";
 
-// 流程卡片上的小按钮（参数）：浅底页面里的一枚小 chip，激活时反色。
-const cardBtn = (active) => ({
-  padding: "2px 8px",
-  fontSize: 11,
-  border: "1px solid #d0d7de",
-  borderRadius: 5,
-  background: active ? "#0969da" : "#fff",
-  color: active ? "#fff" : "#0969da",
-  cursor: "pointer",
-});
-
-const COLOR = {
-  ok: "#1a7f37",
-  failed: "#cf222e",
-  cached: "#0969da",
-  background_started: "#8250df",
-  running: "#f59e0b",
-  retrying: "#d29922",
-  awaiting: "#0969da",
-  unknown: "#8b949e",
-};
-const META = {
-  ok: "完成",
-  failed: "失败",
-  cached: "缓存命中",
-  background_started: "后台启动",
-  running: "运行中",
-  retrying: "重试中",
-  awaiting: "等待确认",
-  unknown: "未运行",
-};
 const td = { padding: "6px 4px", borderBottom: "1px solid #eee" };
 
 // 节点相关方法的分类（/api/flow/symbols 的 role 字段）
@@ -52,7 +27,8 @@ const ROLE_LABEL = {
   assembly: "流程装配",
 };
 const ROLE_TINT = {
-  step: "#1f6feb",
+  // 选中那一行的底是 #eef4ff，#1f6feb 压在上面只有 4.2，字要再深一档
+  step: "#0550ae",
   helper: "#57606a",
   const: "#9e6a03",
   class: "#57606a",
@@ -68,7 +44,7 @@ function QcNode({ data }) {
     data.kind === "parallel" ? "▣" : data.kind === "background" ? "⚙" : "◆";
   const bg = data.kind === "background" ? "rgba(130,80,223,0.06)" : "#fff";
   const border = data.isParallelChild
-    ? "1px dashed #d0bfff"
+    ? "1px dashed #8250df"
     : `1px solid ${c}`;
   // 一张卡只留一行：名称 +（跑过时才出现的）状态。以前名称一行、状态一行，
   // 十层链路叠下来卡片总高接近 90px，fitView 只能把整张图缩到看不清。
@@ -135,10 +111,18 @@ function layout(dag) {
 }
 
 export default function App({ mode = "run" }) {
+  // 深链起手：地址栏上写了 ?type=…&tab=… 就从那一屏打开。只有编排台读 —— 运行台那个
+  // type 是「这次要跑哪条」，进 URL 只会让转出去的链接带上一句无关的话。
+  const [deep] = useState(() =>
+    mode === "edit" ? parseHash(window.location.hash).params : {}
+  );
   const [flows, setFlows] = useState([]);
-  const [type, setType] = useState("badge_qc");
+  const [type, setType] = useState(deep.type || "badge_qc");
   const [dag, setDag] = useState({ nodes: [], edges: [] });
   const [trace, setTrace] = useState([]);
+  // 取某一步的全文要它（/api/ai/tasks/{task_id}/steps/{step}）：trace 接口顺手回的就是
+  // 「这条流程最近一次任务」，所以运行台和编排台共用一个，不用另找。
+  const [taskId, setTaskId] = useState(null);
   const [selected, setSelected] = useState(null);
   const [file, setFile] = useState(null);
   const [text, setText] = useState("");
@@ -170,14 +154,15 @@ export default function App({ mode = "run" }) {
   // 预设参数不放这儿 —— 它按流程存（flow_params 主键是 flow_type + name），跟选中节点无关，
   // 排在节点面板的页签条里会被读成「节点的第三层」；改成流程卡片上的弹层。
   const [panelTab, setPanelTab] = useState("code");
-  const [paramsOpen, setParamsOpen] = useState(false);
-  // 编排台主区的大页签：流程（图）/ 提示词（整条流程的配置总览）。这一屏管的是
+  // 编排台主区的大页签：流程（图）/ 提示词 / 参数配置 / 接口示例。这四屏管的是
   // 「整条流程」，不是选中那个节点，所以排在图上方、占满中间整列；右栏那个 430px
   // 面板是跟着选中节点走的，看配置时用不上，整个让开。
-  const [mainTab, setMainTab] = useState("flow");
-  // 哪些流程开放了提示词配置：没声明段落清单的流程不该出现这个入口，否则点开是句
-  // 「读不出来」，看着像坏了。读失败就当没有（少一个按钮，不影响跑流程）。
-  const [promptable, setPromptable] = useState({});
+  const [mainTab, setMainTab] = useState(deep.tab || "flow");
+  // 哪些流程开放了提示词配置：判据整个交给后端的 configFlows 那一行（configurable /
+  // editable_text / overridden），前端不按流程名猜、也不只看「有没有节点数」——
+  // 猜一次就要在每个新流程上重猜一遍，而「有清单但只有档位」的流程会被猜成能改正文。
+  // 读失败就当没有（少一个页签，不影响跑流程）。
+  const [flowCfg, setFlowCfg] = useState({});
   // 运行台：这条流程的预设变量 + 本次要覆盖的那几个（空着 = 用预设值）
   const [pvars, setPvars] = useState([]);
   const [pover, setPover] = useState({});
@@ -187,6 +172,7 @@ export default function App({ mode = "run" }) {
     setDag(d);
     const tr = await api.getTrace(t).catch(() => ({ trace: [] }));
     setTrace(tr.trace || []);
+    setTaskId(tr.task_id || null);
   }, []);
 
   // 选中节点 → 拉出它相关的全部可编辑方法。同一个 type:step 只解析一次；
@@ -214,23 +200,26 @@ export default function App({ mode = "run" }) {
       .listFlows()
       .then((list) => {
         setFlows(list);
-        const first = list[0]?.key || "badge_qc";
+        // 深链指的那条流程真的存在才用它，否则退回第一条：链接里写了一条已被删掉的
+        // 流程时，页面该正常打开并让它自己落回默认，而不是停在一张空图上。
+        const want = deep.type && list.find((f) => f.key === deep.type);
+        const first = want?.key || list[0]?.key || "badge_qc";
         setType(first);
         refresh(first);
       })
       .catch(() => {});
-  }, [refresh]);
+  }, [refresh, deep.type]);
 
-  // 「这条流程能不能配提示词」由后端说：判据是它有没有 prompt_parts 段落清单，
-  // 前端不按流程名猜（猜一次就要在每个新流程上重猜一遍）。
+  // 「这条流程能不能配提示词、能改到正文还是只改档位、现在改过几段」都由后端说：
+  // 判据和文案的算法收在 mainTabs.js，那一份可以直接用 node 断言（web/tabs_smoke.mjs）。
   const loadPromptable = useCallback(() => {
     api
       .configFlows()
       .then((r) => {
         if (!r.ok) return;
         const m = {};
-        for (const f of r.data.flows || []) if (f.configurable) m[f.key] = f.nodes || 0;
-        setPromptable(m);
+        for (const f of r.data.flows || []) m[f.key] = f;
+        setFlowCfg(m);
       })
       .catch(() => {});
   }, []);
@@ -259,19 +248,10 @@ export default function App({ mode = "run" }) {
     };
   }, [type, mode]);
 
-  // 弹层用 ESC 关掉：里面正在编辑一行时键盘操作本来就多，鼠标要点到右上角才能退出太绕。
-  useEffect(() => {
-    if (!paramsOpen) return;
-    const onKey = (e) => e.key === "Escape" && setParamsOpen(false);
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [paramsOpen]);
-
   const selectFlow = (t) => {
     setType(t);
     setSelected(null);
     setShowCode(false);
-    setParamsOpen(false);
     // 大页签不跟着重置：在配置视图里换一条流程，配置视图就地换成那条的清单；
     // 新流程不可配时由上面的派生守卫落回流程图，不需要这里抢先退页签。
     setMsg("");
@@ -632,9 +612,20 @@ export default function App({ mode = "run" }) {
     }
   };
 
-  // 大页签真正落在哪个：流程没声明段落清单时「提示词」点不开，页签条里也不会出现它，
-  // 这时就算状态停在 prompt（比如清单刚好加载完之前），主区也回流程图，不留一屏空。
-  const tab = mainTab === "prompt" && promptable[type] == null ? "flow" : mainTab;
+  // 大页签给不给、叫什么、当前落在哪个，全在 tabView 那一条判据里（流程没声明段落清单
+  // 时「提示词」这个页签根本不存在，状态就算停在 prompt 也就地落回流程图，不留一屏空）。
+  const view = tabView(flowCfg[type], mainTab);
+  const tab = view.active;
+
+  // 切流程 / 切页签都把它写进地址栏（replaceState 不触发 hashchange，外壳不会跟着重渲染）：
+  // 刷新后还在同一屏，链接发给别人能开到同一处。
+  useEffect(() => {
+    if (mode !== "edit" || !type) return;
+    const next = buildEditHash(type, tab);
+    if (window.location.hash !== next) {
+      window.history.replaceState(null, "", next);
+    }
+  }, [mode, type, tab]);
 
   return (
     <div style={{ display: "flex", height: "100%", overflow: "hidden" }}>
@@ -664,26 +655,11 @@ export default function App({ mode = "run" }) {
             }}
           >
             <div style={{ fontSize: 13, fontWeight: 600 }}>{f.name}</div>
-            <div style={{ fontSize: 11, color: "#8b949e", marginTop: 2 }}>
+            <div style={{ fontSize: 11, color: "#57606a", marginTop: 2 }}>
               {f.description}
             </div>
-            {type === f.key && mode === "edit" && (
-              /* 「参数」管的也是「一条流程」，不跟着选中节点走，所以挂在卡片上，
-                 点开是一整屏：右侧那列只有 430px，装不下三类参数。
-                 提示词不再放这张卡片：它升成了图上方的大页签，和「流程」对着切。 */
-              <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setMsg("");  // 标题栏那行回话只该是这一层里的操作产生的
-                    setParamsOpen(true);
-                  }}
-                  style={cardBtn(paramsOpen)}
-                >
-                  参数
-                </button>
-              </div>
-            )}
+            {/* 卡片上不再挂「参数」：它管的是整条流程，和图上方的「参数配置」大页签是同一件事，
+                留两个入口就会有两个「现在改的是哪一版」。提示词早先也是这么升上去的。 */}
           </div>
         ))}
         <div style={{ marginTop: 12, borderTop: "1px solid #e5e7eb", paddingTop: 10 }}>
@@ -702,13 +678,14 @@ export default function App({ mode = "run" }) {
           >
             {scanning ? "扫描中…" : "重扫流程目录"}
           </button>
-          <div style={{ fontSize: 11, color: "#8b949e", marginTop: 6, lineHeight: 1.6 }}>
+          <div style={{ fontSize: 11, color: "#57606a", marginTop: 6, lineHeight: 1.6 }}>
             新增的流程目录点这个就能挂进来，不用重启服务；已有流程的实现不会被这次扫描换掉。
           </div>
         </div>
       </div>
 
-      {/* 列2（运行台）：输入参数 + 运行过程 + 最终结果 */}
+      {/* 这一格位置由两个互斥的面板轮流占：编排台且在看流程图 → 节点相关方法（右栏）；
+          运行台 → 输入参数那一列。编排台大页签切到「提示词」时两边都不占，中间那列吃满。 */}
       {mode === "edit" && tab === "flow" ? (
         /* 编排台的节点相关方法面板挪到最右：中间那列是流程图，改代码时一边看图
            一边看源码，图占的位置越大越好读。大页签切到「提示词」时整块让开 ——
@@ -718,8 +695,8 @@ export default function App({ mode = "run" }) {
             width: 430,
             borderLeft: "1px solid #e5e7eb",
             padding: 12,
-            background: "#0d1117",
-            color: "#e6edf3",
+            background: "#fff",
+            color: "#1f2328",
             display: "flex",
             flexDirection: "column",
             gap: 8,
@@ -730,17 +707,19 @@ export default function App({ mode = "run" }) {
           <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
             {[
               ["code", "节点方法"],
-              ["prompt", "提示词"],
+              // 这个页签改的是「选中那个节点」的段落，和图上方那个管整条流程的大页签
+              // 以前同名（都叫「提示词」），在一屏里出现两次就变成两个东西互相指对方。
+              ["prompt", "本节点段落"],
             ].map(([k, label]) => (
               <button
                 key={k}
                 onClick={() => setPanelTab(k)}
                 style={{
                   padding: "3px 10px",
-                  border: `1px solid ${panelTab === k ? "#1f6feb" : "#30363d"}`,
+                  border: `1px solid ${panelTab === k ? "#1f6feb" : "#d0d7de"}`,
                   borderRadius: 6,
-                  background: panelTab === k ? "rgba(31,111,235,.16)" : "transparent",
-                  color: panelTab === k ? "#e6edf3" : "#8b949e",
+                  background: panelTab === k ? "#eef4ff" : "transparent",
+                  color: panelTab === k ? "#1f2328" : "#57606a",
                   cursor: "pointer",
                   fontSize: 12,
                 }}
@@ -749,29 +728,30 @@ export default function App({ mode = "run" }) {
               </button>
             ))}
             <h3 style={{ margin: 0, fontSize: 14 }}>
-              {panelTab === "code" ? "节点相关方法" : "提示词分段"}
+              {panelTab === "code" ? "节点相关方法" : "本节点的提示词段落"}
             </h3>
           </div>
           {panelTab === "code" && (
-            <div style={{ fontSize: 12, color: "#8b949e", lineHeight: 1.7 }}>
+            <div style={{ fontSize: 12, color: "#57606a", lineHeight: 1.7 }}>
               点左侧节点（图上或图上方那排节点名都行），这里列出它用到的全部源码：步骤本体、同文件的 helper/常量、
               <code>common/</code> 里的业务函数、以及流程装配。每一项单独编辑、单独保存，
               保存即写回它所在的文件并热重载，下一次运行生效；有任务在跑时不允许改实现。
             </div>
           )}
           {panelTab === "prompt" && (
-            <div style={{ fontSize: 12, color: "#8b949e", lineHeight: 1.7 }}>
+            <div style={{ fontSize: 12, color: "#57606a", lineHeight: 1.7 }}>
               这两个页签改的都是<b>选中那个节点</b>的东西。想先看整条流程每一步读到什么文字，
-              走图上方的大页签「提示词」；正文里花括号的值在那一屏里就能改，
-              「参数」页是同一行数据的另一个入口。
+              走图上方的大页签（那条流程能改正文时它叫「提示词」，只能改模型档位时它叫
+              「模型档位」）；正文里花括号的值在那一屏里就能改，
+              顶上「参数配置」那一页读的是同一行数据。
             </div>
           )}
 
           {panelTab === "prompt" ? (
             selected ? (
-              <PromptPanel type={type} node={selected} onMsg={setMsg} />
+              <PromptPanel type={type} node={selected} onMsg={setMsg} onChanged={loadPromptable} />
             ) : (
-              <div style={{ fontSize: 13, color: "#8b949e", marginTop: 8 }}>
+              <div style={{ fontSize: 13, color: "#57606a", marginTop: 8 }}>
                 还没有选中节点：点一个 <b>extract_…</b> / <b>summary_…</b> 步骤节点，
                 就能改它那段提示词和它涉及维度的值域、条数上限。
               </div>
@@ -780,13 +760,13 @@ export default function App({ mode = "run" }) {
           <>
           {selected && selCode != null ? (
             <>
-              <div style={{ fontSize: 12, color: "#8b949e" }}>
-                <b style={{ color: "#e6edf3" }}>{selected}</b> · {type}
+              <div style={{ fontSize: 12, color: "#57606a" }}>
+                <b style={{ color: "#1f2328" }}>{selected}</b> · {type}
                 {symLoading
                   ? " · 解析中…"
                   : ` · 共 ${syms.length} 项 / ${symGroups.length} 个文件`}
                 {Object.keys(drafts).length > 0 && (
-                  <span style={{ color: "#d29922" }}>
+                  <span style={{ color: "#9e6a03" }}>
                     {" "}
                     · {Object.keys(drafts).length} 项未保存
                   </span>
@@ -794,7 +774,7 @@ export default function App({ mode = "run" }) {
               </div>
 
               {!symLoading && syms.length === 0 && (
-                <div style={{ fontSize: 13, color: "#ff7b72" }}>
+                <div style={{ fontSize: 13, color: "#cf222e" }}>
                   {symErr || "这个节点没解析出可编辑源码。"}
                 </div>
               )}
@@ -803,10 +783,10 @@ export default function App({ mode = "run" }) {
               <div style={{ overflowY: "auto", maxHeight: "34%", flex: "0 0 auto" }}>
               {symGroups.map(([file, list]) => (
                 <div key={file}>
-                  <div style={{ fontSize: 11, color: "#8b949e", margin: "4px 0" }}>
+                  <div style={{ fontSize: 11, color: "#57606a", margin: "4px 0" }}>
                     {file}
                     {(list[0].shared_with || []).length > 1 && (
-                      <span style={{ color: "#d29922" }}>
+                      <span style={{ color: "#9e6a03" }}>
                         {" · "}
                         {list[0].shared_with.join(" / ")} 共用
                       </span>
@@ -824,9 +804,9 @@ export default function App({ mode = "run" }) {
                         borderRadius: 6,
                         cursor: "pointer",
                         background:
-                          activeItem?.key === it.key ? "rgba(31,111,235,.16)" : "transparent",
+                          activeItem?.key === it.key ? "#eef4ff" : "transparent",
                         borderLeft: `2px solid ${
-                          activeItem?.key === it.key ? ROLE_TINT[it.role] : "#30363d"
+                          activeItem?.key === it.key ? ROLE_TINT[it.role] : "#d0d7de"
                         }`,
                         fontSize: 12,
                       }}
@@ -840,10 +820,10 @@ export default function App({ mode = "run" }) {
                         {it.name}
                       </span>
                       <span
-                        style={{ color: "#8b949e", marginLeft: "auto", flex: "0 0 auto" }}
+                        style={{ color: "#57606a", marginLeft: "auto", flex: "0 0 auto" }}
                       >
                         {symDirty(it) ? (
-                          <span style={{ color: "#d29922" }}>已修改</span>
+                          <span style={{ color: "#9e6a03" }}>已修改</span>
                         ) : (
                           `第 ${it.lineno} 行`
                         )}
@@ -872,8 +852,8 @@ export default function App({ mode = "run" }) {
                         padding: "5px 12px",
                         border: 0,
                         borderRadius: 6,
-                        background: symDirty(activeItem) ? "#1f6feb" : "#30363d",
-                        color: "#fff",
+                        background: symDirty(activeItem) ? "#1f6feb" : "#eaeef2",
+                        color: symDirty(activeItem) ? "#fff" : "#57606a",
                         cursor: saving || !symDirty(activeItem) ? "not-allowed" : "pointer",
                         fontSize: 13,
                       }}
@@ -891,17 +871,17 @@ export default function App({ mode = "run" }) {
                       disabled={!symDirty(activeItem)}
                       style={{
                         padding: "5px 12px",
-                        border: "1px solid #30363d",
+                        border: "1px solid #d0d7de",
                         borderRadius: 6,
                         background: "transparent",
-                        color: "#e6edf3",
+                        color: "#1f2328",
                         cursor: symDirty(activeItem) ? "pointer" : "not-allowed",
                         fontSize: 13,
                       }}
                     >
                       重置
                     </button>
-                    <span style={{ fontSize: 11, color: "#8b949e" }}>
+                    <span style={{ fontSize: 11, color: "#57606a" }}>
                       {activeItem.file} 第 {activeItem.lineno}-{activeItem.end} 行
                       {activeItem.via?.length ? ` ← 被 ${activeItem.via.join("、")} 引用` : ""}
                     </span>
@@ -921,9 +901,9 @@ export default function App({ mode = "run" }) {
                       lineHeight: 1.6,
                       fontFamily: "Consolas, 'Courier New', monospace",
                       whiteSpace: "pre",
-                      color: "#e6edf3",
-                      background: "#0d1117",
-                      border: "1px solid #30363d",
+                      color: "#1f2328",
+                      background: "#f6f8fa",
+                      border: "1px solid #d0d7de",
                       borderRadius: 6,
                       padding: 10,
                       margin: 0,
@@ -934,7 +914,7 @@ export default function App({ mode = "run" }) {
               )}
             </>
           ) : (
-            <div style={{ fontSize: 13, color: "#8b949e", marginTop: 8 }}>
+            <div style={{ fontSize: 13, color: "#57606a", marginTop: 8 }}>
               {selected
                 ? "该节点没有独立步骤实现（并行组/汇合节点），换一个试试。"
                 : "还没有选中节点：点图形节点，或点流程图上方那排节点名。"}
@@ -946,14 +926,14 @@ export default function App({ mode = "run" }) {
             <div
               style={{
                 fontSize: 12,
-                color: msg.startsWith("保存失败") ? "#ff7b72" : "#7ee787",
+                color: msg.startsWith("保存失败") ? "#cf222e" : "#1a7f37",
               }}
             >
               {msg}
             </div>
           )}
         </div>
-      ) : (
+      ) : mode === "run" ? (
       <div
         style={{
           width: 300,
@@ -1072,7 +1052,7 @@ export default function App({ mode = "run" }) {
             />
           )}
           {flowInput === "none" && (
-            <div style={{ fontSize: 12, color: "#8b949e" }}>
+            <div style={{ fontSize: 12, color: "#57606a" }}>
               此流程无需输入参数
             </div>
           )}
@@ -1250,30 +1230,18 @@ export default function App({ mode = "run" }) {
                         {META[s.status] || s.status}
                       </span>
                     </div>
-                    <pre
-                      style={{
-                        background: "#f6f8fa",
-                        padding: 8,
-                        borderRadius: 6,
-                        fontSize: 12,
-                        whiteSpace: "pre-wrap",
-                        wordBreak: "break-all",
-                        margin: 0,
-                      }}
-                    >
-                      {JSON.stringify(s.data, null, 2)}
-                    </pre>
+                    <StepValue step={s.step} item={s} taskId={taskId} />
                   </div>
                 ))}
             </div>
           ) : (
-            <div style={{ color: "#8b949e", fontSize: 13 }}>
+            <div style={{ color: "#57606a", fontSize: 13 }}>
               运行后这里展示各步骤的最终输出。
             </div>
           )}
         </div>
       </div>
-      )}
+      ) : null}
 
       {/* 列2（编排台）/列3（运行台）：图形流程。编排台里这列挪到中间，右边整块让给
           节点相关方法 —— 改代码时看的是「这个节点用到哪些源码」，流程详细那栏在编排台
@@ -1300,42 +1268,40 @@ export default function App({ mode = "run" }) {
           >
             {/* 大页签占一行、节点行另起一行：页签管「这一屏看什么」，节点行管「看流程时
                 挑哪个节点」，两件事不挤一行 —— 标签提取 19 个节点名，挤在同一行页签就被
-                挤到看不见了。没声明段落清单的流程只有流程一个页签，页签条不空着也不假装能点。 */}
-            {promptable[type] != null && (
-              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px" }}>
+                挤到看不见了。没声明段落清单的流程连页签条都不出现（一行都不占），
+                改在节点行开头说一句「这条流程没有可配的提示词」，不至于让人以为入口坏了。 */}
+            {view.tabs.length > 1 && (
+              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 8px" }}>
                 <div style={{ display: "flex", gap: 4, flex: "0 0 auto" }}>
-                  {[
-                    ["flow", "流程"],
-                    ["prompt", `提示词 · ${promptable[type]} 项`],
-                  ].map(([k, label]) => (
+                  {view.tabs.map((t) => (
                     <button
-                      key={k}
-                      onClick={() => setMainTab(k)}
+                      key={t.key}
+                      onClick={() => setMainTab(t.key)}
                       style={{
-                        padding: "6px 16px",
+                        padding: "4px 14px",
                         fontSize: 13,
                         fontWeight: 600,
                         whiteSpace: "nowrap",
                         cursor: "pointer",
                         borderRadius: 6,
-                        border: `1px solid ${tab === k ? "#0969da" : "#d0d7de"}`,
-                        background: tab === k ? "#eef4ff" : "#fff",
-                        color: tab === k ? "#0969da" : "#57606a",
+                        border: `1px solid ${tab === t.key ? "#0969da" : "#d0d7de"}`,
+                        background: tab === t.key ? "#eef4ff" : "#fff",
+                        color: tab === t.key ? "#0969da" : "#57606a",
                       }}
                     >
-                      {label}
+                      {t.label}
                     </button>
                   ))}
                 </div>
-                {tab === "prompt" && (
+                {view.note && (
                   <span style={{ fontSize: 12, color: "#57606a", flex: "1 1 auto" }}>
-                    看配置：这条流程每一步读到什么文字、现在是谁说了算；改完落库，下一次运行就按这一版拼。
+                    {view.note}
                   </span>
                 )}
               </div>
             )}
             {tab === "flow" && (
-              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "3px 8px" }}>
             {/* 节点名那一排自己横向滚动：标签提取有 19 个可编辑节点，一排放不下；
                 右边的取景按钮不参与滚动，什么时候都点得到。 */}
             <div
@@ -1348,7 +1314,12 @@ export default function App({ mode = "run" }) {
                 overflowX: "auto",
               }}
             >
-            <span style={{ fontSize: 11, color: "#8b949e", flex: "0 0 auto" }}>
+            {view.whyNoTabs && (
+              <span style={{ fontSize: 11, color: "#57606a", flex: "0 0 auto" }}>
+                {view.whyNoTabs}
+              </span>
+            )}
+            <span style={{ fontSize: 11, color: "#57606a", flex: "0 0 auto" }}>
               选节点
             </span>
             {graphSteps.map((n) => (
@@ -1421,14 +1392,41 @@ export default function App({ mode = "run" }) {
           </div>
         )}
         <div style={{ flex: 1, minHeight: 0, position: "relative" }}>
-          {mode === "edit" && tab === "prompt" ? (
+          {mode === "edit" && tab === "params" ? (
+            /* 参数配置：整条流程共用的默认值。以前是点卡片上「参数」开的一层弹层，
+               升成页签后它和「提示词」一样吃满中间整列 —— 三类参数各有各的说明和编辑框，
+               右栏那 430px 装不下，而它管的范围本来就跟选中节点无关。 */
+            <ConfigScreen
+              title="参数配置"
+              flowName={flows.find((f) => f.key === type)?.name || type}
+              type={type}
+              msg={msg}
+            >
+              {/* 「去提示词那一屏」这个按钮要能真的切过去，否则文案指了条路却走不了。
+                  正文改不到的那些流程连这一栏都不该教人挖空：提示词变量只有标签提取在读。 */}
+              <ParamsPanel
+                type={type}
+                onMsg={setMsg}
+                onSwitchTab={setMainTab}
+                editableText={!!flowCfg[type]?.editable_text}
+              />
+            </ConfigScreen>
+          ) : mode === "edit" && tab === "api" ? (
+            <ApiExamples
+              type={type}
+              flowName={flows.find((f) => f.key === type)?.name || type}
+              msg={msg}
+            />
+          ) : mode === "edit" && tab === "prompt" ? (
             /* 提示词那屏占满中间整列：左边流程清单还在，换一条流程继续配；
                右栏节点面板是「选中节点」的东西，这一屏整个让开（见下面的右栏条件）。 */
             <PromptOverview
               type={type}
               flowName={flows.find((f) => f.key === type)?.name || type}
+              cfg={flowCfg[type]}
               msg={msg}
               onMsg={setMsg}
+              onChanged={loadPromptable}
               onClose={() => setMainTab("flow")}
             />
           ) : (
@@ -1519,26 +1517,19 @@ export default function App({ mode = "run" }) {
                     <tr>
                       <td style={td}>数据</td>
                       <td style={td}>
-                        <pre
-                          style={{
-                            background: "#f6f8fa",
-                            padding: 6,
-                            borderRadius: 6,
-                            fontSize: 12,
-                            whiteSpace: "pre-wrap",
-                            wordBreak: "break-all",
-                            margin: 0,
-                          }}
-                        >
-                          {JSON.stringify(selInfo.data, null, 2)}
-                        </pre>
+                        <StepValue
+                          step={selInfo.step}
+                          item={selInfo}
+                          taskId={taskId}
+                          maxHeight={200}
+                        />
                       </td>
                     </tr>
                   )}
                 </tbody>
               </table>
             ) : (
-              <div style={{ color: "#8b949e", fontSize: 13, marginTop: 8 }}>
+              <div style={{ color: "#57606a", fontSize: 13, marginTop: 8 }}>
                 该节点暂无运行记录（如并行组/汇合节点）。
               </div>
             )}
@@ -1570,7 +1561,7 @@ export default function App({ mode = "run" }) {
             )}
           </div>
         ) : (
-          <div style={{ color: "#8b949e", fontSize: 13 }}>
+          <div style={{ color: "#57606a", fontSize: 13 }}>
             点击图形节点或下方步骤查看详情。
           </div>
         )}
@@ -1614,8 +1605,8 @@ export default function App({ mode = "run" }) {
           <div
             onClick={(e) => e.stopPropagation()}
             style={{
-              background: "#0d1117",
-              color: "#e6edf3",
+              background: "#fff",
+              color: "#1f2328",
               width: "82vw",
               maxWidth: 960,
               height: "82vh",
@@ -1623,7 +1614,7 @@ export default function App({ mode = "run" }) {
               display: "flex",
               flexDirection: "column",
               padding: 16,
-              boxShadow: "0 10px 40px rgba(0,0,0,0.4)",
+              boxShadow: "0 10px 40px rgba(31,35,40,.18)",
             }}
           >
             <div
@@ -1640,9 +1631,9 @@ export default function App({ mode = "run" }) {
               <button
                 onClick={() => setShowCode(false)}
                 style={{
-                  border: "1px solid #30363d",
+                  border: "1px solid #d0d7de",
                   background: "transparent",
-                  color: "#e6edf3",
+                  color: "#1f2328",
                   borderRadius: 6,
                   padding: "4px 10px",
                   cursor: "pointer",
@@ -1672,10 +1663,10 @@ export default function App({ mode = "run" }) {
                 onClick={() => setCodeText(selCode)}
                 style={{
                   padding: "6px 14px",
-                  border: "1px solid #30363d",
+                  border: "1px solid #d0d7de",
                   borderRadius: 6,
                   background: "transparent",
-                  color: "#e6edf3",
+                  color: "#1f2328",
                   cursor: "pointer",
                   fontSize: 13,
                 }}
@@ -1696,96 +1687,15 @@ export default function App({ mode = "run" }) {
                 lineHeight: 1.6,
                 fontFamily: "Consolas, 'Courier New', monospace",
                 whiteSpace: "pre",
-                color: "#e6edf3",
-                background: "#0d1117",
-                border: "1px solid #30363d",
+                color: "#1f2328",
+                background: "#f6f8fa",
+                border: "1px solid #d0d7de",
                 borderRadius: 6,
                 padding: 10,
                 margin: 0,
                 outline: "none",
               }}
             />
-          </div>
-        </div>
-      )}
-
-      {/* 流程预设参数：整条流程共用，点卡片上的「参数」开这个层。
-          用弹层而不是右侧那列，是因为它跟选中节点无关、且三类参数各有各的说明和编辑框，
-          430px 的列里一行只能竖着排；这里给到近满屏宽，三栏并排。 */}
-      {paramsOpen && (
-        <div
-          onClick={() => setParamsOpen(false)}
-          style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: 60,
-            background: "rgba(27,31,36,.55)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: 20,
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: "min(1120px, 96vw)",
-              maxHeight: "92vh",
-              display: "flex",
-              flexDirection: "column",
-              background: "#0d1117",
-              color: "#e6edf3",
-              border: "1px solid #30363d",
-              borderRadius: 10,
-              boxShadow: "0 16px 48px rgba(0,0,0,.45)",
-              overflow: "hidden",
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-                padding: "12px 16px",
-                borderBottom: "1px solid #30363d",
-                background: "#161b22",
-              }}
-            >
-              <b style={{ fontSize: 15 }}>流程预设参数</b>
-              <span style={{ fontSize: 12, color: "#8b949e" }}>
-                {flows.find((f) => f.key === type)?.name || type} · <code>{type}</code>
-              </span>
-              {/* 这层盖在页面最上面，底部那条状态栏看不见，所以「已删除参数 X」这类回话
-                  必须就地显示，否则点完没反应像是没生效。 */}
-              {msg && (
-                <span style={{ fontSize: 12, color: "#7ee787", maxWidth: 420 }}>{msg}</span>
-              )}
-              <button
-                onClick={() => setParamsOpen(false)}
-                aria-label="关闭"
-                style={{
-                  marginLeft: "auto",
-                  padding: "2px 10px",
-                  fontSize: 13,
-                  border: "1px solid #30363d",
-                  borderRadius: 6,
-                  background: "transparent",
-                  color: "#8b949e",
-                  cursor: "pointer",
-                }}
-              >
-                关闭（ESC）
-              </button>
-            </div>
-            <div style={{ padding: "10px 16px 0", fontSize: 12, color: "#8b949e", lineHeight: 1.7 }}>
-              整条流程共用，不分节点：正文里写 <code>{"{品牌名}"}</code>，值在这里配一次；
-              单次任务还能在提交时传 <code>params</code> 盖掉预设值。改的是数据，落一行下一批任务就按新值拼
-              prompt，回滚就是删那一行。改提示词那一屏里也能直接改这些值 ——
-              两处读的是同一行，不会各存一份。
-            </div>
-            <div style={{ overflowY: "auto", padding: "0 16px 16px" }}>
-              <ParamsPanel type={type} onMsg={setMsg} />
-            </div>
           </div>
         </div>
       )}

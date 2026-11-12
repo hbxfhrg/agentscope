@@ -24,12 +24,13 @@
 """
 from __future__ import annotations
 
-import re
 from typing import Any
 
+from common import models
 from common import prompt_overrides as po
 from common import settings
-from common.llm_client import accepts_thinking_switch, default_model
+from common.llm_client import (FALLBACK_MODEL, FALLBACK_VL_MODEL,
+                               accepts_thinking_switch, default_model)
 
 MODEL_PART = "model"
 THINKING_PART = "thinking"
@@ -37,15 +38,16 @@ THINKING_PART = "thinking"
 # 页面上「这一档是谁给的」的取值，和前端 FROM_LABEL 一一对应。
 GIVEN_SOURCES = ("node", "flow")
 
-_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/\-]*$")
+_MODEL_NAME_RE = models.NAME_RE
 
 
 def check_model_name(value: str, label: str = "本节点用哪个模型",
-                     max_chars: int = 60) -> str:
+                     max_chars: int = models.MAX_NAME_CHARS) -> str:
     """模型名写法校验：空串是一次合法配置（= 跟随下面几层），不是「没填」。
 
     这里只拦「存进去要等跑一次任务才报 404 model not found」的那类写法：中文、空格、
-    整句话粘进来了。真名对不对由网关判，代码不维护模型清单。
+    整句话粘进来了。真名对不对由网关判；``common/models`` 那份清单只给下拉候选和能力
+    声明，不当写入闸门 —— 没登记的名字照样能填，否则换一个新模型要先去另一屏登记。
     """
     v = (value or "").strip()
     if not v:
@@ -65,7 +67,7 @@ def check_model_name(value: str, label: str = "本节点用哪个模型",
 # ---------------------------------------------------------------------------
 
 def model_layers(declared: str, declared_source: str,
-                 flow_key: str = "") -> tuple[str, str]:
+                 flow_key: str = "", *, vl: bool = False) -> tuple[str, str]:
     """覆盖表没写模型名时往下落，返回 ``(能直接发出去的模型名, 来源标签)``。
 
     返回的一定是个名字，不留空串 —— 「这个模型认不认思考开关」要拿名字去判，拿空串
@@ -73,13 +75,26 @@ def model_layers(declared: str, declared_source: str,
 
     来源必须一层一层报清楚：段级没配时下面还有两层设置中心（流程专属键、默认大模型），
     全报成「网关默认」等于把页面上那两行藏起来，业务只会觉得「设了没效果」。
+
+    ``vl=True`` 是视觉档位（识别流程）走的另一条底：跳过「默认大模型」那一层。
     """
     if declared and declared_source in GIVEN_SOURCES:
         return declared.strip(), declared_source
     if flow_key:
-        v = (settings.get_str(flow_key) or "").strip()
-        if v:
+        # 专属键的两个来源要分开报：`.env` 里写着 DASHSCOPE_VL_MODEL / TAG_LLM_MODEL 是
+        # 常态（.env.example 就教人这么写），全说成「设置中心」等于把回落链上那一层
+        # `.env` 藏起来，业务照着页面去设置中心找那一档，找不到反而以为没生效。
+        raw, src = settings.raw_value(flow_key)
+        v = (raw or "").strip()
+        if v and src == "db":
             return v, "settings"
+        if v and src == "env":
+            return v, "env"
+    if vl:
+        # 视觉档位下面**没有**「默认大模型」这一层：那一层存的是能吃对话文本的模型名，
+        # 发给 vl_completion 网关只会回「模型不存在」。上面那层流程专属键（识别流程就是
+        # DASHSCOPE_VL_MODEL）已经把设置中心和 .env 都读过了，落到这里只剩代码兜底。
+        return FALLBACK_VL_MODEL, "default"
     raw, src = settings.raw_value("DASHSCOPE_MODEL")
     name = (raw or "").strip()
     if name and src == "db":
@@ -121,19 +136,30 @@ def _settings_declared(key: str) -> bool:
 
 def resolve_runtime(*, declared_model: str = "", model_source: str = "",
                     declared_thinking: bool | None = None, thinking_source: str = "",
-                    model_key: str = "", thinking_key: str = "") -> dict[str, Any]:
+                    model_key: str = "", thinking_key: str = "",
+                    vl: bool = False) -> dict[str, Any]:
     """把「覆盖表读出来的两段」补成一次调用的完整档位描述。
 
-    ``model_from_key`` / ``thinking_from_key`` 只在来源是「流程专属设置项」时非空：
-    页面上那句「思考 关 · 来自 设置中心」必须说出**是哪个键**，否则标签提取的
-    ``TAG_LLM_THINKING`` 会被显示成「标签提取模型」那一档（两个键同名一族，看着
-    像同一件事）。
+    ``model_from_key`` / ``thinking_from_key`` 在来源是「流程专属设置项」或「.env 的
+    那个专属键」时非空：页面上那句「思考 关 · 来自 设置中心」必须说出**是哪个键**，
+    否则标签提取的 ``TAG_LLM_THINKING`` 会被显示成「标签提取模型」那一档（两个键同名
+    一族，看着像同一件事）。``model_from == "env"`` 有两种：专属键写在 .env（识别流程
+    常态），或专属键两处都空、落到 ``DASHSCOPE_MODEL`` 的 .env —— 现读一次分清是哪个，
+    否则回落链上明明写着 ``.env DASHSCOPE_VL_MODEL``，页面上却说成 DASHSCOPE_MODEL。
     """
-    model, model_from = model_layers(declared_model, model_source, model_key)
+    model, model_from = model_layers(declared_model, model_source, model_key, vl=vl)
     thinking, thinking_from = thinking_layers(
         declared_thinking, thinking_source, model, thinking_key)
+    key = ""
+    if model_from == "settings":
+        key = model_key
+    elif model_from == "env":
+        if model_key and settings.raw_value(model_key)[1] == "env":
+            key = model_key
+        else:
+            key = "DASHSCOPE_MODEL"
     return {"model": model, "model_from": model_from,
-            "model_from_key": model_key if model_from == "settings" else "",
+            "model_from_key": key,
             "thinking": thinking, "thinking_from": thinking_from,
             "thinking_from_key": thinking_key if thinking_from == "settings" else ""}
 
@@ -186,6 +212,9 @@ class RuntimeNodes:
                  thinking_hint: str = _DEFAULT_THINKING_HINT) -> None:
         self.flow_type = flow_type
         self.kind = kind
+        # kind="vl" 表示这条流程的模型调用走视觉接口（vl_completion）而不是对话接口。
+        # 只有档位解析需要知道这件事：视觉那一档下面没有「默认大模型」，见 model_layers。
+        self.vl = kind == "vl"
         self.model_key = model_key
         self.thinking_key = thinking_key
         self.applies_label = applies_label
@@ -199,7 +228,10 @@ class RuntimeNodes:
             raise ValueError(f"节点名 {self.flow_node} 与段级伪节点撞名")
         self._specs = [
             {"key": MODEL_PART, "label": "本节点用哪个模型", "kind": "model",
-             "scope": "runtime", "shared": True, "max_chars": 60, "default": "",
+             "scope": "runtime", "shared": True,
+             # 上限必须和清单/设置项同一条：下拉候选就是从那份清单来的，这里窄一截的话，
+             # 登记得进去的名字在页面上选得到、保存时却被拦。
+             "max_chars": models.MAX_NAME_CHARS, "default": "",
              "hint": model_hint},
             {"key": THINKING_PART, "label": "本节点开不开思考", "kind": "enum",
              "scope": "runtime", "choices": ("follow", "off", "on"),
@@ -235,7 +267,10 @@ class RuntimeNodes:
         steps = ["本节点", "公共段"]
         if self.model_key:
             steps.append(f"设置中心 {self.model_key}")
-        steps += ["设置中心 DASHSCOPE_MODEL（默认大模型）", ".env", "代码兜底 qwen-max"]
+        if self.vl:
+            return steps + [f".env {self.model_key}", f"代码兜底 {FALLBACK_VL_MODEL}"]
+        steps += ["设置中心 DASHSCOPE_MODEL（默认大模型）", ".env",
+                  f"代码兜底 {FALLBACK_MODEL}"]
         return steps
 
     def runtime_note(self) -> str:
@@ -360,7 +395,7 @@ class RuntimeNodes:
             declared_model=self.node_model(node), model_source=src.get(MODEL_PART, ""),
             declared_thinking=self.node_thinking(node),
             thinking_source=src.get(THINKING_PART, ""),
-            model_key=self.model_key, thinking_key=self.thinking_key)
+            model_key=self.model_key, thinking_key=self.thinking_key, vl=self.vl)
 
     def llm_args(self, node: str) -> dict[str, Any]:
         """调用点用这一行：``await chat_completion(..., **cfg.llm_args("extract"))``。"""

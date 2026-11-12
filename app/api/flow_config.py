@@ -46,21 +46,58 @@ def _parts_module(type_: str):
 
 @router.get("/api/flow/config/flows")
 async def config_flows() -> dict:
-    """哪些流程能配提示词，各有多少个可配节点（前端下拉用）。"""
+    """哪些流程能配提示词，各有多少个可配节点（前端下拉用）。
+
+    ``editable_text`` 单独回一个布尔：判据是「有没有能改的正文」，不是「有没有开段落
+    清单」。文本质检这类流程清单是有的，但每一格都是模型档位（``scope == "runtime"``），
+    正文还在代码里 —— 只报 configurable 的话，入口就会写成「提示词」，点进去第一屏告诉
+    人家改不到正文，这种落差比不入口更糟。
+    """
+    await po.load()
+    counts = po.counts_by_flow()
     out = []
     for key, meta in FLOW_REGISTRY.items():
         if meta.get("internal"):
             continue  # 工具流程（提示词拆解）自己不配提示词，摆在候选里只会让人选错
         mod, _why = _parts_module(key)
         row = {"key": key, "name": meta.get("name", key),
-               "configurable": mod is not None}
+               "configurable": mod is not None,
+               "editable_text": False,
+               # 已改过的段数：入口那句「已改 N 段」用它，比「N 项」说得清要操心的量
+               "overridden": counts.get(key, 0)}
         if mod is not None:
             try:
                 row["nodes"] = len(mod.nodes())
+                row["editable_text"] = _has_editable_text(mod)
             except Exception as exc:            # 清单读不出来也比整页 500 好
                 row["error"] = str(exc)
         out.append(row)
     return ok_envelope({"flows": out}, valuetype="json")
+
+
+def _has_editable_text(mod) -> bool:
+    """这条流程有没有「能改的正文」（整份模板或分段都算，模型档位不算）。"""
+    for n in mod.nodes():
+        if any(p.get("scope") != "runtime" for p in mod.parts_of(n["node"])):
+            return True
+    return False
+
+
+@router.get("/api/flow/config/models")
+async def config_models() -> dict:
+    """模型下拉的候选：编排台那 23 个框和设置中心那 5 个框都吃这一份。
+
+    为什么由后端给而不是前端写死一份模型名：清单是随时加减的，写死就会出现「后台
+    登记了新模型、下拉里选不到」。停用的行也回（带 status），因为某个档位正指着它时
+    剔掉会让那个框显示成空 —— 看起来像没配，实际是配了一个已停用的名字。
+    """
+    from common import models
+
+    return ok_envelope({
+        "items": await models.choices(),
+        "purposes": [{"key": k, "label": v} for k, v in models.PURPOSE_LABEL.items()],
+        "thinking_choices": [{"key": k, "label": v} for k, v in models.THINKING_LABEL.items()],
+    }, valuetype="json")
 
 
 @router.get("/api/flow/config/nodes")
@@ -111,6 +148,12 @@ async def config_nodes(type: str = Query("tag_extract")) -> dict:
         # 没声明 self_check() 的流程回空字典，页面按「没有这一层」处理。
         "self_check": _self_check(mod),
         "overrides": po.overrides_of(type),
+        # 每格「谁在什么时候改的」：覆盖表本来就有这两列，界面上那枚「已改过」以前只说
+        # 得出改过、说不出谁改的，出事只能挨个问。按 (节点, 段) 归堆，前端自己 join。
+        "stamps": po.stamps_of(type),
+        # 这条流程最近一次运行：给「我改完到底跑过没有」一个对得上的时间点。
+        # 只有「最后一次改动晚于它」这一种判断有用，所以只回一行，不列历史任务。
+        "last_run": await _last_run(type),
         # 提示词变量清单：模板段那里要说「这段能用的是 ids / dim_defs / dialogue，
         # 另外这条流程还有 品牌名」，那句话的名字和值都从这儿现给。写死一份的话，
         # 换一条流程（或加一个变量）页面就开始说假话。
@@ -194,6 +237,8 @@ async def config_prompt_get(type: str, node: str, part: str) -> dict:
         "inherited_from": row.get("inherited_from", ""),
         "inherited_text": row.get("inherited_text", ""),
         "overridden": bool(row.get("overridden")),
+        # 这一格被改过的话：谁改的、什么时候改的（没改过回空）
+        "changed_by": po.stamp_of(type, node, part),
         # 「留空 = 跟随哪一层」这句话只有流程自己知道，不让页面写死 TAG_LLM_MODEL
         "follow_label": row.get("follow_label", ""),
         "sha1": _sha(default),
@@ -205,6 +250,47 @@ def _sha(text: str) -> str:
     import hashlib
 
     return hashlib.sha1((text or "").encode("utf-8")).hexdigest()[:12]
+
+
+async def _last_run(type_: str) -> dict:
+    """这条流程最近一次提交的任务（时间/状态），查不到或查失败回空字典。
+
+    配置屏每次加载多打一次这一行查询（实测开发库 30ms，一个往返）。它失败不该把整份
+    段清单带走 —— 那一屏没有「生效对照」照样能用，没有清单不能用。
+    """
+    try:
+        row = await task_repo.latest_for_flow(type_)
+    except Exception:
+        return {}
+    if row is None:
+        return {}
+    return {
+        "task_id": row.task_id,
+        "status": row.status,
+        "created_at": row.created_at.replace(microsecond=0).isoformat(sep=" ")
+        if row.created_at else "",
+    }
+
+
+@router.get("/api/flow/config/prompt/history")
+async def config_prompt_history(
+    type: str, node: str | None = None, part: str | None = None, limit: int = 30,
+) -> dict:
+    """这一格最近若干次改动（含「恢复默认」那一次），新的在前。
+
+    覆盖表只存现在这一版，改第二次就把第一次冲掉了；这一层读的是流水表，回答的是
+    「上一版长什么样、谁哪天改的」。「回到那一版」不走新接口：把 ``new``（删除行取
+    ``old``）原样 PUT 回去就是一次正常改动，校验、记账、生效全都走同一条路。
+    """
+    mod, why = _parts_module(type)
+    if mod is None:
+        return fail_envelope(why)
+    rows = await po.history(type, node=node, part=part, limit=limit)
+    for r in rows:
+        # 回给页面的旧值不截断：要看的就是那一版到底写了什么
+        r["revert_to"] = r["new"] if r["action"] == "set" else r["old"]
+    return ok_envelope({"type": type, "node": node, "part": part,
+                        "history": rows}, valuetype="json")
 
 
 @router.put("/api/flow/config/prompt")
@@ -259,16 +345,18 @@ async def config_prompt_put(request: Request) -> dict:
 @router.delete("/api/flow/config/prompt")
 async def config_prompt_delete(
     type: str, node: str, part: str | None = None,
+    updated_by: str = "admin",
 ) -> dict:
     """回落：删掉某一段，或删掉这个节点的全部覆盖（``part`` 不传即整节点）。
 
     删完这一段回到「段级覆盖」（如果 ``extract.*`` 改过）或代码默认值 —— 和
-    ``flow_settings`` 的「恢复默认」是同一个意思。
+    ``flow_settings`` 的「恢复默认」是同一个意思。删除本身也记一笔流水，删掉的那一版
+    还能从 ``/prompt/history`` 里捞回来。
     """
     mod, why = _parts_module(type)
     if mod is None:
         return fail_envelope(why)
-    n = await po.delete(type, node, part)
+    n = await po.delete(type, node, part, updated_by=updated_by)
     await po.load(force=True)
     return ok_envelope({"type": type, "node": node, "part": part,
                         "deleted": n, "reset_to": "flow_or_default"},
@@ -540,7 +628,7 @@ async def _preview(type_: str, node: str, text: str,
 def _param_hooks(type_: str):
     """参数页要问流程的那几件事；流程没声明就回空，接口照样能用（入参/别名两类不依赖段落清单）。
 
-    每一项都包一层「读不出来当没有」：这四个钩子里任何一个抛异常（维度数据被改坏了、
+    每一项都包一层「读不出来当没有」：这几个钩子里任何一个抛异常（维度数据被改坏了、
     段落清单和覆盖表对不上），都只该让参数页少一栏信息，不该把整页打成 500。
     """
     mod, _why = _parts_module(type_)
@@ -560,6 +648,7 @@ def _param_hooks(type_: str):
         "references": getattr(mod, "param_references", None) if mod else None,
         "usage": _call("param_usage_counts", {}),
         "dangling": _call("unresolved_refs", []),
+        "slots": _call("param_slots", []),
     }
 
 
@@ -567,8 +656,11 @@ def _param_hooks(type_: str):
 async def config_params_get(type: str = Query("tag_extract")) -> dict:
     """一条流程的全部预设参数，外加页面要说清楚的那几句「现在是什么状况」。
 
-    除了参数本身，返回里带三样判断依据，都由后端现算而不是让页面自己拼：
+    除了参数本身，返回里带几样判断依据，都由后端现算而不是让页面自己拼：
 
+    * ``slots`` —— 正文里真正留了哪些空，每个空在哪几段、这一页建没建、现在填的是什么。
+      参数页以它为主轴：业务先看「这条流程要我填什么」，再看已有的行，而不是先面对三栏
+      空表格。没有段落清单的流程回空表，那一屏据此说一句「正文在代码里，没地方挖空」。
     * ``dangling`` —— 正文写了 ``{xxx}`` 但参数页没有这个变量。替换是空操作，模型会
       原样看见花括号，这种「结果照样出、只是少了一块」必须当场说出来。
     * ``unreferenced`` —— 定义了却没一段在用。删不删由业务定，但要知道删了不心疼。
@@ -588,11 +680,16 @@ async def config_params_get(type: str = Query("tag_extract")) -> dict:
             row["resolved"] = await fpr.resolve_alias(type, r["binds_to"])
         items.append(row)
     defined = [r["name"] for r in items if r["kind"] == "prompt"]
+    in_slots = {s["name"] for s in hooks["slots"]}
     return ok_envelope({
         "type": type,
         "flow_name": FLOW_REGISTRY.get(type, {}).get("name", type),
         "params": items,
         "vars": defined,
+        "slots": hooks["slots"],
+        # 建了但一段正文都没用到：slots 里不会有它，页面要另外列出来（否则「1 个」这种
+        # 计数和空位清单对不上，读的人以为漏了一条）。
+        "orphans": [n for n in defined if n not in in_slots],
         "unreferenced": [n for n in defined if not usage.get(n)],
         "dangling": hooks["dangling"],
         # 页面把名字填进输入框时的候选、以及「这个名字能不能用」的判断依据
@@ -744,3 +841,164 @@ async def config_params_delete(type: str, name: str) -> dict:
     gone = await fpr.delete(type, name)
     await fpr.load(force=True)
     return ok_envelope({"type": type, "name": name, "deleted": gone}, valuetype="json")
+
+
+# ---------------------------------------------------------------------------
+# 接口示例：一条流程有哪两种调法
+# ---------------------------------------------------------------------------
+#
+# 这一屏要说的那句话是「调用方只需要传业务文本，其它都有默认值」，而这句话的真值分散在
+# 三处：路由的请求体声明、参数页上配了预设值的入参字段、流程代码真读得到的 ctx 键。
+# 所以这里三样都现读 —— 抄一份常量表进页面，加一个字段就少说一个，而这一屏存在的意义
+# 正是让人照着粘就能调通。
+
+TASK_ENTRY = ("POST", "/api/ai/tasks")
+
+
+def _type_label(spec: dict) -> str:
+    """JSON Schema 那份类型写法太杂（Optional 是 anyOf、dict 是 object），页面只要一个词。"""
+    t = spec.get("type")
+    if t:
+        return t
+    for alt in spec.get("anyOf") or spec.get("oneOf") or []:
+        if alt.get("type") and alt["type"] != "null":
+            return alt["type"]
+    return "any"
+
+
+def _operation(openapi: dict, method: str, path: str) -> dict:
+    return ((openapi.get("paths") or {}).get(path) or {}).get(method.lower()) or {}
+
+
+def _body_fields(openapi: dict, method: str, path: str) -> list[dict]:
+    """一条 POST 路由的请求体字段：名字、类型、必填、默认值、接口自己写的那句说明。
+
+    读的是 ``/openapi.json`` 那份 schema，也就是接口真正拿去校验的那一份。抄一份常量表
+    进这里，加一个字段就少说一个 —— 而这一屏存在的意义正是让人照着粘就能调通。
+    """
+    ref = (((_operation(openapi, method, path).get("requestBody") or {})
+            .get("content") or {}).get("application/json") or {}).get("schema") or {}
+    name = (ref.get("$ref") or "").rsplit("/", 1)[-1]
+    schema = (openapi.get("components", {}).get("schemas") or {}).get(name) or {}
+    required = set(schema.get("required") or [])
+    out = []
+    for field, spec in (schema.get("properties") or {}).items():
+        out.append({
+            "name": field,
+            "type": _type_label(spec),
+            "required": field in required,
+            "default": spec.get("default"),
+            "desc": spec.get("description") or "",
+        })
+    return out
+
+
+def _read_back(openapi: dict) -> list[dict]:
+    """登记成任务之后怎么把结果拿回来：详情 / 步骤 / 单步全文 / 事件 / SSE，从路由表里挑。
+
+    路径带 ``{task_id}`` 就原样给回页面，说明取接口 docstring 的第一行 —— 手写这几条等于
+    给接口示例配一份会过期的副本。
+    """
+    out = []
+    for path, ops in (openapi.get("paths") or {}).items():
+        if not path.startswith("/api/ai/tasks/{task_id}") or "get" not in ops:
+            continue
+        first = ((ops["get"].get("description") or "").strip().splitlines() or [""])
+        out.append({"method": "GET", "path": path, "summary": first[0]})
+    return sorted(out, key=lambda x: (x["path"].count("/"), x["path"]))
+
+
+def _placeholder(field: dict) -> str:
+    """必填字段在例子里给一句「这里放什么」，用的是接口自己写的那句说明。
+
+    截断只能落在完整的一段话上：接口的 desc 习惯把举例放进括号里（「整段销售对话文本
+    （含「客户：」…最好）」），从中间掐掉会留一个没关上的引号，例子看着像写坏了。
+    """
+    hint = (field.get("desc") or field["name"]).strip()
+    head = hint
+    for bracket in ("（", "("):
+        head = head.split(bracket, 1)[0].strip()
+    hint = (head or hint)[:24]
+    if "「" in hint and "」" not in hint:
+        hint = hint.split("「", 1)[0].strip()
+    return f"<{hint}>"
+
+
+def _example(openapi: dict, method: str, path: str, *, flow_type: str,
+             input_key: str, input_kind: str) -> dict:
+    """一条调法的最小例子：只带必填字段，其余一律走默认值 / 参数页预设。
+
+    ``type`` 和那句「接口只收业务文本」的取值字段在这里填实：前者是这条流程的 key，
+    后者按流程声明吃什么（文本 / 文件）从 ctx 键里挑一个真名，页面不用猜。占位那句
+    也跟着 ``input_kind`` 变 —— 工牌质检那种吃录音的流程写成「业务文本」，第一眼就是错的。
+    """
+    hint = ("本次要处理的文件（先上传，这里填它的 file_id）"
+            if input_kind == "file" else "本次要处理的业务文本")
+    fields = _body_fields(openapi, method, path)
+    names = {f["name"] for f in fields}
+    body: dict = {}
+    for f in fields:
+        if f["required"]:
+            body[f["name"]] = flow_type if f["name"] == "type" else _placeholder(f)
+    if input_key and input_key not in body:
+        if input_key in names:
+            body[input_key] = _placeholder({"name": input_key, "desc": hint})
+        elif "type" in names:  # 任务那条路：字段收在 input 里
+            body["input"] = {input_key: _placeholder(
+                {"name": input_key, "desc": hint})}
+    return body
+
+
+@router.get("/api/flow/config/api")
+async def config_api(request: Request, type: str = Query("tag_extract")) -> dict:
+    """一条流程的两种调法：直接调用接口，和登记进任务列表。
+
+    ``direct`` 有没有，看流程自己声明的 ``FLOW_META["api"]``（没声明就是 null，这一屏只讲
+    任务那一条路）；声明了却在 OpenAPI 里找不到那条路由时 ``resolved=false`` —— 那是
+    「入口写了但调不通」，比不说明白更糟，所以如实报出来让页面当场标红。
+    """
+    if type not in FLOW_REGISTRY:
+        return fail_envelope(f"找不到流程: {type}")
+    await fpr.load()
+    openapi = request.app.openapi()
+    meta = FLOW_REGISTRY[type]
+    rows = fpr.of(type)
+
+    ctx_keys = fpr.ctx_keys(type)
+    # 这条流程吃什么：text / file / none。它同时决定例子里那个字段叫什么、那句占位话怎么说
+    input_kind = meta.get("input", "file")
+    input_key = ""
+    if input_kind != "none" and ctx_keys:
+        input_key = "text" if "text" in ctx_keys else ctx_keys[0]
+
+    direct = None
+    entry = (meta.get("api") or "").strip()
+    if entry:
+        method, _, path = entry.partition(" ")
+        method, path = method.strip().upper(), path.strip()
+        found = bool(_operation(openapi, method, path))
+        direct = {"method": method, "path": path, "resolved": found,
+                  "fields": _body_fields(openapi, method, path),
+                  "example": _example(openapi, method, path, flow_type=type,
+                                      input_key=input_key, input_kind=input_kind)}
+
+    task_method, task_path = TASK_ENTRY
+    return ok_envelope({
+        "type": type,
+        "flow_name": meta.get("name", type),
+        "input_kind": input_kind,
+        "input_key": input_key,
+        "direct": direct,
+        "task": {"method": task_method, "path": task_path,
+                 "resolved": bool(_operation(openapi, task_method, task_path)),
+                 "fields": _body_fields(openapi, task_method, task_path),
+                 "example": _example(openapi, task_method, task_path, flow_type=type,
+                                     input_key=input_key, input_kind=input_kind)},
+        "read_back": _read_back(openapi),
+        # 参数页上配了预设值的入参字段：提交时不带 = 用这里的值，这是「只传文本」那句话的依据
+        "preset_input": {r["name"]: (r.get("value") or "") for r in rows if r["kind"] == "input"},
+        # 流程代码真读得到的 ctx 键，和上面那份的差集就是「传了也没人接」
+        "input_fields": ctx_keys,
+        # 提示词变量根本不走接口，走 params（本次覆盖预设值）；列出来是为了说清它们在哪配
+        "prompt_vars": [r["name"] for r in rows if r["kind"] == "prompt"],
+    }, valuetype="json")

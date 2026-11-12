@@ -29,11 +29,15 @@ if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
 from common import llm_client as ll  # noqa: E402
+from common import outward  # noqa: E402
+from common.tag_pipeline import (  # noqa: E402
+    REMARK_MAX_CHARS, SUPPORTING_REFS_MAX, strip_ref_marks)
 from flows.engine import FlowFailure, MockStore  # noqa: E402
 from flows.tag_extract import rules  # noqa: E402
+from flows.tag_extract import prompt_parts as pp  # noqa: E402
 from flows.tag_extract.dimensions import (  # noqa: E402
-    DIMENSIONS, GROUPS, SUMMARY_TAGS, checklist_ids, counts, group_dim_ids,
-    require_consistent, self_check, summary_node,
+    DIMENSIONS, GROUPS, MISSING_VALUE, SUMMARY_TAGS, checklist_ids, counts,
+    dim, group_dim_ids, require_consistent, self_check, summary_node,
 )
 from flows.tag_extract.steps import build_flow  # noqa: E402
 
@@ -58,6 +62,25 @@ def _repair(payload, group_key: str, text: str = DIALOG):
 
 def _item(did: str, value, refs=(1,)):
     return {"id": did, "value": value, "is_match": True, "remarks": "", "refs": list(refs)}
+
+
+def _extracted(**by_dim):
+    """一份「21 维都已定稿」的取值表：没点名的按「未提及」补，跟核对表那一步一样。
+
+    总结的事实清单和一致性核对都看全 21 维 —— 只喂两三维会把别的维度全算成「未提及」，
+    于是任何正常措辞都被判成越界。
+    """
+    items = []
+    for did in checklist_ids():
+        raw = by_dim.get(did)
+        values = ([MISSING_VALUE] if raw is None else
+                  [raw] if isinstance(raw, str) else list(raw))
+        for v in values:
+            items.append({"id": did, "dimension": dim(did)["name"], "value": v,
+                          "is_match": v != MISSING_VALUE,
+                          "remarks": "提取时模型自己写的判断句，不该进总结",
+                          "original_utterances": ""})
+    return items
 
 
 # ---------------------------------------------------------------------------
@@ -101,6 +124,117 @@ class QuoteBackfillTest(unittest.TestCase):
 
     def test_verbatim_accepted_when_no_refs(self):
         self.assertEqual(rules.backfill_quotes(_turns(), [], "客户原话"), "客户原话")
+
+
+class EvidenceQuoteTest(unittest.TestCase):
+    """一条取值一句证据：模型给一个编号就照它，给它一堆就程序挑。
+
+    钉的是业务口径「原文是最符合这个维度的那一句，不是一大堆」：以前 ``refs`` 不设上限，
+    实测最坏的一项把 320 句、8,032 字全抄进返回，占整份结果 72% —— 业务看着那一格根本读
+    不动。现在正文只回填一句，其余编号进 ``evidence_refs``，核到原句报个号就行。
+    """
+
+    def setUp(self):
+        self.turns = _turns()
+
+    def test_model_owns_the_pick_when_it_gives_one_number(self):
+        """契约改成「refs 只放一个」之后，那一个就是模型的判断，程序不替它改。"""
+        no = rules.pick_evidence_no(self.turns, [1, 3], [1], "腾势D9", "客户在比[3]这款")
+        self.assertEqual(no, 1)
+
+    def test_remarks_named_number_beats_the_first_ref(self):
+        no = rules.pick_evidence_no(self.turns, [1, 2, 3], [1, 2, 3], "腾势D9", "客户在比[3]这款车")
+        self.assertEqual(no, 3)
+
+    def test_the_sentence_that_says_the_value_wins_next(self):
+        no = rules.pick_evidence_no(self.turns, [1, 2, 3, 4], [1, 2, 3, 4], "腾势D9", "客户提过竞品")
+        self.assertEqual(no, 3)          # 只有第 3 句里出现「腾势D9」
+
+    def test_customer_words_beat_staff_noise(self):
+        """红线 B 只认客户：没有取值可匹配时，先挑客户说的那句。"""
+        self.assertEqual(rules.pick_evidence_no(self.turns, [2, 5], [2, 5], "", ""), 5)
+        # 整组证据全是员工的话，才退到最早一句
+        self.assertEqual(rules.pick_evidence_no(self.turns, [2, 4], [2, 4], "", ""), 2)
+
+    def test_no_legal_number_leaves_no_evidence(self):
+        self.assertIsNone(rules.pick_evidence_no(self.turns, [], [], "腾势D9", ""))
+
+    def test_flooded_refs_are_cut_to_one_plus_three_and_booked(self):
+        """老格式（一口气抄到底）仍然收得下：编号截到 4 个，动作记进账里。"""
+        items, notes, _ = _repair(
+            {"items": [{"id": "1721", "value": "价格", "refs": [1, 2, 3, 4, 5, 6, 7]}]}, "need")
+        self.assertEqual(items[0]["_refs"], [1, 2, 3, 4])
+        self.assertNotIn(";", items[0]["original_utterances"])
+        self.assertTrue(any(n["action"] == "ref_capped" for n in notes))
+
+    def test_supporting_refs_join_the_account(self):
+        items, _, _ = _repair({"items": [
+            {"id": "1669", "value": "GL8陆尊燃油版", "refs": [2], "supporting_refs": [1]}]},
+            "intent")
+        self.assertEqual(items[0]["_primary"], 2)
+        self.assertEqual(items[0]["_refs"], [2, 1])
+
+    def test_each_split_value_gets_its_own_sentence(self):
+        """多选拆成几项，就各自去候选编号里挑证明自己那一个值的句子，不共用一堆原文。"""
+        text = "客户：我先问下价格，这个多少钱。\n客户：空间能坐三个人吗。\n客户：油耗高不高。"
+        items, _, _ = _repair(
+            {"items": [{"id": "1721", "value": "价格、油耗", "refs": [1, 2, 3]}]},
+            "need", text)
+        by_value = {i["value"]: i["original_utterances"] for i in items}
+        self.assertIn("价格", by_value["价格"])
+        self.assertNotIn("空间", by_value["价格"])
+        self.assertIn("油耗", by_value["油耗"])
+
+    def test_outward_remarks_has_no_bracket_numbers(self):
+        """``[3]`` 是程序挑证据的第二级信号，读完就该删 —— 业务拿到的是「客户在明确说…」，
+        不是「客户在[3]明确说…」。编号那份由 ``evidence_ref`` 单独给，正文里夹一次没人看得懂。
+
+        实测 336 句 remarks 里 80 句（23%）带它。
+        """
+        items, _, _ = _repair(
+            {"items": [{"id": "1669", "value": "GL8陆尊燃油版", "refs": [1, 2, 3],
+                        "remarks": "客户在[3]明确说要纯油版GL8，如[1]提到'公司车'。"}]},
+            "intent")
+        self.assertEqual(items[0]["_primary"], 3, "挑证据那一步仍然读得到编号")
+        self.assertEqual(items[0]["remarks"], "客户在明确说要纯油版GL8，如提到'公司车'。")
+
+    def test_only_digit_brackets_are_removed(self):
+        """只删 ``[纯数字]``：取值里那种「写成[低配]」不是编号，删了就把业务内容删掉了。"""
+        self.assertEqual(strip_ref_marks("颜色偏好写成[低配]这种不是编号"),
+                         "颜色偏好写成[低配]这种不是编号")
+        self.assertEqual(strip_ref_marks("客户在[404][553]说过  。"), "客户在说过。")
+
+
+class RemarkNoTrimTest(unittest.TestCase):
+    """说明超长时程序**不截**，只删 ``[编号]``（2026-11-04 拍板）。
+
+    上一版做过「超过 50 字截到一句能说完的话」，实测只截到 2 条，但业务读到的是半句被
+    劈开的话 —— 比长更莫名。字数改成只在提示词里要求（``PromptShapeTest`` 守那句还在），
+    出口这条只留删标记；这里钉的是「长话原样出去」这个口径别被以后当 bug 修回去。
+    """
+
+    def test_long_remark_is_shipped_whole(self):
+        long_remark = ("客户在[3]明确说要纯油版GL8，如[1]提到'公司车'。"
+                       + "员工后面反复推销插混，客户全程没接这句话。" * 3)
+        items, notes, _ = _repair(
+            {"items": [{"id": "1669", "value": "GL8陆尊燃油版", "refs": [1, 2, 3],
+                        "remarks": long_remark}]}, "intent")
+        self.assertEqual(items[0]["_primary"], 3, "删标记排在挑证据之后，编号信号照样读得到")
+        self.assertGreater(len(items[0]["remarks"]), REMARK_MAX_CHARS)
+        self.assertEqual(items[0]["remarks"], strip_ref_marks(long_remark))
+        self.assertNotIn("[", items[0]["remarks"])
+        self.assertEqual([n["action"] for n in notes if n["action"] == "remark_trimmed"], [])
+
+    def test_summary_side_leaves_a_long_remark_alone(self):
+        """总结那边同样不截。以前这里静默截一刀是为了不进 issues（那一项非空就白花一次改写
+        调用）；现在既不截也不进 issues，出口只剩删标记。"""
+        tag = next(t for t in SUMMARY_TAGS if t["key"] == "核心需求")
+        long_remark = "客户只问价格，别的一句没提。" * 6
+        item, issues = rules.repair_summary(
+            {"value": "客户最在意价格。", "remarks": long_remark}, tag, _turns())
+        self.assertEqual(issues, [])
+        self.assertEqual(item["remarks"], long_remark)
+        self.assertGreater(len(item["remarks"]), REMARK_MAX_CHARS)
 
 
 class BudgetTrimTest(unittest.TestCase):
@@ -179,6 +313,73 @@ class RepairItemsTest(unittest.TestCase):
                        _item("1722", "预算资金"), _item("1730", "积极")]}, "need")
         self.assertLessEqual(len([i for i in items if i["id"] == "1721"]), 3)
         self.assertIn("trim", [n["action"] for n in notes])
+
+    def test_repeated_value_in_multi_dimension_collapses_to_one(self):
+        """实测形态：1669 交了 5 条，「GL8陆尊燃油版」「GL8陆上公务舱」各两次，
+        第二条的说明是「重复项检查，确保唯一性。已提取」—— 复读不是多值，得收成一条，
+        且留证据编号多的那条（上限 5 也拦不住 5 条里藏 2 条复读）。
+        """
+        items, notes, missing = _repair(
+            {"items": [_item("1669", "GL8陆尊燃油版", refs=(3,)),
+                       _item("1669", "GL8陆上公务舱", refs=(5, 6, 7)),
+                       _item("1669", "GL8陆尊燃油版", refs=(1, 2, 7)),
+                       _item("1669", "GL8陆上公务舱", refs=()),
+                       _item("1669", "君越", refs=(4,)),
+                       _item("1718", "低配"), _item("1719", "燃油"),
+                       _item("1720", "其他(大漠金)")]}, "intent")
+        got = [i for i in items if i["id"] == "1669"]
+        self.assertEqual([i["value"] for i in got],
+                         ["GL8陆尊燃油版", "GL8陆上公务舱", "君越"])
+        self.assertEqual(got[0]["_refs"], [1, 2, 7])   # 留下的是证据多的那条
+        self.assertIn("dedupe", [n["action"] for n in notes])
+        self.assertEqual(missing, [])
+
+    def test_summary_prompt_speaks_only_validated_values(self):
+        """事实清单只有「编号 维度：取值」一行 —— 总结能读到的就是提取的结论，没有第二份。
+
+        remarks（提取时模型自己写的判断句）和证据编号都不进这一份：实测有一条 remarks
+        冒出「全程深度参与试驾」，而体验动作那一维的取值里根本没试驾，总结照着写出来，
+        业务看到的就是「总结和提取对不上」。要补细节只能给对应维度加取值。
+        """
+        tag = next(t for t in SUMMARY_TAGS if t["key"] == "购车决策信息")
+        items = _extracted(**{"1728": "未定", "1729": ["价格", "产品"], "1730": "积极"})
+        facts = rules.facts_for_summary(tag, items)
+        self.assertIn("- 1730 客户态度：积极", facts)
+        self.assertNotIn("判断句", facts)        # remarks 不再进输入
+        self.assertNotIn("[", facts)             # 证据编号也不再进
+        self.assertNotIn("员工：", facts)         # 更不带对话原文
+
+    def test_summary_audit_flags_claims_not_in_the_values(self):
+        """程序拿总结句去比对那份清单：说出清单里没有的取值词，当场判出来。"""
+        tag = next(t for t in SUMMARY_TAGS if t["key"] == "购车决策信息")
+        items = _extracted(**{"1728": "未定", "1729": ["价格", "产品"], "1730": "积极"})
+        facts = rules.facts_for_summary(tag, items)
+        got = rules.audit_summary("客户全程深度参与试驾，购车意向强烈，预计购车时间未定。",
+                                  facts, items)
+        self.assertTrue(any("试驾" in p and "体验动作" in p for p in got), got)
+        self.assertEqual(rules.audit_summary(
+            "客户购车意向积极，主要卡在价格和产品，购车时间未定。", facts, items), [])
+
+    def test_summary_audit_allows_negation_and_robust_wording(self):
+        """「明确排除混动及纯电」是在说不是它，不是主张 —— 这类句子不能被打回去重写。"""
+        tag = next(t for t in SUMMARY_TAGS if t["key"] == "意向车型")
+        items = _extracted(**{"1669": "GL8陆尊燃油版", "1718": "低配",
+                              "1719": "燃油", "1720": "其他(大漠金)"})
+        facts = rules.facts_for_summary(tag, items)
+        self.assertEqual(rules.audit_summary(
+            "客户锁定GL8陆尊燃油版，倾向低配，明确排除混动及纯电版本，外观偏好大漠金。",
+            facts, items), [])
+
+    def test_summary_audit_drops_numbers_not_in_the_values(self):
+        """「24.5万」在 remarks 里有、在取值里没有 —— 只给取值之后这类话就该被拦下。"""
+        tag = next(t for t in SUMMARY_TAGS if t["key"] == "预算与购车方式")
+        items = _extracted(**{"1672": "20万以上", "1723": "贷款", "1724": "有置换",
+                              "1725": "月供", "1721": ["价格", "空间"]})
+        facts = rules.facts_for_summary(tag, items)
+        got = rules.audit_summary("客户预算在20万以上，意向车型价格约24.5万元，选择贷款。",
+                                  facts, items)
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("24.5", got[0])
 
     def test_color_dimension_rules(self):
         """1720：非黑白灰必须写成「其他(颜色名)」；照抄占位符算不合格。"""
@@ -264,7 +465,7 @@ class RepairItemsTest(unittest.TestCase):
         items, _, _ = _repair({"items": [_item("1672", "20万以上")]}, "money")
         for it in items:
             self.assertEqual(
-                set(it) - {"_refs"},
+                set(it) - {"_refs", "_primary"},
                 {"id", "dimension", "is_match", "value", "remarks", "original_utterances"})
 
 
@@ -281,6 +482,23 @@ class SummaryRepairTest(unittest.TestCase):
         self.assertEqual(item["id"], "1690")
         self.assertIn("腾势D9", item["original_utterances"])
         self.assertEqual(issues, [])
+
+    def test_summary_is_plain_prose_without_evidence(self):
+        """业务口径：总结就是一段通顺的话，正文不标编号、不贴原话。
+
+        钉两处 —— 提示词不能再要求「标注[编号]」和 ``refs``（value 里那些 [1][3] 就是
+        从这两句要求来的），以及模型不给证据编号时不能记成不合格：记一条 issue 就表明
+        这一遍要重试，七个标签白花七次。
+        """
+        self.assertNotIn("标注", pp.SUMMARY_REQUIREMENTS)
+        self.assertNotIn("[编号]", pp.SUMMARY_OUTPUT_SHAPE)
+        self.assertNotIn("refs", pp.SUMMARY_OUTPUT_SHAPE)
+        item, issues = rules.repair_summary(
+            {"value": "客户在比腾势D9，最在意油耗和空间。", "remarks": "有竞品"},
+            self.tag, self.turns)
+        self.assertEqual(issues, [])
+        self.assertEqual(item["original_utterances"], "")
+        self.assertTrue(item["is_match"])
 
     def test_empty_value_becomes_is_match_false(self):
         item, issues = rules.repair_summary({"value": "  "}, self.tag, self.turns)
@@ -329,12 +547,25 @@ class PromptShapeTest(unittest.TestCase):
         self.assertIn("只认客户", joined)
         self.assertIn("严禁写成「价格,空间」", joined)
 
+    def test_remarks_rule_is_declared_where_the_model_reads_it(self):
+        """「挑重点 + 字数 + 未提及别论证」只在提示词里要求，程序不按它截。
+
+        出口不加工，模型读到的那句就是唯一的约束处，所以提取和总结两处都得写、字数都从
+        ``REMARK_MAX_CHARS`` 现算 —— 改一处，两句话跟着走。「未提及」那句是 2026-11-04
+        补的：业务读到「…故判定为未提及」那种长篇自问自答，就是它缺位的样子。
+        """
+        for text in (pp.OUTPUT_SHAPE, pp.SUMMARY_OUTPUT_SHAPE):
+            self.assertIn(f"不超过 {REMARK_MAX_CHARS} 字", text)
+            self.assertIn("不要论证为什么没提到", text)
+        self.assertIn("不要复述对话", pp.OUTPUT_SHAPE)
+        self.assertIn("证据一律走 refs", pp.OUTPUT_SHAPE)
+
     def test_summary_without_dialogue_still_gets_evidence_backfilled(self):
         """总结不带原文，证据却照样回填得出来。
 
-        模型抄的是 ``{facts}`` 每行末尾那个编号，句子由程序按编号从原文取 —— 所以
-        「让模型再读一遍 1.5 万字」对结论没有任何贡献，只贡献账单。这一条钉的就是
-        把总结模板里的 {dialogue} 删掉这件事安不安全。
+        编号是提取那一步就随取值收下的（``_refs``），句子由程序按编号从原文取 —— 总结这一
+        步读不读那 1.5 万字，跟证据回填成不成得了没关系。所以「让模型再读一遍原文」对结论
+        没有贡献，只贡献账单。这一条钉的就是把总结模板里的 {dialogue} 删掉安不安全。
         """
         tag = next(t for t in SUMMARY_TAGS if t["key"] == "核心需求")
         turns = rules.split_turns(DIALOG)
@@ -543,7 +774,9 @@ class FakeModel:
 
     def __init__(self, plan=None, summary=None, broken=False):
         self.plan = plan or {}
-        self.summary = summary if summary is not None else "客户主要看 GL8（依据[1]）"
+        # 默认「照清单说话」：把喂进去的取值原样串成句。假模型自己有措辞就会被一致性
+        # 核对打回重写，那一笔多出来的调用会把要测的账搞混。想演不一致就传 summary。
+        self.summary = summary
         self.broken = broken
         self.calls: list[dict] = []
 
@@ -578,10 +811,17 @@ class FakeModel:
         return {"ok": True, "result": data, "attempts": 1,
                 "usage": kw.get("usage_out") or {}}
 
+    @staticmethod
+    def _echo(user: str) -> str:
+        """把 ``【已提取维度取值】`` 那几行的取值原样串成一句 —— 假模型照清单说话。"""
+        got = [line.split("：", 1)[1] for line in user.splitlines()
+               if line.startswith("- ") and "：" in line]
+        return f"客户{('、'.join(got))}。" if got else ""
+
     def _answer(self, user: str) -> str:
         if "标签名称：" in user:
-            return json.dumps({"value": self.summary, "remarks": "", "refs": [1]},
-                              ensure_ascii=False)
+            return json.dumps({"value": self.summary or self._echo(user),
+                               "remarks": "", "refs": [1]}, ensure_ascii=False)
         ids = [m for m in rules.re.findall(r"### 维度 (\d{4})", user)]
         items = []
         for did in ids:
@@ -697,6 +937,19 @@ class FlowEndToEndTest(IsolatedAsyncioTestCase):
         self.assertEqual(res["meta"]["extract_groups"], len(GROUPS))
         self.assertGreaterEqual(res["meta"]["model_calls"], len(GROUPS))
 
+    async def test_summary_inconsistent_with_values_gets_one_rewrite(self):
+        """总结说了取值里没有的说法：当场退回重写一次，账上留下这一笔，业务能查。
+
+        这一条钉的是业务当初置疑的那件事 —— 拆成工作流之后，「总结与提取对不上」不再
+        只是提示词里的恳求：事实清单只有已校验取值，程序再拿总结句去比对一次。
+        """
+        out = await self._run(plan={"1721": "价格"}, summary="客户全程深度参与试驾。")
+        q = out["assemble_result"]["quality"]["summaries"]
+        self.assertEqual(q["attempts"]["核心需求标签"], 2)     # 原样 + 重写一次
+        self.assertTrue(any("试驾" in p for p in q["issues"]["核心需求标签"]),
+                        q["issues"])
+        self.assertTrue(out["assemble_result"]["summary_tags"]["核心需求标签"][0]["is_match"])
+
     async def test_quality_carries_the_real_token_ledger(self):
         """整条链路的钱记在 quality.tokens：真数、缓存命中、按模型分摊。"""
         out = await self._run(plan={"1721": "价格"})   # 让至少一个总结不是「全未提及」，账才测得到
@@ -755,9 +1008,21 @@ class FlowEndToEndTest(IsolatedAsyncioTestCase):
         out = await self._run()
         res = out["assemble_result"]
         self.assertEqual(set(res), {"detailed_extraction", "summary_tags", "quality", "meta"})
+        # 这一步的产物 ≠ 发出去的东西：声明只圈走这两块，quality/meta 留在步骤表里排障。
+        # 摆在这儿断言是因为「输出节点多个字段」和「对外白名单漏了一个」都是静默的。
+        self.assertEqual(outward.declaration("tag_extract")["fields"],
+                         ["detailed_extraction", "summary_tags"])
+        sent = outward.from_ctx("tag_extract", out)
+        self.assertEqual(set(sent), {"detailed_extraction", "summary_tags"})
         for it in res["detailed_extraction"]:
             self.assertEqual(set(it), {"id", "dimension", "is_match", "value",
-                                       "remarks", "original_utterances"})
+                                       "remarks", "original_utterances",
+                                       "evidence_ref", "evidence_refs"})
+            # 一条取值一句原文：编号再多，正文只回填最贴那一句
+            self.assertNotIn(";", it["original_utterances"])
+            self.assertLessEqual(len(it["evidence_refs"]), 1 + SUPPORTING_REFS_MAX)
+            if it["evidence_ref"] is not None:
+                self.assertIn(it["evidence_ref"], it["evidence_refs"])
         self.assertEqual(len(res["summary_tags"]), 7)
         for name, arr in res["summary_tags"].items():
             self.assertTrue(name.endswith("标签"), name)
@@ -817,12 +1082,25 @@ class SettingsKeysTest(unittest.TestCase):
         self.assertTrue(settings.get_bool("TAG_TARGETED_RETRY"))
 
     def test_group_label_is_known_to_the_page(self):
-        """设置页按 group 分组渲染，组名没在 GROUP_HINT 里登记就没有一句解释。"""
+        """组名没在 GROUP_HINT 里登记，那一组在页面上就没有一句解释。
+
+        判据是两边全等，不是「文件里出现过某个词」：二级菜单拆分之后画分组的是
+        SettingsConfig.jsx，只查一个词的话，新加一组忘了配文案照样能过。
+        """
         import pathlib
+        import re
+
+        from common import settings
         root = pathlib.Path(_APP_ROOT).resolve().parent      # 前端在仓库根的 web/，与 app/ 同级
-        src = root / "web" / "src" / "pages" / "SettingsPage.jsx"
+        src = root / "web" / "src" / "pages" / "SettingsConfig.jsx"
         self.assertTrue(src.exists(), src)
-        self.assertIn("标签提取", src.read_text(encoding="utf-8"))
+        block = re.search(r"const GROUP_HINT = \{(.*?)\n\};",
+                          src.read_text(encoding="utf-8"), re.S)
+        self.assertIsNotNone(block, "GROUP_HINT 不在了：分组说明搬去哪个文件了？")
+        hinted = set(re.findall(r"^\s*([^\s:{]+):", block.group(1), re.M))
+        groups = {s["group"] for s in settings.SPEC.values() if s.get("group")}
+        self.assertEqual(groups - hinted, set(), "这些组在页面上没有一句解释")
+        self.assertEqual(hinted - groups, set(), "这些解释对应的组已经不在 SPEC 里")
 
 
 if __name__ == "__main__":

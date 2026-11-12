@@ -9,18 +9,23 @@
 返回信封（``ok_envelope``）里的 ``data``：
     status   queued / running / done / failed
     task_id  任务号，任何时候都有
-    tags     done 时的最终结果：detailed_extraction(21 项) + summary_tags(7 项) + quality
+    tags     done 时的最终结果：detailed_extraction(21 项) + summary_tags(7 项)。
+             只给这两块 —— 生效提示词指纹、每组每标签的 token 与模型档、程序改动记账
+             那些诊断（``quality``）留在任务步骤表里，编排台的「步骤全文」看得到
+             （见 :mod:`common.outward`）
     result_url / tags_url  直接可取的地址
 """
 from typing import Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
-from common import runtime, task_repo
+from common import outward, runtime, task_repo
 from common.flow_runner import FlowTimeout, run_flow
 from common.result import ok_envelope
 from flows import get_flow
+
+from ._auth import tenant_id_of
 
 router = APIRouter()
 
@@ -47,7 +52,7 @@ def _queued(row, note: str = "") -> dict:
         "task_id": row.task_id,
         "reply": note or "任务已登记，worker 会按顺序执行；用 task_id 查询结果或等回调。",
         "result_url": f"/api/ai/tasks/{row.task_id}",
-        "tags_url": f"/api/ai/tasks/{row.task_id}/steps/assemble_result",
+        "tags_url": f"/api/ai/tasks/{row.task_id}/result",
     }, valuetype="json")
 
 
@@ -61,16 +66,18 @@ def _input_of(req: TagsRequest) -> dict:
 
 
 @router.post("/api/ai/tags")
-async def ai_tags(req: TagsRequest) -> dict:
+async def ai_tags(request: Request, req: TagsRequest) -> dict:
     get_flow(_FLOW_KEY)  # 流程没注册直接 404，和 /api/flow/dag 的行为一致
     await runtime.ensure_runtime()
+    # 归属按请求携带的密钥记，body 里没有这个字段，也不许有
+    who = tenant_id_of(request)
 
     if req.wait_secs <= 0:
         key = req.biz_key or f"tags:{req.dedupe_key or ''}".rstrip(":")
         row, _ = await task_repo.submit(
             _FLOW_KEY, input=_input_of(req), biz_key=key or None,
             dedupe_key=req.dedupe_key, session_id=req.session_id,
-            callback_url=req.callback_url,
+            callback_url=req.callback_url, tenant_id=who,
         )
         return _queued(row)
 
@@ -78,7 +85,7 @@ async def ai_tags(req: TagsRequest) -> dict:
         result = await run_flow(
             _FLOW_KEY, _input_of(req), req.biz_key,
             wait_secs=req.wait_secs, callback_url=req.callback_url,
-            session_id=req.session_id, dedupe_key=req.dedupe_key,
+            session_id=req.session_id, dedupe_key=req.dedupe_key, tenant_id=who,
         )
     except FlowTimeout as e:
         return ok_envelope({
@@ -94,15 +101,18 @@ async def ai_tags(req: TagsRequest) -> dict:
         }, valuetype="json")
 
     final = result.get("assemble_result") or {}
+    # 「这一步跑了什么」和「客户该收到什么」是两件事：reply 那句要报补齐了几项、生成了
+    # 几个标签，得读 quality；quality 本身不进 tags —— 由流程的 output 声明挑字段。
     quality = final.get("quality") or {}
     filled = quality.get("checklist", {}).get("filled_missing") or []
+    tags = outward.from_ctx(_FLOW_KEY, result)
     return ok_envelope({
         "status": "done",
         "task_id": result.get("_fid"),
         "reply": (f"21 个维度全部落位（其中 {len(filled)} 项按「未提及」补齐），"
                   f"7 个总结标签生成 {quality.get('summaries', {}).get('generated', 0)} 个。"
-                  if final else "流程跑完但没有结果，请看任务详情。"),
-        "tags": final,
+                  if tags else "流程跑完但没有结果，请看任务详情。"),
+        "tags": tags,
         "elapsed_ms": result.get("_elapsed_ms"),
     }, valuetype="json")
 

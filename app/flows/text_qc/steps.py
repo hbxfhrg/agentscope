@@ -6,10 +6,9 @@
 演示点：抽取步骤带验收重试（文本大 / 模型返回截断 → JSON 不完整 → 自动重抽）。
 """
 import asyncio
-import os
 
 from flows.engine import Flow, StepResult, step
-from common.llm_client import chat_completion, _safe_json
+from common.llm_client import model_json
 
 # 档位按节点取：编排台上给 extract / sensitive_check 配过模型就用配的，没配过一路
 # 落到 .env 的默认大模型（见 flows/text_qc/prompt_parts.py）。
@@ -58,22 +57,24 @@ def _mock_extract(ctx: dict) -> StepResult:
 
 @step(desc="大模型信息抽取：从文本中抽取关键字段（带验收重试）", requires=["receive_text"])
 async def extract(ctx: dict) -> StepResult:
-    # 真实抽取：调用 DashScope 大模型。返回非法 JSON（文本大/截断）→ _safe_json
-    # 抛异常 → 引擎重试；返回合法 JSON 但缺 summary → 引擎 validate 不通过 → 重试。
-    # 无 key 或调用失败时降级为演示 mock，保证流程可跑通。
+    """送文本拿一个 JSON 对象；缺 summary 或压根没拿到，就按演示口径降级。
+
+    「调用 → 解析 → 查形状」这一段走公共层的 ``model_json``（工牌质检的抽取步用的
+    同一份）；这里只留这条流程自己的三样东西：prompt、必须有哪些 key、降级给什么。
+    降级后的前两次故意缺 ``summary``，是为了让引擎那条验收重看得见（``build_flow``
+    里的 ``max_attempts=3`` + ``validate``）。
+    """
     src = ctx["receive_text"]
-    if not os.getenv("DASHSCOPE_API_KEY"):
+    out = await model_json(
+        EXTRACT_SYSTEM, f"待抽取文本：\n{src}",
+        runtime=pp.llm_args("extract"), temperature=0.3,
+    )
+    if not out["ok"]:
+        print(f"[text_qc] 抽取没成功，降级为演示 mock: {out['error']}", flush=True)
         return _mock_extract(ctx)
-    try:
-        raw = await chat_completion(
-            EXTRACT_SYSTEM, f"待抽取文本：\n{src}", temperature=0.3,
-            **pp.llm_args("extract")
-        )
-        data = _safe_json(raw)  # 非法 JSON 抛异常 → 引擎重试
-        return StepResult.success(data, valuetype="json")
-    except Exception as e:
-        print(f"[text_qc] 模型调用失败，降级为演示 mock: {e}", flush=True)
-        return _mock_extract(ctx)
+    # 缺不缺 summary 不在这里判：交给 build_flow 那份 validate 和 max_attempts，
+    # 让引擎去重跑模型，而不是第一步就落回 mock —— 演示的就是「验收不过 → 重抽」。
+    return StepResult.success(out["data"], valuetype="json")
 
 
 
@@ -91,24 +92,23 @@ def _mock_sensitive() -> StepResult:
 
 @step(desc="敏感词检测：调用大模型识别文本中的敏感内容", requires=["extract"])
 async def sensitive_check(ctx: dict) -> StepResult:
-    # 真实调用大模型做敏感词检测（真正 await 模型回复，不再是固定 0.3s 占位）。
-    # 无 key 或调用失败 → 降级 mock，保证流程不崩；且 qc_score 读取安全。
+    """判敏感词：拿回 ``{sensitive, hits}``；没拿到就按演示口径给「不敏感」。
+
+    和抽取步共用公共层的 ``model_json``，差别只在这里把 ``sensitive`` 声明成必需 ——
+    qc_score 无条件读这个 key，缺了就不能算成功。
+    """
     src = ctx.get("receive_text") or ""
-    if not os.getenv("DASHSCOPE_API_KEY"):
+    out = await model_json(
+        SENSITIVE_SYSTEM, f"待检测文本：\n{src}",
+        runtime=pp.llm_args("sensitive_check"), temperature=0.1,
+        require=("sensitive",),
+    )
+    if not out["ok"]:
+        print(f"[text_qc] sensitive_check 没成功，降级 mock: {out['error']}", flush=True)
         return _mock_sensitive()
-    try:
-        raw = await chat_completion(
-            SENSITIVE_SYSTEM, f"待检测文本：\n{src}", temperature=0.1,
-            **pp.llm_args("sensitive_check")
-        )
-        data = _safe_json(raw)
-        if not isinstance(data, dict) or "sensitive" not in data:
-            return _mock_sensitive()
-        data.setdefault("hits", [])
-        return StepResult.success(data, valuetype="json")
-    except Exception as e:
-        print(f"[text_qc] sensitive_check 模型调用失败，降级 mock: {e}", flush=True)
-        return _mock_sensitive()
+    data = out["data"]
+    data.setdefault("hits", [])
+    return StepResult.success(data, valuetype="json")
 
 
 @step(desc="合规性检查：核对流程是否合规", requires=["extract"])

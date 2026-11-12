@@ -1,0 +1,692 @@
+// AI 值守「模拟实际操作」：把 APP 侧那条链在这里跑一遍完整闭环 ——
+// 用自然语言配告警（真打 /api/ai/intent 的五态）→ 看清落成的一份 AlarmConfig →
+// 推一条设备报警（真登记 alarm_recognize 任务）→ 读回建议告警与否。
+//
+// 三个屏共用的是一条真实链路，不是演示脚本：配置那一屏会真的在 flow_tasks 里留下一条
+// alarm_config 任务（挂起态、确认态都能在任务运维中心查到同一条），报警那一屏留下的就是
+// 宏视将来推给我们时会出现的那条任务。所以这里不写「假如模型说……」：模型只负责感知，
+// 感知由 common/alarm_sim.py 的替身顶上，清洗、时间窗、关注/勿扰优先级全是真规则。
+//
+// 为什么感知默认走替身：公网真图还没给（宏视的预签名 URL 我们这边要能下载），而每次真打
+// 视觉模型都是真花钱。勾上「用真图」才会打模型，勾与不勾在结果区写得明明白白。
+import { useCallback, useEffect, useMemo, useState } from "react";
+import * as api from "../api.js";
+import { alarmConfigPayload, configSummary } from "../alarmPush.js";
+import TaskRunLayer from "../TaskRunLayer.jsx";
+import { Badge, Btn, C, Field, KV, STATUS_META, inputStyle } from "../ui.jsx";
+
+const STORE = "qc.alarm_sim";
+const hint = { fontSize: 11, color: C.dim, lineHeight: 1.7 };
+const sub = { fontSize: 11, color: C.mute };
+
+const EMPTY_CONFIG = {
+  scene: "未提及", focus_events: [], mute_events: [], mute_abstract: false,
+  time_range: null, region: null,
+};
+
+// 五态里哪些该把回参的配置接过来：unsupported / running 那两态带的是「一份空草稿」
+// （接口每态都填了这个键），照单全收会把用户刚配好的东西抹掉。
+const ADOPT = new Set(["clarify", "pending_confirm", "saved"]);
+
+const STATUS_TONE = {
+  clarify: C.amber, pending_confirm: C.blue, saved: C.green,
+  unsupported: C.red, running: C.amber,
+};
+const STATUS_LABEL = {
+  clarify: "等补充", pending_confirm: "等确认", saved: "已保存",
+  unsupported: "没落成", running: "还在跑",
+};
+
+function shortId() {
+  return Math.random().toString(36).slice(2, 8);
+}
+
+function loadStore() {
+  try {
+    return JSON.parse(localStorage.getItem(STORE) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+
+// 一块可以点选的小标签：关注/勿扰两列都用它，配色跟着「有没有选中」走
+function Chip({ text, on, tone, onClick, title }) {
+  return (
+    <span
+      title={title}
+      // Field 是 <label>，而 label 会把落在它范围内的点击转给「第一个可标注控件」。
+      // 「什么时候拍的」那一格里 chip 旁边就站着「不填」：不拦这一下，点「时段内」刚填上的
+      // 时间戳会立刻被那一次转发的点击清空 —— 看着像芯片没反应。
+      onClick={onClick ? (e) => { e.preventDefault(); onClick(); } : undefined}
+      style={{
+        cursor: onClick ? "pointer" : "default",
+        padding: "2px 8px",
+        borderRadius: 12,
+        fontSize: 12,
+        marginRight: 6,
+        marginBottom: 4,
+        display: "inline-block",
+        border: `1px solid ${on ? tone : C.line}`,
+        background: on ? `${tone}1a` : "#fff",
+        color: on ? tone : C.mute,
+      }}
+    >
+      {text}
+    </span>
+  );
+}
+
+function Col({ title, right, children, flex = "1 1 33%", style }) {
+  return (
+    <div
+      style={{
+        flex,
+        minWidth: 300,
+        display: "flex",
+        flexDirection: "column",
+        background: C.panel,
+        border: `1px solid ${C.line}`,
+        borderRadius: 8,
+        overflow: "hidden",
+        ...style,
+      }}
+    >
+      <div
+        style={{
+          padding: "8px 10px",
+          borderBottom: `1px solid ${C.line}`,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+        }}
+      >
+        <div style={{ fontSize: 13, fontWeight: 600 }}>{title}</div>
+        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{right}</div>
+      </div>
+      <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 10 }}>{children}</div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 左：配置对话（真的五态，不是假对话）
+// ---------------------------------------------------------------------------
+function Chat({ turns, busy, catalog, onSend, onReset }) {
+  const [text, setText] = useState("");
+  const send = (msg, action) => {
+    if (!msg || busy) return;
+    onSend(msg, action);
+  };
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+      <div style={{ flex: 1, minHeight: 0, overflow: "auto", paddingBottom: 8 }}>
+        <div style={{ ...hint, marginBottom: 8 }}>
+          {`按 APP 侧的说法直接讲，例如「晚上10点以后有人进店提醒我，宠物不要吵」。可检测的事件共 ${
+            (catalog?.events || []).length} 个：${(catalog?.events || []).join("、") || "清单还在读…"}。`}
+        </div>
+        {!turns.length && (
+          <div style={{ fontSize: 12, color: C.mute, lineHeight: 1.9 }}>
+            这一屏真打 <code>/api/ai/intent</code>：缺时间段会反问你（等补充），配齐了会复述一遍等你确认（等确认），
+            确认之后才落成配置。超出口径的诉求不会硬凑一份配置，会把原因带出来。
+          </div>
+        )}
+        {turns.map((t, i) => (
+          <div
+            key={`${i}-${t.role}`}
+            style={{
+              display: "flex",
+              justifyContent: t.role === "me" ? "flex-end" : "flex-start",
+              marginBottom: 8,
+            }}
+          >
+            <div
+              style={{
+                maxWidth: "88%",
+                padding: "7px 10px",
+                borderRadius: 8,
+                fontSize: 12.5,
+                lineHeight: 1.7,
+                whiteSpace: "pre-wrap",
+                wordBreak: "break-word",
+                background: t.role === "me" ? "#eef4ff" : "#f6f8fa",
+                border: `1px solid ${t.role === "me" ? "#cfe0ff" : C.line}`,
+                color: C.text,
+              }}
+            >
+              {t.error && <span style={{ color: C.red }}>{t.text}</span>}
+              {!t.error && t.text}
+              {(t.status || t.ms != null) && (
+                <div style={{ marginTop: 5, display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                  {t.status && (
+                    <Badge color={STATUS_TONE[t.status] || C.mute}>
+                      {STATUS_LABEL[t.status] || t.status}
+                    </Badge>
+                  )}
+                  {t.ms != null && <span style={sub}>{`${t.ms} ms`}</span>}
+                </div>
+              )}
+              {t.status === "clarify" && (t.options || []).length > 0 && (
+                <div style={{ marginTop: 6 }}>
+                  {t.options.map((o) => (
+                    <Chip key={o} text={o} on tone={C.blue} onClick={() => send(o)} />
+                  ))}
+                </div>
+              )}
+              {t.status === "pending_confirm" && (
+                <div style={{ marginTop: 6, display: "flex", gap: 6 }}>
+                  <Btn tone="primary" onClick={() => send("确认", "confirm")} disabled={busy}>
+                    确认保存
+                  </Btn>
+                  <Btn onClick={() => send("取消")} disabled={busy}>驳回</Btn>
+                </div>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div style={{ flexShrink: 0, borderTop: `1px solid ${C.line}`, paddingTop: 8 }}>
+        <div style={{ display: "flex", gap: 6 }}>
+          <input
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && (send(text.trim()), setText(""))}
+            placeholder={busy ? "等这一句回话…" : "说你想要什么告警规则"}
+            disabled={busy}
+            style={{ ...inputStyle, flex: 1 }}
+          />
+          <Btn
+            tone="primary"
+            disabled={busy || !text.trim()}
+            onClick={() => { send(text.trim()); setText(""); }}
+          >
+            {busy ? "…" : "发送"}
+          </Btn>
+          <Btn onClick={onReset} title="换一个新的 session_id：挂起中的那半截配置就作废">
+            新会话
+          </Btn>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 中：当前这份 AlarmConfig（可读，也能直接改）
+// ---------------------------------------------------------------------------
+function ConfigPane({ catalog, config, setConfig, saved }) {
+  const events = catalog?.events || [];
+  const scenes = catalog?.scenes || [];
+  const tr = config.time_range || { start: "", end: "" };
+  const toggle = (key, ev) => {
+    const list = config[key] || [];
+    const next = list.includes(ev) ? list.filter((x) => x !== ev) : [...list, ev];
+    // 同一件事不能既「重点关注」又「勿扰」：识别那条判定里勿扰优先，同时勾等于让它永远不响
+    const other = key === "focus_events" ? "mute_events" : "focus_events";
+    setConfig({ ...config, [key]: next,
+                [other]: (config[other] || []).filter((x) => !next.includes(x)) });
+  };
+  const setTime = (which, v) => {
+    const range = { ...tr, [which]: v };
+    setConfig({ ...config, time_range: range.start && range.end ? range : null });
+  };
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+        {saved
+          ? <Badge color={C.green}>已确认保存</Badge>
+          : <Badge color={C.amber}>还没保存（对话里确认后才算）</Badge>}
+        <span style={sub}>改这里不影响已保存的那份，但会跟着下一条报警一起发出去</span>
+      </div>
+
+      <Field label={`场景（${scenes.join(" / ")}）`}>
+        <div>
+          {scenes.map((s) => (
+            <Chip key={s} text={s} on={config.scene === s} tone={C.blue}
+              onClick={() => setConfig({ ...config, scene: s })} />
+          ))}
+          <span style={sub}> 只影响替身剧本里的场景，识别接口那份配置没有这一格。</span>
+        </div>
+      </Field>
+
+      <Field label={`重点关注（共 ${events.length} 个可检测事件，点一下加上/去掉）`}>
+        <div>
+          {events.map((e) => (
+            <Chip key={`f-${e}`} text={e} on={(config.focus_events || []).includes(e)}
+              tone={C.green} onClick={() => toggle("focus_events", e)} />
+          ))}
+        </div>
+      </Field>
+
+      <Field label="勿扰事件">
+        <div>
+          {events.map((e) => (
+            <Chip key={`m-${e}`} text={e} on={(config.mute_events || []).includes(e)}
+              tone={C.red} onClick={() => toggle("mute_events", e)} />
+          ))}
+        </div>
+      </Field>
+
+      <Field label="检测时间段（开始 > 结束 表示跨天，如 22:00~08:00）">
+        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+          <input type="time" value={tr.start} onChange={(e) => setTime("start", e.target.value)}
+            style={inputStyle} />
+          <span style={sub}>到</span>
+          <input type="time" value={tr.end} onChange={(e) => setTime("end", e.target.value)}
+            style={inputStyle} />
+          {config.time_range && (
+            <Btn onClick={() => setConfig({ ...config, time_range: null })}>清空</Btn>
+          )}
+        </div>
+        {!config.time_range && <div style={{ ...hint, color: C.amber, marginTop: 4 }}>没填时间段 = 全天都检测。</div>}
+      </Field>
+
+      <Field label="环境类干扰不提醒（起雾、反光…）">
+        <label style={{ fontSize: 12 }}>
+          <input type="checkbox" checked={!!config.mute_abstract}
+            onChange={(e) => setConfig({ ...config, mute_abstract: e.target.checked })} />
+          {" 勾上后：画面只有这类干扰、没有有效目标时不提醒；真识别到关注事件照样提醒"}
+        </label>
+        <div style={hint}>
+          {`可认定的干扰说法：${(catalog?.abstract_mute_keywords || []).join("、")}`}
+        </div>
+      </Field>
+
+      <Field label="值守区域">
+        <input
+          value={config.region || ""}
+          onChange={(e) => setConfig({ ...config, region: e.target.value || null })}
+          placeholder="留空表示不限定区域"
+          style={{ ...inputStyle, width: "100%" }}
+        />
+      </Field>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 右：推一条报警（替身感知 / 真图 + 真模型）
+// ---------------------------------------------------------------------------
+function PushPane({
+  catalog, config, times, form, setForm, onPush, onPickTime, busy,
+}) {
+  const scripts = catalog?.scripts || [];
+  const picked = scripts.find((s) => s.key === form.scriptKey) || scripts[0];
+  const real = form.mode === "real";
+  // 把「按哪个窗算的」写在时间戳旁边：界面显示 22:00~08:00 而算的却是全天，
+  // 是这一屏最容易骗人的一处，所以由后端把两件事分开回（time_range / displayed_as）。
+  const windowText = !times
+    ? "时间段窗口还在读…"
+    : times.time_range
+      ? `这两个时间戳按 ${times.time_range.start}~${times.time_range.end} 算出来`
+      : `还没配时间段，按全天摊开（${times.displayed_as.start}~${times.displayed_as.end}）算出来`;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <Field label="感知从哪来">
+        <div style={{ display: "flex", gap: 6 }}>
+          <Chip text="替身剧本（不打模型）" on={!real} tone={C.blue}
+            title="流程跳过视觉模型，但清洗、时间窗、关注/勿扰判定一步不少"
+            onClick={() => setForm({ ...form, mode: "stand" })} />
+          <Chip text="真图 + 真打模型" on={real} tone={C.amber}
+            title="会真的调用视觉大模型，产生费用；URL 必须是模型侧能下载的公网地址"
+            onClick={() => setForm({ ...form, mode: "real" })} />
+        </div>
+      </Field>
+
+      {real ? (
+        <Field label="报警抓图 URL（公网可下载）">
+          <input value={form.imageUrl} onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
+            placeholder="https://…/snapshot.jpg" style={{ ...inputStyle, width: "100%" }} />
+          <div style={{ ...hint, color: C.amber, marginTop: 4 }}>
+            这会把图交给视觉模型，一条要等十几秒、并产生一次真实调用费用。
+          </div>
+        </Field>
+      ) : (
+        <Field label={`挑一个剧本（共 ${scripts.length} 个，全部由后端清单现算）`}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 6 }}>
+            {scripts.map((s) => (
+              <Chip key={s.key} text={s.label} on={picked && s.key === picked.key}
+                tone={s.kind === "事件" ? C.blue : s.kind === "组合" ? C.amber : C.mute}
+                title={s.hint} onClick={() => setForm({ ...form, scriptKey: s.key })} />
+            ))}
+          </div>
+          {picked && (
+            <div style={{ ...hint, border: `1px solid ${C.line}`, borderRadius: 6, padding: 6 }}>
+              <div>{picked.hint}</div>
+              <div style={{ marginTop: 4, color: C.text }}>{`替身会给的摘要：${picked.perception.summary}`}</div>
+              <div style={{ marginTop: 2, color: C.mute }}>{`事件：${
+                picked.perception.detected_events.join("、") || "（无）"}`}</div>
+            </div>
+          )}
+        </Field>
+      )}
+
+      <Field label="什么时候拍的（决定「在不在检测时段内」这一条）">
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          {(times?.in_range ? [{ k: "in_range", label: "时段内", tone: C.green }, { k: "out_of_range", label: "时段外", tone: C.red }] : [])
+            .filter((o) => times[o.k])
+            .map((o) => (
+              <Chip key={o.k} text={`${o.label} ${times[o.k].time}`} on={form.capturedAt === times[o.k].captured_at}
+                tone={o.tone} onClick={() => onPickTime(times[o.k].captured_at)} />
+            ))}
+          <Chip text="不填" on={form.capturedAt === ""} tone={C.dim}
+            title="不给拍摄时间：判定会写成「无法判断」，而不是假装在时段内"
+            onClick={() => onPickTime("")} />
+        </div>
+        <input value={form.capturedAt} onChange={(e) => setForm({ ...form, capturedAt: e.target.value })}
+          placeholder="2026-11-05T23:00:00" style={{ ...inputStyle, width: "100%", marginTop: 6 }} />
+        <div style={sub}>{windowText}</div>
+        {times?.note && <div style={{ ...hint, color: C.amber, marginTop: 4 }}>{times.note}</div>}
+      </Field>
+
+      <Field label="event_id（幂等键：宏视重推同一条不会起第二次模型调用）">
+        <div style={{ display: "flex", gap: 6 }}>
+          <input value={form.eventId} onChange={(e) => setForm({ ...form, eventId: e.target.value })}
+            style={{ ...inputStyle, flex: 1 }} />
+          <Btn onClick={() => setForm({ ...form, eventId: `sim-${shortId()}` })}>换一个</Btn>
+        </div>
+      </Field>
+
+      <Field label="怎么等结果">
+        <div style={{ display: "flex", gap: 6 }}>
+          <Chip text="同步等（这一屏里等到底）" on={!form.async} tone={C.blue}
+            onClick={() => setForm({ ...form, async: false })} />
+          <Chip text="异步（先拿回执，再查结果）" on={form.async} tone={C.blue}
+            onClick={() => setForm({ ...form, async: true })} />
+        </div>
+      </Field>
+
+      <Btn tone="primary" disabled={busy} onClick={onPush}>
+        {busy ? "跑流程中…" : real ? "推这条报警（真打模型）" : "推这条报警（替身感知）"}
+      </Btn>
+      <div style={hint}>{configSummary(config)}</div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 结果：这一条报警判成了什么
+// ---------------------------------------------------------------------------
+function ResultPane({ push, detail, err, onOpenRun }) {
+  if (!push) {
+    return (
+      <div style={{ fontSize: 12, color: C.mute, lineHeight: 1.9 }}>
+        还没推过报警。左边配好规则、中间挑个剧本，右边点「推这条报警」，这里会给出该不该告警、为什么。
+      </div>
+    );
+  }
+  const m = push.match_rules;
+  if (push.error && !m) {
+    // 失败也得把 task_id 和「看运算过程」留着：停在这儿的人要的是「哪一步红的」，
+    // 而那句话写在任务详情里，不在这条错误文案里。
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        <div style={{ fontSize: 12, color: C.red, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+          {push.error}
+        </div>
+        <KV k="状态" v={STATUS_META[push.status] || push.status || "-"} />
+        <KV k="task_id" v={push.task_id || "-"} mono />
+        <Btn onClick={onOpenRun} disabled={!push.task_id}>看运算过程</Btn>
+      </div>
+    );
+  }
+  if (!m) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        <div style={{ fontSize: 12, color: C.dim }}>
+          {`任务已登记（${STATUS_META[push.status] || push.status || "未知状态"}），结果还没回来。`}
+        </div>
+        <KV k="task_id" v={push.task_id} mono />
+        {push.async && <KV k="查询" v={`/api/ai/recognize/${push.biz_key || ""}`} mono />}
+      </div>
+    );
+  }
+  const yes = m.suggest_alarm === true;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <span
+          style={{
+            fontSize: 15, fontWeight: 600, padding: "4px 12px", borderRadius: 6,
+            color: "#fff", background: yes ? C.red : C.green,
+          }}
+        >
+          {yes ? "建议推送告警" : "不建议告警"}
+        </span>
+        <Badge color={push.stand_in ? C.blue : C.amber}>
+          {push.stand_in ? "感知：替身剧本" : "感知：真图 + 模型"}
+        </Badge>
+        <span style={sub}>{`${push.ms != null ? `${push.ms} ms` : ""}`}</span>
+      </div>
+      <div style={{ fontSize: 12.5, lineHeight: 1.8 }}>{m.business_reason}</div>
+      <KV k="拍摄时间" v={`${push.captured_at || "（没给）"} → ${
+        m.time_in_range === true ? "在时段内"
+          : m.time_in_range === false ? "不在时段内"
+            : "说不清（拍摄时间和时间段，总有一个没给）"}`} />
+      <div style={{ fontSize: 12 }}>
+        <span style={{ color: C.mute }}>识别到：</span>
+        {(m.detected_events || []).length
+          ? (m.detected_events || []).map((e) => <Chip key={e} text={e} />)
+          : <span style={sub}>（没有任何可确认事件）</span>}
+      </div>
+      <div style={{ fontSize: 12 }}>
+        <span style={{ color: C.mute }}>命中：</span>
+        {(m.focus_hit || []).map((e) => <Chip key={`h-${e}`} text={`关注 ${e}`} on tone={C.green} />)}
+        {(m.mute_hit || []).map((e) => <Chip key={`u-${e}`} text={`勿扰 ${e}`} on tone={C.red} />)}
+        {!(m.focus_hit || []).length && !(m.mute_hit || []).length && (
+          <span style={sub}>都没命中</span>
+        )}
+      </div>
+      <KV k="画面摘要" v={m.summary} />
+      <KV k="目标框" v={`${(m.targets || []).length} 个${
+        (m.targets || []).length ? ` · ${JSON.stringify(m.targets[0].bbox)}` : ""}`} mono />
+      {/* 判定那一步无论感知从哪来都会回一个模型名（它是配置的默认档），
+          替身这一条要照实说「没打过」，否则这屏会把没花的那次调用记成花了。 */}
+      <KV k="用的模型" v={push.stand_in ? "（替身：视觉模型没参与）" : (m.model || "-")} mono={!push.stand_in} />
+      <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 2, flexWrap: "wrap" }}>
+        <Btn onClick={onOpenRun}>看运算过程</Btn>
+        <span style={sub}>{`task_id ${push.task_id || "-"}`}</span>
+        {detail && <span style={sub}>{`详情读到 ${STATUS_META[detail.status] || detail.status}`}</span>}
+      </div>
+      {err && <div style={{ ...hint, color: C.amber }}>{err}</div>}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+export default function AlarmSim() {
+  const stored = useMemo(loadStore, []);
+  const [sessionId, setSessionId] = useState(stored.session_id || `sim-${shortId()}`);
+  const [config, setConfig] = useState({ ...EMPTY_CONFIG, ...(stored.config || {}) });
+  const [saved, setSaved] = useState(!!stored.saved);
+  const [turns, setTurns] = useState([]);
+  const [catalog, setCatalog] = useState(null);
+  const [times, setTimes] = useState(null);
+  const [chatBusy, setChatBusy] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [push, setPush] = useState(null);
+  const [detail, setDetail] = useState(null);
+  const [layerErr, setLayerErr] = useState("");
+  const [form, setForm] = useState({
+    mode: "stand", scriptKey: "", imageUrl: "", capturedAt: "",
+    eventId: `sim-${shortId()}`, async: false,
+  });
+
+  // 剧本清单：场景跟着配置走，这样替身里的 scene 就是用户口里那个场景
+  useEffect(() => {
+    (async () => {
+      const r = await api.simScripts(config.scene && config.scene !== "未提及" ? config.scene : "");
+      if (r.ok) setCatalog(r.data);
+    })();
+  }, [config.scene]);
+
+  // 时段内/时段外两个时间戳由后端按当前时间段算 —— 判定规则只写在 alarm_core 那一处。
+  // 还没配时间段也照算：后端会按全天摊开，并把「按什么窗算的」回给你（见下面那条窗口说明）。
+  useEffect(() => {
+    const tr = config.time_range || {};
+    let live = true;
+    (async () => {
+      const r = await api.simTimes(tr.start || "", tr.end || "");
+      if (live && r.ok) setTimes(r.data);
+    })();
+    return () => { live = false; };
+  }, [config.time_range]);
+
+  useEffect(() => {
+    localStorage.setItem(STORE, JSON.stringify({ session_id: sessionId, config, saved }));
+  }, [sessionId, config, saved]);
+
+  const send = useCallback(async (message, action) => {
+    setTurns((t) => [...t, { role: "me", text: message }]);
+    setChatBusy(true);
+    try {
+      const r = await api.postRaw("POST", "/api/ai/intent", {
+        message, session_id: sessionId, action: action || null, wait_secs: 90,
+      });
+      const body = r.data || {};
+      const d = body.data || {};
+      const text = r.ok
+        ? (d.reply || d.error || "（这一句没带回复文案）")
+        : (body.error || (body.detail && JSON.stringify(body.detail)) || `HTTP ${r.httpStatus}`);
+      setTurns((t) => [...t, {
+        role: "ai", text, error: !r.ok,
+        status: r.ok ? d.status : null, ms: d.elapsed_ms ?? r.ms,
+        options: (d.clarify && d.clarify.options) || [],
+      }]);
+      if (r.ok) {
+        if (ADOPT.has(d.status) && d.config) setConfig({ ...EMPTY_CONFIG, ...d.config });
+        setSaved(d.status === "saved");
+      }
+    } finally {
+      setChatBusy(false);
+    }
+  }, [sessionId]);
+
+  const resetSession = useCallback(() => {
+    setSessionId(`sim-${shortId()}`);
+    setTurns([]);
+  }, []);
+
+  const openRun = useCallback(async (taskId) => {
+    if (!taskId) return;
+    setDetail(null);
+    const r = await api.taskDetail(taskId);
+    if (r.ok) setDetail(r.data);
+    else setLayerErr(r.error || "详情没读回来");
+  }, []);
+
+  const pushAlarm = useCallback(async () => {
+    const scripts = catalog?.scripts || [];
+    const script = scripts.find((s) => s.key === form.scriptKey) || scripts[0];
+    if (form.mode === "real" && !form.imageUrl.trim()) {
+      setPush({ error: "真图模式要给图片 URL；没有公网图就切回替身剧本。" });
+      return;
+    }
+    if (form.mode === "stand" && !script) {
+      setPush({ error: "剧本清单还没读回来，稍等一下再推。" });
+      return;
+    }
+    const payload = {
+      image_url: form.mode === "real" ? form.imageUrl.trim() : "",
+      captured_at: form.capturedAt || null,
+      event_id: form.eventId || null,
+      config: alarmConfigPayload(config),
+    };
+    const input = { text: JSON.stringify(payload) };
+    if (form.mode === "stand") input.perception_stand_in = script.perception;
+
+    setPushBusy(true);
+    setDetail(null);
+    setLayerErr("");
+    try {
+      const r = await api.postRaw("POST", "/api/ai/tasks", {
+        type: "alarm_recognize", input, biz_key: payload.event_id,
+        session_id: sessionId, wait_secs: form.async ? 0 : 90, max_attempts: 1,
+      });
+      if (!r.ok) {
+        const body = r.data || {};
+        setPush({ error: body.error || body.detail?.toString?.() || `HTTP ${r.httpStatus}`,
+                  task_id: body?.data?.task_id });
+        return;
+      }
+      let d = r.data.data;
+      // 异步 / 等超时都先给回执：这一屏按秒轮询到终态，最多再等 90 秒
+      for (let i = 0; i < 90 && !["succeeded", "failed", "canceled"].includes(d.status); i += 1) {
+        await new Promise((res) => setTimeout(res, 1000));
+        const again = await api.postRaw("GET", `/api/ai/tasks/${d.task_id}`, null, { timeoutMs: 8000 });
+        if (!again.ok) break;
+        d = again.data.data;
+      }
+      const res = await api.taskResult(d.task_id);
+      const steps = (res.ok ? res.data.result : null)?.steps || {};
+      const why = d.error || (res.ok ? "" : (res.error || "结果没读回来"));
+      setPush({
+        task_id: d.task_id, status: d.status, error: d.status === "succeeded" ? "" : why,
+        biz_key: payload.event_id, async: form.async, ms: d.elapsed_ms,
+        captured_at: payload.captured_at,
+        match_rules: steps.match_rules || null,
+        stand_in: steps.perceive_image?.stand_in === true,
+      });
+    } finally {
+      setPushBusy(false);
+    }
+  }, [catalog, config, form, sessionId]);
+
+  return (
+    <div style={{ height: "100%", display: "flex", flexDirection: "column", background: C.bg }}>
+      <div
+        style={{
+          flexShrink: 0, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap",
+          padding: "8px 12px", background: "#fff", borderBottom: `1px solid ${C.line}`,
+          fontSize: 12,
+        }}
+      >
+        <b style={{ fontSize: 13 }}>AI 值守模拟</b>
+        <Badge color={C.blue}>{`会话 ${sessionId}`}</Badge>
+        <span style={sub}>
+          左边说需求（真打 /api/ai/intent 的五态）→ 中间看这份配置 → 右边推一条报警（真登记 alarm_recognize 任务）
+        </span>
+        <span style={{ marginLeft: "auto", ...sub }}>
+          {`关注 ${config.focus_events.length} 项 · 勿扰 ${config.mute_events.length} 项 · 时段 ${
+            config.time_range ? `${config.time_range.start}~${config.time_range.end}` : "全天"}`}
+        </span>
+      </div>
+
+      <div style={{ flex: 1, minHeight: 0, display: "flex", gap: 10, padding: 10, overflow: "auto" }}>
+        <Col title="① 说清你要的告警规则" right={chatBusy && <Badge color={C.amber}>等模型回话</Badge>}>
+          <Chat turns={turns} busy={chatBusy} catalog={catalog} onSend={send} onReset={resetSession} />
+        </Col>
+
+        <Col title="② 现在这份告警配置">
+          <ConfigPane
+            catalog={catalog} config={config}
+            setConfig={(c) => { setConfig(c); }}
+            saved={saved}
+          />
+        </Col>
+
+        <div style={{ flex: "1 1 34%", minWidth: 320, display: "flex", flexDirection: "column", gap: 10 }}>
+          <Col title="③ 推一条设备报警" flex="1 1 auto" style={{ minHeight: 360 }}>
+            <PushPane
+              catalog={catalog} config={config} times={times} form={form}
+              busy={pushBusy} onPush={pushAlarm}
+              setForm={setForm}
+              onPickTime={(v) => setForm({ ...form, capturedAt: v })}
+            />
+          </Col>
+          <Col title="④ 这条报警判成什么" flex="1 1 auto" style={{ minHeight: 240 }}
+            right={push && push.task_id ? <Btn onClick={() => openRun(push.task_id)}>运算过程</Btn> : null}>
+            <ResultPane
+              push={push} detail={detail} err={layerErr}
+              onOpenRun={() => push && push.task_id && openRun(push.task_id)}
+            />
+          </Col>
+        </div>
+      </div>
+
+      {detail && (
+        <TaskRunLayer detail={detail} err={layerErr} onClose={() => setDetail(null)} />
+      )}
+    </div>
+  );
+}

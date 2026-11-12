@@ -7,12 +7,11 @@
 build_flow 里只需 Flow().add(fn)，描述不再重复传。
 """
 import asyncio
-import os
 import re
 from pathlib import Path
 
 from flows.engine import Flow, StepResult, step
-from common.llm_client import chat_completion, _safe_json
+from common.llm_client import model_json
 
 # 档位按节点取：编排台给 extract 配过模型就用配的，没配过落到 .env 的默认大模型。
 from flows.badge_qc import prompt_parts as pp
@@ -109,21 +108,22 @@ def _mock_extract(ctx: dict) -> StepResult:
 
 @step(desc="大模型信息抽取：从对话中抽取关键字段（带验收重试）", requires=["asr"])
 async def extract(ctx: dict) -> StepResult:
-    # 真实抽取：调用 DashScope 大模型。返回非法 JSON（文本大/截断）→ _safe_json
-    # 抛异常 → 引擎重试；返回合法 JSON 但缺 summary → 引擎 validate 不通过 → 重试。
-    # 无 key 或调用失败时降级为演示 mock，保证流程可跑通。
+    """送转写文本拿一个 JSON 对象，没拿到就按演示口径降级。
+
+    这一段和文本质检的抽取步是同一件事，所以共用公共层的 ``model_json``：以前两条流程
+    各写一份「取档位 → 调 → 解析 → 失败降级」，改一处忘了另一处已经发生过一次。
+    缺不缺 ``summary`` 留给 ``build_flow`` 的 ``validate`` + ``max_attempts`` 判 —— 引擎
+    重跑的是模型，第一步就落回 mock 反而把「验收重试」这个演示点演没了。
+    """
     src = ctx["asr"]
-    if not os.getenv("DASHSCOPE_API_KEY"):
+    out = await model_json(
+        EXTRACT_SYSTEM, f"待抽取对话：\n{src}",
+        runtime=pp.llm_args("extract"), temperature=0.3,
+    )
+    if not out["ok"]:
+        print(f"[badge_qc] 抽取没成功，降级 mock: {out['error']}", flush=True)
         return _mock_extract(ctx)
-    try:
-        raw = await chat_completion(
-            EXTRACT_SYSTEM, f"待抽取对话：\n{src}", temperature=0.3,
-            **pp.llm_args("extract")
-        )
-        return StepResult.success(_safe_json(raw), valuetype="json")
-    except Exception as e:
-        print(f"[badge_qc] 模型调用失败，降级 mock: {e}", flush=True)
-        return _mock_extract(ctx)
+    return StepResult.success(out["data"], valuetype="json")
 
 
 # ---- 并行组：3 个质检子项同时跑（影响主流程，qc_score 等它们汇总） ----

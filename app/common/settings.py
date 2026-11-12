@@ -27,6 +27,13 @@ from typing import Any
 # ---------------------------------------------------------------------------
 # kind: int / float / bool / text / ints（逗号分隔的退避表）/ secret
 # hot:  True=读侧每次取值都走这里；False=只在启动时读一次，改了要重启
+
+#: 模型名的形态规则，六个「值是模型名」的配置项共用这一条。带锚点是为了让
+#: ``common/models.py`` 直接 ``re.compile`` 它当清单那一侧的校验（那边用 match），
+#: 两处收得下的名字必须是同一批 —— 以前这串字符在 SPEC 里抄了四份，另两项压根没校验。
+MODEL_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$"
+MODEL_NAME_HINT = "只能是字母、数字和 . _ : / -，比如 qwen3.8-flash"
+
 SPEC: dict[str, dict[str, Any]] = {
     # --- 存储：正文怎么写、怎么截断 ---------------------------------------
     "FLOW_STEP_GZIP_MIN": {
@@ -166,8 +173,8 @@ SPEC: dict[str, dict[str, Any]] = {
     # --- 模型调用：所有流程共用的 HTTP 层参数 -------------------------------
     "DASHSCOPE_MODEL": {
         "label": "默认大模型", "group": "模型调用", "kind": "text", "default": "",
-        "hot": True, "pattern": r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}",
-        "pattern_hint": "只能是字母、数字和 . _ : / -，比如 qwen3.8-flash",
+        "hot": True, "pattern": MODEL_NAME_PATTERN,
+        "pattern_hint": MODEL_NAME_HINT,
         "desc": "没写死模型名的文本调用都吃这一档：文本质检的抽取与合规、工牌质检的"
                 "抽取、打标接口两步、摘要接口一步。留空 = 用启动环境的 "
                 "DASHSCOPE_MODEL；在这儿设了值就以这儿为准，最迟 5 秒生效、不用重启"
@@ -175,9 +182,27 @@ SPEC: dict[str, dict[str, Any]] = {
                 "标签提取不吃这儿，它有自己的「标签提取模型」，那一档还往上进一层到"
                 "编排台的段级/节点级覆盖；视觉调用另吃 DASHSCOPE_VL_MODEL，不在这儿。",
     },
+    "DASHSCOPE_VL_MODEL": {
+        "label": "视觉理解模型", "group": "模型调用", "kind": "text", "default": "",
+        "hot": True, "pattern": MODEL_NAME_PATTERN,
+        "pattern_hint": "只能是字母、数字和 . _ : / -，比如 qwen3-vl-plus",
+        "desc": "图片 + 文本那条调用（vl_completion）吃哪一档，和上面「默认大模型」分开："
+                "那一档吃对话文本，这一档要能看图，填错了网关只回「模型不存在」。"
+                "留空 = 用启动环境的 DASHSCOPE_VL_MODEL，再留空才落到代码兜底 "
+                "qwen-vl-max。以前这一项只读 .env，换一次要重启整个服务。",
+    },
+    "DASHSCOPE_API_KEY": {
+        "label": "模型侧 API Key", "group": "模型调用", "kind": "secret", "hot": True,
+        "desc": "打给模型网关的那把钥匙（阿里 DashScope），文本、视觉、ASR 三条路共用。"
+                "只写不读：接口回掩码、不进日志，库里存明文是因为运行时要拿它原文发请求。"
+                "留空 = 用启动环境的 DASHSCOPE_API_KEY。在这儿设了值最迟 5 秒生效、"
+                "不用重启；ASR 验证台那一排「缺凭证」读的是同一处，不会两边各说一套。"
+                "注意它和「鉴权」组里那把 API_KEY 不是一回事：那把是别人调我们接口用的，"
+                "这把是我们调模型用的。",
+    },
     "PROMPT_PARSE_MODEL": {
         "label": "提示词解析模型", "group": "模型调用", "kind": "text", "default": "",
-        "hot": True,
+        "hot": True, "pattern": MODEL_NAME_PATTERN, "pattern_hint": MODEL_NAME_HINT,
         "desc": "编排台「贴一份提示词 → 让模型拆成可配格子」这一步吃哪一档。留空 = 用上面"
                 "的「默认大模型」。这一档刻意和流程自己的档位分开：换「标签提取模型」是为"
                 "了跑得起，换这一档是为了拆得准，凑在同一档上，改一个设置项会同时动两处"
@@ -205,7 +230,7 @@ SPEC: dict[str, dict[str, Any]] = {
     # --- 标签提取：一次调用只管一组维度，字数预算按「组」算 -----------------
     "TAG_LLM_MODEL": {
         "label": "标签提取模型", "group": "标签提取", "kind": "text", "default": "",
-        "hot": True,
+        "hot": True, "pattern": MODEL_NAME_PATTERN, "pattern_hint": MODEL_NAME_HINT,
         "desc": "留空 = 跟着上面那一档「默认大模型」（再往上是编排台的段级/节点级覆盖，"
                 "节点 > 公共段 > 这儿 > 默认大模型）。这里可以单独给标签提取换一个更便宜"
                 "或更听话的模型，不影响其他流程。实测同一条 1.9 万字对话：qwen-max 约 "
@@ -246,6 +271,63 @@ SPEC: dict[str, dict[str, Any]] = {
         "default": 24000, "min": 2000, "max": 200_000, "unit": "字符", "hot": True,
         "desc": "对话渲染进 prompt 的字数上限。超了按「先截单句、再删员工自说自话」"
                 "的顺序裁，裁剪统计写进 quality，方便核对是不是裁掉了证据。",
+    },
+    # --- ASR：语音转写那条流程（asr_transcribe）的厂商派发与两条时间线 --------
+    "ASR_PROVIDER": {
+        "label": "默认 ASR 厂商", "group": "ASR", "kind": "text", "default": "",
+        "hot": True, "pattern": r"stand_in|qwen3_asr|paraformer|tencent",
+        "pattern_hint": "只能填注册表里的 key：stand_in（替身，不花钱）/ qwen3_asr"
+                        "（阿里内联）/ paraformer（阿里任务式，带说话人）/ tencent（扩展位）",
+        "desc": "语音转写流程没指定 provider 时吃哪一家，留空 = qwen3_asr。这一档只定"
+                "默认，页面和提交参数都能单独指定；填了注册表里没有的 key 不会悄悄回落，"
+                "那一步直接失败并把可选清单回给你。",
+    },
+    "ASR_MODEL": {
+        "label": "内联转写模型", "group": "ASR", "kind": "text", "default": "",
+        "hot": True, "pattern": MODEL_NAME_PATTERN,
+        "pattern_hint": "只能是字母、数字和 . _ : / -，比如 qwen3-asr-flash",
+        "desc": "qwen3_asr 那一路的模型名，留空 = qwen3-asr-flash。和「默认大模型」是两"
+                "回事：那一档吃文本对话，这一档吃音频，换错了厂商只会回「模型不存在」。",
+    },
+    "ASR_PARAFORMER_MODEL": {
+        "label": "任务式转写模型", "group": "ASR", "kind": "text", "default": "",
+        "hot": True, "pattern": MODEL_NAME_PATTERN,
+        "pattern_hint": "只能是字母、数字和 . _ : / -，比如 paraformer-v2",
+        "desc": "paraformer 那一路的模型名，留空 = paraformer-v2。只有这一路回每句的"
+                "speaker_id，所以「角色分离」做得成不做得成，实际是这一档决定的。",
+    },
+    "ASR_TIMEOUT_SECS": {
+        "label": "ASR 请求超时", "group": "ASR", "kind": "int", "default": 120,
+        "min": 5, "max": 900, "unit": "秒", "hot": True,
+        "desc": "单次 HTTP 请求（建任务、轮询一次、取转写 JSON）各自等多久，不吃"
+                "「模型调用超时」—— 那一条是文本 chat 的读超时，转写的长尾在厂商排队，"
+                "两者一起调会互相牵制。",
+    },
+    "ASR_POLL_MAX_SECS": {
+        "label": "任务式转写总等待", "group": "ASR", "kind": "int", "default": 300,
+        "min": 30, "max": 3600, "unit": "秒", "hot": True,
+        "desc": "paraformer 建任务后一共轮询多久判超时。单次请求超时管不了它：任务可以"
+                "一直 RUNNING，每次都秒回、就是不结束。录音越长厂商排得越久，所以留成"
+                "配置项而不是写死。",
+    },
+    "ASR_INLINE_MAX_MB": {
+        "label": "内联录音上限", "group": "ASR", "kind": "int", "default": 10,
+        "min": 1, "max": 100, "unit": "MB", "hot": True,
+        "desc": "本地上传件转 base64 塞进请求体前的大小闸门（上传接口自己另有一条 50MB）。"
+                "内联这条路把整段录音读进内存再膨胀约 4/3 倍，同时在跑几个就可能先把"
+                "我们这侧吃穿，所以在读之前就拒，而不是读完了再说。",
+    },
+    "TENCENT_SECRET_ID": {
+        "label": "腾讯云 SecretId", "group": "ASR", "kind": "secret", "default": "",
+        "hot": True,
+        "desc": "腾讯 ASR 扩展位的凭证之一。在这儿设了值，厂商清单里那一行的「缺凭证」"
+                "就当场消失（那一列是读的现值，不是写死的）；但选它仍会失败 —— 签名"
+                "transport 还没实现，失败文案会直接说这一点，不会偷偷改用别家糊弄过去。",
+    },
+    "TENCENT_SECRET_KEY": {
+        "label": "腾讯云 SecretKey", "group": "ASR", "kind": "secret", "default": "",
+        "hot": True,
+        "desc": "和上面那把配对使用，缺一把都不算配齐。",
     },
 }
 

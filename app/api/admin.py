@@ -20,10 +20,14 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from common import code_stamp, retention, runtime, settings, task_db, task_repo
+from common import code_stamp, models, retention, runtime, settings, task_db, task_repo, tenants
 from common.result import fail_envelope, ok_envelope
 
 router = APIRouter()
+
+#: ``/api/admin/tasks?tenant=`` 的保留值：查「后台/未登记」那一档（tenant_id 为 NULL）。
+#: 租户 ID 一律是 ``tn_`` + 16 位十六进制，撞不上这个词，所以不用另开一个参数。
+_UNASSIGNED = "unassigned"
 
 
 # ---------------------------------------------------------------------------
@@ -49,6 +53,41 @@ class PasscodeBody(BaseModel):
 
 class CleanupBody(BaseModel):
     dry_run: bool = Field(default=True, description="只算影响面，不真删")
+
+
+class TenantCreateBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64, description="租户名（调用方公司/项目）")
+    contact: str = Field(default="", max_length=128, description="对接人")
+    note: str = Field(default="", max_length=255, description="备注")
+
+
+class TenantPatchBody(BaseModel):
+    """没带的字段保持原样；传空串是「清空」，是明确意图。"""
+    name: Optional[str] = Field(default=None, max_length=64)
+    contact: Optional[str] = Field(default=None, max_length=128)
+    note: Optional[str] = Field(default=None, max_length=255)
+    status: Optional[str] = Field(default=None,
+                                  description="enabled=启用 / disabled=停用（钥匙立刻认不出）")
+
+
+class ModelCreateBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64,
+                      description="发给网关的模型名，登记后不可改（它就是主键）")
+    label: str = Field(default="", max_length=64, description="中文名，下拉里显示")
+    purpose: str = Field(default="text", description="text=文本 / vision=视觉")
+    thinking: str = Field(default="auto",
+                          description="认不认 enable_thinking：auto=按模型族判 / on=认 / off=不认")
+    note: str = Field(default="", max_length=255, description="备注（实测代价、适用场景）")
+
+
+class ModelPatchBody(BaseModel):
+    """没带的字段保持原样；传空串是「清空」。名字不在这里 —— 它不可改。"""
+    label: Optional[str] = Field(default=None, max_length=64)
+    purpose: Optional[str] = Field(default=None, description="text / vision")
+    thinking: Optional[str] = Field(default=None, description="auto / on / off")
+    note: Optional[str] = Field(default=None, max_length=255)
+    status: Optional[str] = Field(default=None,
+                                  description="enabled / disabled（停用只挪出下拉推荐位，不改在跑的档位）")
 
 
 # ---------------------------------------------------------------------------
@@ -132,7 +171,12 @@ async def set_passcode(
 async def list_settings() -> dict:
     """所有配置项：当前生效值、来源（db/env/default）、是否热生效。密钥只给掩码。"""
     await settings.load()
-    items = settings.list_all()
+    # 「这一格的值是模型名」由后端判，前端不再抄一遍 `键名以 MODEL 结尾` 那条规则。
+    # ASR 那两档不标：它们打的是另一个端点、能力由 asr.PROVIDERS 声明，混进这份候选
+    # 只会让人选出一个文本模型名去转写录音。
+    llm_models = set(models.model_setting_keys()) - {
+        k for k, spec in settings.SPEC.items() if spec.get("group") == "ASR"}
+    items = [{**it, "is_model": it["key"] in llm_models} for it in settings.list_all()]
     groups: dict[str, list] = {}
     for it in items:
         groups.setdefault(it["group"], []).append(it)
@@ -221,24 +265,87 @@ async def overview() -> dict:
 # ---------------------------------------------------------------------------
 # 任务检索
 # ---------------------------------------------------------------------------
+def _utc_iso(v) -> str | None:
+    return v.isoformat(timespec="seconds") + "Z" if v else None
+
+
+def _range_from_dates(created_from: str | None,
+                      created_to: str | None) -> dict[str, Any]:
+    """裸日期 → UTC naive 区间（左闭右开）；读不出来或反了报 ``ValueError``。
+
+    换算只在 ``task_db.when_to_utc`` 做，接口层不许自己猜时区。抽出来给任务列表和租户
+    账目共用：门户和后台选同一天却查出两个行数，是最难自证的那种错。
+    """
+    bounds: dict[str, Any] = {}
+    for name, raw, is_end in (("created_from", created_from, False),
+                              ("created_to", created_to, True)):
+        if not (raw or "").strip():
+            continue
+        try:
+            bounds[name] = task_db.when_to_utc(raw, end=is_end)
+        except ValueError as exc:
+            raise ValueError(f"{name} 读不出来：{exc}") from exc
+    if (bounds.get("created_from") and bounds.get("created_to")
+            and bounds["created_from"] >= bounds["created_to"]):
+        # 区间反了查出来是空，页面看着像「那天没任务」—— 当场拒，不给空列表这种假象
+        raise ValueError("起止日期反了：起始日在截止日之后")
+    return bounds
+
+
 @router.get("/api/admin/tasks")
 async def admin_tasks(
     type: str | None = None,
     status: str | None = None,
     callback_status: str | None = None,
     keyword: str | None = None,
+    tenant: str | None = Query(
+        default=None, description="按调用方筛：租户 ID，或 unassigned=后台/未登记"),
+    created_from: str | None = Query(
+        default=None, description="起始日期（含当天）：YYYY-MM-DD"),
+    created_to: str | None = Query(
+        default=None, description="截止日期（含当天）：YYYY-MM-DD，展开成次日 00:00 右开"),
     limit: int = 50,
     offset: int = 0,
 ) -> dict:
-    """后台列表：状态/类型/回调状态/关键词筛选 + 分页 + 总数。"""
+    """后台列表：状态/类型/回调状态/关键词/调用方/起止日期筛选 + 分页 + 总数。
+
+    ``tenant`` 收租户 ID，或 ``unassigned`` —— 后者是「后台自己跑的 + 历史上没记归属」
+    那一档，214 条老任务全在这里。
+
+    日期换算成 UTC 区间后**回显**在 ``range`` 里，连服务自己的时区偏移一起给：库里的
+    时间是 UTC naive，裸日期按服务本地时区展开，服务和浏览器不在同一个时区时（跨区
+    部署、容器里跑 TZ=UTC）这一天会整体错开几个钟头 —— 页面看得见，就不会出现「明明
+    跑过却查不到」。要跨时区精确查，把偏移写进来即可：``2026-11-04T00:00+08:00``。
+    """
+    try:
+        bounds = _range_from_dates(created_from, created_to)
+    except ValueError as exc:
+        return fail_envelope(str(exc))
     rows, total = await task_repo.search_tasks(
         flow_type=type, status=status, callback_status=callback_status,
-        keyword=keyword, limit=limit, offset=offset)
+        keyword=keyword,
+        # 「unassigned」这个词不能当成 tenant_id 传下去：那样两个条件是矛盾的
+        # （= 'unassigned' AND IS NULL），谁都查不到
+        tenant_id=None if not tenant or tenant == _UNASSIGNED else tenant,
+        no_tenant=tenant == _UNASSIGNED,
+        limit=limit, offset=offset, **bounds)
     from api.tasks import _brief
 
+    items = [_brief(r) for r in rows]
+    # 「谁调的」在列表上是一列名字：名字整批从租户缓存取一次，不在每行查一次库
+    names = await tenants.name_map()
+    for it in items:
+        tid = it.get("tenant_id")
+        it["tenant_name"] = names.get(tid) if tid else None
     return ok_envelope({"total": total, "limit": min(max(1, limit), 200),
                         "offset": max(0, offset),
-                        "items": [_brief(r) for r in rows]}, valuetype="json")
+                        "items": items,
+                        "range": {
+                            "service_offset_minutes": task_db.service_offset_minutes(),
+                            # 库里那一列是 UTC naive，这里给的就是比它用的那两条边
+                            "created_from": _utc_iso(bounds.get("created_from")),
+                            "created_to": _utc_iso(bounds.get("created_to")),
+                        }}, valuetype="json")
 
 
 @router.post("/api/admin/tasks/{task_id}/replay_callback",
@@ -251,6 +358,230 @@ async def replay_callback(task_id: str) -> dict:
     if not out.get("ok"):
         return fail_envelope(out.get("reason") or "不可重投")
     return ok_envelope(out, valuetype="json")
+
+
+# ---------------------------------------------------------------------------
+# 租户与密钥
+# ---------------------------------------------------------------------------
+def _tenant_view(rec: dict, usage: dict) -> dict:
+    """租户行 + 这一家的账：时间统一成带 Z 的 ISO，和 admin_tasks 那一屏同一口径。
+
+    账的那半直接复用门户的 ``_usage_view``，不在这里再拼一遍：``usage_by_tenant`` 里的
+    ``flows`` 是 ``{流程: 条数}``，页面要的是 ``[{flow_type, name, tasks}]``。两边各写一份
+    的话后台这屏发的是字典、前端按数组读，「调用条数 1」和「还没调过」能同时摆在同一行上
+    （2026-11-06 走查就是这么撞见的），而且名字那列还得靠 ``_flow_label`` 现取。
+    """
+    from api.tenant import _usage_view  # 函数内导入：tenant 那边也 import 了本模块的 _range_from_dates
+
+    return {
+        **{k: v for k, v in rec.items() if k != "usage"},
+        "created_at": _utc_iso(rec["created_at"]),
+        "updated_at": _utc_iso(rec["updated_at"]),
+        "disabled_at": _utc_iso(rec["disabled_at"]),
+        "last_used_at": _utc_iso(rec["last_used_at"]),
+        "usage": _usage_view(usage),
+    }
+
+
+@router.get("/api/admin/tenants")
+async def list_tenants(
+    created_from: str | None = Query(default=None, description="账目的起始日 YYYY-MM-DD"),
+    created_to: str | None = Query(default=None, description="账目的截止日 YYYY-MM-DD"),
+) -> dict:
+    """租户列表 + 每家的调用账（条数/成功率/耗时/步骤字节），外加「后台/未登记」一档。
+
+    只读，所以不要 ``X-Admin-Token``（和 ``/api/admin/tasks`` 同一口径）：这一屏不给
+    密钥明文，``key_hint`` 只是前 11 个字符，认不出是谁的钥匙，也不足以调用任何接口。
+    """
+    try:
+        bounds = _range_from_dates(created_from, created_to)
+    except ValueError as exc:
+        return fail_envelope(str(exc))
+    rows = await tenants.list_tenants()
+    book = await tenants.usage_by_tenant(**bounds)
+    # 停用的租户没有任务行时 book 里根本没有它这一格；补个空账，列表上才是齐的
+    items = [_tenant_view(r, book.get(r["tenant_id"]) or tenants.empty_usage())
+             for r in rows]
+    unassigned = book.get("") or tenants.empty_usage()
+    from api.tenant import _usage_view
+
+    return ok_envelope({
+        "items": items,
+        "total": len(items),
+        "unassigned": {**_usage_view(unassigned),
+                       "label": "后台/未登记",
+                       # 条数由 unassigned.tasks 现算，页面那一格直接读它；文案里再写死一个
+                       # 数字，下一次入库就成了第二份事实（而且立刻是错的那一份）。
+                       "note": "走全局 API_KEY 的任务、以及「归属」上线之前的老任务都在这一档："
+                               "那些行当时真的没记归属，补不出来"},
+        "range": {"created_from": _utc_iso(bounds.get("created_from")),
+                  "created_to": _utc_iso(bounds.get("created_to"))},
+        "key_shape": f"{tenants.KEY_PREFIX} + {tenants.KEY_HEX_CHARS} 位十六进制",
+    }, valuetype="json")
+
+
+@router.post("/api/admin/tenants", dependencies=[Depends(require_admin)])
+async def create_tenant(body: TenantCreateBody) -> dict:
+    """登记一家租户并发钥匙。**明文只在这一次返回**，库里存的是 SHA-256。
+
+    所以这一屏没有「查看密钥」按钮可言：关了就得轮换重发。对接文档里的 key 由调用方
+    自己保存，后台只留 ``key_hint`` 前缀用于认人。
+    """
+    try:
+        rec, plaintext = await tenants.create(
+            body.name, contact=body.contact, note=body.note, created_by="admin")
+    except tenants.TenantError as e:
+        return fail_envelope(str(e))
+    return ok_envelope({
+        **_tenant_view(rec, tenants.empty_usage()),
+        "api_key": plaintext,
+        "once": True,
+        "usage_note": ("用量目前只有条数/成功率/执行耗时/步骤字节；token 与钱还没进这一屏"
+                       "（flow_tasks 上没有可用量列，也没有价目表）"),
+    }, valuetype="json")
+
+
+@router.patch("/api/admin/tenants/{tenant_id}", dependencies=[Depends(require_admin)])
+async def patch_tenant(tenant_id: str, body: TenantPatchBody) -> dict:
+    """改名 / 对接人 / 备注 / 启停用。停用不等于删行：老任务的归属还要查得到名字。"""
+    changed = body.model_dump(exclude_unset=True)
+    if not changed:
+        return fail_envelope("没说要改什么：name / contact / note / status 至少给一个")
+    status = changed.pop("status", None)
+    try:
+        if changed:
+            rec = await tenants.update_info(tenant_id, **changed)
+        else:
+            rec = await tenants.get(tenant_id)
+            if rec is None:
+                raise tenants.TenantError(f"没有这家租户：{tenant_id}")
+        if status is not None:
+            rec = await tenants.set_status(tenant_id, status)
+    except tenants.TenantError as e:
+        return fail_envelope(str(e))
+    return ok_envelope(_tenant_view(rec, await tenants.usage_for(rec["tenant_id"])),
+                       valuetype="json")
+
+
+@router.post("/api/admin/tenants/{tenant_id}/rotate_key",
+             dependencies=[Depends(require_admin)])
+async def rotate_tenant_key(tenant_id: str) -> dict:
+    """换钥匙，旧钥匙当场认不出（本进程立刻，跨进程最迟 5 秒 —— 缓存 TTL）。
+
+    没有「同时给两把」的过渡期：调用方要在贴出新 key 之后再重启它那边的配置，否则旧
+    key 已经失效、新 key 还没换上，中间那批请求会全 401。
+    """
+    try:
+        rec, plaintext = await tenants.rotate_key(tenant_id)
+    except tenants.TenantError as e:
+        return fail_envelope(str(e))
+    return ok_envelope({
+        **_tenant_view(rec, await tenants.usage_for(rec["tenant_id"])),
+        "api_key": plaintext,
+        "once": True,
+        "warning": "旧钥匙已经失效，正在用旧钥匙的调用方会立刻开始 401",
+    }, valuetype="json")
+
+
+# ---------------------------------------------------------------------------
+# 大模型清单
+# ---------------------------------------------------------------------------
+def _model_view(row: dict) -> dict:
+    """时间统一成带 Z 的 ISO，和租户/任务那两屏同一口径。"""
+    return {
+        **row,
+        "created_at": _utc_iso(row.get("created_at")),
+        "updated_at": _utc_iso(row.get("updated_at")),
+        "disabled_at": _utc_iso(row.get("disabled_at")),
+        "purpose_label": models.PURPOSE_LABEL.get(row.get("purpose"), "待确认"),
+        "thinking_label": models.THINKING_LABEL.get(row.get("thinking"), ""),
+    }
+
+
+@router.get("/api/admin/models")
+async def list_models() -> dict:
+    """清单那一屏：登记过的行 + 现在在用但还没登记的名字，每行带「谁正在用它」。
+
+    只读，所以不要 ``X-Admin-Token``（和 ``/api/admin/tenants`` 同一口径）：这一屏
+    没有凭证明文，模型钥匙在「配置项 → 模型调用」那一格，只写不读。
+    """
+    await settings.load()
+    rows = await models.board()
+    items = [_model_view(r) for r in rows]
+    registered = sum(1 for r in items if r["registered"])
+    return ok_envelope({
+        "items": items,
+        "total": len(items),
+        "registered": registered,
+        "unregistered": len(items) - registered,
+        "purposes": [{"key": k, "label": v} for k, v in models.PURPOSE_LABEL.items()],
+        "thinking_choices": [{"key": k, "label": v} for k, v in models.THINKING_LABEL.items()],
+        "note": "清单是候选，不是闸门：档位里存的仍是模型名字符串，停用或删行都不会改变"
+                "已经在跑的调用。删之前先看「谁正在用」那一列 —— 代码兜底那一层也算引用，"
+                "删掉登记行也拦不住兜底照发它。",
+    }, valuetype="json")
+
+
+@router.post("/api/admin/models", dependencies=[Depends(require_admin)])
+async def create_model(body: ModelCreateBody) -> dict:
+    """登记一个模型名。名字就是发给网关的那个字符串，登记后不可改。"""
+    try:
+        row = await models.create(
+            body.name, label=body.label, purpose=body.purpose,
+            thinking=body.thinking, note=body.note, created_by="admin")
+    except models.ModelError as e:
+        return fail_envelope(str(e))
+    refs = (await models.references_all()).get(row["name"], [])
+    return ok_envelope({**_model_view(row), "registered": True, "refs": refs},
+                       valuetype="json")
+
+
+@router.patch("/api/admin/models/{name}", dependencies=[Depends(require_admin)])
+async def patch_model(name: str, body: ModelPatchBody) -> dict:
+    """改中文名 / 用途 / 思考能力声明 / 备注 / 启停用。
+
+    能力声明那一格是真会改行为的：写成 off，这个模型的调用就不再下发
+    ``enable_thinking``；写回 auto 则退回模型族前缀判。本进程当场生效，跨进程最迟 5 秒。
+    """
+    changed = body.model_dump(exclude_unset=True)
+    if not changed:
+        return fail_envelope("没说要改什么：label / purpose / thinking / note / status 至少给一个")
+    status = changed.pop("status", None)
+    try:
+        if changed:
+            row = await models.update(name, **changed)
+        else:
+            row = next((r for r in await models.list_models() if r["name"] == name), None)
+            if row is None:
+                raise models.ModelError(f"「{name}」还没登记")
+        if status is not None:
+            row = await models.set_status(name, status)
+    except models.ModelError as e:
+        return fail_envelope(str(e))
+    refs = (await models.references_all()).get(name, [])
+    return ok_envelope({**_model_view(row), "registered": True, "refs": refs},
+                       valuetype="json")
+
+
+@router.delete("/api/admin/models/{name}", dependencies=[Depends(require_admin)])
+async def delete_model(name: str, force: bool = Query(default=False)) -> dict:
+    """删一行登记。有引用时先拒并把引用摆出来，``force=true`` 才真删。
+
+    两道而不是一道：界面上先按引用数做二次确认，接口这边再拦一次 —— 确认框弹出之后
+    别人可能刚把某个档位指过来，只信前端那一次快照就等于让人盲删。
+    """
+    refs = (await models.references_all()).get(name, [])
+    if refs and not force:
+        where = "；".join(r["where"] for r in refs)
+        return fail_envelope(
+            f"「{name}」还有 {len(refs)} 处正在用：{where}。"
+            f"删登记行不会改这些档位（它们存的是名字字符串），确认要删就带 force=true")
+    try:
+        await models.remove(name)
+    except models.ModelError as e:
+        return fail_envelope(str(e))
+    return ok_envelope({"name": name, "deleted": True, "refs_at_delete": refs},
+                       valuetype="json")
 
 
 # ---------------------------------------------------------------------------

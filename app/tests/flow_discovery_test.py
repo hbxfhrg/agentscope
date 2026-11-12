@@ -171,7 +171,8 @@ class DiscoverFlowsTest(unittest.TestCase):
         report = discover_flows()
         self.assertEqual(report["failed"], {}, "有流程目录导入失败")
         for key in ("badge_qc", "text_qc", "alarm_config", "alarm_recognize",
-                    "passenger_flow", "tag_extract"):
+                    "passenger_flow", "tag_extract", "asr_transcribe",
+                    "pia_necessity", "pia_prefill", "pia_prereview"):
             self.assertIn(key, FLOW_REGISTRY)
 
 

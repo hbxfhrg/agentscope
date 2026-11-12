@@ -1,23 +1,27 @@
 # -*- coding: utf-8 -*-
-"""标签提取的规则层 —— 把「模型必须守住的规矩」挪到程序里来保证。
+"""标签提取的规则层 —— 本流程的业务口径 + 通用骨架的接线处。
 
 原来是一份 3.1 万字的 prompt 让模型一次输出 21 个维度 + 7 个总结标签，红线写在
 prompt 里靠模型自觉，于是频繁少维度、值域漂移、逗号合并多值。拆成流程之后分工是：
 
 * prompt 只负责「读懂这段对话、给出取值」；
 * 齐全性由 ``steps.py`` 的核对表补齐（结构上不可能少维度）；
-* 格式由本文件的 ``repair_items`` 校验 + 就地修（值域、同义词、颜色写法、多值拆分、
-  单值去重、竞品禁词），改不动的记账、交给定向重试；
-* 证据由 ``backfill_quotes`` 按编号从原文回填，模型只给编号，不复述原文。
+* 格式由 ``repair_items`` 校验 + 就地修，改不动的记账、交给定向重试；
+* 证据由 ``pick_evidence_no`` 从编号里挑出最贴的那一句、再由 ``backfill_quotes`` 回填，
+  模型只给编号，不复述原文；一条取值只配一句原文。
 
-对外：切句编号（``split_turns`` / ``render_turns_within_budget``）、构造 prompt
-（``build_group_prompt`` / ``build_summary_prompt``）、修与验（``repair_items`` /
-``repair_summary``）、调用编排（``extract_group`` / ``summarize_tag``）。
+2026-11-03 把「跟别克无关的那一半」升进了 :mod:`common.tag_pipeline`：闭集命中与同义词
+归一、多值拆分、单值去重、按编号回填证据、整组一轮再定向追问、总结只由已校验取值派生并
+当场核对 —— 那是所有标签流程共有的一圈。这个文件剩三样：
+**切句与字数预算**（对话怎么进 prompt）、**prompt 拼装**（生效文本经 ``prompt_parts`` 取）、
+**三条业务规矩**（1720 的颜色写法、预算按文档的四条边界分档、1683 竞品禁本品车型），
+它们以 ``rule`` 名字注册进文件末尾的 ``PIPELINE``，骨架按名字回调。
 
 prompt 的字面文本不在本文件里 —— 角色、红线、输出契约、整份模板、追问模板，以及每个
 维度的值域和条数上限，全部经 ``prompt_parts`` 取「生效文本」：没配置时代码默认值原样
-拼出来，页面改过哪一段就换哪一段。校验器读的也是同一份生效值，所以业务方加一个取值
-不必两头改（两头改正是「我明明加了，它非说不符合取值范围」的来源）。
+拼出来，页面改过哪一段就换哪一段。校验器读的也是同一份生效值（骨架的 ``dim`` 回调就是
+``pp.get_dim``），所以业务方加一个取值不必两头改 —— 两头改正是「我明明加了，它非说不
+符合取值范围」的来源，也是这份同源不能因为抽公共层就改成外部传值的原因。
 """
 from __future__ import annotations
 
@@ -27,20 +31,21 @@ from typing import Any
 from common import node_runtime as nr
 from common import prompt_template as pt
 from common import settings
+from common import tag_pipeline as tp
 from common.llm_client import (
     _safe_json,
     chat_with_retry,
-    merge_usage,
 )
 
 from . import prompt_parts as pp
 from .dimensions import (
     GROUPS,
     MISSING_VALUE,
-    SUMMARY_TAGS,
     allowed_text,
     checklist_ids,
+    fallback_item,
     group_dim_ids,
+    # is_closed 在这里只是转出：单测直接点 rules.is_closed，判据本体在骨架里
     is_closed,
     summary_node,
 )
@@ -178,6 +183,7 @@ def render_turns_within_budget(turns: list[dict], budget: int) -> tuple[str, dic
 # 二、prompt 拼装：文本一律经 prompt_parts 取「生效段」，这里只负责拼
 # ---------------------------------------------------------------------------
 
+
 def _cap_text(d: dict) -> str:
     """一句话讲清这一维允许几个对象，写进 prompt 也用作校验上限。"""
     if d["mode"] == "single":
@@ -284,14 +290,14 @@ def build_group_prompt(
 
 
 # ---------------------------------------------------------------------------
-# 三、修与验：模型输出的「不对」由程序就地改对，改不对的记账
+# 三、修与验：通用的那部分在 common.tag_pipeline，这里只留业务口径的 handler
 # ---------------------------------------------------------------------------
+# 值域命中、同义词归一、大小写对齐、多值拆分、按编号回填证据、单值去重、多选截断 ——
+# 这些跟别克没关系，跟「这一维的取值该怎么写」才有关系，全部搬进公共骨架。
+# 留在这一个文件里的是三条业务规矩：颜色写法（1720）、预算分档（文档写死的四条边界）、
+# 竞品维度不许出现本品车型（1683）。它们以 ``rule`` 名字注册进 ``PIPELINE``，骨架按名字
+# 回调 —— 「先跑通用方法、特殊要求在后面处理」就是这个注册动作。
 
-# 模型爱把多选写成「价格,空间」「价格、空间」
-_JOIN_SPLIT = re.compile(r"[，,、;；\n]+")
-# 开放式维度：顿号和分号才是清单分隔符，逗号是正常句子里的停顿
-_LOOSE_SPLIT = re.compile(r"[、;；\n]+")
-_COMMA_SPLIT = re.compile(r"[，,]+")
 # 预算写法里的阿拉伯数字：「20多万」「15万左右」「25万」
 _BUDGET_NUM = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(多|几)?\s*万\s*(左右|以内|以下|以上|来)?")
 # 文档「提取标准」里逐条写过的汉字说法：八九万→10万内、十来万→10-15万、十七八万→15-20万。
@@ -302,7 +308,6 @@ _BUDGET_CN = {"八九万": 9.0, "十来万": 12.0, "十七八万": 18.0}
 _OTHER_COLOR = re.compile(r"^其[他它]\s*[（(](.+?)[)）]$")
 # 文档点名的反面写法：把模板占位符原样抄了出来
 _PLACEHOLDER_COLOR = re.compile(r"^其[他它]\s*[（(]\s*(具体颜色|颜色名|颜色名称)\s*[)）]$")
-_EMPTYISH = ("无", "没有", "None", "null", "N/A", "-", "—")
 _BRAND_BAN = ("别克",)
 
 
@@ -314,30 +319,6 @@ def own_model_names() -> set[str]:
     """
     vals = pp.get_dim("1669").get("values") or []
     return {v for v in vals if v != MISSING_VALUE}
-
-
-def _match_closed(d: dict, text: str) -> tuple[str | None, str]:
-    """一个取值 → 闭集值域里的规范写法。对不上返回 (None, 理由)。"""
-    values = d["values"]
-    if text in values:
-        return text, ""
-    aliases = d.get("aliases") or {}
-    hit = aliases.get(text)
-    if hit:
-        return hit, f"同义词归一：{text}→{hit}"
-    lowered = {v.lower(): v for v in values}
-    if text.lower() in lowered:
-        v = lowered[text.lower()]
-        return v, f"大小写对齐：{text}→{v}"
-    # 「预算大概15-20万」「看下君越这款车」这类夹带：取能互相包住的最长值
-    hits = [v for v in values if v != MISSING_VALUE and (v in text or text in v)]
-    if hits:
-        v = max(hits, key=len)
-        return v, f"从「{text}」对齐到取值「{v}」"
-    for k, v in aliases.items():
-        if k in text:
-            return v, f"按同义词表把「{text}」里的「{k}」归到「{v}」"
-    return None, f"「{text}」不在取值范围内（{'|'.join(values)}）"
 
 
 def _canonical_color(d: dict, text: str) -> tuple[str | None, str]:
@@ -357,7 +338,7 @@ def _canonical_color(d: dict, text: str) -> tuple[str | None, str]:
             return c, ""
     if text == MISSING_VALUE:
         return MISSING_VALUE, ""
-    if len(text) <= 8 and not _JOIN_SPLIT.search(text):
+    if len(text) <= 8 and not tp.JOIN_SPLIT.search(text):
         return f"其他({text})", f"「{text}」不是黑白灰，按规则写成「其他({text})」"
     return None, f"「{text}」看不出是哪个颜色，也不符合「其他(颜色名)」写法"
 
@@ -404,7 +385,7 @@ def _match_budget(d: dict, text: str) -> tuple[str | None, str]:
     文档没覆盖的写法（比如只写了个「25 万」又没说档位）照样落到对应档，因为档就是数字范围；
     真认不出数字的，一律交回不合格，让定向重试去问。
     """
-    hit, why = _match_closed(d, text)
+    hit, why = tp.match_closed(d, text, MISSING_VALUE)
     if hit is not None:
         return hit, why
     for cn, num in _BUDGET_CN.items():        # 「十七八万」这类文档写过的汉字档
@@ -429,213 +410,77 @@ def _match_budget(d: dict, text: str) -> tuple[str | None, str]:
 
 
 def _canonical_value(d: dict, text: str) -> tuple[str | None, str]:
-    """单个取值 → 规范值。禁词、闭集、颜色、预算归位都收在这一个入口。"""
-    if not text:
-        return None, "空值"
-    if d["id"] == "1683":
-        ban = _banned_rival(text)
-        if ban:
-            return None, ban
-    rule = d.get("rule")
-    if rule == "color":
-        return _canonical_color(d, text)
-    if rule == "budget":
-        return _match_budget(d, text)
-    if is_closed(d):
-        return _match_closed(d, text)
-    # 开放式（1683 竞品、1727 顾虑点）不校验值域，但「无」这种写法收成未提及
-    if text in _EMPTYISH:
-        return MISSING_VALUE, ""
-    return text, ""
+    """单个取值 → 规范值。分发顺序（先否决、再 rule、最后闭集）在公共骨架里。
+
+    骨架声明 ``PIPELINE`` 在文件末尾（它要引用 prompt 构造、档位解析、调用编排这些
+    后定义的函数），这里按当前模块属性取它，不在 import 时抓引用。
+    """
+    return tp.canonical_value(PIPELINE, d, text)
 
 
 def _split_values(d: dict, value: Any) -> tuple[list[str], str]:
-    """value 归一成待逐个校验的值串列表，返回 ``(值列表, 拆分说明)``。
-
-    收 list（模型直接给了数组）、收 dict（多包了一层）、收逗号合并串。
-    单值维度和颜色维度不拆 —— 颜色写「黑,白」是错的，该整体判不合格回炉，
-    而不是程序替它拆成两个颜色。
-    开放式维度（竞品、顾虑点）默认只认顿号/分号；逗号是正常汉语停顿，整句拆开会把
-    客户的原话弄碎。唯一的例外是「整条值本来就违规」，那时拆一把只为救回合规的那几截。
-    """
-    if isinstance(value, list):
-        return [str(v).strip() for v in value if str(v).strip()], ""
-    if isinstance(value, dict):
-        value = value.get("value") or value.get("维度值") or ""
-    if not isinstance(value, str):
-        value = str(value)
-    text = value.strip()
-    if not text:
-        return [], "空值"
-    if d["mode"] == "single" or d.get("rule") in ("color", "budget"):
-        return [text], ""
-    if d["mode"] == "open":
-        parts = [p.strip() for p in _LOOSE_SPLIT.split(text) if p.strip()]
-        if len(parts) == 1 and _COMMA_SPLIT.search(parts[0]):
-            # 只在「整条会被判死」时才试一次按逗号拆：为的是救回没违规的那几截。
-            # 「腾势D9，别克GL8」不拆就整条丢；「价格贵，交付还要等」没有违规，
-            # 拆了反而是我们把客户一句完整的话弄碎。判据是违不违规，不是字数。
-            kept, _ = _canonical_value(d, parts[0])
-            if kept is None:
-                parts = [p.strip() for p in _COMMA_SPLIT.split(parts[0]) if p.strip()]
-                if len(parts) > 1:
-                    return parts, f"整条值违规（{d['name']}），按逗号拆开逐个校验，救回合规的部分"
-    else:
-        parts = [p.strip() for p in _JOIN_SPLIT.split(text) if p.strip()]
-    if len(parts) > 1 and d["mode"] != "open":
-        return parts, f"多选维度写成合并值「{text}」，程序按分隔符拆成 {len(parts)} 项"
-    return parts, ""
+    """value 归一成待逐个校验的值串列表，返回 ``(值列表, 拆分说明)``。"""
+    return tp.split_values(PIPELINE, d, value)
 
 
 def _norm_refs(item: dict, max_no: int) -> tuple[list[int], list[int]]:
     """refs → 合法编号列表（去重保序）；越界编号挑出来记账。"""
-    raw = item.get("refs")
-    if raw is None:
-        raw = item.get("引用") or item.get("编号") or []
-    if isinstance(raw, (str, int)):
-        raw = [raw]
-    ok: list[int] = []
-    bad: list[int] = []
-    for x in raw or []:
-        for token in re.findall(r"\d+", str(x)):
-            n = int(token)
-            if 1 <= n <= max_no:
-                if n not in ok:
-                    ok.append(n)
-            else:
-                bad.append(n)
-    return ok, sorted(set(bad))
+    return tp.norm_refs(item, max_no)
+
+
+def _norm_ref_groups(item: dict, max_no: int) -> tuple[list[int], list[int], list[int]]:
+    """refs / supporting_refs 分开收成两组合法编号，第三个返回值是越界账。"""
+    return tp.norm_ref_groups(item, max_no)
+
+
+def pick_evidence_no(
+    turns: list[dict], cited: list[int], primary: list[int],
+    value: str = "", remarks: str = ""
+) -> int | None:
+    """候选编号里挑出业务只看这一句就够的那一条；挑不出返回 None。"""
+    return tp.pick_evidence_no(turns, cited, primary, value, remarks)
 
 
 def backfill_quotes(turns: list[dict], refs: list[int], verbatim: str = "") -> str:
     """按编号回填原文，多句用 ; 分隔（文档对 original_utterances 的要求）。
 
-    模型没给编号但自己复述了原文时，照它给的收下 —— 我们更想要精确引用，
-    但不该为了这一点把整条结果作废。
+    提取那一侧现在只传一个编号：一条取值配一句最贴的原文。多句那条路是给总结和
+    「业务把输出契约改回多句」留的。
     """
-    by_no = {t["no"]: t for t in turns}
-    parts = []
-    for n in refs:
-        t = by_no.get(n)
-        if t:
-            parts.append(t["text"] if t["speaker"] == "未知"
-                         else f"{t['speaker']}：{t['text']}")
-    if parts:
-        return ";".join(parts)
-    return (verbatim or "").strip()
+    return tp.backfill_quotes(turns, refs, verbatim)
 
 
 def _coerce_items(parsed: Any) -> list[dict]:
-    """模型返回 → 对象列表：{items:[...]}、裸数组、老 prompt 的 detailed_extraction 都收。"""
-    if isinstance(parsed, dict):
-        for key in ("items", "detailed_extraction", "results", "维度"):
-            v = parsed.get(key)
-            if isinstance(v, list):
-                return [i for i in v if isinstance(i, dict)]
-        nested = [v for v in parsed.values() if isinstance(v, dict) and "value" in v]
-        return nested if len(nested) > 1 else [parsed]
-    if isinstance(parsed, list):
-        return [i for i in parsed if isinstance(i, dict)]
-    return []
+    """模型返回 → 对象列表：{items:[...]}、裸数组、老 prompt 的外层键都收。"""
+    return tp.coerce_items(parsed)
 
 
 def _fix_note(raw: str, canon: str, why: str) -> str:
     """程序动过取值时给 remarks 补的一句话；没动过就留空。"""
-    if not why:
-        return ""
-    if canon == raw:
-        return why
-    return f"程序按取值要求把「{raw}」写成「{canon}」"
+    return tp.fix_note(raw, canon, why)
 
 
 def _dim_or_none(did: str) -> dict | None:
     """按编号取生效维度；模型瞎写的编号（不在核对表里）返回 None，由调用方记账丢弃。"""
-    try:
-        return pp.get_dim(did)
-    except KeyError:
-        return None
+    return PIPELINE.dim_or_none(did)
+
+
+def _group_unit(group_key: str) -> dict:
+    return next(g for g in GROUPS if g["key"] == group_key)
 
 
 def _pick(
     raw_items: list[dict], group_key: str, turns: list[dict]
 ) -> tuple[dict[str, list[dict]], list[dict]]:
     """把原始对象逐个校验、就地修，按维度归堆；返回 ``(picked, notes)``。"""
-    want = group_dim_ids(group_key)
-    notes: list[dict] = []
-    picked: dict[str, list[dict]] = {d: [] for d in want}
-    max_no = len(turns)
-    for raw in raw_items:
-        did = str(raw.get("id") or raw.get("编号") or "").strip()
-        d = _dim_or_none(did)
-        if d is None or d["group"] != group_key:
-            if did:
-                notes.append({"id": did, "action": "drop", "why": "不是本组的维度编号"})
-            continue
-        values, split_note = _split_values(d, raw.get("value"))
-        if split_note:
-            notes.append({"id": did, "action": "split", "why": split_note})
-        if not values:
-            notes.append({"id": did, "action": "drop",
-                          "why": f"取值缺失（{raw.get('value')!r}）"})
-            continue
-        refs, bad_refs = _norm_refs(raw, max_no)
-        if bad_refs:
-            notes.append({"id": did, "action": "ref_out_of_range",
-                          "why": f"引用编号越界 {bad_refs}（全文 {max_no} 句）"})
-        verbatim = str(raw.get("original_utterances") or raw.get("原文") or "").strip()
-        remarks = str(raw.get("remarks") or raw.get("说明") or "").strip()
-        quote = backfill_quotes(turns, refs, verbatim)
-        for v in values:
-            canon, why = _canonical_value(d, v)
-            if canon is None:
-                notes.append({"id": did, "action": "drop", "value": v, "why": why})
-                continue
-            fixed = _fix_note(v, canon, why)
-            if why:
-                notes.append({"id": did, "action": "repair", "value": v,
-                              "to": canon, "why": why})
-            picked[did].append({
-                "id": did,
-                "dimension": d["name"],
-                "is_match": canon != MISSING_VALUE,
-                "value": canon,
-                "remarks": remarks or fixed,
-                "original_utterances": quote,
-                "_refs": refs,
-            })
-    return picked, notes
+    return tp.pick_items(PIPELINE, raw_items, _group_unit(group_key), turns)
 
 
 def _finalize(
     picked: dict[str, list[dict]], group_key: str, notes: list[dict]
 ) -> tuple[list[dict], list[str]]:
     """按单值/上限/「未提及」去杂的规则定稿，返回 ``(items, 还缺的维度编号)``。"""
-    items: list[dict] = []
-    missing: list[str] = []
-    for did in group_dim_ids(group_key):
-        d = pp.get_dim(did)
-        got = picked.get(did) or []
-        if not got:
-            missing.append(did)
-            continue
-        if d["mode"] == "single":
-            if len(got) > 1:
-                notes.append({"id": did, "action": "dedupe",
-                              "why": f"单值维度给了 {len(got)} 个，留「{got[0]['value']}」"})
-            got = got[:1]
-        else:
-            cap = d.get("max") or 3
-            if len(got) > cap:
-                notes.append({"id": did, "action": "trim",
-                              "why": f"多选维度给了 {len(got)} 个，按上限留前 {cap} 个"})
-            got = got[:cap]
-            real = [g for g in got if g["value"] != MISSING_VALUE]
-            if real and len(real) < len(got):
-                notes.append({"id": did, "action": "drop",
-                              "why": "多选里混了「未提及」，只留有值的项"})
-            got = real or got[:1]
-        items.extend(got)
-    return items, missing
+    return tp.finalize_items(PIPELINE, picked, _group_unit(group_key), notes)
 
 
 def repair_items(
@@ -651,86 +496,26 @@ def repair_items(
     return items, notes, missing
 
 
-def _empty_summary(tag: dict) -> dict:
-    """无信息可总结：文档要求 value 为空串、is_match=false。"""
-    return {
-        "id": tag.get("id") or "",
-        "dimension": tag["name"],
-        "is_match": False,
-        "value": "",
-        "remarks": "相关维度均为「未提及」，无可总结内容",
-        "original_utterances": "",
-    }
-
-
 def repair_summary(
     parsed: Any, tag: dict, turns: list[dict]
 ) -> tuple[dict, list[str]]:
     """一个总结标签 → 单个对象。返回 ``(item, 问题清单)``；问题清单非空时值得重试一次。"""
-    cand = None
-    if isinstance(parsed, dict):
-        for key in ("value", "summary", "items", "标签"):
-            v = parsed.get(key)
-            if isinstance(v, list) and v and isinstance(v[0], dict):
-                cand = v[0]
-                break
-            if isinstance(v, str):
-                cand = {"value": v, "remarks": parsed.get("remarks") or "",
-                        "refs": parsed.get("refs") or [],
-                        "original_utterances": parsed.get("original_utterances") or ""}
-                break
-        if cand is None and isinstance(parsed.get("value"), (str, int, float)):
-            cand = parsed
-    elif isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
-        cand = parsed[0]
-    if cand is None:
-        return _empty_summary(tag), ["返回结构不是 {value/summary} 对象，也收不到数组"]
-
-    value = str(cand.get("value") or cand.get("summary") or "").strip()
-    refs, bad = _norm_refs(cand, len(turns))
-    issues: list[str] = []
-    if bad:
-        issues.append(f"引用编号越界 {bad}")
-    if not value:
-        return _empty_summary(tag), issues or ["总结句为空"]
-    if len(value) > 600:
-        value = value[:600].rstrip() + "…"
-        issues.append("总结句超 600 字，程序截到 600")
-    quote = backfill_quotes(turns, refs,
-                           str(cand.get("original_utterances") or ""))
-    if not quote:
-        issues.append("既没给证据编号，也没复述原文，证据栏空着")
-    return {
-        "id": tag.get("id") or "",
-        "dimension": tag["name"],
-        "is_match": True,
-        "value": value,
-        "remarks": str(cand.get("remarks") or "").strip(),
-        "original_utterances": quote,
-        "_refs": refs,
-    }, issues
+    return tp.repair_summary(PIPELINE, parsed, tag, turns)
 
 
 def facts_for_summary(tag: dict, items: list[dict]) -> str:
-    """把相关维度的取值 + 证据编号拼成给总结 prompt 的事实清单。"""
-    src = [i for i in items if i["id"] in set(tag["dims"])]
-    lines = []
-    for i in src:
-        refs = ",".join(f"[{n}]" for n in (i.get("_refs") or []))
-        lines.append(
-            f"- {i['id']} {i['dimension']}：{i['value']}"
-            + (f"（依据 {refs}）" if refs else "")
-            + (f"；说明：{i['remarks']}" if i.get("remarks") else "")
-        )
-    return "\n".join(lines) if lines else "- （该标签相关的维度全部未提及）"
+    """相关维度的**已校验取值** → 总结唯一能读到的事实（不放 remarks，也不放编号）。"""
+    return tp.facts_for_summary(PIPELINE, tag, items)
+
+
+def audit_summary(text: str, facts_text: str, items: list[dict]) -> list[str]:
+    """总结句 vs 已校验取值，列出「清单里找不到出处的说法」。"""
+    return tp.audit_summary(PIPELINE, text, facts_text, items)
 
 
 def related_all_missing(tag: dict, items: list[dict]) -> bool:
     """相关维度是不是全「未提及」—— 是的话没必要再花一次模型调用。"""
-    rel = [i for i in items if i["id"] in set(tag["dims"])]
-    if not rel:
-        return True
-    return all(i["value"] == MISSING_VALUE for i in rel)
+    return tp.related_all_missing(PIPELINE, tag, items)
 
 
 def build_summary_prompt(tag: dict, facts_text: str, turns_text: str) -> tuple[str, str]:
@@ -741,8 +526,8 @@ def build_summary_prompt(tag: dict, facts_text: str, turns_text: str) -> tuple[s
 
     ``tag`` 传生效标签（``prompt_parts.get_tag``），所以「这个标签要讲什么」在页面上
     改完，下一次调用就用新说法；提问模板里那个 ``{dialogue}`` 也可以被删掉 —— 每个
-    总结调用各带一份 1.5 万字对话是实测整条链路一半的输入量，而编号已经随取值列在
-    ``{facts}`` 里了，删掉不影响证据回填（原文由程序按编号补）。
+    总结调用各带一份 1.5 万字对话是实测整条链路一半的输入量，而 ``{facts}`` 只有已校验
+    的取值（实测七个标签合计 498 字，同一份对话改前带 remarks 是 2,991 字），删掉原文不改变任何结论，只改变账单。
     """
     node = summary_node(tag)
     tpl = pp.effective_system_template(node)
@@ -757,24 +542,11 @@ def build_summary_prompt(tag: dict, facts_text: str, turns_text: str) -> tuple[s
     return system, user
 
 
-def validate_group_shape(parsed: Any, ids: list[str]) -> bool:
-    """组级粗校验：至少答了一个我们问的维度。细节交给 ``repair_items``。"""
-    got = {str(i.get("id") or "").strip() for i in _coerce_items(parsed)}
-    return bool(got & set(ids))
+validate_group_shape = tp.validate_group_shape
 
 
-def validate_summary_shape(parsed: Any) -> bool:
-    """总结级粗校验：能看出是个带取值字段的对象/数组。"""
-    if isinstance(parsed, list):
-        return bool(parsed) and all(isinstance(x, dict) for x in parsed)
-    if isinstance(parsed, dict):
-        return any(k in parsed for k in ("value", "summary", "items", "remarks"))
-    return False
+validate_summary_shape = tp.validate_summary_shape
 
-
-# ---------------------------------------------------------------------------
-# 四、调用编排：一次整组，不合格再定向追问一轮
-# ---------------------------------------------------------------------------
 
 def _row_source(node: str, key: str) -> str:
     """覆盖表里这一段是「哪一层」给的：node / flow / default（读不到就当作没配）。
@@ -832,6 +604,21 @@ def resolved_runtime(node: str) -> dict:
         model_key="TAG_LLM_MODEL", thinking_key="TAG_LLM_THINKING")
 
 
+def _llm_for(node: str) -> dict:
+    """这一次调用打给谁、``enable_thinking`` 发不发、账上记哪一档。
+
+    三个字段分开是必要的：「页面上配了思考但这个模型族不认这个键」在账上必须和真开了
+    区分得开。回落链（本节点 > 段级 > 设置中心 ``TAG_LLM_MODEL`` > 默认大模型 > ``.env``
+    > 兜底）的本体在 :mod:`common.node_runtime`，这里只喂标签提取自己的两个专属键。
+    """
+    model = _node_model(node)
+    thinking = pp.node_thinking(node)
+    if thinking is None:
+        thinking = settings.get_bool("TAG_LLM_THINKING")
+    return {"model": model, "thinking": thinking,
+            "thinking_sent": _thinking_sent(node, model)}
+
+
 async def _call(
     system: str, user: str, *, validate, attempts: int | None, node: str = ""
 ) -> dict:
@@ -844,118 +631,34 @@ async def _call(
     思考模式只有 qwen3.x 这一代吃这个参数（判定在 ``chat_completion`` 里），而且这条
     流程跑在后台、客户看不到中间过程，所以默认关。
 
-    ``usage_out`` 传空桶进去，返回里的 ``usage`` 就是这一次调用（含重试的每遍）真花掉
+    ``usage_out`` 传空桶进去，返回里的 ``usage`` 就是这一次调用（含重试的每一遍）真花掉
     的 token —— 之前算成本靠「字数 × 系数」倒推，缓存命中没有只能信文档。
     """
-    model = _node_model(node)
-    thinking = pp.node_thinking(node)
-    if thinking is None:
-        thinking = settings.get_bool("TAG_LLM_THINKING")
+    runtime = _llm_for(node)
     return await chat_with_retry(
         system, user,
-        model=model,
+        model=runtime["model"],
         temperature=0.1,
         max_retries=attempts or settings.get_int("TAG_LLM_ATTEMPTS"),
         parse=_safe_json,
         validate=validate,
         retry_prompt="上次输出不符合要求，这次严格只输出规定的 JSON 对象。",
-        enable_thinking=thinking,
+        enable_thinking=runtime["thinking"],
         usage_out={},
     )
-
-
-def _retry_reason(notes: list[dict], missing: list[str]) -> str:
-    """把上一轮的问题写成模型听得懂的一句话，用于定向重试的追问。"""
-    parts = []
-    for n in notes:
-        if n.get("action") in ("drop", "model_failed", "retry_failed"):
-            parts.append(f"维度 {n.get('id')}：{n.get('why')}")
-    if missing:
-        parts.append(f"这些维度一个对象都没给：{', '.join(missing)}")
-    seen, uniq = set(), []
-    for p in parts:
-        if p not in seen:
-            seen.add(p)
-            uniq.append(p)
-    return "；".join(uniq[:8]) or "上一轮没有覆盖到这些维度，或取值不在要求范围内。"
 
 
 async def extract_group(
     group_key: str, turns: list[dict], turns_text: str, *, attempts: int | None = None
 ) -> dict:
-    """跑一组维度的提取：整组一轮，缺谁追问谁，第二轮还不合格就带着账本交下一步补。
+    """跑一组维度的提取，返回 ``{"group", "items", "notes", "missing", "attempts",
+    "prompt_chars", "model", "thinking", "usage", "prompt"}``。
 
-    返回 ``{"group", "items", "notes", "missing", "attempts", "prompt_chars", "model",
-    "thinking", "usage"}``。
-    这一步不抛错、不返回 fail —— 缺的维度由核对表补「未提及」。把「必须完美」换成
-    「必须齐全 + 全程记账」，才是这条流程能稳定把每一项都交回的原因。
+    骨架是 ``PIPELINE.run_extract_unit``：整组一轮、缺谁追问谁、第二轮还不合格就带着
+    账本交下一步补。这一步不抛错、不返回 fail —— 缺的维度由核对表补「未提及」。
     """
-    node = f"extract_{group_key}"
-    want = group_dim_ids(group_key)
-    known = speakers_known(turns)
-    notes: list[dict] = []
-    raw: list[dict] = []
-    prompt_chars = 0
-    retry_done = False
-    usage: dict = {}
-
-    system, user = build_group_prompt(group_key, turns_text, speakers_known=known)
-    prompt_chars += len(system) + len(user)
-    res = await _call(system, user,
-                      validate=lambda p: validate_group_shape(p, want),
-                      attempts=attempts, node=node)
-    merge_usage(usage, res.get("usage"))
-    if res["ok"]:
-        raw = _coerce_items(res["result"])
-    else:
-        notes.append({"id": ",".join(want), "action": "model_failed",
-                      "why": res.get("error") or "模型调用失败"})
-    picked, notes1 = _pick(raw, group_key, turns)
-    notes.extend(notes1)
-    items, missing = _finalize(picked, group_key, notes)
-
-    if missing and settings.get_bool("TAG_TARGETED_RETRY"):
-        why = _retry_reason(notes, missing)
-        system2, user2 = build_group_prompt(
-            group_key, turns_text, only_ids=missing, why=why, speakers_known=known)
-        prompt_chars += len(system2) + len(user2)
-        retry_done = True
-        res2 = await _call(system2, user2,
-                           validate=lambda p: validate_group_shape(p, missing),
-                           attempts=1, node=node)
-        merge_usage(usage, res2.get("usage"))
-        if res2["ok"]:
-            picked2, notes2 = _pick(_coerce_items(res2["result"]), group_key, turns)
-            notes.extend(notes2)
-            for did in missing:
-                if picked2.get(did):
-                    picked[did] = picked2[did]  # 定向那轮说了算
-        else:
-            notes.append({"id": ",".join(missing), "action": "retry_failed",
-                          "why": res2.get("error") or "定向重试仍不合格"})
-        items, missing = _finalize(picked, group_key, notes)
-
-    for did in missing:
-        notes.append({"id": did, "action": "missing",
-                      "why": "两轮都没拿到合格取值，核对表按「未提及」补齐"})
-
-    return {
-        "group": group_key,
-        "items": items,
-        "notes": notes,
-        "missing": missing,
-        "attempts": res["attempts"] + (1 if missing else 0),
-        "prompt_chars": prompt_chars,
-        # 服务端回了名字就以它为准：别名展开成哪一代，账上要说实话
-        "model": usage.get("model") or _node_model(node),
-        # 判定用的是发出去那个名字，不是服务端展开后的名字 —— 参数就是按它决定发不发的
-        "thinking": _thinking_sent(node, _node_model(node)),
-        "usage": usage,
-        # 这一组是按哪一版提示词跑出来的：正文哈希 + 实际生效的覆盖来自哪
-        "prompt": pp.prompt_audit(system, user, node),
-        **({"retry_prompt": pp.prompt_audit(system2, user2, node)}
-           if missing and retry_done else {}),
-    }
+    return await PIPELINE.run_extract_unit(
+        _group_unit(group_key), turns, turns_text, attempts=attempts)
 
 
 async def summarize_tag(
@@ -963,93 +666,64 @@ async def summarize_tag(
     *, attempts: int | None = None,
 ) -> dict:
     """跑一个总结标签，返回 ``{"key", "item", "issues", "attempts", "prompt_chars",
-    "model", "thinking", "usage"}``。
+    "model", "thinking", "usage", "skipped", "prompt"}``。
 
-    相关维度全「未提及」时直接给空标签，不花这次模型调用 —— 这种「跳过」在账上是
-    ``usage.calls == 0``，和「调了但一个 token 没回」是两回事，所以照样带 ``usage`` 键。
+    骨架是 ``PIPELINE.run_summary_unit``：相关维度全「未提及」直接跳过、只读已校验取值、
+    写完当场核对、不干净给一次重写机会。
     """
-    tag = pp.get_tag(tag_key)
-    node = summary_node(tag)
-    usage: dict = {}
-    if related_all_missing(tag, items):
-        return {"key": tag_key, "item": _empty_summary(tag), "issues": [],
-                "attempts": 0, "prompt_chars": 0, "model": _node_model(node),
-                "thinking": _thinking_sent(node, _node_model(node)),
-                "usage": usage, "skipped": True}
-    facts = facts_for_summary(tag, items)
-    system, user = build_summary_prompt(tag, facts, turns_text)
-    audit = pp.prompt_audit(system, user, node)
-    res = await _call(system, user, validate=validate_summary_shape,
-                      attempts=attempts, node=node)
-    merge_usage(usage, res.get("usage"))
-    calls = res["attempts"]
-    if not res["ok"]:
-        # 一轮里已经按 TAG_LLM_ATTEMPTS 重试过，不再追加修补调用
-        item, issues = _empty_summary(tag), [f"模型调用失败：{res.get('error')}"]
-    else:
-        item, issues = repair_summary(res["result"], tag, turns)
-        if issues:
-            # 一次修补机会：把问题原话回灌，只补这个标签
-            system2 = system + "\n【上次的问题】" + "；".join(issues) + \
-                "\n这次按标签要求重写，仍然只输出那个 JSON 对象。\n"
-            res2 = await _call(system2, user, validate=validate_summary_shape,
-                               attempts=1, node=node)
-            merge_usage(usage, res2.get("usage"))
-            calls += res2["attempts"]
-            if res2["ok"]:
-                item2, issues2 = repair_summary(res2["result"], tag, turns)
-                if not issues2 or (item2["is_match"] and not item["is_match"]):
-                    item, issues = item2, issues2
-    return {"key": tag_key, "item": item, "issues": issues,
-            "attempts": calls, "prompt_chars": len(system) + len(user),
-            "model": usage.get("model") or _node_model(node),
-            "thinking": _thinking_sent(node, _node_model(node)),
-            "usage": usage, "skipped": False, "prompt": audit}
+    return await PIPELINE.run_summary_unit(
+        {"key": tag_key}, items, turns, turns_text, attempts=attempts)
+
+
+def checklist_merge(by_step: dict[str, dict]) -> tuple[list[dict], list[dict], list[dict]]:
+    """核对表补齐：返回 ``(逐项落位的取值, 补了谁的账, 整组修复账本)``。
+
+    「哪几组参与合并」留在步骤里（那是分组数据），怎么落位、缺了给什么兜底值、
+    为什么缺 —— 通用骨架知道，兜底值和生效值域由这条流程经 ``PIPELINE`` 的回调供给。
+    """
+    return PIPELINE.checklist_merge(by_step)
 
 
 def usage_ledger(entries: list[dict]) -> dict:
-    """把若干次调用的 ``usage`` 合成一份账，进 ``quality.tokens``。
-
-    为什么按模型再分一份：页面现在能让不同节点用不同档（提取走 flash、总结走强一档），
-    而这几档的单价差一个数量级 —— 混在一个总数里就没法算钱，也没法回答「这一刀省下多少」。
-
-    ``cached_ratio`` 是这次真正按前缀命中的输入占比。「对话段前置」那一次改动的效果
-    就看这一个数，不用等月底对账单。取不到 ``cached_tokens`` 时它是 None 而不是 0：
-    网关没回这个字段和「回了 0、缓存一次没命中」是两件完全不同的事。
-    """
-    total: dict = {"prompt": 0, "completion": 0, "total": 0, "cached": 0,
-                   "reasoning": 0, "calls": 0}
-    by_model: dict[str, dict] = {}
-    has_cached_field = False
-    for e in entries:
-        usage = e.get("usage") or {}
-        if not usage:
-            continue
-        merge_usage(total, {k: v for k, v in usage.items() if k != "model"})
-        if "cached" in usage:
-            has_cached_field = True
-        name = usage.get("model") or e.get("model") or "（未知模型）"
-        # 桶从空开始：网关没回 cached_tokens 时，这一档就不该出现 cached 这个数，
-        # 免得读的人把「没统计到」看成「一次没命中」
-        bucket = by_model.setdefault(name, {})
-        merge_usage(bucket, {k: v for k, v in usage.items() if k != "model"})
-    prompt = total.get("prompt") or 0
-    return {
-        **total,
-        "cached_seen": has_cached_field,
-        "cached_ratio": (round(total.get("cached", 0) / prompt, 3)
-                         if has_cached_field and prompt else None),
-        "by_model": by_model,
-    }
+    """若干次调用的 token 合账；``cached_ratio`` 那个「没统计到 ≠ 一次没命中」在公共层。"""
+    return tp.usage_ledger(entries)
 
 
 def count_checklist(items: list[dict]) -> dict:
     """核对表统计：齐不齐、缺谁、有没有跑出一个没登记的 id。"""
-    got = {str(i.get("id")) for i in items}
-    ids = checklist_ids()
-    return {
-        "expected": len(ids),
-        "present": len(got & set(ids)),
-        "missing": [d for d in ids if d not in got],
-        "extra": sorted(got - set(ids)),
-    }
+    return tp.count_checklist(items, checklist_ids())
+
+
+# ---------------------------------------------------------------------------
+# 六、骨架声明：通用层不知道别克、不知道颜色、不知道这 21 个维度
+# ---------------------------------------------------------------------------
+# 这一个对象就是「标签抽取的结构」在本流程的落点：值域读哪一份、prompt 谁拼、特殊规矩
+# 是哪几个 handler、模型档位怎么算，全部在这里一次讲完。业务独有的三条规矩（颜色写法、
+# 预算分档、竞品禁本品）以 ``rule`` 名字注册进去，骨架按名字回调 —— 「先跑通用方法、
+# 特殊要求在它之后做」就是这个注册动作，不是往公共层加 if。
+#
+# ``llm`` / ``call`` 传 lambda 而不是函数名是有意的：骨架每次调用都回读本模块的当前
+# 属性，所以单测打桩 ``rules._call = fake`` 打得动，「节点相关方法」那页改过的实现也
+# 当场生效。直接传函数名等于在 import 时抓了一份引用，桩就白打了。
+
+
+PIPELINE = tp.Pipeline(
+    missing=MISSING_VALUE,
+    dim=pp.get_dim,
+    ids_for=group_dim_ids,
+    checklist_ids=checklist_ids,
+    fallback_item=fallback_item,
+    rules={"color": _canonical_color, "budget": _match_budget},
+    forbid=lambda d, t: _banned_rival(t) if d["id"] == "1683" else None,
+    single_rules=("color", "budget"),
+    build_prompt=build_group_prompt,
+    build_summary_prompt=build_summary_prompt,
+    prompt_kwargs=lambda turns: {"speakers_known": speakers_known(turns)},
+    tag_of=pp.get_tag,
+    node_of_tag=summary_node,
+    llm=lambda node: _llm_for(node),
+    call=lambda system, user, **kw: _call(system, user, **kw),
+    prompt_audit=pp.prompt_audit,
+    attempts_key="TAG_LLM_ATTEMPTS",
+    retry_key="TAG_TARGETED_RETRY",
+)

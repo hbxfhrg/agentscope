@@ -34,27 +34,28 @@ import { invalidate } from "./promptMeta.js";
 
 const btn = (primary, disabled) => ({
   padding: "5px 12px",
-  border: primary ? "0" : "1px solid #30363d",
+  border: primary ? "0" : "1px solid #d0d7de",
   borderRadius: 6,
-  background: primary ? (disabled ? "#30363d" : "#1f6feb") : "transparent",
-  color: "#e6edf3",
+  background: primary ? (disabled ? "#eaeef2" : "#1f6feb") : "transparent",
+  // 白字只配蓝底；置灰以后底变浅，字必须跟着换成浅底上的深灰字
+  color: primary ? (disabled ? "#57606a" : "#fff") : "#1f2328",
   cursor: disabled ? "not-allowed" : "pointer",
   fontSize: 12,
 });
 const box = {
-  border: "1px solid #30363d",
+  border: "1px solid #d0d7de",
   borderRadius: 8,
   padding: "8px 10px",
   margin: "6px 0",
-  background: "#0d1117",
+  background: "#fff",
 };
 const pre = {
   margin: "6px 0 0",
   padding: 8,
-  border: "1px solid #21262d",
+  border: "1px solid #eaeef2",
   borderRadius: 6,
-  background: "#010409",
-  color: "#c9d1d9",
+  background: "#f6f8fa",
+  color: "#57606a",
   fontFamily: "Consolas, monospace",
   fontSize: 12,
   lineHeight: 1.65,
@@ -71,17 +72,17 @@ const TERMINAL = ["succeeded", "failed", "canceled"];
 // 进度行的种类 → 颜色：reject/warn/error 是「这次没记上」和「走到哪儿断的」，
 // 得比正常行抢眼，不然业务扫一眼日志以为一切正常，勾了一条根本没落的改动。
 const KIND_COLOR = {
-  accept: "#7ee787",
-  finish: "#7ee787",
-  saved: "#7ee787",
-  reject: "#ff7b72",
-  error: "#ff7b72",
-  warn: "#d29922",
-  note: "#d29922",
-  model: "#79c0ff",
-  tool: "#8b949e",
-  list: "#8b949e",
-  read: "#8b949e",
+  accept: "#1a7f37",
+  finish: "#1a7f37",
+  saved: "#1a7f37",
+  reject: "#cf222e",
+  error: "#cf222e",
+  warn: "#9e6a03",
+  note: "#9e6a03",
+  model: "#0969da",
+  tool: "#57606a",
+  list: "#57606a",
+  read: "#57606a",
 };
 // 就地重打解本用的那一栏：和看正文用的 <pre> 同字号，改的时候不会跳版
 const ta = {
@@ -91,8 +92,8 @@ const ta = {
   padding: 8,
   border: "1px solid #1f6feb",
   borderRadius: 6,
-  background: "#010409",
-  color: "#e6edf3",
+  background: "#f6f8fa",
+  color: "#1f2328",
   fontFamily: "Consolas, monospace",
   fontSize: 12,
   lineHeight: 1.65,
@@ -101,10 +102,10 @@ const ta = {
   resize: "vertical",
 };
 const STATE_LABEL = {
-  pending: { text: "等你确认", color: "#d29922" },
-  applied: { text: "已生效", color: "#7ee787" },
-  reverted: { text: "已退回", color: "#8b949e" },
-  discarded: { text: "已作废", color: "#8b949e" },
+  pending: { text: "等你确认", color: "#9e6a03" },
+  applied: { text: "已生效", color: "#1a7f37" },
+  reverted: { text: "已退回", color: "#57606a" },
+  discarded: { text: "已作废", color: "#57606a" },
 };
 
 // 模型这次打了几遍、吃了多少 token，折算成人看得懂的一句「花了多少」。
@@ -505,11 +506,11 @@ export default function PromptParse({ type, flowName, msg, onMsg, onClose, onCha
     >
       <div style={small}>
         把业务自己写的那份提示词（或一段需求）原样贴进来，模型会把它翻译成「这条流程的哪几个格子
-        改成什么」。它<b style={{ color: "#e6edf3" }}>只产草稿</b>：逐条看过、勾中、点生效，
+        改成什么」。它<b style={{ color: "#1f2328" }}>只产草稿</b>：逐条看过、勾中、点生效，
         才写进覆盖表；没勾的一条不落；落不进可配格子的要求只会列出来提醒你要改流程代码。
-        翻译得不合口径时，勾中的那一行可以<b style={{ color: "#e6edf3" }}>就地重打</b>
+        翻译得不合口径时，勾中的那一行可以<b style={{ color: "#1f2328" }}>就地重打</b>
         —— 你打的文字就是最终生效的那版，服务端拿它照样过一次流程自己的校验。
-        拆解要在服务器上跑一分多钟：点了之后<b style={{ color: "#e6edf3" }}>关掉这一屏也不会停</b>
+        拆解要在服务器上跑一分多钟：点了之后<b style={{ color: "#1f2328" }}>关掉这一屏也不会停</b>
         ，进度和跑完的草稿都记在这条任务上，回来接着看。
       </div>
 
@@ -524,10 +525,10 @@ export default function PromptParse({ type, flowName, msg, onMsg, onClose, onCha
                 width: "100%",
                 minHeight: 180,
                 padding: 10,
-                border: "1px solid #30363d",
+                border: "1px solid #d0d7de",
                 borderRadius: 8,
-                background: "#010409",
-                color: "#e6edf3",
+                background: "#f6f8fa",
+                color: "#1f2328",
                 fontFamily: "Consolas, monospace",
                 fontSize: 13,
                 lineHeight: 1.7,
@@ -559,7 +560,7 @@ export default function PromptParse({ type, flowName, msg, onMsg, onClose, onCha
       )}
 
       {err && (
-        <div style={{ ...box, borderColor: "#f85149", color: "#ff7b72", fontSize: 12 }}>
+        <div style={{ ...box, borderColor: "#cf222e", color: "#cf222e", fontSize: 12 }}>
           {err}
           <button style={{ ...btn(false), marginLeft: 10 }} onClick={() => setErr("")}>
             知道了
@@ -619,11 +620,11 @@ export default function PromptParse({ type, flowName, msg, onMsg, onClose, onCha
           {tab === "doc" && (
             <>
               <div style={small}>
-                这份文档是把上面勾中的那些行按格子标题排出来的，<b style={{ color: "#e6edf3" }}>不是</b>
+                这份文档是把上面勾中的那些行按格子标题排出来的，<b style={{ color: "#1f2328" }}>不是</b>
                 让模型再写一篇 —— 内容和运行时拼给模型的那份同源。已生效的那一版就是业务平时该看的那一份。
               </div>
               {overrideCount > 0 && (
-                <div style={{ ...small, color: "#e3b341", marginTop: 4 }}>
+                <div style={{ ...small, color: "#9e6a03", marginTop: 4 }}>
                   下面这 {overrideCount} 条的正文你在上面重打过：这一栏还是模型最初拆出来的那份，
                   落库和生效后的模板用的是你改过的那版（「逐条改动」那一栏才是最终文字）。
                 </div>
@@ -649,7 +650,7 @@ export default function PromptParse({ type, flowName, msg, onMsg, onClose, onCha
                 过不了的原样退回给你。
               </span>
               {matNeeded.length > 0 && (
-                <span style={{ fontSize: 12, color: matMissing.length ? "#ff7b72" : "#e3b341" }}>
+                <span style={{ fontSize: 12, color: matMissing.length ? "#cf222e" : "#9e6a03" }}>
                   {matNeeded.length} 条要把公共块写成自己的文字：
                   {matMissing.length
                     ? `还没勾「确认字面化」的那 ${matMissing.length} 条不会生效`
@@ -657,7 +658,7 @@ export default function PromptParse({ type, flowName, msg, onMsg, onClose, onCha
                 </span>
               )}
               {overrideCount > 0 && (
-                <span style={{ fontSize: 12, color: "#7ee787" }}>
+                <span style={{ fontSize: 12, color: "#1a7f37" }}>
                   {overrideCount} 条你重打过：落库的是你打的这一版，不是模型给的那版
                 </span>
               )}
@@ -718,7 +719,7 @@ export default function PromptParse({ type, flowName, msg, onMsg, onClose, onCha
               {ago(d.applied_at || d.created_at)} · 拆出 {d.edit_count} 条 · 拦下 {d.blocked_count} 条 ·{" "}
               <code>{d.model || "-"}</code> · {d.updated_by || "-"}
             </span>
-            {d.error && <span style={{ fontSize: 12, color: "#ff7b72" }}>{d.error}</span>}
+            {d.error && <span style={{ fontSize: 12, color: "#cf222e" }}>{d.error}</span>}
             <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
               <button style={btn(false)} disabled={!!busy} onClick={() => openDoc(d.doc_id)}>
                 看这一版
@@ -742,7 +743,7 @@ export default function PromptParse({ type, flowName, msg, onMsg, onClose, onCha
 }
 
 function StateChip({ state }) {
-  const s = STATE_LABEL[state] || { text: state || "-", color: "#8b949e" };
+  const s = STATE_LABEL[state] || { text: state || "-", color: "#57606a" };
   return (
     <span style={{ fontSize: 11, color: s.color, border: `1px solid ${s.color}55`, borderRadius: 10, padding: "1px 8px" }}>
       {s.text}
@@ -774,7 +775,7 @@ function RunPanel({ run, onCollapse }) {
         <span style={small}>
           {waited} · 进度 {run.lines.length} 行 · 状态 <code>{run.status}</code>
         </span>
-        <span style={{ ...small, color: spent ? "#79c0ff" : "#484f58" }}>
+        <span style={{ ...small, color: spent ? "#0969da" : "#afb8c1" }}>
           {spent ? `已花 ${spentText(spent)}` : "还没回第一笔 token 账"}
         </span>
       </div>
@@ -792,9 +793,9 @@ function RunPanel({ run, onCollapse }) {
               marginTop: 8,
               maxHeight: 300,
               overflowY: "auto",
-              border: "1px solid #21262d",
+              border: "1px solid #eaeef2",
               borderRadius: 6,
-              background: "#010409",
+              background: "#f6f8fa",
               padding: 8,
               fontFamily: "Consolas, monospace",
               fontSize: 12,
@@ -803,10 +804,10 @@ function RunPanel({ run, onCollapse }) {
           >
             {run.lines.map((l, i) => (
               <div key={i} style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
-                <span style={{ color: "#484f58", flex: "0 0 52px", textAlign: "right" }}>
+                <span style={{ color: "#afb8c1", flex: "0 0 52px", textAlign: "right" }}>
                   {l.secs == null ? "" : `${l.secs}s`}
                 </span>
-                <span style={{ color: KIND_COLOR[l.kind] || "#c9d1d9", wordBreak: "break-word" }}>
+                <span style={{ color: KIND_COLOR[l.kind] || "#57606a", wordBreak: "break-word" }}>
                   {l.text}
                 </span>
               </div>
@@ -818,7 +819,7 @@ function RunPanel({ run, onCollapse }) {
         </>
       )}
       {run.err && (
-        <div style={{ marginTop: 8, color: "#ff7b72", fontSize: 12 }}>
+        <div style={{ marginTop: 8, color: "#cf222e", fontSize: 12 }}>
           这一条没走到草稿：{run.err}
         </div>
       )}
@@ -883,7 +884,7 @@ function DraftBody({ draft, editable, checked, setChecked, mat, setMat, open, se
         <Group
           title={`二、引不出原文的改动 · ${loose.length} 条`}
           note="模型自己加的（业务没说这句话）。默认不勾 —— 一次误解析能把整条流程的判定口径改掉，而看不出是模型加的。"
-          tone="#d29922"
+          tone="#9e6a03"
         >
           {loose.map((e) => (
             <EditRow key={e.ref} {...rowProps(e)} />
@@ -903,15 +904,15 @@ function DraftBody({ draft, editable, checked, setChecked, mat, setMat, open, se
                   {editable && (
                     <input type="checkbox" checked={!!checked[k]} onChange={() => toggle(k)} />
                   )}
-                  <code style={{ color: "#7ee787" }}>{p.name}</code>
+                  <code style={{ color: "#1a7f37" }}>{p.name}</code>
                   <span style={small}>{p.creates ? "新建这一行" : "改已有值"}</span>
                   <span style={small}>{(p.before || "").length} → {text.length} 字</span>
-                  {rewritten && <span style={{ fontSize: 11, color: "#7ee787" }}>你重打过</span>}
+                  {rewritten && <span style={{ fontSize: 11, color: "#1a7f37" }}>你重打过</span>}
                   {p.human_edited && (
-                    <span style={{ fontSize: 11, color: "#7ee787" }}>生效前你改过这一版</span>
+                    <span style={{ fontSize: 11, color: "#1a7f37" }}>生效前你改过这一版</span>
                   )}
                   {p.unsourced && (
-                    <span style={{ fontSize: 11, color: "#d29922" }}>原文里引不出这句</span>
+                    <span style={{ fontSize: 11, color: "#9e6a03" }}>原文里引不出这句</span>
                   )}
                   {editable && checked[k] && !edit[k] && (
                     <button style={{ ...btn(false), marginLeft: "auto", fontSize: 11 }}
@@ -953,15 +954,15 @@ function DraftBody({ draft, editable, checked, setChecked, mat, setMat, open, se
         <Group
           title={`四、被拦下的 · ${blocked.length} 条`}
           note="清单里没这个格子、模型档位、或过不了流程自己的校验。这些不会生效，也不用管。"
-          tone="#8b949e"
+          tone="#57606a"
         >
           {blocked.map((b, i) => (
-            <div key={`${b.ref || "x"}-${i}`} style={{ ...box, borderColor: "#30363d" }}>
+            <div key={`${b.ref || "x"}-${i}`} style={{ ...box, borderColor: "#d0d7de" }}>
               <div style={{ fontSize: 12 }}>
-                <code style={{ color: "#8b949e" }}>{b.ref || b.name || "?"}</code>
+                <code style={{ color: "#57606a" }}>{b.ref || b.name || "?"}</code>
                 {b.label && <span style={small}> · {b.label}</span>}
               </div>
-              <div style={{ fontSize: 12, color: "#ff7b72" }}>{b.error}</div>
+              <div style={{ fontSize: 12, color: "#cf222e" }}>{b.error}</div>
             </div>
           ))}
         </Group>
@@ -974,7 +975,7 @@ function DraftBody({ draft, editable, checked, setChecked, mat, setMat, open, se
         >
           {notes.map((n, i) => (
             <div key={i} style={box}>
-              <div style={{ fontSize: 12, color: "#e3b341" }}>{n.need}</div>
+              <div style={{ fontSize: 12, color: "#9e6a03" }}>{n.need}</div>
               {n.quote && <div style={small}>出处：{n.quote}</div>}
             </div>
           ))}
@@ -987,7 +988,7 @@ function DraftBody({ draft, editable, checked, setChecked, mat, setMat, open, se
 function Group({ title, note, children, tone }) {
   return (
     <div style={{ marginTop: 12 }}>
-      <div style={{ fontSize: 13, fontWeight: 600, color: tone || "#e6edf3" }}>{title}</div>
+      <div style={{ fontSize: 13, fontWeight: 600, color: tone || "#1f2328" }}>{title}</div>
       <div style={small}>{note}</div>
       {children}
     </div>
@@ -999,7 +1000,7 @@ function EditRow({ e, editable, checked, onCheck, mat, onMat, open, onOpen,
   const rewritten = value !== undefined && value !== e.content;
   const text = rewritten ? value : e.content;
   return (
-    <div style={{ ...box, borderColor: checked ? "#1f6feb" : "#30363d" }}>
+    <div style={{ ...box, borderColor: checked ? "#1f6feb" : "#d0d7de" }}>
       <div style={{ display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap" }}>
         {editable && <input type="checkbox" checked={checked} onChange={onCheck} />}
         <b style={{ fontSize: 13 }}>{e.label}</b>
@@ -1008,18 +1009,18 @@ function EditRow({ e, editable, checked, onCheck, mat, onMat, open, onOpen,
           {e.before?.length ?? 0} 字 → {(text || "").length} 字
         </span>
         {e.whole && <span style={small}>整份模板</span>}
-        {rewritten && <span style={{ fontSize: 11, color: "#7ee787" }}>你重打过</span>}
+        {rewritten && <span style={{ fontSize: 11, color: "#1a7f37" }}>你重打过</span>}
         {e.human_edited && (
-          <span style={{ fontSize: 11, color: "#7ee787" }}>生效前你改过这一版</span>
+          <span style={{ fontSize: 11, color: "#1a7f37" }}>生效前你改过这一版</span>
         )}
         {e.unsourced && (
-          <span style={{ fontSize: 11, color: "#d29922" }}>原文里引不出这句</span>
+          <span style={{ fontSize: 11, color: "#9e6a03" }}>原文里引不出这句</span>
         )}
         {e.needs_materialize && (
-          <span style={{ fontSize: 11, color: "#e3b341" }}>要把公共块写成自己的文字</span>
+          <span style={{ fontSize: 11, color: "#9e6a03" }}>要把公共块写成自己的文字</span>
         )}
         {e.materialized && (
-          <span style={{ fontSize: 11, color: "#e3b341" }}>这块已写成自己的文字</span>
+          <span style={{ fontSize: 11, color: "#9e6a03" }}>这块已写成自己的文字</span>
         )}
         <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
           {editable && checked && (
@@ -1035,7 +1036,7 @@ function EditRow({ e, editable, checked, onCheck, mat, onMat, open, onOpen,
       {e.quote && <div style={small}>出处：{e.quote}</div>}
       {e.why && <div style={small}>模型的说法：{e.why}</div>}
       {e.needs_materialize && editable && (
-        <label style={{ ...small, marginTop: 4, display: "block", color: mat ? "#e3b341" : "#ff7b72" }}>
+        <label style={{ ...small, marginTop: 4, display: "block", color: mat ? "#9e6a03" : "#cf222e" }}>
           <input type="checkbox" checked={mat} onChange={onMat} /> 确认字面化：改公共段以后这一格不再跟过来，
           这几块的内容由我负责（不勾这一条不会生效）
         </label>
@@ -1075,11 +1076,11 @@ function Receipt({ kind, data }) {
   if (kind === "revert") {
     return (
       <div style={{ ...box, borderColor: "#9e6a03" }}>
-        <div style={{ fontSize: 13, fontWeight: 600, color: "#e3b341" }}>
+        <div style={{ fontSize: 13, fontWeight: 600, color: "#9e6a03" }}>
           退回：还原了 {(data.restored || []).length} 项
         </div>
         {(data.overwritten || []).length > 0 && (
-          <div style={{ ...small, color: "#ff7b72" }}>
+          <div style={{ ...small, color: "#cf222e" }}>
             这几格在生效之后又被人工改过，那一次改动被这次退回覆盖了（要恢复请去段清单重打）：
             {(data.overwritten || []).map((o, i) => (
               <div key={i}>· {o.ref} —— {o.note}</div>
@@ -1091,14 +1092,14 @@ function Receipt({ kind, data }) {
   }
   const fp = (data.fingerprints || []).filter((f) => f.changed);
   return (
-    <div style={{ ...box, borderColor: "#238636" }}>
-      <div style={{ fontSize: 13, fontWeight: 600, color: "#7ee787" }}>
+    <div style={{ ...box, borderColor: "#1a7f37" }}>
+      <div style={{ fontSize: 13, fontWeight: 600, color: "#1a7f37" }}>
         生效：落了 {data.applied.length + data.applied_params.length} 条
         {data.skipped?.length > 0 && ` · 没勾 ${data.skipped.length} 条`}
         {data.failed?.length > 0 && ` · 落库时没过校验 ${data.failed.length} 条`}
       </div>
       {data.failed?.length > 0 && (
-        <div style={{ ...small, color: "#ff7b72" }}>
+        <div style={{ ...small, color: "#cf222e" }}>
           {data.failed.map((f, i) => (
             <div key={i}>· {f.label || f.ref}：{f.error}</div>
           ))}

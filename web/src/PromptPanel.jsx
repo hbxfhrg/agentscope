@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import * as api from "./api.js";
+import ModelSelect from "./ModelSelect.jsx";
 import TemplateEditor from "./TemplateEditor.jsx";
 import { SOURCE_LABEL, isRuntime, usePromptMeta } from "./promptMeta.js";
 
@@ -19,14 +20,15 @@ import { SOURCE_LABEL, isRuntime, usePromptMeta } from "./promptMeta.js";
 
 // 段落清单这份底账（含来源说法、isRuntime）收在 promptMeta.js，与流程级总览层共用一份。
 
-const box = { border: "1px solid #30363d", borderRadius: 6, padding: 8, margin: "6px 0" };
-const small = { fontSize: 11, color: "#8b949e", lineHeight: 1.7 };
+const box = { border: "1px solid #d0d7de", borderRadius: 6, padding: 8, margin: "6px 0" };
+const small = { fontSize: 11, color: "#57606a", lineHeight: 1.7 };
 const btn = (primary, disabled) => ({
   padding: "4px 10px",
-  border: primary ? "0" : "1px solid #30363d",
+  border: primary ? "0" : "1px solid #d0d7de",
   borderRadius: 6,
-  background: primary ? (disabled ? "#30363d" : "#1f6feb") : "transparent",
-  color: "#e6edf3",
+  background: primary ? (disabled ? "#eaeef2" : "#1f6feb") : "transparent",
+  // 白字只配蓝底；置灰以后底变浅，字必须跟着换成浅底上的深灰字
+  color: primary ? (disabled ? "#57606a" : "#fff") : "#1f2328",
   cursor: disabled ? "not-allowed" : "pointer",
   fontSize: 12,
 });
@@ -41,15 +43,23 @@ const FROM_LABEL = {
   flow: "公共段",
   settings: "设置中心 · 本流程专属档",
   global: "设置中心 · 默认大模型",
-  env: ".env 的 DASHSCOPE_MODEL",
-  default: "代码兜底 qwen-max",
+  env: ".env",
+  default: "代码兜底",
 };
 
-// 「设置中心」这一层还要说出是哪个键：标签提取在这层有两个（TAG_LLM_MODEL /
+// 「设置中心」「.env」这两层还要说出是哪个键：标签提取在这层有两个（TAG_LLM_MODEL /
 // TAG_LLM_THINKING），只写「设置中心 · 标签提取模型」，思考那一档就会被显示成模型的。
 // 键名由后端随档位一起回（*_from_key），所以这句话对所有流程都是准的。
-const fromLabel = (tag, key) =>
-  (tag === "settings" && key ? `设置中心 · ${key}` : FROM_LABEL[tag] || tag);
+// 代码兜底那一层带模型名：识别流程兜的是 qwen-vl-max，写死 qwen-max 会和前面那格
+// 「模型 qwen-vl-max」自己打自己。思考那一档没有模型名可带（它的兜底是「这个键别
+// 发」），所以没传模型名时不能说成兜底某个模型，否则「思考 关 · 来自 代码兜底
+// qwen-max」会被读成「这个模型给的」。
+const fromLabel = (tag, key, model) =>
+  (tag === "settings" && key ? `设置中心 · ${key}`
+    : tag === "env" && key ? `.env 的 ${key}`
+    : tag === "default" && model ? `代码兜底 ${model}`
+    : tag === "default" ? "这一层没人表态"
+    : FROM_LABEL[tag] || tag);
 
 // 枚举候选值在页面上说人话：接口存的是英文短码，别改存储也别改校验器
 const CHOICE_LABEL = {
@@ -89,7 +99,7 @@ function Tech({ text }) {
         .split(/([A-Za-z][A-Za-z0-9._-]*|\.env)/g)
         .map((seg, i) =>
           TECH.test(seg) ? (
-            <code key={i} style={{ color: "#e6edf3" }}>
+            <code key={i} style={{ color: "#1f2328" }}>
               {seg}
             </code>
           ) : (
@@ -114,7 +124,7 @@ const runtimeText = (p) => {
   return v;
 };
 
-export default function PromptPanel({ type, node, onMsg }) {
+export default function PromptPanel({ type, node, onMsg, onChanged }) {
   const { meta, err: loadErr, refresh } = usePromptMeta(type);
   const [open, setOpen] = useState(null); // {node, part}
   const [detail, setDetail] = useState(null);
@@ -169,8 +179,8 @@ export default function PromptPanel({ type, node, onMsg }) {
     [meta, entry]
   );
 
-  if (loadErr) return <div style={{ fontSize: 13, color: "#ff7b72" }}>{loadErr}</div>;
-  if (!meta) return <div style={{ fontSize: 12, color: "#8b949e" }}>段落清单加载中…</div>;
+  if (loadErr) return <div style={{ fontSize: 13, color: "#cf222e" }}>{loadErr}</div>;
+  if (!meta) return <div style={{ fontSize: 12, color: "#57606a" }}>段落清单加载中…</div>;
   if (!entry) {
     // 「试试点哪个节点」这句提示得按当前流程的清单说：只有标签提取有 extract_base /
     // summary_rival，文本质检的可配节点叫 extract / sensitive_check。
@@ -179,7 +189,7 @@ export default function PromptPanel({ type, node, onMsg }) {
       .filter((x) => !x.endsWith(".*") && !x.startsWith("dim:"))
       .slice(0, 3);
     return (
-      <div style={{ fontSize: 12, color: "#8b949e", lineHeight: 1.8 }}>
+      <div style={{ fontSize: 12, color: "#57606a", lineHeight: 1.8 }}>
         这个节点没有可配的分段（汇合 / 并行组这类节点不直接对一次模型调用）。
         {hints.length > 0 && (
           <>
@@ -187,7 +197,7 @@ export default function PromptPanel({ type, node, onMsg }) {
             {hints.map((h, i) => (
               <span key={h}>
                 {i > 0 && "、"}
-                <b style={{ color: "#e6edf3" }}>{h}</b>
+                <b style={{ color: "#1f2328" }}>{h}</b>
               </span>
             ))}{" "}
             那种步骤节点试试。
@@ -232,7 +242,12 @@ export default function PromptPanel({ type, node, onMsg }) {
 
   // 段清单里带着「这段有没有被覆盖 / 多少字 / 哪些槽位脱钩了」，写完必须重拉一次，
   // 否则页面上那行还挂着旧状态 —— 整份模板编辑器保存后走的也是这一条。
-  const reloadMeta = () => refresh().catch((e) => {
+  // onChanged 是往上一层报「改过段落了」：图上大页签那枚「已改 N 段」数的是全流程的
+  // 覆盖行数，只有后端知道，所以这里只负责提醒它去重新问一次。
+  const reloadMeta = () => refresh().then((v) => {
+    onChanged?.();
+    return v;
+  }).catch((e) => {
     onMsg("段落清单没刷新：" + e.message + "（正文已存，刷新页面再看这一行）");
     return null;
   });
@@ -259,21 +274,21 @@ export default function PromptPanel({ type, node, onMsg }) {
     return (
       <div key={`${owner}:${p.key}`} style={box}>
         <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
-          <span style={{ color: "#e6edf3" }}>{p.label}</span>
-          <span style={{ color: "#8b949e", fontSize: 11 }}>
+          <span style={{ color: "#1f2328" }}>{p.label}</span>
+          <span style={{ color: "#57606a", fontSize: 11 }}>
             {p.scope === "system" ? "system" : p.scope === "user" ? "user"
               : p.scope === "runtime" ? "运行参数" : "字段"}
             {!rt && <>{" · "}{p.default_chars ?? 0} 字</>}
             {p.whole && !rt && " · 整份"}
           </span>
           {p.detached?.length > 0 && (
-            <span style={{ color: "#e3b341", fontSize: 11 }}
+            <span style={{ color: "#9e6a03", fontSize: 11 }}
                   title="这份正文里没有这些槽位了：改公共段、改维度值域都不再管到这一块">
               已按文字固定：{p.detached.map((s) => `{${s}}`).join(" ")}
             </span>
           )}
           {rt && (
-            <span style={{ color: "#7ee787", fontSize: 11 }}>
+            <span style={{ color: "#1a7f37", fontSize: 11 }}>
               现在生效：{runtimeText(p)}
             </span>
           )}
@@ -328,7 +343,7 @@ export default function PromptPanel({ type, node, onMsg }) {
               <br />
               上限 {detail.max_chars} 字，当前 {draft.length} 字
               {draft.length > detail.max_chars && (
-                <span style={{ color: "#ff7b72" }}> · 超了，保存会被拒</span>
+                <span style={{ color: "#cf222e" }}> · 超了，保存会被拒</span>
               )}
             </div>
 
@@ -342,8 +357,8 @@ export default function PromptPanel({ type, node, onMsg }) {
                     style={{
                       ...small,
                       whiteSpace: "pre-wrap",
-                      background: "#161b22",
-                      border: "1px solid #30363d",
+                      background: "#f6f8fa",
+                      border: "1px solid #d0d7de",
                       borderRadius: 6,
                       padding: 8,
                       maxHeight: 160,
@@ -361,30 +376,20 @@ export default function PromptPanel({ type, node, onMsg }) {
                 type="number"
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
-                style={{ ...box, width: 90, color: "#e6edf3", background: "#0d1117", fontSize: 13 }}
+                style={{ ...box, width: 90, color: "#1f2328", background: "#fff", fontSize: 13 }}
               />
             ) : detail.kind === "model" ? (
-              <input
-                type="text"
+              <ModelSelect
                 value={draft}
-                spellCheck={false}
-                placeholder={`留空 = ${detail.follow_label || FOLLOW_FALLBACK}`}
-                onChange={(e) => setDraft(e.target.value)}
-                style={{
-                  ...box,
-                  width: "100%",
-                  boxSizing: "border-box",
-                  color: "#e6edf3",
-                  background: "#0d1117",
-                  fontSize: 12.5,
-                  fontFamily: "Consolas, 'Courier New', monospace",
-                }}
+                onChange={setDraft}
+                emptyLabel={`留空 = ${detail.follow_label || FOLLOW_FALLBACK}`}
+                style={{ width: "100%", fontSize: 12.5 }}
               />
             ) : detail.kind === "enum" ? (
               <select
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
-                style={{ ...box, color: "#e6edf3", background: "#0d1117", fontSize: 13 }}
+                style={{ ...box, color: "#1f2328", background: "#fff", fontSize: 13 }}
               >
                 {(detail.choices || []).map((c) => (
                   <option key={c} value={c}>
@@ -404,9 +409,9 @@ export default function PromptPanel({ type, node, onMsg }) {
                   fontSize: 12.5,
                   lineHeight: 1.6,
                   fontFamily: "Consolas, 'Courier New', monospace",
-                  color: "#e6edf3",
-                  background: "#0d1117",
-                  border: "1px solid #30363d",
+                  color: "#1f2328",
+                  background: "#fff",
+                  border: "1px solid #d0d7de",
                   borderRadius: 6,
                   padding: 8,
                   boxSizing: "border-box",
@@ -434,14 +439,14 @@ export default function PromptPanel({ type, node, onMsg }) {
                 取消
               </button>
               {detail.source === "flow" && (
-                <span style={{ color: "#d29922", fontSize: 11 }}>
+                <span style={{ color: "#9e6a03", fontSize: 11 }}>
                   现在生效的是「{flowLevel?.label || "公共段"}」那一份
                 </span>
               )}
               {/* 打了字没点保存时，上面那行的「代码默认」是对的：库里那行还不存在。
                   不写清楚就会有「我设了怎么没效果」这一问。 */}
               {draft !== detail.effective && (
-                <span style={{ color: "#ff7b72", fontSize: 11 }}>
+                <span style={{ color: "#cf222e", fontSize: 11 }}>
                   改了还没保存 —— 现在库里生效的还是「{detail.effective || "（空）"}」
                 </span>
               )}
@@ -454,10 +459,10 @@ export default function PromptPanel({ type, node, onMsg }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 4, overflowY: "auto" }}>
-      <div style={{ fontSize: 12, color: "#8b949e", lineHeight: 1.7 }}>
+      <div style={{ fontSize: 12, color: "#57606a", lineHeight: 1.7 }}>
         {onlyRuntime ? (
           <>
-            这个节点开放的是<b style={{ color: "#e6edf3" }}>模型档位</b>（这次调用打给哪个模型、开不开思考），
+            这个节点开放的是<b style={{ color: "#1f2328" }}>模型档位</b>（这次调用打给哪个模型、开不开思考），
             改的是数据、不写回 .py：保存即落库，下一次运行就按这一档走；「恢复默认」= 删掉那行覆盖。
             提示词正文留在流程代码里，要改正文去「节点相关方法」那一页（改 .py + 重载）。
           </>
@@ -466,25 +471,25 @@ export default function PromptPanel({ type, node, onMsg }) {
             改的是提示词，不写回 .py：保存即落库，下一次运行按这一版拼；「恢复默认」= 删掉那行覆盖。
             校验在写入之前 —— 值域漏了「未提及」、模板丢了占位符、维度编号被删掉，这里就存不进去。
             标了{" "}
-            <b style={{ color: "#e6edf3" }}>整份</b>{" "}
+            <b style={{ color: "#1f2328" }}>整份</b>{" "}
             的那两框是这条消息的全部正文：加一节、调顺序、把某一块换成自己写的文字，都在点开的那一整屏里做；
             其余小框管的是单块内容（角色、红线、值域、档位），改一次跟着公共段一起管到多个结点。
           </>
         )}
       </div>
 
-      <div style={{ fontSize: 12, fontWeight: 600, color: "#e6edf3", marginTop: 6 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: "#1f2328", marginTop: 6 }}>
         {entry.label}
       </div>
       {entry.desc && <div style={small}>{entry.desc}</div>}
       {entry.parts?.filter((p) => !isRuntime(p)).map((p) => partRow(p, entry))}
       {entry.parts?.some(isRuntime) && (
         <>
-          <div style={{ fontSize: 12, fontWeight: 600, color: "#e6edf3", marginTop: 10 }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color: "#1f2328", marginTop: 10 }}>
             运行参数（不进 prompt 正文）
           </div>
           <div style={small}>
-            这两段管「这次调用打给哪个模型、开不开思考」。<b style={{ color: "#e6edf3" }}>留空 / 跟随不是「不生效」</b>：
+            这两段管「这次调用打给哪个模型、开不开思考」。<b style={{ color: "#1f2328" }}>留空 / 跟随不是「不生效」</b>：
             留空就是往下落一层 —— {(meta.chain?.length ? meta.chain : DEFAULT_CHAIN).map((s, i) => (
               <span key={i}>
                 {i > 0 && " → "}
@@ -498,7 +503,7 @@ export default function PromptPanel({ type, node, onMsg }) {
             {meta.note && (
               <>
                 {" "}
-                <b style={{ color: "#e6edf3" }}>换档的实测代价：</b>
+                <b style={{ color: "#1f2328" }}>换档的实测代价：</b>
                 {meta.note}
               </>
             )}
@@ -509,7 +514,7 @@ export default function PromptPanel({ type, node, onMsg }) {
 
       {flowLevel && (
         <>
-          <div style={{ fontSize: 12, fontWeight: 600, color: "#e6edf3", marginTop: 10 }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color: "#1f2328", marginTop: 10 }}>
             公共段（{flowLevel.node}）
           </div>
           <div style={small}>
@@ -519,7 +524,7 @@ export default function PromptPanel({ type, node, onMsg }) {
           {flowLevel.parts?.filter((p) => !isRuntime(p)).map((p) => partRow(p, flowLevel))}
           {flowLevel.parts?.some(isRuntime) && (
             <>
-              <div style={{ ...small, color: "#e6edf3", marginTop: 8 }}>
+              <div style={{ ...small, color: "#1f2328", marginTop: 8 }}>
                 {flowLevel.parts?.some((p) => !isRuntime(p))
                   ? "—— 以上是提示词正文，以下是运行参数（"
                   : "—— 运行参数（"}
@@ -533,7 +538,7 @@ export default function PromptPanel({ type, node, onMsg }) {
 
       {dimEntries.length > 0 && (
         <>
-          <div style={{ fontSize: 12, fontWeight: 600, color: "#e6edf3", marginTop: 10 }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color: "#1f2328", marginTop: 10 }}>
             这一节点涉及的维度（值域 / 条数上限 / 同义词）
           </div>
           <div style={small}>
@@ -543,14 +548,14 @@ export default function PromptPanel({ type, node, onMsg }) {
             const openDim = expanded === d.node;
             const nOver = Object.keys(meta.overrides[d.node] || {}).length;
             return (
-              <div key={d.node} style={{ borderTop: "1px solid #21262d", padding: "4px 0" }}>
+              <div key={d.node} style={{ borderTop: "1px solid #eaeef2", padding: "4px 0" }}>
                 <div
                   onClick={() => setExpanded(openDim ? "" : d.node)}
                   style={{ cursor: "pointer", fontSize: 12, display: "flex", gap: 6 }}
                 >
-                  <span style={{ color: openDim ? "#7ee787" : "#8b949e" }}>{openDim ? "▾" : "▸"}</span>
-                  <span style={{ color: "#e6edf3" }}>{d.label}</span>
-                  {nOver > 0 && <span style={{ color: "#7ee787", fontSize: 11 }}>{nOver} 段已覆盖</span>}
+                  <span style={{ color: openDim ? "#1a7f37" : "#57606a" }}>{openDim ? "▾" : "▸"}</span>
+                  <span style={{ color: "#1f2328" }}>{d.label}</span>
+                  {nOver > 0 && <span style={{ color: "#1a7f37", fontSize: 11 }}>{nOver} 段已覆盖</span>}
                 </div>
                 {openDim && (
                   <div style={{ paddingLeft: 10 }}>
@@ -589,8 +594,9 @@ export default function PromptPanel({ type, node, onMsg }) {
           {preview.runtime && (
             <div style={small}>
               这一档（运行参数，不进上面那个指纹）：模型{" "}
-              <code style={{ color: "#7ee787" }}>{preview.runtime.model}</code>
-              {" 来自"} {fromLabel(preview.runtime.model_from, preview.runtime.model_from_key)}
+              <code style={{ color: "#1a7f37" }}>{preview.runtime.model}</code>
+              {" 来自"} {fromLabel(preview.runtime.model_from, preview.runtime.model_from_key,
+                                   preview.runtime.model)}
               {" · 思考 "}
               {preview.runtime.thinking === null
                 ? "这个模型族不认这个参数"
@@ -606,12 +612,12 @@ export default function PromptPanel({ type, node, onMsg }) {
             .filter(([, text]) => text)
             .map(([k, text]) => (
               <div key={k} style={{ marginTop: 6 }}>
-                <div style={{ fontSize: 11, color: "#7ee787" }}>{k}</div>
+                <div style={{ fontSize: 11, color: "#1a7f37" }}>{k}</div>
                 <pre
                   style={{
                     ...small,
                     whiteSpace: "pre-wrap",
-                    background: "#161b22",
+                    background: "#f6f8fa",
                     borderRadius: 6,
                     padding: 8,
                     maxHeight: expanded === "pv" ? "none" : 150,

@@ -17,6 +17,7 @@
 import asyncio
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -60,6 +61,9 @@ class AdminApiTest(IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.tmpdir = tempfile.mkdtemp(prefix="admin_api_test_")
         db_path = os.path.join(self.tmpdir, "admin.db").replace("\\", "/")
+        # 这里写了几个变量，就得原样还几个 —— 见 asyncTearDown 那段。
+        self._saved_env = {k: os.environ.get(k)
+                           for k in ("FLOW_DB_URL", "API_KEY", "FLOW_RUNTIME")}
         os.environ["FLOW_DB_URL"] = f"sqlite+aiosqlite:///{db_path}"
         os.environ["API_KEY"] = API_KEY
         os.environ["FLOW_RUNTIME"] = "off"
@@ -77,9 +81,16 @@ class AdminApiTest(IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self) -> None:
         await self.client.aclose()
-        os.environ.pop("FLOW_RUNTIME", None)
+        # 「没配钥匙 = 开发模式放行」是同进程后面每个模块的默认前提：这把临时钥匙不还，
+        # 它们那些匿名请求就全部 401（各跑各的绿、拼一起红，且红的看着像别人的 bug）。
+        for key, saved in self._saved_env.items():
+            if saved is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = saved
         await task_db.dispose_db()
         settings.invalidate()
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
 
     # ------------------------------------------------------------------ 工具
     async def api(self, method: str, url: str, *, token: str | None = None,
@@ -371,6 +382,58 @@ class AdminApiTest(IsolatedAsyncioTestCase):
 
         resp = await self.api("GET", "/api/admin/tasks?limit=9999")
         self.assertEqual(resp.json()["data"]["limit"], 200)
+
+    async def test_created_range_picks_whole_local_days(self) -> None:
+        """起止日期筛的是「本地日历日」：右开，所以「止」那一天含当天最后一秒。
+
+        库里那一列是 UTC naive，页面选的是日历上的两天 —— 这两者之间必须换算一次，
+        换算错一格的方向是「查出来少一天」，在页面上看着像「那天没跑过」，最难发现。
+        所以这里钉三件事：整天含进来、边界归谁、回显的那两条边和筛出来的行是同一份口径。
+        """
+        stamps = {
+            "d1-last": task_db.when_to_utc("2026-10-01T23:59:59"),
+            "d2-first": task_db.when_to_utc("2026-10-02T00:00:00"),
+            "d2-last": task_db.when_to_utc("2026-10-02T23:59:59"),
+        }
+        from common.task_db import FlowTaskRow
+
+        for biz_key, when in stamps.items():
+            row, created = await task_repo.submit("badge_qc", biz_key=biz_key)
+            self.assertTrue(created)
+            # 走 ORM 而不是裸 UPDATE：SQLite 那一列是字符串存的，裸绑 datetime 会写成
+            # 「2026-10-01 16:00:00」（不带微秒），和查询侧带微秒的格式做字符串比较时
+            # 「整边界那一行」会被判成更小 —— 只有正好压在边界上的用例会踩到。
+            async with task_db.session() as s:
+                target = await s.get(FlowTaskRow, row.task_id)
+                target.created_at = when
+                await s.commit()
+
+        async def total(qs: str) -> int:
+            resp = await self.api("GET", f"/api/admin/tasks?{qs}")
+            self.assertTrue(resp.json()["ok"], resp.text)
+            return resp.json()["data"]["total"]
+
+        self.assertEqual(await total("created_from=2026-10-01&created_to=2026-10-01"), 1)
+        self.assertEqual(await total("created_to=2026-10-01"), 1)       # 只给止：更早的全算进来
+        self.assertEqual(await total("created_from=2026-10-02"), 2)     # 只给起：那天起往后
+        self.assertEqual(await total("created_from=2026-10-01&created_to=2026-10-02"), 3)
+        self.assertEqual(await total("created_from=2026-10-03"), 0)
+
+        # 回显的就是查询实际用的那两条 UTC 边（和上面的换算同一入口，不是页面自己猜的）
+        resp = await self.api("GET", "/api/admin/tasks?created_from=2026-10-02&created_to=2026-10-02")
+        rng = resp.json()["data"]["range"]
+        self.assertEqual(rng["created_from"],
+                         task_db.when_to_utc("2026-10-02").isoformat(timespec="seconds") + "Z")
+        self.assertEqual(rng["created_to"],
+                         task_db.when_to_utc("2026-10-02", end=True).isoformat(timespec="seconds") + "Z")
+        self.assertEqual(rng["service_offset_minutes"], task_db.service_offset_minutes())
+
+        resp = await self.api("GET", "/api/admin/tasks?created_from=2026-10-05&created_to=2026-10-02")
+        self.assertFalse(resp.json()["ok"])
+        self.assertIn("反了", resp.json()["error"])
+        resp = await self.api("GET", "/api/admin/tasks?created_from=2026/10/02")
+        self.assertFalse(resp.json()["ok"])
+        self.assertIn("格式", resp.json()["error"])
 
     async def test_replay_callback(self) -> None:
         task_id = await self.drive(

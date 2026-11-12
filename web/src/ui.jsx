@@ -33,6 +33,47 @@ export const STATUS_META = {
   canceling: "取消中",
 };
 
+// 回调那一列的四个值。投递中的那一档库里仍叫 pending（送达才写 succeeded），所以它读
+// 「待投」而不是「投递中」—— 界面上说「正在投」而库里写着 pending，排障时会对不上号。
+export const CALLBACK_META = {
+  pending: "待投",
+  succeeded: "已送达",
+  failed: "投递失败",
+  skipped: "无需回调",
+};
+
+// 步骤态：引擎写在 trace 每一行上的 status（ok/cached/retry/awaiting/…），和上面那个
+// 「任务态」是两套词：任务跑成叫 succeeded，它下面某一步可能叫 cached；任务在排队时
+// 一步都没有。以前这两套只分得清运行台，运维中心要看同一条 trace，就把这份配色/文案
+// 抽到公共处 —— 抄一份的代价是两处对同一个 status 叫不同名字，或者新状态在一边没配色
+// 而读起来像没跑。
+export const STEP_COLOR = {
+  ok: "#1a7f37",
+  failed: "#cf222e",
+  cached: "#0969da",
+  background_started: "#8250df",
+  running: "#bc4c00",
+  retrying: "#9e6a03",
+  retry: "#9e6a03",
+  awaiting: "#0969da",
+  unknown: "#57606a",
+};
+
+export const STEP_META = {
+  ok: "完成",
+  failed: "失败",
+  cached: "缓存命中",
+  background_started: "后台启动",
+  running: "运行中",
+  retrying: "重试中",
+  retry: "重试中",
+  awaiting: "等待确认",
+  unknown: "未运行",
+};
+
+export const stepColor = (s) => STEP_COLOR[s] || STEP_COLOR.unknown;
+export const stepMeta = (s) => STEP_META[s] || s || STEP_META.unknown;
+
 export function Panel({ title, right, children, style }) {
   return (
     <div
@@ -58,6 +99,46 @@ export function Panel({ title, right, children, style }) {
         </div>
       )}
       {children}
+    </div>
+  );
+}
+
+// 一屏操作完之后那句回执。设置那几屏（配置项 / 后台口令 / 配置自检）共用一个形状：
+// 同一句「已写入 2 项」在一屏是绿的、另一屏是灰的，读起来就像两屏没走同一套状态。
+export function MsgBar({ msg }) {
+  return (
+    <div
+      style={{
+        marginBottom: 12,
+        padding: "8px 12px",
+        borderRadius: 6,
+        fontSize: 13,
+        background:
+          msg.tone === "err" ? "#cf222e1a" : msg.tone === "warn" ? "#d299221a" : "#1a7f371a",
+        color: msg.tone === "err" ? C.red : msg.tone === "warn" ? C.amber : C.green,
+        border: `1px solid currentColor`,
+      }}
+    >
+      {msg.text}
+    </div>
+  );
+}
+
+// 一行「标签 · 值」。运维中心和任务运行详情那一屏都是这种档案式的读法，左边那条窄列
+// 写两遍就会一边 88px、一边 96px，两份对齐永远差几个像素。
+export function KV({ k, v, mono }) {
+  return (
+    <div style={{ display: "flex", gap: 8, fontSize: 12, lineHeight: 1.9 }}>
+      <div style={{ width: 88, color: C.mute, flexShrink: 0 }}>{k}</div>
+      <div
+        style={{
+          color: C.text,
+          fontFamily: mono ? "Consolas, monospace" : undefined,
+          wordBreak: "break-all",
+        }}
+      >
+        {v ?? "-"}
+      </div>
     </div>
   );
 }
@@ -146,4 +227,13 @@ export function ago(iso) {
   if (s < 3600) return `${Math.round(s / 60)} 分钟前`;
   if (s < 86400) return `${Math.round(s / 3600)} 小时前`;
   return `${Math.round(s / 86400)} 天前`;
+}
+
+// 「N 天前」过了一天就糊成一片：按日期筛的时候恰恰要看每一行、每一步是哪天几点。
+// 库里那些刻度是 UTC，这一格换算成本机钟面时间 —— 和日期选择框同一个时钟，对得上。
+export function when(iso) {
+  if (!iso) return "-";
+  const d = new Date(iso.endsWith("Z") ? iso : `${iso}Z`);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }

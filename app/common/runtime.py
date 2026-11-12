@@ -61,6 +61,9 @@ async def start_runtime() -> Runtime | None:
     await settings.load(force=True)
     # 提示词分段覆盖和设置中心一个节奏：启动读一遍，之后靠 TTL 跟上页面上的改动
     await prompt_overrides.load(force=True)
+    from common import models
+
+    await models.load(force=True)
 
     if not _enabled():
         # env 或设置里任一关掉都不拉协程：接口照常登记任务，等运行时开回来再执行

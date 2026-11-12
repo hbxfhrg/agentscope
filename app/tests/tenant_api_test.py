@@ -1,0 +1,359 @@
+# -*- coding: utf-8 -*-
+# pylint: disable=protected-access
+"""租户鉴权 + 隔离的接口层测试（HTTP 面，sqlite 临时库，不启 worker）。
+
+跑法::
+
+    cd app && ../.venv/Scripts/python.exe -m unittest tests.tenant_api_test
+
+:mod:`tests.tenant_test` 验的是身份层本身的四把尺子；这一份验的是**接线**：
+
+  1. 租户密钥能不能认出来、认出后 ``flow_tasks.tenant_id`` 有没有落上（这是「谁调的」
+     唯一的来源，body 里填的 user_id 不算）；
+  2. 全局 API_KEY 这条路还通不通（后台自己的任务继续是 NULL），以及它走租户面时是不是
+     被明确拒掉；
+  3. 一家看不到另一家：详情 / 结果 / 步骤 / 事件 / 重跑 全部 404，不是 403；
+  4. 租户密钥进不了编排台和后台（改判定口径、起花钱的解析任务都在那边）；
+  5. 发 key / 停用 / 轮换要不要 ``X-Admin-Token``，明文是不是只回一次；
+  6. 门户那四个接口给的形状里，有没有混进步骤正文与诊断字段。
+"""
+import os
+import sys
+import tempfile
+import unittest
+from unittest.async_case import IsolatedAsyncioTestCase
+
+import httpx
+
+_APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _APP_ROOT not in sys.path:
+    sys.path.insert(0, _APP_ROOT)
+
+from common import settings, task_db, task_repo, tenants  # noqa: E402
+
+API_KEY = "***"
+PASSCODE = "admin-1234"
+
+
+def _build_app():
+    from fastapi import FastAPI
+
+    from api import routers
+
+    app = FastAPI()
+    for r in routers:
+        app.include_router(r)
+    return app
+
+
+class TenantApiTest(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp(prefix="tenant_api_test_")
+        db_path = os.path.join(self.tmpdir, "t.db").replace("\\", "/")
+        os.environ["FLOW_DB_URL"] = f"sqlite+aiosqlite:///{db_path}"
+        os.environ["API_KEY"] = API_KEY
+        os.environ["FLOW_RUNTIME"] = "off"
+
+        await task_db.init_db()
+        await settings.load(force=True)
+        self.app = _build_app()
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app),
+            base_url="http://svc", timeout=30)
+        # 全局密钥（后台）和「没带钥匙」两条路都要能发请求
+        self.admin = {"X-API-Key": API_KEY}
+        self.token = await self._login()
+        self.a = await self._tenant("甲科技")
+        self.b = await self._tenant("乙科技")
+
+    async def asyncTearDown(self) -> None:
+        os.environ.pop("FLOW_RUNTIME", None)
+        await self.client.aclose()
+        await task_db.dispose_db()
+        settings.invalidate()
+        tenants.invalidate()
+
+    # ------------------------------------------------------------------ 工具
+    async def _login(self) -> str:
+        resp = await self.client.post("/api/admin/passcode",
+                                      json={"new": PASSCODE}, headers=self.admin)
+        self.assertEqual(resp.status_code, 200, resp.text)
+        return resp.json()["data"]["token"]
+
+    async def _tenant(self, name: str) -> dict:
+        """经后台接口发一家租户，返回 ``{tenant_id, api_key, headers}``。"""
+        resp = await self.client.post("/api/admin/tenants",
+                                      json={"name": name, "contact": "张三"},
+                                      headers={**self.admin,
+                                               "X-Admin-Token": self.token})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        data = resp.json()["data"]
+        return {"tenant_id": data["tenant_id"], "api_key": data["api_key"],
+                "headers": {"X-API-Key": data["api_key"]}}
+
+    async def _submit(self, who: dict | None, *, biz_key: str,
+                      flow_type: str = "badge_qc", priority: int = 100) -> str:
+        resp = await self.client.post(
+            "/api/ai/tasks",
+            json={"type": flow_type, "biz_key": biz_key, "priority": priority},
+            headers=who["headers"] if who else self.admin)
+        self.assertEqual(resp.status_code, 200, resp.text)
+        return resp.json()["data"]["task_id"]
+
+    # ------------------------------------------------------------------ 归属
+    async def test_tenant_key_identifies_and_lands_on_the_row(self) -> None:
+        tid = await self._submit(self.a, biz_key="a-1")
+        row = await task_repo.get(tid)
+        self.assertEqual(row.tenant_id, self.a["tenant_id"])
+        # 携带方式二选一：query 那一条是给 EventSource 用的（它不能自定义请求头）
+        resp = await self.client.get(f"/api/ai/tasks/{tid}",
+                                     params={"api_key": self.a["api_key"]})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertEqual(resp.json()["data"]["tenant_id"], self.a["tenant_id"])
+
+    async def test_global_key_task_stays_unassigned(self) -> None:
+        tid = await self._submit(None, biz_key="ops-1")
+        self.assertIsNone((await task_repo.get(tid)).tenant_id)
+
+    async def test_body_user_id_is_not_the_owner(self) -> None:
+        """调用方在 body 里写谁都没用：归属只认钥匙，否则账单能挂到别人头上。"""
+        resp = await self.client.post(
+            "/api/ai/tasks",
+            json={"type": "badge_qc", "biz_key": "spoof", "user_id": "别家公司"},
+            headers=self.a["headers"])
+        self.assertEqual(resp.status_code, 200, resp.text)
+        row = await task_repo.get(resp.json()["data"]["task_id"])
+        self.assertEqual(row.tenant_id, self.a["tenant_id"])
+        self.assertEqual(row.user_id, "别家公司")   # 原样留着，但不参与归属
+
+    async def test_bad_or_missing_key_is_401(self) -> None:
+        for headers in ({}, {"X-API-Key": "qk-" + "0" * 32}, {"X-API-Key": "nope"}):
+            resp = await self.client.get("/api/ai/tasks", headers=headers)
+            self.assertEqual(resp.status_code, 401, f"{headers} 竟然过了")
+
+    async def test_disabled_key_stops_immediately(self) -> None:
+        await self._submit(self.b, biz_key="b-1")
+        resp = await self.client.patch(
+            f"/api/admin/tenants/{self.b['tenant_id']}",
+            json={"status": tenants.STATUS_DISABLED},
+            headers={**self.admin, "X-Admin-Token": self.token})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertEqual(resp.json()["data"]["status"], tenants.STATUS_DISABLED)
+        got = await self.client.get("/api/ai/tasks", headers=self.b["headers"])
+        self.assertEqual(got.status_code, 401, "停用的钥匙还在用")
+
+    async def test_dev_mode_does_not_resurrect_a_dead_key(self) -> None:
+        """没配全局密钥时，作废的租户钥匙不许变成「匿名调用」。
+
+        开发模式放行的是看板那种「不带钥匙」的请求；带着一把 ``qk-`` 开头的钥匙却认
+        不出来，只能是停用过或压根不是我发的，两种都得当场拒。少了这一道，停用的钥匙
+        会顺着放行分支走进业务面，连「租户密钥不许进内部面」那道拦截都绕开了（那道只
+        在认出租户时才生效）。
+        """
+        resp = await self.client.patch(
+            f"/api/admin/tenants/{self.b['tenant_id']}",
+            json={"status": tenants.STATUS_DISABLED},
+            headers={**self.admin, "X-Admin-Token": self.token})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        saved = os.environ.pop("API_KEY")
+        try:
+            for path in ("/api/tenant/me", "/api/ai/tasks", "/api/flow/config/nodes"):
+                got = await self.client.get(path, headers=self.b["headers"])
+                self.assertEqual(got.status_code, 401,
+                                 f"{path} 放行了停用的租户钥匙")
+            # 不带钥匙仍然直通：看板自己走的就是这条路
+            self.assertEqual((await self.client.get("/api/ai/tasks")).status_code, 200)
+        finally:
+            os.environ["API_KEY"] = saved
+
+    # ------------------------------------------------------------------ 隔离
+    async def test_one_tenant_cannot_see_the_other(self) -> None:
+        tid = await self._submit(self.a, biz_key="a-2")
+        for path in (f"/api/ai/tasks/{tid}", f"/api/ai/tasks/{tid}/result",
+                     f"/api/ai/tasks/{tid}/steps", f"/api/ai/tasks/{tid}/events",
+                     f"/api/ai/tasks/{tid}/steps/assemble"):
+            resp = await self.client.get(path, headers=self.b["headers"])
+            self.assertEqual(resp.status_code, 404, f"{path} 竟然读到了别人的任务")
+        # 404 而不是 403：403 等于替别人确认「这个 ID 确实存在」
+        resp = await self.client.post(f"/api/ai/tasks/{tid}/resume",
+                                      json={"decision": "确认"},
+                                      headers=self.b["headers"])
+        self.assertEqual(resp.status_code, 404)
+        self.assertIsNone((await task_repo.get(tid)).decision, "越权重跑改到了别人的行")
+
+    async def test_list_only_shows_own_rows(self) -> None:
+        await self._submit(self.a, biz_key="a-3")
+        await self._submit(self.b, biz_key="b-3")
+        await self._submit(None, biz_key="ops-3")
+        for who, expect in ((self.a, 1), (self.b, 1)):
+            resp = await self.client.get("/api/ai/tasks", headers=who["headers"])
+            data = resp.json()["data"]
+            self.assertEqual(data["total"], expect, resp.text)
+            self.assertEqual({i["biz_key"] for i in data["items"]},
+                             {("a-3" if who is self.a else "b-3")})
+            # 列表上的状态数也该是自己的盘子，不是全库
+            self.assertEqual(sum(data["counts"].values()), expect)
+        # 后台那份列表看得见全部三家
+        resp = await self.client.get("/api/ai/tasks", headers=self.admin)
+        self.assertEqual(resp.json()["data"]["total"], 3)
+
+    async def test_tenant_key_blocked_from_console(self) -> None:
+        """编排台/后台/演示是控制台：改口径、读源码、起花钱的解析任务都在那边。"""
+        for path in ("/api/flow/list", "/api/flow/config/prompt/docs",
+                     "/api/admin/tasks", "/api/admin/tenants", "/api/demo"):
+            resp = await self.client.get(path, headers=self.a["headers"])
+            self.assertEqual(resp.status_code, 403, f"{path} 租户密钥竟然能读")
+            self.assertIn("后台侧的控制台", resp.json()["detail"])
+
+    # ------------------------------------------------------------------ 后台面
+    async def test_issue_writes_and_rotates(self) -> None:
+        self.assertTrue(self.a["api_key"].startswith(tenants.KEY_PREFIX))
+        listed = (await self.client.get("/api/admin/tenants",
+                                        headers=self.admin)).json()["data"]
+        mine = next(i for i in listed["items"]
+                    if i["tenant_id"] == self.a["tenant_id"])
+        self.assertNotIn("api_key", mine)
+        self.assertNotIn("key_hash", mine)
+        self.assertEqual(mine["key_hint"], self.a["api_key"][:11])
+        self.assertEqual(mine["usage"]["tasks"], 0)
+
+        rot = await self.client.post(
+            f"/api/admin/tenants/{self.a['tenant_id']}/rotate_key",
+            headers={**self.admin, "X-Admin-Token": self.token})
+        self.assertEqual(rot.status_code, 200, rot.text)
+        new_key = rot.json()["data"]["api_key"]
+        self.assertNotEqual(new_key, self.a["api_key"])
+        self.assertEqual((await self.client.get("/api/ai/tasks",
+                                                headers={"X-API-Key": new_key})
+                          ).status_code, 200)
+        self.assertEqual((await self.client.get(
+            "/api/ai/tasks", headers=self.a["headers"])).status_code, 401,
+            "轮换后旧钥匙还能用")
+
+    async def test_admin_writes_need_token(self) -> None:
+        resp = await self.client.post("/api/admin/tenants", json={"name": "丙科技"},
+                                      headers=self.admin)
+        self.assertEqual(resp.status_code, 401, resp.text)
+        self.assertIn("后台登录", resp.json()["detail"])
+
+    async def test_duplicate_name_rejected_with_a_readable_reason(self) -> None:
+        resp = await self.client.post("/api/admin/tenants", json={"name": "甲科技"},
+                                      headers={**self.admin,
+                                               "X-Admin-Token": self.token})
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertFalse(body["ok"], body)
+        self.assertIn("甲科技", body["error"])
+        self.assertEqual(
+            len((await self.client.get("/api/admin/tenants",
+                                       headers=self.admin)).json()["data"]["items"]), 2)
+
+    async def test_admin_tasks_lists_who_called(self) -> None:
+        await self._submit(self.a, biz_key="a-4")
+        await self._submit(None, biz_key="ops-4")
+        data = (await self.client.get("/api/admin/tasks",
+                                      headers=self.admin)).json()["data"]
+        names = {i["biz_key"]: i.get("tenant_name") for i in data["items"]}
+        self.assertEqual(names["a-4"], "甲科技", "列表上没标出是谁调的")
+        self.assertIsNone(names["ops-4"])
+        only_a = (await self.client.get(
+            "/api/admin/tasks", params={"tenant": self.a["tenant_id"]},
+            headers=self.admin)).json()["data"]
+        self.assertEqual([i["biz_key"] for i in only_a["items"]], ["a-4"])
+        un = (await self.client.get("/api/admin/tasks", params={"tenant": "unassigned"},
+                                    headers=self.admin)).json()["data"]
+        self.assertEqual([i["biz_key"] for i in un["items"]], ["ops-4"])
+
+    # ------------------------------------------------------------------ 门户面
+    async def test_admin_and_portal_report_the_same_flows(self) -> None:
+        """后台列表和门户的「调的哪个方法」要同一份视图，不许两屏各拼各的。
+
+        ``usage_by_tenant`` 给的是 ``{流程: 条数}``，页面按 ``[{flow_type, name, tasks}]``
+        读。后台那屏曾经直接透传字典，前端 ``flows.length`` 拿到 undefined，于是同一行上
+        「调用条数 1」和「还没调过」同时成立（2026-11-06 走查就是这么撞见的）。
+        """
+        tid = await self._submit(self.a, biz_key="a-9")
+        await self._drive(tid, outcome="succeeded")
+
+        listed = (await self.client.get("/api/admin/tenants",
+                                        headers=self.admin)).json()["data"]
+        mine = next(i for i in listed["items"]
+                    if i["tenant_id"] == self.a["tenant_id"])
+        portal = (await self.client.get("/api/tenant/me",
+                                        headers=self.a["headers"])
+                  ).json()["data"]["usage"]["flows"]
+        self.assertEqual(mine["usage"]["flows"], portal, "两屏的 flows 形状分叉了")
+        self.assertTrue(all(f["name"] for f in portal), "方法名没现算出来")
+        # 「后台/未登记」那一档也是同一个视图：页面目前只读它的条数，但形状不能是第二份
+        self.assertIsInstance(listed["unassigned"]["flows"], list)
+
+    async def test_portal_me_and_usage_are_scoped(self) -> None:
+        tid = await self._submit(self.a, biz_key="a-5", priority=1)
+        await self._drive(tid, outcome="succeeded")
+        await self._submit(self.b, biz_key="b-5")
+
+        me = (await self.client.get("/api/tenant/me",
+                                    headers=self.a["headers"])).json()["data"]
+        self.assertEqual(me["name"], "甲科技")
+        self.assertNotIn("api_key", me)
+        self.assertEqual(me["usage"]["tasks"], 1)
+        self.assertEqual(me["usage"]["succeeded"], 1)
+        self.assertEqual(me["usage"]["success_rate"], 1.0)
+        self.assertEqual([f["flow_type"] for f in me["usage"]["flows"]], ["badge_qc"])
+
+        tasks = (await self.client.get("/api/tenant/tasks",
+                                       headers=self.a["headers"])).json()["data"]
+        self.assertEqual(tasks["total"], 1)
+        self.assertEqual([i["biz_key"] for i in tasks["items"]], ["a-5"])
+
+        b_me = (await self.client.get("/api/tenant/me",
+                                      headers=self.b["headers"])).json()["data"]
+        self.assertEqual(b_me["usage"]["tasks"], 1)
+        self.assertEqual(b_me["usage"]["succeeded"], 0)
+        # 一条都没跑完时成功率是「尚无」而不是 0%
+        self.assertIsNone(b_me["usage"]["success_rate"])
+
+        # 后台的钥匙没有「哪家」这个概念：明确拒，不给一份看着像答案的空表
+        self.assertEqual((await self.client.get("/api/tenant/me",
+                                                headers=self.admin)).status_code, 403)
+
+    async def test_portal_detail_has_no_step_bodies(self) -> None:
+        tid = await self._submit(self.a, biz_key="a-6", priority=1)
+        await self._drive(tid, outcome="succeeded")
+        for url in (f"/api/tenant/tasks/{tid}", f"/api/tenant/tasks/{tid}/steps"):
+            resp = await self.client.get(url, headers=self.a["headers"])
+            # 门户没有步骤面：中间正文里有提示词指纹、token 记账和整段对话回显
+            self.assertEqual(resp.status_code, 404 if "steps" in url else 200, resp.text)
+        data = (await self.client.get(f"/api/tenant/tasks/{tid}",
+                                      headers=self.a["headers"])).json()["data"]
+        self.assertNotIn("trace", data)
+        self.assertNotIn("background", data)
+        self.assertNotIn("input", data)
+
+    async def test_portal_rejects_reversed_range(self) -> None:
+        resp = await self.client.get(
+            "/api/tenant/usage",
+            params={"created_from": "2026-11-05", "created_to": "2026-11-01"},
+            headers=self.a["headers"])
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.json()["ok"], resp.json())
+        self.assertIn("反了", resp.json()["error"])
+
+    # ------------------------------------------------------------------ 驱动
+    async def _drive(self, task_id: str, *, outcome: str = "succeeded") -> None:
+        """认领 → 收尾，让这条任务进到终态（账目里的成功率/耗时只数终态任务）。
+
+        ``claim_next`` 按 (priority, created_at) 升序取，所以提交时要给这条一个更小的
+        priority —— 别把同一次测试里留在 pending 的样本任务顺手收尾掉。
+        """
+        row = await task_repo.claim_next("node-a", 60)
+        self.assertIsNotNone(row, f"{task_id} 没被认领")
+        self.assertEqual(row.task_id, task_id)
+        if outcome == "succeeded":
+            await task_repo.finish_succeeded(row.task_id, "node-a", {"ok": 1})
+        else:
+            await task_repo.finish_failed(row.task_id, "node-a", "boom", permanent=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

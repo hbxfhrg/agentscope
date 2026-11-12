@@ -3,6 +3,7 @@ import PromptPanel from "./PromptPanel.jsx";
 import PromptParse from "./PromptParse.jsx";
 import TemplateEditor from "./TemplateEditor.jsx";
 import { small } from "./Layer.jsx";
+import { effectNote } from "./mainTabs.js";
 import { SOURCE_LABEL, isRuntime, usePromptMeta, wholeParts } from "./promptMeta.js";
 
 // 一条流程的提示词总览：进来看第一眼就知道「模型每一步读到的是哪份文字、现在是谁说了算」。
@@ -23,38 +24,39 @@ import { SOURCE_LABEL, isRuntime, usePromptMeta, wholeParts } from "./promptMeta
 
 const btn = (primary, disabled) => ({
   padding: "4px 10px",
-  border: primary ? "0" : "1px solid #30363d",
+  border: primary ? "0" : "1px solid #d0d7de",
   borderRadius: 6,
-  background: primary ? (disabled ? "#30363d" : "#1f6feb") : "transparent",
-  color: "#e6edf3",
+  background: primary ? (disabled ? "#eaeef2" : "#1f6feb") : "transparent",
+  // 白字只配蓝底；置灰以后底变浅，字必须跟着换成浅底上的深灰字
+  color: primary ? (disabled ? "#57606a" : "#fff") : "#1f2328",
   cursor: disabled ? "not-allowed" : "pointer",
   fontSize: 12,
 });
 const row = {
-  border: "1px solid #30363d",
+  border: "1px solid #d0d7de",
   borderRadius: 8,
   padding: "8px 10px",
   margin: "6px 0",
-  background: "#0d1117",
+  background: "#fff",
 };
-// 嵌在编排台中间那列的壳：深底、配色和原来那层整屏一致 —— 业务在页签和弹层之间跳，
+// 嵌在编排台中间那列的壳：配色和旁边那几屏、和系统其余页面是同一套浅色 —— 业务在页签和弹层之间跳，
 // 不该觉得自己换了工具。高度吃满父容器，滚动只发生在正文里，页签条永远露在头顶。
 const wrap = {
   height: "100%",
   display: "flex",
   flexDirection: "column",
-  background: "#0d1117",
-  color: "#e6edf3",
+  background: "#f6f8fa",
+  color: "#1f2328",
   overflow: "hidden",
 };
 const headBtn = {
   marginLeft: "auto",
   padding: "2px 10px",
   fontSize: 13,
-  border: "1px solid #30363d",
+  border: "1px solid #d0d7de",
   borderRadius: 6,
   background: "transparent",
-  color: "#8b949e",
+  color: "#57606a",
   cursor: "pointer",
 };
 
@@ -66,7 +68,7 @@ function SourceTag({ source }) {
 // 整份模板那一行要说三件事：多少字、谁说了算、有没有把公共块换成自己写的文字。
 // 字数是模板骨架的字数（槽位里的内容运行时才填），所以旁边补一句「拼出来多少字要点预览」，
 // 不拿它冒充模型实际读到的长度。
-function TemplateChip({ part, onEdit }) {
+function TemplateChip({ part, stamp, onEdit }) {
   const detached = part.detached || [];
   return (
     <span
@@ -74,19 +76,24 @@ function TemplateChip({ part, onEdit }) {
         display: "inline-flex",
         alignItems: "center",
         gap: 6,
-        border: `1px solid ${detached.length ? "#9e6a03" : "#30363d"}`,
+        border: `1px solid ${detached.length ? "#9e6a03" : "#d0d7de"}`,
         borderRadius: 6,
         padding: "2px 6px",
         margin: "2px 6px 2px 0",
         fontSize: 11,
       }}
     >
-      <code style={{ color: "#7ee787" }}>{part.scope === "system" ? "system" : "user"}</code>
-      <span style={{ color: "#e6edf3" }}>{part.label}</span>
+      <code style={{ color: "#1a7f37" }}>{part.scope === "system" ? "system" : "user"}</code>
+      <span style={{ color: "#1f2328" }}>{part.label}</span>
       <span style={small}>{part.effective?.length ?? 0} 字</span>
       <SourceTag source={part.source} />
+      {stamp?.at && (
+        <span style={small} title="这一份正文是谁、什么时候改的">
+          {stamp.by || "没记账"} {stamp.at}
+        </span>
+      )}
       {detached.length > 0 && (
-        <span style={{ color: "#e3b341" }} title="这几块已按写进模板的文字固定，改公共段不再管到它">
+        <span style={{ color: "#9e6a03" }} title="这几块已按写进模板的文字固定，改公共段不再管到它">
           已固定：{detached.map((s) => `{${s}}`).join(" ")}
         </span>
       )}
@@ -97,12 +104,16 @@ function TemplateChip({ part, onEdit }) {
   );
 }
 
-export default function PromptOverview({ type, flowName, msg, onMsg, onClose }) {
+export default function PromptOverview({ type, flowName, cfg, msg, onMsg, onChanged, onClose }) {
   const { meta, err, refresh } = usePromptMeta(type);
   const [editor, setEditor] = useState(null); // {entry, part}
   const [expanded, setExpanded] = useState(""); // 展开「全部项」的节点名
   const [showDims, setShowDims] = useState(false);
   const [parseOpen, setParseOpen] = useState(false);
+  // 筛选：一条流程三十几格平铺，「品牌名那条红线在哪」要靠肉眼一行行找。
+  // 搜索管「我大概知道名字」，「只看改过的」管「我想知道这屏被人动过没有」。
+  const [q, setQ] = useState("");
+  const [onlyChanged, setOnlyChanged] = useState(false);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -133,10 +144,32 @@ export default function PromptOverview({ type, flowName, msg, onMsg, onClose }) 
     return { nodes: Object.keys(o).length, rows };
   }, [meta]);
 
+  // 生效对照：最近一次改动 vs 最近一次运行 —— 「我改完到底跑过没有」得有地方对得上。
+  const eff = effectNote(meta?.stamps, meta?.lastRun);
+
+  // 筛掉不匹配的行：搜索认节点名/中文名/说明/段名，「只看改过的」认覆盖表。
+  // 名字用后端现给的清单，不在这层写死，换一条流程不会说错话。
+  const matches = (n) => {
+    if (!n) return false;
+    if (onlyChanged && !Object.keys(meta?.overrides?.[n.node] || {}).length) return false;
+    const key = q.trim().toLowerCase();
+    if (!key) return true;
+    return [n.label, n.node, n.desc]
+      .concat((n.parts || []).flatMap((p) => [p.label, p.key]))
+      .some((s) => String(s || "").toLowerCase().includes(key));
+  };
+  const vis = {
+    flowLevel: groups.flowLevel.filter(matches),
+    steps: groups.steps.filter(matches),
+    dims: groups.dims.filter(matches),
+  };
+  const filtering = q.trim() !== "" || onlyChanged;
+  const shown = vis.flowLevel.length + vis.steps.length + vis.dims.length;
+
   if (err) {
     return (
       <div style={{ ...wrap, padding: 16 }}>
-        <div style={{ fontSize: 13, color: "#ff7b72" }}>{err}</div>
+        <div style={{ fontSize: 13, color: "#cf222e" }}>{err}</div>
       </div>
     );
   }
@@ -149,28 +182,56 @@ export default function PromptOverview({ type, flowName, msg, onMsg, onClose }) 
   }
 
   const reloadMeta = () =>
-    refresh().catch((e) =>
-      onMsg("清单没刷新：" + e.message + "（正文已存，关掉重开就是新的）")
-    );
+    refresh()
+      .then((v) => {
+        // 段清单是这一屏的账，图上方那枚「已改 N 段」是后端另算的一份：写完得一起更新，
+        // 不然屏上已经写着「本节点已覆盖」，页签上还挂「全部默认」。
+        onChanged?.();
+        return v;
+      })
+      .catch((e) =>
+        onMsg("清单没刷新：" + e.message + "（正文已存，关掉重开就是新的）")
+      );
+
+  // 这一行「被谁在什么时候动过」：覆盖表本来就有 updated_by / updated_at 两列，
+  // 以前界面上只说得出「已改过」，出事得挨个问是谁改的。取这一格上最晚的那一次。
+  const stampLine = (node) => {
+    const s = meta?.stamps?.[node] || {};
+    const keys = Object.keys(s);
+    if (!keys.length) return null;
+    let last = null;
+    for (const k of keys) {
+      const v = s[k];
+      if (v?.at && (!last || v.at > last.at)) last = v;
+    }
+    return { count: keys.length, by: (last && last.by) || "没记账", at: (last && last.at) || "" };
+  };
 
   const nodeRow = (n, idx) => {
     const wholes = wholeParts(n);
     const runtime = (n.parts || []).filter(isRuntime);
     const open = expanded === n.node;
+    const st = stampLine(n.node);
     return (
       <div key={n.node} style={row}>
         <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
           {idx != null && (
-            <span style={{ ...small, color: "#e6edf3", fontFamily: "Consolas, monospace" }}>
+            <span style={{ ...small, color: "#1f2328", fontFamily: "Consolas, monospace" }}>
               {String(idx + 1).padStart(2, "0")}
             </span>
           )}
           <b style={{ fontSize: 13 }}>{n.label}</b>
-          <code style={{ ...small, color: "#8b949e" }}>{n.node}</code>
+          <code style={{ ...small, color: "#57606a" }}>{n.node}</code>
           {n.dims?.length > 0 && <span style={small}>涉及 {n.dims.length} 个维度</span>}
           {runtime.length > 0 && (
             <span style={small}>
               这一档：{runtime.map((p) => `${p.label} ${p.effective || "跟随"}`).join(" · ")}
+            </span>
+          )}
+          {st && (
+            <span style={{ ...small, color: "#1a7f37" }} title="这一节点里被改过的段，取最晚的那一次">
+              改了 {st.count} 段 · 最近 {st.by}
+              {st.at ? ` ${st.at}` : ""}
             </span>
           )}
           <button
@@ -187,6 +248,7 @@ export default function PromptOverview({ type, flowName, msg, onMsg, onClose }) 
               <TemplateChip
                 key={p.key}
                 part={p}
+                stamp={meta?.stamps?.[n.node]?.[p.key]}
                 onEdit={() => setEditor({ entry: n, part: p })}
               />
             ))
@@ -197,8 +259,10 @@ export default function PromptOverview({ type, flowName, msg, onMsg, onClose }) 
           )}
         </div>
         {open && (
-          <div style={{ marginTop: 8, borderTop: "1px solid #21262d", paddingTop: 8 }}>
-            <PromptPanel type={type} node={n.node} onMsg={onMsg} />
+          <div style={{ marginTop: 8, borderTop: "1px solid #eaeef2", paddingTop: 8 }}>
+          {/* 展开那一行里存了字，父层的清单也要跟着重拉：PromptPanel 自己刷新只更新它
+              那一份 state，上面那排「多少字 / 代码默认还是已覆盖」会挂在旧值上。 */}
+          <PromptPanel type={type} node={n.node} onMsg={onMsg} onChanged={reloadMeta} />
           </div>
         )}
       </div>
@@ -207,6 +271,10 @@ export default function PromptOverview({ type, flowName, msg, onMsg, onClose }) 
 
   const sc = meta.selfCheck || {};
   const hasTextParts = (n) => (n.parts || []).some((p) => !isRuntime(p));
+  // 入口那句话说「能改到正文」，这一屏的标题就得跟着变：文本质检这类流程只有档位，
+  // 顶着「提示词模板」的标题进去，第一屏读到的是「这一步的正文写在流程代码里」，
+  // 像是入口出了问题。
+  const canEditText = cfg ? cfg.editable_text !== false : groups.steps.some(hasTextParts) || groups.flowLevel.some(hasTextParts);
   return (
     <div style={wrap}>
       <div
@@ -214,39 +282,104 @@ export default function PromptOverview({ type, flowName, msg, onMsg, onClose }) 
           display: "flex",
           alignItems: "center",
           gap: 10,
-          padding: "10px 16px",
-          borderBottom: "1px solid #30363d",
-          background: "#161b22",
+          padding: "8px 16px",
+          borderBottom: "1px solid #d0d7de",
+          background: "#fff",
           flexShrink: 0,
         }}
       >
-        <b style={{ fontSize: 15 }}>提示词模板</b>
-        <span style={{ fontSize: 12, color: "#8b949e" }}>
+        <b style={{ fontSize: 15 }}>{canEditText ? "提示词模板" : "模型档位"}</b>
+        <span style={{ fontSize: 12, color: "#57606a" }}>
           {flowName || type} · <code>{type}</code>
         </span>
-        {msg && <span style={{ fontSize: 12, color: "#7ee787", maxWidth: 460 }}>{msg}</span>}
+        {msg && <span style={{ fontSize: 12, color: "#1a7f37", maxWidth: 460 }}>{msg}</span>}
         <button style={headBtn} onClick={onClose}>
           返回流程
         </button>
       </div>
       <div style={{ overflowY: "auto", padding: "10px 16px 16px" }}>
-      <div style={small}>
-        这一层管<b style={{ color: "#e6edf3" }}>模型每一步读到什么文字</b>：改的是数据，落库后下一次运行就按这一版拼，
-        「恢复默认」= 删掉那一行覆盖。校验在写入之前 —— 模板丢了占位符、值域漏了「未提及」、
-        维度编号被删掉，都存不进去。正文里 <code>{"{品牌名}"}</code> 这类花括号的值，
-        在改正文那一屏里就能直接改，不必再去别处找。
+      {/* 生效对照放在最上面：进这一屏第一个问题不是「怎么改」，是「上次改的那版跑过没有」。 */}
+      <div
+        style={{
+          ...small,
+          padding: "6px 8px",
+          borderRadius: 6,
+          border: `1px solid ${eff.pending ? "#9e6a03" : "#d0d7de"}`,
+          color: eff.pending ? "#9e6a03" : "#57606a",
+        }}
+      >
+        {eff.text}
       </div>
 
-      <div style={{ ...row, marginTop: 8, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-        <button style={btn(true)} onClick={() => setParseOpen(true)}>
-          贴一份提示词，让模型拆成上面这些格子
-        </button>
-        <span style={small}>
-          需求通常就是几句话（「预算判严一点」「品牌名统一叫 X」），不必一格一格找。
-          拆出来的是草稿，逐条看过、点生效才落库；翻译得不合口径可以就地重打那一格再落；
-          要改流程代码的那部分只列出来，不自动生效。
-        </span>
+      <div style={{ ...small, marginTop: 8 }}>
+        {canEditText ? (
+          <>
+            这一层管<b style={{ color: "#1f2328" }}>模型每一步读到什么文字</b>：改的是数据，落库后下一次运行就按这一版拼，
+            「恢复默认」= 删掉那一行覆盖（这一格被谁改成什么样，「改这份正文」那一屏的改动记录里能翻回来）。
+            校验在写入之前 —— 模板丢了占位符、值域漏了「未提及」、
+            维度编号被删掉，都存不进去。正文里 <code>{"{品牌名}"}</code> 这类花括号的值，
+            在改正文那一屏里就能直接改，不必再去别处找。
+          </>
+        ) : (
+          <>
+            这条流程的正文还写在流程代码里，这一屏能改的是<b style={{ color: "#1f2328" }}>每一次调用打给哪个模型、开不开思考</b>：
+            改的是数据，落库后下一次运行就按这一档走，「恢复默认」= 删掉那一行覆盖。
+            要改文字本身，走右栏「节点方法」那一页（那才是写回 .py 的路）。
+          </>
+        )}
       </div>
+
+      {/* 筛选条：三十几格平铺时「品牌名那条红线在哪」要靠肉眼找；搜索认节点名、中文名、
+          段名和说明，「只看改过的」直接落到覆盖表。 */}
+      <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 8, flexWrap: "wrap" }}>
+        <input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="搜节点名 / 段名 / 说明，比如 红线、品牌、cap"
+          style={{
+            flex: "1 1 240px",
+            minWidth: 180,
+            fontSize: 12,
+            padding: "4px 8px",
+            color: "#1f2328",
+            background: "#fff",
+            border: "1px solid #d0d7de",
+            borderRadius: 6,
+          }}
+        />
+        {/* 一段都没改过时这个勾没东西可筛，留着只会读成「筛出来是 0，是不是坏了」 */}
+        {changed.rows > 0 && (
+          <label style={{ ...small, display: "flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={onlyChanged}
+              onChange={(e) => setOnlyChanged(e.target.checked)}
+            />
+            只看改过的 {changed.rows} 段
+          </label>
+        )}
+        {filtering && (
+          <span style={small}>
+            筛出 {shown} / {groups.flowLevel.length + groups.steps.length + groups.dims.length} 行
+            <button style={{ ...btn(false), fontSize: 11, padding: "2px 8px", marginLeft: 6 }} onClick={() => { setQ(""); setOnlyChanged(false); }}>
+              清掉筛选
+            </button>
+          </span>
+        )}
+      </div>
+
+      {canEditText && (
+        <div style={{ ...row, marginTop: 8, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <button style={btn(true)} onClick={() => setParseOpen(true)}>
+            贴一份提示词，让模型拆成上面这些格子
+          </button>
+          <span style={small}>
+            需求通常就是几句话（「预算判严一点」「品牌名统一叫 X」），不必一格一格找。
+            拆出来的是草稿，逐条看过、点生效才落库；翻译得不合口径可以就地重打那一格再落；
+            要改流程代码的那部分只列出来，不自动生效。
+          </span>
+        </div>
+      )}
 
       {(sc.errors?.length > 0 || sc.warnings?.length > 0) && (
         <div
@@ -255,8 +388,8 @@ export default function PromptOverview({ type, flowName, msg, onMsg, onClose }) 
             marginTop: 8,
             padding: 8,
             borderRadius: 6,
-            border: `1px solid ${sc.errors?.length ? "#f85149" : "#9e6a03"}`,
-            color: sc.errors?.length ? "#ff7b72" : "#e3b341",
+            border: `1px solid ${sc.errors?.length ? "#cf222e" : "#9e6a03"}`,
+            color: sc.errors?.length ? "#cf222e" : "#9e6a03",
           }}
         >
           <b>这份数据清单自己报的问题：</b>
@@ -266,40 +399,58 @@ export default function PromptOverview({ type, flowName, msg, onMsg, onClose }) 
         </div>
       )}
 
-      <SectionTitle
-        title="一、公共段"
-        note={
-          groups.flowLevel.length === 0
-            ? "这条流程没声明公共段。"
-            : groups.flowLevel.some(hasTextParts)
-              ? "改一次同时管到下面那些步；某一步自己写过覆盖时以那一步为准。"
-              : "这一层管的是模型档位（这次调用打给哪个模型、开不开思考），不是正文。"
-        }
-      />
-      {groups.flowLevel.map((n) => nodeRow(n))}
+      {shown === 0 && filtering && (
+        <div style={{ ...row, marginTop: 10 }}>
+          <div style={small}>
+            没有匹配的行：{onlyChanged && changed.rows === 0
+              ? "这条流程一段都没改过，「只看改过的」自然是空的 —— 取消勾选就看得到全部格子。"
+              : "换个词试试（搜的是节点名、中文名、段名和说明），或清掉筛选。"}
+          </div>
+        </div>
+      )}
 
-      <SectionTitle
-        title={`二、模型调用步 · ${groups.steps.length} 步`}
-        note="按跑的先后排。有整份模板的那些，每行两份正文（进 system 的那份 + 进 user 的那份），点「改这份正文」就是一整屏。"
-      />
-      {groups.steps.map((n, i) => nodeRow(n, i))}
-
-      {groups.dims.length > 0 && (
+      {vis.flowLevel.length > 0 && (
         <>
           <SectionTitle
-            title={`三、${groups.dims.length} 个维度的取值口径`}
+            title="一、公共段"
+            note={
+              groups.flowLevel.some(hasTextParts)
+                ? "改一次同时管到下面那些步；某一步自己写过覆盖时以那一步为准。"
+                : "这一层管的是模型档位（这次调用打给哪个模型、开不开思考），不是正文。"
+            }
+          />
+          {vis.flowLevel.map((n) => nodeRow(n))}
+        </>
+      )}
+
+      {vis.steps.length > 0 && (
+        <>
+          <SectionTitle
+            title={`二、模型调用步 · ${vis.steps.length}${filtering ? ` / ${groups.steps.length}` : ""} 步`}
+            note="按跑的先后排。有整份模板的那些，每行两份正文（进 system 的那份 + 进 user 的那份），点「改这份正文」就是一整屏。"
+          />
+          {vis.steps.map((n) => nodeRow(n, groups.steps.indexOf(n)))}
+        </>
+      )}
+
+      {vis.dims.length > 0 && (
+        <>
+          <SectionTitle
+            title={`三、${vis.dims.length}${filtering ? ` / ${groups.dims.length}` : ""} 个维度的取值口径`}
             note="值域、条数上限、同义词：改这里，拼给模型的取值范围和程序判合法的取值范围一起变。"
           />
           <button style={btn(false)} onClick={() => setShowDims(!showDims)}>
-            {showDims ? "收起" : `展开这 ${groups.dims.length} 行`}
+            {showDims ? "收起" : `展开这 ${vis.dims.length} 行`}
           </button>
-          {showDims && groups.dims.map((n) => nodeRow(n))}
+          {showDims && vis.dims.map((n) => nodeRow(n))}
         </>
       )}
 
       <div style={{ ...small, marginTop: 10 }}>
         当前这条流程改了 {changed.rows} 段（分布在 {changed.nodes} 个节点上）；
         没改的段用的都是代码里的默认正文，字数和指纹以服务端现算的为准。
+        行首那行「改了 N 段 · 最近 谁 什么时候」来自覆盖表的记账，「改这份正文」那一屏里的
+        改动记录能翻到更早那几版。
       </div>
 
       {editor && (

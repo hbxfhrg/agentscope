@@ -20,8 +20,10 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from common import result_refs, runtime, step_view, task_db, task_repo
+from common import outward, result_refs, runtime, step_view, task_db, task_repo
 from common.result import fail_envelope, ok_envelope
+
+from ._auth import tenant_id_of, tenant_of
 
 router = APIRouter()
 
@@ -66,6 +68,10 @@ def _brief(row) -> dict:
         "flow_type": row.flow_type,
         "biz_key": row.biz_key,
         "session_id": row.session_id,
+        "user_id": row.user_id,
+        # 谁调的：密钥解析出来的那一家（NULL = 后台自己跑的 / 历史上没记的）。
+        # 名字不在这里查，由列表接口按缓存一次性补上，免得每行打一次库。
+        "tenant_id": row.tenant_id,
         "status": row.status,
         "attempt": row.attempt,
         "max_attempts": row.max_attempts,
@@ -103,8 +109,23 @@ def _payload_from_input(body: TaskSubmit) -> dict:
     return ctx
 
 
+async def _owned(request: Request, task_id: str):
+    """按 task_id 取任务行；带租户密钥时只取自己那一条。
+
+    不是自己的那一条回 **404** 而不是 403：403 等于替别人确认「这个 ID 确实存在」，
+    任务号是 uuid4 十六进制，本来不该有任何可猜性反馈。
+    """
+    row = await task_repo.get(task_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"任务不存在: {task_id}")
+    rec = tenant_of(request)
+    if rec is not None and row.tenant_id != rec["tenant_id"]:
+        raise HTTPException(status_code=404, detail=f"任务不存在: {task_id}")
+    return row
+
+
 @router.post("/api/ai/tasks")
-async def submit_task(body: TaskSubmit) -> dict:
+async def submit_task(request: Request, body: TaskSubmit) -> dict:
     """登记一个流程任务并立刻返回（不在本请求里执行）。"""
     _flow_or_404(body.type)
     await runtime.ensure_runtime()
@@ -116,6 +137,9 @@ async def submit_task(body: TaskSubmit) -> dict:
         dedupe_key=body.dedupe_key,
         session_id=body.session_id,
         user_id=body.user_id,
+        # 归属只认鉴权解析出来的那一家；body 里的 user_id 是调用方自己填的业务用户，
+        # 两者都存，但账单只按 tenant_id 归。
+        tenant_id=tenant_id_of(request),
         callback_url=body.callback_url,
         max_attempts=body.max_attempts,
         priority=body.priority,
@@ -130,39 +154,74 @@ async def submit_task(body: TaskSubmit) -> dict:
 
 @router.get("/api/ai/tasks")
 async def list_tasks(
+    request: Request,
     type: str | None = Query(default=None, alias="type"),
     status: str | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> dict:
-    rows = await task_repo.list_tasks(type, status, limit=limit, offset=offset)
+    rec = tenant_of(request)
+    if rec is None:
+        rows = await task_repo.list_tasks(type, status, limit=limit, offset=offset)
+        counts = await task_repo.count_by_status()
+        total = len(rows)
+    else:
+        # 租户密钥：只看自己家的任务，状态计数也只数自己家的。
+        # total 用 search_tasks 回的那一份（这一家一共多少条），不是本页行数 —— 门户的
+        # 分页器要它，用行数的话翻到第二页就以为「到底了」。
+        rows, total = await task_repo.search_tasks(flow_type=type, status=status,
+                                                   tenant_id=rec["tenant_id"],
+                                                   limit=limit, offset=offset)
+        counts = await task_repo.count_by_status(tenant_id=rec["tenant_id"])
     return ok_envelope(
-        {"total": len(rows), "items": [_brief(r) for r in rows],
-         "counts": await task_repo.count_by_status()},
+        {"total": total, "items": [_brief(r) for r in rows],
+         "counts": counts},
         valuetype="json",
     )
 
 
 @router.get("/api/ai/tasks/{task_id}")
-async def get_task(task_id: str) -> dict:
-    row = await task_repo.get(task_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail=f"任务不存在: {task_id}")
+async def get_task(request: Request, task_id: str) -> dict:
+    row = await _owned(request, task_id)
     return ok_envelope(await _detail(row), valuetype="json")
 
 
+@router.get("/api/ai/tasks/{task_id}/result")
+async def get_task_result(request: Request, task_id: str) -> dict:
+    """业务结果：只给流程声明要的那几块，诊断与中间步骤不跟着发出去。
+
+    和 ``GET /api/ai/tasks/{id}`` 的分工：那份是任务档案（状态、trace、每步预览），给
+    看板排障；这一份是调用方取走的成品，和回调体里的 ``result`` 同一份算法（见
+    :mod:`common.outward`），两边不会漂。没在 FLOW_META 声明 output 的流程，这里给的
+    还是全部步骤正文。
+    """
+    row = await _owned(request, task_id)
+    body = {
+        "task_id": row.task_id,
+        "flow_type": row.flow_type,
+        "status": row.status,
+        "result": await outward.public_result(row),
+    }
+    if row.status == task_db.SUCCEEDED and not body["result"]:
+        # 跑成了却是空的，只可能是这一步的正文没在了（保留策略清掉、或那次跑的代码
+        # 里还没这个节点）。不写这一句，调用方只能把空结果当成「业务上没提取到」。
+        body["note"] = ("这一步的正文已不在步骤表里（多半被保留策略清掉了），"
+                        "要结果请重新提交一条任务")
+    return ok_envelope(body, valuetype="json")
+
+
 @router.get("/api/ai/tasks/{task_id}/steps")
-async def list_task_steps(task_id: str) -> dict:
+async def list_task_steps(request: Request, task_id: str) -> dict:
     """步骤概览（名称、类型、字节数、预览）。正文不在这份响应里。"""
-    if await task_repo.get(task_id) is None:
-        raise HTTPException(status_code=404, detail=f"任务不存在: {task_id}")
+    await _owned(request, task_id)
     return ok_envelope({"steps": await task_repo.step_summaries(task_id)},
                        valuetype="json")
 
 
 @router.get("/api/ai/tasks/{task_id}/steps/{step_name}")
-async def get_task_step(task_id: str, step_name: str) -> dict:
+async def get_task_step(request: Request, task_id: str, step_name: str) -> dict:
     """单步全文（解压 + 反序列化）。看板点「展开」时才打这个。"""
+    await _owned(request, task_id)
     value = await task_repo.step_full(task_id, step_name)
     if value is None:
         raise HTTPException(status_code=404, detail=f"步骤不存在: {step_name}")
@@ -189,8 +248,10 @@ async def _detail(row) -> dict:
 
 
 @router.get("/api/ai/tasks/{task_id}/events")
-async def get_events(task_id: str, after: int = 0, limit: int = 200) -> dict:
+async def get_events(request: Request, task_id: str, after: int = 0,
+                     limit: int = 200) -> dict:
     """游标式事件拉取（不用 SSE 的调用方走这个）。"""
+    await _owned(request, task_id)
     rows = await task_repo.read_events(task_id, after=after, limit=limit)
     return ok_envelope(
         {
@@ -206,11 +267,9 @@ async def get_events(task_id: str, after: int = 0, limit: int = 200) -> dict:
 
 
 @router.post("/api/ai/tasks/{task_id}/resume")
-async def resume_task(task_id: str, body: TaskResume) -> dict:
+async def resume_task(request: Request, task_id: str, body: TaskResume) -> dict:
     """续跑：挂起(awaiting)或失败(failed)的任务重新排队，并注入人工决策。"""
-    row = await task_repo.get(task_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail=f"任务不存在: {task_id}")
+    row = await _owned(request, task_id)
     if row.status not in (task_db.AWAITING, task_db.FAILED, task_db.PENDING):
         return fail_envelope(f"当前状态 {row.status} 不可续跑（只有挂起/失败的任务可以）")
     await runtime.ensure_runtime()
@@ -219,10 +278,8 @@ async def resume_task(task_id: str, body: TaskResume) -> dict:
 
 
 @router.post("/api/ai/tasks/{task_id}/cancel")
-async def cancel_task(task_id: str) -> dict:
-    row = await task_repo.get(task_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail=f"任务不存在: {task_id}")
+async def cancel_task(request: Request, task_id: str) -> dict:
+    await _owned(request, task_id)
     status = await task_repo.request_cancel(task_id)
     if status is None:
         raise HTTPException(status_code=404, detail=f"任务不存在: {task_id}")
@@ -378,8 +435,7 @@ async def task_stream(
     task_id: str,
     after: int = Query(default=-1, description="事件游标；-1=自动取 Last-Event-ID"),
 ):
-    if await task_repo.get(task_id) is None:
-        raise HTTPException(status_code=404, detail=f"任务不存在: {task_id}")
+    await _owned(request, task_id)
     if after < 0:
         header = request.headers.get("last-event-id")
         try:

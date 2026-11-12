@@ -1,0 +1,151 @@
+# -*- coding: utf-8 -*-
+"""异常分类与错误码 —— 文档 §5.4.4.5 那七类异常，一份码表，三条出口同源。
+
+七类逐条对应（序号就是文档里的列举顺序，「阿里需明确异常返回格式及错误码，宏视根据异常
+状态进行后续业务兜底处理」是这一层存在的唯一理由）：
+
+  1 模型调用失败             MODEL_CALL_FAILED   请求根本没发出去 / 连接被拒（非超时）
+  2 模型响应超时             MODEL_TIMEOUT       连上了但等满超时也没回
+  3 图片无法获取             IMAGE_UNAVAILABLE   网关下载不到那张报警抓图
+  4 AI结果无法解析           AI_PARSE_FAILED     模型回的内容连 JSON 都不是
+  5 必要字段缺失             FIELD_MISSING       约定的必要字段没有（入参缺，或回的 JSON 缺）
+  6 模型返回结果不符合标准   RESULT_INVALID      是 JSON、字段齐，但值不合约定
+  7 第三方模型服务异常       PROVIDER_ERROR      网关自己返回异常状态（限流、模型名不存在、鉴权）
+
+为什么码和文案要分两半
+--------------------
+兜底要按**码**分支，不能靠读中文句子 —— 句子会为了让人看懂而改，改了就不敢再拿它做条件。
+所以对外信封里多一个 ``code`` 字段（见 :mod:`common.result`），``error`` 只留可读原因。
+
+为什么要个 ``split``
+-------------------
+任务表里只有一个 ``error`` 字符串列，没有 code 列，所以**流程内部**沿用「``CODE: 原因``」
+这个前缀写法（步骤失败、并行组汇聚、回调都靠这一个字符串传递）。到对外那一层再由
+:func:`split` 把码摘出来放进制表字段。``split`` 只认下面这张表里的码，业务文案里恰好
+出现大写字不会误判。
+"""
+from typing import Mapping
+
+import httpx
+
+MODEL_CALL_FAILED = "MODEL_CALL_FAILED"
+MODEL_TIMEOUT = "MODEL_TIMEOUT"
+IMAGE_UNAVAILABLE = "IMAGE_UNAVAILABLE"
+AI_PARSE_FAILED = "AI_PARSE_FAILED"
+FIELD_MISSING = "FIELD_MISSING"
+RESULT_INVALID = "RESULT_INVALID"
+PROVIDER_ERROR = "PROVIDER_ERROR"
+
+#: 码 → 文档里的异常名称。**顺序**即文档 §5.4.4.5 的列举顺序，交付文档按这份生成，
+#: 不要再抄一份清单出去。
+CODES: Mapping[str, str] = {
+    MODEL_CALL_FAILED: "模型调用失败",
+    MODEL_TIMEOUT: "模型响应超时",
+    IMAGE_UNAVAILABLE: "图片无法获取",
+    AI_PARSE_FAILED: "AI结果无法解析",
+    FIELD_MISSING: "必要字段缺失",
+    RESULT_INVALID: "模型返回结果不符合标准",
+    PROVIDER_ERROR: "第三方模型服务异常",
+}
+
+#: 宏视侧兜底建议：这条码该重推、降级还是直接放过。写死在这里是为了让「按码分支」这件事
+#: 只有一处需要改；接口不返回这一列，避免把内部建议变成对外契约。
+FALLBACK_HINT: Mapping[str, str] = {
+    MODEL_CALL_FAILED: "可重推（同 event_id 幂等，不会多烧一次调用）",
+    MODEL_TIMEOUT: "可重推，或按场景化保底降级",
+    IMAGE_UNAVAILABLE: "先补图（换可下载的预签名 URL）再重推",
+    AI_PARSE_FAILED: "已回灌重试过，仍失败按场景化保底降级",
+    FIELD_MISSING: "不重推；查入参或提示词模板",
+    RESULT_INVALID: "不重推；按场景化保底降级，并留样本给阿里侧调提示词",
+    PROVIDER_ERROR: "看网关状态/配额，恢复后重推",
+}
+
+
+class AlarmError(RuntimeError):
+    """带码的业务异常。字符串形态就是「``CODE: 原因``」，喂给步骤失败与任务表那个字符串列。"""
+
+    def __init__(self, code: str, detail: str) -> None:
+        if code not in CODES:
+            raise ValueError(f"未在 §5.4.4.5 码表里的错误码: {code}")
+        super().__init__(f"{code}: {detail}")
+        self.code = code
+        self.detail = detail
+
+    @property
+    def name(self) -> str:
+        """文档里那一类异常的中文名。"""
+        return CODES[self.code]
+
+    def as_text(self) -> str:
+        return str(self)
+
+    @classmethod
+    def from_exc(cls, e: Exception) -> "AlarmError":
+        """模型调用异常 → 七类里的一类。"""
+        return classify_exc(e)
+
+
+def classify_exc(e: Exception) -> AlarmError:
+    """把一次模型/网关调用的异常归到码表里，返回 :class:`AlarmError`。
+
+    判定顺序有意义：``httpx.TimeoutException`` 是 ``RequestError`` 的子类，先判超时；
+    再看网关返回的状态体（只有响应体可能含「download/image」这类词，``str(e)`` 里带着
+    请求 URL，拿它判会把每个请求都误判成图片问题）。
+    """
+    if isinstance(e, httpx.TimeoutException):
+        return AlarmError(MODEL_TIMEOUT, f"模型响应超时（{e}）")
+    if isinstance(e, httpx.HTTPStatusError):
+        body = ""
+        try:
+            body = e.response.text[:500]
+        except Exception:
+            pass
+        low = body.lower()
+        if "download" in low or "image" in low or "url" in low:
+            return AlarmError(IMAGE_UNAVAILABLE,
+                              f"抓图无法被模型下载（HTTP {e.response.status_code}）: {body or e}")
+        return AlarmError(PROVIDER_ERROR,
+                          f"模型网关返回 HTTP {e.response.status_code}: {body or e}")
+    if isinstance(e, httpx.RequestError):
+        return AlarmError(MODEL_CALL_FAILED,
+                          f"请求未送达模型网关（{type(e).__name__}）: {e}")
+    return AlarmError(MODEL_CALL_FAILED, f"{type(e).__name__}: {e}")
+
+
+def strip_engine_prefix(msg: str | None) -> str:
+    """剥掉引擎那句「``步骤[x]重试 n 次仍失败: 原因``」的前缀，只留原因。
+
+    循环剥是因为并行组会把两层前缀套在一起（``步骤[a]…: 步骤[b]…: 原因``）。接口侧
+    给人看的那份文案本来就在剥这个前缀，这里剥的是**任务表里存的原样** —— 回调和
+    异步查询只有这一个字符串可读，不剥就取不到码，宏视那边等于没错误码。
+    """
+    s = str(msg or "")
+    while "仍失败: " in s:
+        s = s.split("仍失败: ", 1)[1]
+    return s
+
+
+def split(text: str | None) -> tuple[str | None, str]:
+    """「``CODE: 原因``」→ ``(CODE, 原因)``；认不出码就 ``(None, 原文)``，不改写句子。
+
+    带引擎前缀的原样也认：先 :func:`strip_engine_prefix` 再拆，所以 ``task.error``
+    那一列直接喂进来就行。业务性失败（需求超出能力边界）本来就没码，出去的是
+    ``(None, 原因)``。
+    """
+    s = strip_engine_prefix(text)
+    head, sep, tail = s.partition(": ")
+    if sep and head in CODES:
+        return head, tail
+    return None, s
+
+
+def fail_envelope(text: str | None, valuetype: str = "object") -> dict:
+    """异常/失败文本 → 对外失败信封：码摘进 ``code``，``error`` 只留可读原因。
+
+    放这一层是因为三个对外出口（识别、意图、推荐）都要做同一个「拆码」动作，而拆的方式
+    以后会变（比如任务表真加一列 code）。出口只调用，不各写一遍 ``partition``。
+    """
+    from common.result import fail_envelope as _fail
+
+    code, detail = split(text)
+    return _fail(detail, valuetype, code=code)

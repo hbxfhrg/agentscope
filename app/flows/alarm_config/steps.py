@@ -6,6 +6,7 @@ API 调用可传任意回答文本（decision 参数）。
 from flows.engine import Flow, FlowSuspend, StepResult, step
 
 from common import alarm_core as core
+from common import error_codes as ec
 
 # 档位按节点取：这里配的档只影响流程跑这一步的那一次调用。同一个抽取函数也被
 # 同步接口 /api/ai/intent 用，那条路不传档位、继续吃默认大模型。
@@ -18,13 +19,15 @@ _FALLBACK_TR = {"start": "00:00", "end": "23:59"}
 async def understand(ctx: dict) -> StepResult:
     text = (ctx.get("text") or "").strip()
     if not text:
-        return StepResult.fail("缺少自然语言输入（text）")
+        return StepResult.fail(f"{ec.FIELD_MISSING}: 缺少必要字段 text（自然语言输入）")
     try:
         ext = await core.extract_intent(text, **pp.llm_args("understand"))
-    except ValueError as e:
-        return StepResult.fail(f"PARSE_FAILED: {e}")
+    except ec.AlarmError as e:
+        return StepResult.fail(e.as_text())
     except Exception as e:
-        return StepResult.fail(f"MODEL_ERROR: {e}")
+        # 上面那句「超出能力边界」是业务结论、不带码；能走到这儿的是模型侧真出事了，
+        # 按 §5.4.4.5 归一类出去，宏视才分得清「这句需求不支持」和「这次调用挂了」。
+        return StepResult.fail(ec.classify_exc(e).as_text())
     if not ext.get("understood") or not ext.get("supported"):
         return StepResult.fail(ext.get("unsupported_reason") or "当前暂不支持该需求")
     draft = core.merge_draft(core.draft_default(), ext)

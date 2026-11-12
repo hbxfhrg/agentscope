@@ -7,8 +7,7 @@ flows 层流程（alarm_config、alarm_recognize）共用本模块，
 import re
 from datetime import datetime
 
-import httpx
-
+from common import error_codes as ec
 from common.llm_client import (
     _safe_json,
     chat_completion,
@@ -112,7 +111,9 @@ def norm_tr(tr) -> dict | None:
 async def extract_intent(message: str, draft=None, pending=None, *,
                          model: str | None = None,
                          enable_thinking: bool | None = None) -> dict:
-    """LLM 意图理解（含能力边界判断）。输出非法时回灌重试，最终失败抛 ValueError。
+    """LLM 意图理解（含能力边界判断）。输出非法时回灌重试，最终失败抛
+    :class:`common.error_codes.AlarmError`（码见 §5.4.4.5：不是 JSON 归「AI结果无法解析」，
+    缺 understood 字段归「必要字段缺失」）。
 
     ``model`` / ``enable_thinking`` 是给流程按**节点**传档用的：``flows/alarm_config``
     在编排台上配了这一步打哪个模型，就把解析出来的档位传进来；同步接口
@@ -124,19 +125,22 @@ async def extract_intent(message: str, draft=None, pending=None, *,
         scenes="、".join(SUPPORTED_SCENES), events="、".join(SUPPORTED_EVENTS),
         draft=draft or draft_default(), pending=pending,
     )
-    msg, last = message, ""
+    msg = message
+    last: ec.AlarmError | None = None
     for _ in range(3):
         raw = await chat_completion(system, f"用户输入：{msg}", temperature=0.1,
                                     model=model, enable_thinking=enable_thinking)
         try:
             cand = _safe_json(raw)
-            if not isinstance(cand, dict) or "understood" not in cand:
-                raise ValueError("缺少 understood 字段")
-            return cand
         except Exception as e:
-            last = str(e)
-            msg += "\n\n（系统提示：请严格按 JSON Schema 输出，不要任何解释文字。）"
-    raise ValueError(last)
+            last = ec.AlarmError(ec.AI_PARSE_FAILED, f"意图理解返回的不是 JSON（{e}）")
+        else:
+            if not isinstance(cand, dict) or "understood" not in cand:
+                last = ec.AlarmError(ec.FIELD_MISSING, "意图理解结果缺必要字段 understood")
+            else:
+                return cand
+        msg += "\n\n（系统提示：请严格按 JSON Schema 输出，不要任何解释文字。）"
+    raise last or ec.AlarmError(ec.RESULT_INVALID, "连续 3 次没有得到合规的意图理解结果")
 
 
 def merge_draft(draft: dict, ext: dict) -> dict:
@@ -166,7 +170,7 @@ def confirm_text(draft: dict) -> str:
     if draft.get("mute_events"):
         parts.append(f"勿扰事件：{'、'.join(draft['mute_events'])}")
     if draft.get("mute_abstract"):
-        parts.append("环境类干扰（起雾/反光等）不提醒")
+        parts.append("画面只有环境类干扰（起雾/反光等）、没有有效目标时不提醒")
     region = f"，值守区域：{draft['region']}" if draft.get("region") else ""
     return f"你希望设置为：{t}，" + "；".join(parts) + region + "。"
 
@@ -217,32 +221,23 @@ _PERCEPTION_SYSTEM = """你是安防摄像头的报警图像分析引擎。请�
 5. summary / rationale：中文，简明扼要。"""
 
 
-def _classify_model_error(e: Exception) -> str:
-    """模型调用异常 → 约定错误码（文档 5.4.4.5）。"""
-    if isinstance(e, httpx.TimeoutException):
-        return f"MODEL_TIMEOUT: 模型响应超时 ({e})"
-    if isinstance(e, httpx.HTTPStatusError):
-        body = ""
-        try:
-            body = e.response.text[:500]
-        except Exception:
-            pass
-        low = body.lower()  # 只看响应体；str(e) 含请求 URL 会误判
-        if "download" in low or "image" in low or "url" in low:
-            return f"IMAGE_UNAVAILABLE: 图片无法获取 ({body or e})"
-        return f"MODEL_ERROR: 模型服务返回异常 ({body or e})"
-    return f"MODEL_ERROR: {e}"
+def validate_perception(d) -> dict:
+    """校验并清洗感知输出（含 0~1000 相对坐标自动归一化）。
 
+    模型真实输出和「模拟页」提交的替身都走这一把尺子：替身里不认识的标签会被
+    丢掉、越界的框会被剔除，所以模拟页推出来的结论和实图路径同源可比。
 
-def _validate_perception(d) -> dict:
-    """校验并清洗感知输出（含 0~1000 相对坐标自动归一化）。"""
+    失败抛 :class:`common.error_codes.AlarmError`，码按文档 §5.4.4.5 分：字段整个不是
+    对象 / 数组形状不对 → 「模型返回结果不符合标准」；约定的必填字段没有 → 「必要字段缺失」。
+    """
     if not isinstance(d, dict):
-        raise ValueError("输出不是 JSON 对象")
+        raise ec.AlarmError(ec.RESULT_INVALID, f"感知结果不是 JSON 对象，而是 {type(d).__name__}")
     if d.get("scene") not in SUPPORTED_SCENES + ["其他"]:
         d["scene"] = "其他"
     ev = d.get("detected_events")
     if not isinstance(ev, list):
-        raise ValueError("detected_events 必须是数组")
+        raise ec.AlarmError(ec.RESULT_INVALID,
+                            f"detected_events 必须是数组，现在是 {type(ev).__name__}")
     d["detected_events"] = [e for e in ev if e in SUPPORTED_EVENTS]
     targets = []
     for t in d.get("targets") or []:
@@ -268,14 +263,25 @@ def _validate_perception(d) -> dict:
     d["targets"] = targets
     d["has_valuable_target"] = bool(d.get("has_valuable_target"))
     if not isinstance(d.get("summary"), str) or not d.get("summary"):
-        raise ValueError("summary 缺失")
+        raise ec.AlarmError(ec.FIELD_MISSING, "感知结果缺必要字段 summary")
     if not isinstance(d.get("rationale"), str):
         d["rationale"] = ""
     return d
 
 
-async def perceive(image_url: str, region: str | None = None) -> dict:
-    """视觉感知：报警抓图 → 场景/事件/目标归一化坐标。非法输出回灌重试 3 次。"""
+async def perceive(image_url: str, region: str | None = None,
+                   model: str | None = None,
+                   enable_thinking: bool | None = None) -> dict:
+    """视觉感知：报警抓图 → 场景/事件/目标归一化坐标。非法输出回灌重试 3 次。
+
+    抛 :class:`common.error_codes.AlarmError`：调用方的异常一类归一类（超时、下载不到图、
+    网关坏了），内容不合约定的那两遍重试之后按**最后一次**的码出去 —— 回灌是为了让模型
+    自己改，不是为了换个错误码。
+
+    ``model`` / ``enable_thinking`` 与 :func:`extract_intent` 同义：档位由流程按**节点**
+    传（编排台上 ``perceive_image`` 那一档），这里不自己读配置 —— 视觉这一档和文本的
+    「默认大模型」是两层不同的东西，落到共享核心里读配置就把 PIA 的扫描件兜底也一起换了。
+    """
     system = _PERCEPTION_SYSTEM.format(
         labels="、".join(SUPPORTED_EVENTS), schema=_PERCEPTION_SCHEMA,
         scenes="、".join(SUPPORTED_SCENES + ["其他"]),
@@ -283,19 +289,25 @@ async def perceive(image_url: str, region: str | None = None) -> dict:
     user = "请分析这张报警抓图。"
     if region:
         user += f"\n值守区域：{region}（优先关注该区域，但不局限于该区域）"
-    last = ""
+    last: ec.AlarmError | None = None
     for _ in range(3):
         try:
-            raw = await vl_completion(system, user, image_url)
+            raw = await vl_completion(system, user, image_url, model=model,
+                                      enable_thinking=enable_thinking)
         except Exception as e:
-            raise RuntimeError(_classify_model_error(e)) from e
+            raise ec.classify_exc(e) from e
         try:
-            return _validate_perception(_safe_json(raw))
+            data = _safe_json(raw)
         except Exception as e:
-            last = str(e)
-            user += (f"\n\n上次输出不符合约定 Schema（{last}）。"
-                     "请严格按 JSON Schema 重新输出，不要输出任何解释文字。")
-    raise RuntimeError(f"PARSE_FAILED: {last}")
+            last = ec.AlarmError(ec.AI_PARSE_FAILED, f"模型返回的不是 JSON（{e}）")
+        else:
+            try:
+                return validate_perception(data)
+            except ec.AlarmError as e:
+                last = e
+        user += (f"\n\n上次输出不符合约定 Schema（{last.detail}）。"
+                 "请严格按 JSON Schema 重新输出，不要输出任何解释文字。")
+    raise last or ec.AlarmError(ec.RESULT_INVALID, "连续 3 次没有得到合规的感知结果")
 
 
 # ---------------------------------------------------------------------------
@@ -317,7 +329,15 @@ def in_time_range(captured_at: str | None, tr: dict | None) -> bool | None:
 
 
 def is_abstract_mute(mute_events: list) -> bool:
-    """环境/抽象型勿扰（起雾、反光、风吹草动…）→ 走"无有价值目标"兜底。"""
+    """勿扰事件里写了环境/画面质量类的词（起雾、反光、风吹草动…）。
+
+    这是**从事件列表里猜**：配置侧勾的是「环境类干扰」这个布尔，落到 mute_events 里
+    只剩几个关键词。所以识别侧另有 ``config["mute_abstract"]`` 这一格时不必再猜 ——
+    两个都认，是因为老配置（替身剧本、宏视直传 config）里只有事件名、没有那个勾选。
+
+    调用方必须传**未按 SUPPORTED_EVENTS 过滤**的原始列表：这些关键词本身都不是支持
+    标签，过滤后的列表里一个都剩不下。
+    """
     return any(any(k in str(m) for k in ABSTRACT_MUTE_KEYWORDS) for m in mute_events)
 
 
@@ -325,16 +345,25 @@ def match(perception: dict, config: dict, captured_at: str | None = None) -> dic
     """感知结果 + 用户配置 → 命中/时间窗/告警建议（文档 5.4：最终推送由宏视规则引擎判定）。"""
     cfg = config or {}
     focus_cfg = [e for e in cfg.get("focus_events") or [] if e in SUPPORTED_EVENTS]
-    mute_cfg = [e for e in cfg.get("mute_events") or [] if e in SUPPORTED_EVENTS]
+    raw_mute = cfg.get("mute_events") or []
+    mute_cfg = [e for e in raw_mute if e in SUPPORTED_EVENTS]
     detected = perception.get("detected_events") or []
     focus_hit = [e for e in detected if e in focus_cfg]
     mute_hit = [e for e in detected if e in mute_cfg]
     tir = in_time_range(captured_at, cfg.get("time_range"))
+    # 关键词要拿过滤**前**的列表去认：起雾、反光这些词一个都不在 SUPPORTED_EVENTS 里，
+    # 用 mute_cfg 猜等于永远猜不中，宏视直传的「镜头起雾」会被静默丢掉。
+    abstract_mute = bool(cfg.get("mute_abstract")) or is_abstract_mute(raw_mute)
 
     if mute_hit:
         suggest, reason = False, f"命中勿扰事件：{'、'.join(mute_hit)}"
-    elif not perception.get("has_valuable_target") or is_abstract_mute(mute_cfg):
-        suggest, reason = False, "画面无有价值目标或有效事件（勿扰兜底）"
+    elif not perception.get("has_valuable_target"):
+        # 文档 5.2.4.2 第二类勿扰落在这一格：用户说「起雾/反光/风吹草动别提醒」，意思是
+        # 「画面里没有有价值的目标就别告警」，不是「有目标也压掉」。所以它只改归因、
+        # 不改判定 —— 真有人在镜头里，勾了这一项也照样提醒。
+        suggest = False
+        reason = ("按你设置的环境类勿扰：画面无有价值目标或有效事件，不提醒"
+                  if abstract_mute else "画面无有价值目标或有效事件（勿扰兜底）")
     elif tir is False:
         suggest = False
         tr = cfg.get("time_range") or {}

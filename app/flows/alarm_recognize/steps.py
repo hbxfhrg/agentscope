@@ -5,12 +5,20 @@
      "config": {"focus_events": [...], "mute_events": [...],
                 "time_range": {"start","end"}, "region": "..."}}
 只给 URL 时使用内置演示配置。
+
+内部通道（只从 /api/ai/tasks 的 input 进来，/api/ai/recognize 不透出）：
+    ctx["perception_stand_in"] = 一份感知结果形状的 JSON。给了它就跳过视觉模型，
+    直接用同一把尺子（core.validate_perception）清洗后进规则匹配 —— 页面「模拟
+    实际操作」用它省掉真图与模型费用，判定逻辑与实图路径完全一致。
 """
 import json
 
 from flows.engine import Flow, StepResult, step
 
 from common import alarm_core as core
+from common import error_codes as ec
+
+from flows.alarm_recognize import prompt_parts as pp
 
 _DEMO_CONFIG = {
     "focus_events": ["人员进入", "宠物出现"],
@@ -22,32 +30,50 @@ _DEMO_CONFIG = {
 async def receive_alarm(ctx: dict) -> StepResult:
     raw = (ctx.get("text") or "").strip()
     if not raw:
-        return StepResult.fail("缺少报警输入（text：图片URL 或 JSON）")
+        return StepResult.fail(f"{ec.FIELD_MISSING}: 缺少报警输入（text：图片URL 或 JSON）")
     payload = {}
     if raw.startswith("{"):
         try:
             payload = json.loads(raw)
-        except Exception:
-            return StepResult.fail("JSON 输入解析失败，请检查格式")
+        except Exception as e:
+            return StepResult.fail(f"{ec.FIELD_MISSING}: 报警入参不是合法 JSON，"
+                                   f"字段取不出来（{e}）")
+    stand_in = ctx.get("perception_stand_in")
     image_url = payload.get("image_url") or (raw if raw.startswith("http") else "")
-    if not image_url:
-        return StepResult.fail("缺少报警图片 URL")
+    # 替身自带场景，没有真图也能跑；实图路径仍然必须有 URL
+    if not image_url and not stand_in:
+        return StepResult.fail(f"{ec.FIELD_MISSING}: 缺少必要字段 image_url（报警抓图地址）")
     return StepResult.success({
         "image_url": image_url,
         "captured_at": payload.get("captured_at"),
         "event_id": payload.get("event_id"),
         "device_id": payload.get("device_id"),
         "config": payload.get("config") or dict(_DEMO_CONFIG),
+        "perception_stand_in": stand_in,
     }, valuetype="json")
 
 
 @step(desc="视觉感知：图片 → 场景/事件/归一化目标坐标", requires=["receive_alarm"])
 async def perceive_image(ctx: dict) -> StepResult:
     a = ctx["receive_alarm"]
+    stand_in = a.get("perception_stand_in")
+    if stand_in:
+        # 模型没参与，但清洗规则参与：不认识的标签、越界的框照样被剔掉
+        try:
+            p = core.validate_perception(dict(stand_in))
+        except ec.AlarmError as e:
+            return StepResult.fail(e.as_text())
+        p["stand_in"] = True
+        return StepResult.success(p, valuetype="json")
     try:
-        p = await core.perceive(a["image_url"], region=(a["config"] or {}).get("region"))
-    except RuntimeError as e:
-        return StepResult.fail(str(e))
+        p = await core.perceive(a["image_url"], region=(a["config"] or {}).get("region"),
+                                **pp.llm_args("perceive_image"))
+    except ec.AlarmError as e:
+        return StepResult.fail(e.as_text())
+    except Exception as e:
+        # 没预料到的一律归进码表再出去：这一路以前会把「DASHSCOPE_API_KEY 未设置」这种
+        # 重跑多少次都不会好的异常交给引擎重试三遍，钱花了、错误码反而丢了。
+        return StepResult.fail(ec.classify_exc(e).as_text())
     return StepResult.success(p, valuetype="json")
 
 
@@ -66,6 +92,11 @@ async def check_time_window(ctx: dict) -> StepResult:
 async def match_rules(ctx: dict) -> StepResult:
     a, p = ctx["receive_alarm"], ctx["perceive_image"]
     data = core.match(p, a["config"] or {}, a.get("captured_at"))
+    # 「这一条是谁认出来的」要报实际那一档：core.match 只会读设置中心的视觉模型，编排台
+    # 把 perceive_image 换成别的档时它报的就是没参与这次调用的名字。用替身时模型没跑过，
+    # 保持它给的默认值（这一格本来就是「按默认档记账」的意思）。
+    if not p.get("stand_in"):
+        data["model"] = pp.resolved_runtime("perceive_image")["model"]
     data["event_id"] = a.get("event_id")
     data["device_id"] = a.get("device_id")
     return StepResult.success(data, valuetype="json")

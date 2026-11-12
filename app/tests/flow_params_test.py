@@ -413,6 +413,61 @@ class ParamsApiTest(IsolatedAsyncioTestCase):
                                         json={"type": FT, "node": "extract_base"})).json()
         self.assertIn("只谈人民广场店", plain["data"]["system"])
 
+    async def test_slots_are_the_anchor_of_the_screen(self):
+        """参数那一屏的主轴是「正文里留了哪些空」，不是参数表里有几行。
+
+        判据反过来的后果实测过：一条变量都没建的业务看到三栏「0 个」，读不出这一屏跟
+        自己的流程有什么关系。所以 ``slots`` 由生效正文现算，且形状固定到这几点：
+        名字、建没建、现在填的值、用在哪几段。
+        """
+        await self.put({"type": FT, "name": "品牌名", "kind": "prompt", "value": "GL8陆尊"})
+        await self.put_prompt({"type": FT, "node": "extract.*", "part": "red_lines",
+                               "content": "只谈{品牌名}，别的一概不提。"})
+        listed = (await self.get(f"/api/flow/config/params?type={FT}"))["data"]
+        hit = [s for s in listed["slots"] if s["name"] == "品牌名"]
+        self.assertEqual(len(hit), 1, listed["slots"])
+        self.assertTrue(hit[0]["defined"])
+        self.assertEqual(hit[0]["value"], "GL8陆尊")
+        # 公共段一改，每个提取结点的生效正文都带上这个空：引用清单是逐个结点现读的，
+        # 「用在 N 段」里的 N 因此会比业务想的大，但那是事实而不是重复计数。
+        self.assertIn(("extract.*", "red_lines"), [(r["node"], r["part"]) for r in hit[0]["refs"]])
+        self.assertTrue(all(r["node"].startswith("extract") for r in hit[0]["refs"]),
+                        [r["node"] for r in hit[0]["refs"]])
+        # 引用它的段被改写掉之后，这个空自己就消失了：清单跟着正文走，不留残行
+        await self.put_prompt({"type": FT, "node": "extract.*", "part": "red_lines",
+                               "content": "只谈预设车型。"})
+        after = (await self.get(f"/api/flow/config/params?type={FT}"))["data"]
+        self.assertNotIn("品牌名", [s["name"] for s in after["slots"]])
+        # 但这一行还建着，所以得单独列进 orphans：不列出来，「1 个」和空位清单就对不上
+        self.assertEqual(after["orphans"], ["品牌名"])
+
+    async def test_program_placeholders_never_appear_as_slots(self):
+        """``{对话}`` ``{值域}`` 那批由程序运行时覆盖回去，列成空位等于骗人去填。"""
+        listed = (await self.get(f"/api/flow/config/params?type={FT}"))["data"]
+        self.assertTrue(listed["reserved"], "默认正文里就该有程序占位符")
+        self.assertFalse(set(listed["reserved"]) & {s["name"] for s in listed["slots"]})
+
+    async def test_slot_written_but_undefined_reads_back_as_undefined(self):
+        """正文写了空、参数页还没建这一行：slots 里 ``defined=False``，值取空串。
+
+        前端靠这个区分「要填值」和「先建一行」两种提示，后端不留第二种说法。
+        """
+        po._vals[(FT, "extract.*", "red_lines")] = "只谈{门店名}，别的一概不提。"
+        pp._DIM_CACHE.clear()
+        listed = (await self.get(f"/api/flow/config/params?type={FT}"))["data"]
+        hit = [s for s in listed["slots"] if s["name"] == "门店名"]
+        self.assertEqual(len(hit), 1, listed["slots"])
+        self.assertFalse(hit[0]["defined"])
+        self.assertEqual(hit[0]["value"], "")
+        # 和 dangling 报的同一个事实，两处不能各说各话
+        self.assertIn("门店名", {w["name"] for w in listed["dangling"]})
+
+    async def test_slots_of_a_flow_without_any_prompt_config_is_empty(self):
+        """没开放提示词的流程：slots 回空清单而不是报错（前端靠这个空态引导去提示词）。"""
+        listed = (await self.get("/api/flow/config/params?type=text_qc"))["data"]
+        self.assertEqual(listed["slots"], [])
+        self.assertEqual(listed["orphans"], [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

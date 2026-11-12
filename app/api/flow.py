@@ -55,6 +55,23 @@ async def flow_dag(type: str = "badge_qc") -> dict:
     return ok_envelope(get_flow(type)().to_dag(), valuetype="json")
 
 
+@router.get("/api/flow/asr/providers")
+async def asr_providers() -> dict:
+    """语音转写那条流程的厂商清单（页面那排芯片的取值、默认档和凭证现值）。
+
+    为什么要有这个接口而不是前端写死一份：每一行的 ``available`` 读的是进程环境和
+    设置中心当下的值，默认档读设置项 ``ASR_PROVIDER``。写死的话，「腾讯的 key 配上了
+    但页面上还挂着缺凭证」就只能靠人记得改前端 —— 而这一列本来就是给人判断
+    「现在能选谁」的。
+
+    只在这一个接口里 import ``common.asr``：看板那套机器（清单/DAG/trace/SSE）
+    不需要知道 ASR 的存在。
+    """
+    from common import asr
+
+    return ok_envelope(asr.providers_view(), valuetype="json")
+
+
 @router.get("/api/flow/symbols")
 async def flow_symbols_of(type: str = "badge_qc", step: str = "") -> dict:
     """一个节点相关的全部可编辑方法：步骤本体 + 同文件 helper/常量 + 跨文件业务依赖。

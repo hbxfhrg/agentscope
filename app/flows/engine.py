@@ -61,6 +61,8 @@ def _safe_validate(validate, data) -> bool:
 
 
 _STEPRESULT_KEYS = {"ok", "valuetype", "data", "error"}
+#: ``Result.to_dict()`` 里可能额外出现、但仍然是「一份步骤结果」的键。
+_STEPRESULT_EXTRA = {"code"}
 
 
 def _wrap(res: Any) -> StepResult:
@@ -72,8 +74,11 @@ def _wrap(res: Any) -> StepResult:
 
 def _unwrap(val: Any) -> Any:
     """从 store 读回时还原：统一结构 dict → 取 data；裸值 → 原样。"""
-    if isinstance(val, dict) and set(val.keys()) == _STEPRESULT_KEYS:
-        return val["data"]
+    if isinstance(val, dict):
+        keys = set(val.keys())
+        if keys == _STEPRESULT_KEYS or (_STEPRESULT_KEYS < keys <=
+                                        _STEPRESULT_KEYS | _STEPRESULT_EXTRA):
+            return val["data"]
     return val
 
 
@@ -162,6 +167,22 @@ def _check_requires(steps: list[dict]) -> None:
                 seen.add(meta["name"])
         else:  # background：不加入 seen（主流程不可依赖后台结果）
             _req_ok(spec["name"], _step_meta(spec["fn"])["requires"], seen)
+
+
+def _group_failure_msg(failures: list[tuple[str, str]]) -> str:
+    """并行组的失败说明：把出错子步的业务原因原样带出来。
+
+    原来整组只报「并行组[x]存在失败步骤」，子步那句 ``IMAGE_UNAVAILABLE`` /
+    ``MODEL_TIMEOUT`` / ``PARSE_FAILED`` 死在组里面，对外接口只能转交这一句 ——
+    文档 5.4.4.5 约定的错误码就丢了。措辞与串行一致（``步骤[名]…仍失败: 原因``），
+    接口侧剥引擎前缀的那套 ``_strip_engine_prefix`` 不用改就能拿到原因。
+    """
+    name, err = failures[0]
+    head = f"步骤[{name}]重试 1 次仍失败: {err}"
+    if len(failures) == 1:
+        return head
+    rest = "；".join(f"{n}: {e}" for n, e in failures[1:])
+    return f"{head}；同组另有 {rest}"
 
 
 class Flow:
@@ -517,12 +538,14 @@ class Flow:
                     group_trace: list[dict] = []
                     ok = True
                     group_from_exc = False  # 组里有子步是「抛异常失败」还是「自己返回失败」
+                    failures: list[tuple[str, str]] = []  # (子步名, 失败原因)，给上面的消息用
                     for f, res in zip(steps, results):
                         sn = _step_meta(f)["name"]
                         if isinstance(res, Exception):
                             ok = False
                             group_from_exc = True
                             await store.mark_failed(fid, sn, str(res))
+                            failures.append((sn, str(res)))
                             group_trace.append(
                                 {"step": sn, "status": "failed", "error": str(res)}
                             )
@@ -537,6 +560,7 @@ class Flow:
                             group_trace.append(item)
                             if not sr.ok:
                                 ok = False
+                                failures.append((sn, sr.error or "unknown"))
                                 await store.mark_failed(fid, sn, sr.error or "unknown")
                         _emit(sn, "done")
                     if not ok:
@@ -547,7 +571,7 @@ class Flow:
                              "group": group_trace, "duration_ms": dur}
                         )
                         raise FlowFailure(
-                            f"并行组[{gname}]存在失败步骤",
+                            _group_failure_msg(failures),
                             retryable=group_from_exc,
                         )
                     for gtr in group_trace:

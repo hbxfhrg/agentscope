@@ -18,10 +18,11 @@ router = APIRouter()
 @router.get("/api/ai/sim/scripts")
 async def sim_scripts(scene: str | None = None) -> dict:
     """剧本清单 + 可选场景。给了不支持的 scene 就退回默认场景，不报错。"""
+    scenes = core.supported_scenes()
     return ok_envelope({
-        "scenes": core.SUPPORTED_SCENES,
-        "scene": scene if scene in core.SUPPORTED_SCENES else core.SUPPORTED_SCENES[0],
-        "events": core.SUPPORTED_EVENTS,
+        "scenes": scenes,
+        "scene": scene if scene in scenes else scenes[0],
+        "events": core.supported_events(),
         "abstract_mute_keywords": core.ABSTRACT_MUTE_KEYWORDS,
         "scripts": sim.scripts(scene),
     }, valuetype="json")

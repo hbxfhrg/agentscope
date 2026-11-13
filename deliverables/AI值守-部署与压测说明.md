@@ -233,7 +233,7 @@ location /api/ {
 
 ## 九、运行参数：改哪一项要重启
 
-设置中心一共 44 项，分 8 组。34 项标着热生效（最迟 5 秒），**10 项必须重启才认**，它们是
+设置中心一共 48 项，分 9 组。38 项标着热生效（最迟 5 秒），**10 项必须重启才认**，它们是
 「常驻协程在构造时就吃掉的参数」，改了不改进程等于没改。要重启的是这 10 项：
 
 | 组 | 必须重启的项（默认值） |
@@ -241,11 +241,17 @@ location /api/ {
 | 执行 | `FLOW_WORKER_CONCURRENCY`(3)、`FLOW_LEASE_SECS`(120s)、`FLOW_POLL_INTERVAL`(0.5s)、`FLOW_PROGRESS_FLUSH`(0.25s)、`FLOW_SWEEP_INTERVAL`(30s)、`FLOW_SHUTDOWN_DRAIN_SECS`(10s)、`FLOW_RUNTIME`(on) |
 | 回调 | `CALLBACK_TIMEOUT`(10s)、`CALLBACK_POLL_INTERVAL`(2.0s)、`CALLBACK_BATCH`(20 条) |
 
-其余 34 项里，除了本节末那一个例外，都在页面上改完就生效，包括容易以为要重启的那几项：
+其余 38 项里，除了本节末那一个例外，都在页面上改完就生效，包括容易以为要重启的那几项：
 模型档位（`DASHSCOPE_MODEL`、`DASHSCOPE_VL_MODEL`、`TAG_LLM_MODEL`、`PROMPT_PARSE_MODEL`）、
 `API_KEY`、`ADMIN_PASSCODE`、`CALLBACK_SIGN_SECRET`、重试退避表、存储阈值
 （`FLOW_RESULT_INLINE_MAX` 8192 字节等三项）、保留窗口（事件 7 天 / 步骤正文 7 天 / 终态任务
 30 天 —— sweeper 每轮先 `settings.load()` 再清理，所以这三个窗口是真热的）。
+
+「AI值守」那一组四项都是热的，其中三项**默认不启用**，部署完要按现场口径填：
+`ALARM_TIMEZONE`（留空 = 认 `captured_at` 自带的偏移；宏视统一给 UTC 就必须填设备所在时区，
+否则时段窗整体偏 8 小时）、`ALARM_FALLBACK_MODEL` 与 `ALARM_VL_FALLBACK_MODEL`（留空 = 主档
+打不通就按七类异常码出去，不换档）。`ALARM_QUEUE_WARN` 默认 20 条，判据是**待跑 + 在跑**，
+达到就在识别回执里带 `throttle: true` 与两个队列数；它不是限流闸门，任务照样登记照样跑。
 
 有一项是例外，页面上能改、也确实标着热生效，但常驻协程只从进程环境读它：
 `FLOW_EVENT_PURGE_EVERY`（每 N 轮清一次，默认 20）。判据在
@@ -395,12 +401,15 @@ MySQL / SQLite 都能跑），核对查询三条都应为 0。带 `--purge` 时�
 | 界面白屏，构建却成功 | 浏览器控制台报某个标识符未定义；`npm run build` 一声不响 | 跑 `node web/ssr_smoke.mjs`，它会指名是哪个文件的哪个名字。`index.html` 已带 `no-cache`，如果仍看到旧界面，先确认 `assets/` 下有没有新 hash 文件 |
 | 改了代码但行为没变 | `/api/admin/health` 的 `code.stamp` 与仓库不一致 | 跑 `.\scripts\restart.ps1`，它的成功判据就是这两者相等 |
 | 启动即 `Application startup failed. Exiting`，`:8000` 根本不监听 | 日志里 httpx 抛 `InvalidURL`，参数带着 `:1]` | 环境里的 `NO_PROXY` 含 `[::1]` 这类方括号项，httpx 0.28 会把它当 URL 解析。`restart.ps1` 已经在起进程前摘掉；手工起就自己清这一项 |
+| 重启脚本抛「PID xxx 没让出 :8000」，服务停在半路 | 旧进程已经停了，端口表里还挂着它的 FinWait/CloseWait 残留 | 已修：只认 `Get-Process` 确认还活着的占用者。死进程的套接字残留不挡 `bind`，不该等它。真被别的活进程占着时，报错会带上那个 PID 和它的命令行 |
 | 接口能起、任务全 500 | 启动日志有 `SchemaBlocked`，列名在报错里 | 缺列。`python scripts/schema_ddl.py` 打印待执行 DDL，交给有 `ALTER` 权限的账号跑 |
 | 每次步骤写入都报数据库错 | 报错里有 bytes 转义相关字样，且日志**没有**「已补上 aiomysql 的 bytes 转义」 | 驱动组合变了。确认 `PyMySQL` 1.2.x + `aiomysql` 的组合，或把那行兼容层的适配补上；这条只在真 MySQL 上暴露，SQLite 测不出来 |
+| 点了取消，任务却还是 `succeeded` | 任务很短，取消回执是 `canceling`，终态却是成功 | 取消是协作式的，检查点挂在心跳上（租约的三分之一，默认 40 秒）。比这短的流程会在检查点之前跑完，属于「取消来晚了」，不是卡住。实测：感知替身的识别流程 2 秒跑完，24 条里 7 条撞上竞态窗口，这 7 条全部以 `succeeded` 收尾 |
 | 高并发下大量 `database is locked` | 任务库指向 SQLite 文件 | 换 MySQL。同一套场景在 SQLite 上跑了三轮，日志里 `database is locked` 共 1026 次（其中 worker 抢活失败 97 次，其余是 sweeper 与回调投递轮），切到 MySQL 那一轮这个数字是 0、SSE 掉线 0、提交失败 0。SQLite 只适合单机自测，不适合接真实推送 |
 | 宏视验签失败 | 回调头 `X-Task-Signature` 对不上 | 两边同一把 `CALLBACK_SIGN_SECRET`；算法是 `hex(hmac_sha256(secret, f"{timestamp}.{body}"))`，配合 `X-Task-Timestamp` 防重放。注意签名的是**原样字节**，中间代理重排过 JSON 就对不上 |
 | 回调一直不投 | `/api/admin/health` 的 `callbacks_failed` 在涨 | 看 `flow_tasks.callback_code / callback_last_error`；重试表 `CALLBACK_RETRY_BACKOFF`(60,300,900,3600,21600) 最多 `CALLBACK_MAX_ATTEMPTS`(5) 次。补投用 `POST /api/admin/tasks/{id}/replay_callback` |
 | 任务卡在 `running` 不动 | 租约过期时间已过、`processing_node` 还在 | sweeper 会在 `FLOW_LEASE_SECS` 内重排；反复出现说明单步耗时超过了租约，按第八节调这一项 |
+| 任务卡在 `canceling` 不动 | 取消请求落在步骤落库之前，日志有「租约已丢失，拒绝写入步骤结果；放弃任务」 | 已修：步骤落库的租约校验放行 `canceling`（与心跳、进度刷写、终态写入同口径），worker 得以协作退出并落 `canceled`；worker 整个死掉的情况由 sweeper 兜底判 `canceled`，不退回重跑。旧版本遗留的 `canceling` 行会在重启后第一轮回收里自动收尾 |
 
 对外返回的错误分七类，码表在 `app/common/error_codes.py` 一处定义，接口信封里多一个机器
 可读的 `code` 字段（`error` 只留可读原因）。宏视侧按码分支，不要按中文句子分支 —— 句子

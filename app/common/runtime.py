@@ -81,7 +81,7 @@ async def start_runtime() -> Runtime | None:
 
     # 启动即扫一遍：把上次进程遗留的 running/awaiting 之外的孤儿任务尽快唤醒
     stats = await task_repo.sweep_expired_leases()
-    if stats.get("requeued") or stats.get("failed"):
+    if any(stats.values()):
         print(f"[runtime] 启动时回收遗留任务: {stats}", flush=True)
 
     _runtime = Runtime(pool, sweeper, dispatcher)

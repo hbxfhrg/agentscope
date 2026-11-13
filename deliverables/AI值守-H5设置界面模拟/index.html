@@ -1,0 +1,1092 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AI 值守 · 告警设置（模拟 H5）</title>
+<style>
+  :root{
+    --ink:#16211f; --ink2:#4b5a57; --ink3:#8a9794;
+    --line:#e3e8e6; --bg:#f4f6f5; --card:#ffffff;
+    --teal:#0f766e; --teal-soft:#e2f2f0;
+    --amber:#b45309; --amber-soft:#fdf1e0;
+    --slate:#52606d; --slate-soft:#eef1f4;
+    --red:#b3261e; --red-soft:#fdecea;
+    --radius:14px;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  html,body{margin:0; padding:0;}
+  body{
+    background:#0e1215; color:var(--ink);
+    font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    display:flex; align-items:center; justify-content:center; min-height:100vh; padding:24px 12px;
+  }
+  .stage{display:flex; gap:28px; align-items:flex-start; flex-wrap:wrap; justify-content:center;}
+  .side{color:#c8d2cf; max-width:300px; font-size:13px; line-height:1.8;}
+  .side h1{font-size:17px; color:#fff; margin:0 0 10px;}
+  .side p{margin:0 0 10px;}
+  .side code{background:#1b2226; border-radius:5px; padding:1px 5px; color:#9fd6cd; font-size:12px;}
+  .phone{
+    width:392px; height:844px; background:var(--bg); border-radius:34px; overflow:hidden;
+    box-shadow:0 24px 70px rgba(0,0,0,.55), 0 0 0 10px #171d21, 0 0 0 12px #2a3237;
+    display:flex; flex-direction:column; position:relative;
+  }
+  @media (max-width:460px){
+    body{padding:0; background:var(--bg);}
+    .stage{gap:0;}
+    .side{display:none;}
+    .phone{width:100vw; height:100vh; height:100dvh; border-radius:0; box-shadow:none;}
+  }
+  .statusbar{
+    height:34px; flex:0 0 34px; display:flex; align-items:center; justify-content:space-between;
+    padding:0 20px; font-size:12px; font-weight:600; color:var(--ink); background:var(--card);
+  }
+  header.app{
+    flex:0 0 auto; background:var(--card); padding:6px 16px 10px; border-bottom:1px solid var(--line);
+    display:flex; align-items:center; gap:10px;
+  }
+  header.app .t{flex:1; min-width:0;}
+  header.app .t b{display:block; font-size:17px; letter-spacing:.2px;}
+  header.app .t span{display:block; font-size:11.5px; color:var(--ink3);}
+  .iconbtn{
+    border:1px solid var(--line); background:var(--card); color:var(--ink2); border-radius:10px;
+    font-size:12px; padding:6px 10px; cursor:pointer; white-space:nowrap;
+  }
+  .iconbtn:active{background:var(--bg);}
+  .scroll{flex:1 1 auto; overflow-y:auto; overscroll-behavior:contain; padding:12px 14px 96px;}
+  .card{background:var(--card); border:1px solid var(--line); border-radius:var(--radius); padding:12px; margin-bottom:12px;}
+  .card > h3{margin:0 0 8px; font-size:14px; display:flex; align-items:center; gap:8px;}
+  .card > h3 .no{
+    width:18px; height:18px; border-radius:6px; background:var(--teal-soft); color:var(--teal);
+    font-size:11px; display:inline-flex; align-items:center; justify-content:center; flex:0 0 18px;
+  }
+  .hint{font-size:11.5px; color:var(--ink3); margin:6px 0 0;}
+  .chips{display:flex; flex-wrap:wrap; gap:7px;}
+  .chip{
+    border:1px solid var(--line); background:var(--card); color:var(--ink2); border-radius:999px;
+    padding:5px 12px; font-size:12.5px; cursor:pointer;
+  }
+  .chip[aria-pressed="true"]{background:var(--teal); border-color:var(--teal); color:#fff; font-weight:600;}
+  .chip.small{padding:3px 10px; font-size:11.5px;}
+  /* 设备预览 */
+  .devbar{display:flex; align-items:center; gap:7px; margin-bottom:8px;}
+  .devbar .grow{flex:1;}
+  .shot{position:relative; border-radius:10px; overflow:hidden; background:#000; line-height:0;}
+  .shot img{width:100%; display:block; user-select:none; -webkit-user-drag:none;}
+  .shot.draw{cursor:crosshair;}
+  .rbox{
+    position:absolute; border:2px dashed rgba(255,255,255,.75); border-radius:6px;
+    background:rgba(255,255,255,.06); cursor:pointer; touch-action:none;
+  }
+  .rbox.on{border:2px solid #14b8a6; background:rgba(20,184,166,.20);}
+  .rbox .tag{
+    position:absolute; left:-2px; top:-2px; transform:translateY(-100%);
+    background:rgba(15,23,22,.82); color:#fff; font-size:10px; line-height:1.5;
+    padding:1px 6px; border-radius:5px 5px 5px 0; white-space:nowrap; pointer-events:none;
+  }
+  .rbox.on .tag{background:#0f766e;}
+  .rbox.tmp{border:2px solid #f59e0b; background:rgba(245,158,11,.18);}
+  /* 调整模式下的拉伸把手：四角 + 四边，白底深绿边，在抓图上看得清 */
+  .rbox .hd{
+    position:absolute; width:12px; height:12px; box-sizing:border-box;
+    background:#fff; border:2px solid #0f766e; border-radius:3px; touch-action:none;
+  }
+  .shotcap{display:flex; justify-content:space-between; gap:8px; font-size:11px; color:var(--ink3); margin-top:6px; line-height:1.5;}
+  /* 推荐卡 */
+  .rec{border:1px solid var(--teal-soft); background:linear-gradient(180deg,#f3fbf9,#fff); border-radius:12px; padding:10px;}
+  .rec .lab{font-size:13px; font-weight:700; color:var(--teal); margin-bottom:6px;}
+  .rec .row{display:flex; gap:6px; align-items:flex-start; margin-bottom:5px; font-size:12px;}
+  .rec .row .k{flex:0 0 58px; color:var(--ink3);}
+  .taglist{display:flex; flex-wrap:wrap; gap:5px;}
+  .tg{font-size:11.5px; border-radius:6px; padding:2px 8px;}
+  .tg.f{background:var(--amber-soft); color:var(--amber);}
+  .tg.m{background:var(--slate-soft); color:var(--slate);}
+  .btn{
+    border:none; border-radius:11px; padding:10px 14px; font-size:14px; font-weight:600;
+    cursor:pointer; background:var(--teal); color:#fff;
+  }
+  .btn:disabled{opacity:.45; cursor:not-allowed;}
+  .btn.ghost{background:var(--card); color:var(--teal); border:1px solid var(--teal);}
+  .btn.gray{background:var(--slate-soft); color:var(--slate);}
+  .btn.block{display:block; width:100%;}
+  .btn.sm{padding:6px 12px; font-size:12.5px; border-radius:9px;}
+  /* 事件三态 */
+  .evrow{display:flex; align-items:center; gap:8px; padding:7px 0; border-bottom:1px dashed var(--line);}
+  .evrow:last-child{border-bottom:none;}
+  .evrow .name{flex:1; font-size:13.5px;}
+  .seg{display:flex; border:1px solid var(--line); border-radius:9px; overflow:hidden; flex:0 0 auto;}
+  .seg button{
+    border:none; background:var(--card); color:var(--ink3); font-size:11.5px; padding:5px 9px; cursor:pointer;
+  }
+  .seg button + button{border-left:1px solid var(--line);}
+  .seg button[aria-pressed="true"][data-v="focus"]{background:var(--amber); color:#fff; font-weight:600;}
+  .seg button[aria-pressed="true"][data-v="mute"]{background:var(--slate); color:#fff; font-weight:600;}
+  .seg button[aria-pressed="true"][data-v="off"]{background:var(--slate-soft); color:var(--slate); font-weight:600;}
+  .switchrow{display:flex; align-items:center; gap:10px; padding:8px 0 2px;}
+  .switchrow .name{flex:1; font-size:13px;}
+  .sw{width:44px; height:26px; border-radius:999px; background:#d5dcd9; border:none; position:relative; cursor:pointer; flex:0 0 44px; transition:background .15s;}
+  .sw::after{content:""; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#fff; transition:left .15s; box-shadow:0 1px 3px rgba(0,0,0,.25);}
+  .sw[aria-checked="true"]{background:var(--teal);}
+  .sw[aria-checked="true"]::after{left:21px;}
+  /* 时间 */
+  .timerow{display:flex; align-items:center; gap:8px; margin-top:8px;}
+  .timerow input[type="time"]{
+    flex:1; border:1px solid var(--line); border-radius:9px; padding:7px 8px; font-size:14px;
+    font-family:inherit; color:var(--ink); background:var(--card); min-width:0;
+  }
+  .timerow .sep{color:var(--ink3); font-size:12px;}
+  .crossday{margin-top:7px; font-size:11.5px; color:var(--amber); background:var(--amber-soft); border-radius:8px; padding:5px 9px;}
+  /* 区域 chips */
+  .rchip{display:inline-flex; align-items:center; gap:6px;}
+  .rchip .x{border:none; background:transparent; color:inherit; cursor:pointer; font-size:12px; padding:0 2px;}
+  /* 自定义区域改名：chip 就地换成输入框 + 确认/取消，只认这两个按钮（或回车/ESC） */
+  .rchip.editing{background:var(--card); border-color:var(--teal); cursor:default; gap:4px; padding:2px 6px;}
+  .ren-input{
+    border:1px solid var(--line); border-radius:6px; background:#fff; color:var(--ink1);
+    font-size:11.5px; padding:2px 6px; width:104px; outline:none;
+  }
+  .ren-input:focus{border-color:var(--teal);}
+  .ren-input.bad{border-color:#dc2626; background:#fef2f2;}
+  .ren-ok,.ren-no{border:none; background:transparent; cursor:pointer; font-size:12px; padding:0 3px; line-height:1;}
+  .ren-ok{color:#0f766e;} .ren-no{color:var(--ink3);}
+  /* 底栏 */
+  .savebar{
+    position:absolute; left:0; right:0; bottom:0; background:rgba(255,255,255,.96);
+    border-top:1px solid var(--line); padding:10px 14px calc(10px + env(safe-area-inset-bottom));
+    display:flex; align-items:center; gap:10px; backdrop-filter:blur(6px);
+  }
+  .savebar .sum{flex:1; font-size:11.5px; color:var(--ink2); line-height:1.5; min-width:0;}
+  /* 页签 */
+  .tabs{display:flex; background:var(--card); border-bottom:1px solid var(--line); flex:0 0 auto;}
+  .tabs button{
+    flex:1; border:none; background:transparent; padding:11px 4px 9px; font-size:14px; color:var(--ink3);
+    cursor:pointer; border-bottom:2px solid transparent; font-weight:600;
+  }
+  .tabs button[aria-selected="true"]{color:var(--teal); border-bottom-color:var(--teal);}
+  /* 对话 */
+  .modebar{display:flex; align-items:center; gap:8px; margin-bottom:10px;}
+  .badge{font-size:11px; border-radius:999px; padding:3px 10px; font-weight:600;}
+  .badge.demo{background:var(--amber-soft); color:var(--amber);}
+  .badge.live{background:var(--teal-soft); color:var(--teal);}
+  .msg{margin-bottom:10px;}
+  .msg .who{font-size:11px; color:var(--ink3); margin-bottom:3px;}
+  .bubble{border-radius:12px; padding:9px 11px; font-size:13.5px; max-width:88%;}
+  .msg.me{display:flex; flex-direction:column; align-items:flex-end;}
+  .msg.me .bubble{background:var(--teal); color:#fff; border-bottom-right-radius:4px;}
+  .msg.ai .bubble{background:var(--card); border:1px solid var(--line); border-bottom-left-radius:4px; max-width:100%;}
+  .st{display:inline-block; font-size:10.5px; font-weight:700; border-radius:6px; padding:1px 7px; margin-bottom:6px;}
+  .st.pending_confirm{background:var(--teal-soft); color:var(--teal);}
+  .st.clarify{background:var(--amber-soft); color:var(--amber);}
+  .st.unsupported{background:var(--red-soft); color:var(--red);}
+  .st.saved{background:#e8f5e9; color:#2e7d32;}
+  .st.running{background:var(--slate-soft); color:var(--slate);}
+  .cfgline{font-size:12px; color:var(--ink2); margin-top:6px; display:flex; flex-wrap:wrap; gap:5px; align-items:center;}
+  .optrow{display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;}
+  .composer{display:flex; gap:8px; align-items:flex-end; margin-top:4px;}
+  .composer textarea{
+    flex:1; border:1px solid var(--line); border-radius:11px; padding:9px 10px; font:13.5px/1.5 inherit;
+    font-family:inherit; resize:none; height:64px; color:var(--ink); background:var(--card);
+  }
+  pre.json{
+    background:#10201d; color:#c9e6e0; border-radius:10px; padding:10px; font-size:11.5px; line-height:1.6;
+    overflow-x:auto; margin:8px 0 0; font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
+  }
+  /* 弹层：只允许显式关闭 */
+  .layer{
+    position:absolute; inset:0; background:rgba(14,18,21,.45); display:none;
+    align-items:flex-end; justify-content:center; z-index:40;
+  }
+  .layer.open{display:flex;}
+  .sheet{
+    background:var(--bg); width:100%; max-height:92%; border-radius:20px 20px 0 0; overflow-y:auto;
+    padding:14px 16px calc(18px + env(safe-area-inset-bottom));
+  }
+  .sheet.full{max-height:100%; height:100%; border-radius:0;}
+  .sheet header{display:flex; align-items:center; gap:10px; margin-bottom:10px; position:sticky; top:-14px; background:var(--bg); padding:6px 0; z-index:2;}
+  .sheet header b{flex:1; font-size:16px;}
+  .kv{font-size:12.5px; color:var(--ink2); margin:4px 0;}
+  .kv b{color:var(--ink);}
+  .divider{height:1px; background:var(--line); margin:12px 0;}
+  .empty{font-size:12.5px; color:var(--ink2); background:var(--slate-soft); border-radius:10px; padding:9px 10px;}
+  .footnote{font-size:11px; color:var(--ink3); margin-top:10px; line-height:1.7;}
+  .spin{display:inline-block; width:12px; height:12px; border:2px solid var(--teal-soft); border-top-color:var(--teal); border-radius:50%; animation:sp .8s linear infinite; vertical-align:-2px; margin-right:6px;}
+  @keyframes sp{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<div class="stage">
+  <aside class="side">
+    <h1>AI 值守 · 告警设置模拟页</h1>
+    <p>按《202609-AI服务-AI值守-项目需求及技术对接说明（委外）》§3.3 的两条用户配置链路做的移动端模拟界面：场景化配置（§3.3.1）与自然语言配置（§3.3.2，含 A/B/C 三种判断后处理）。</p>
+    <p>画面为宏视提供的真实抓图（双目 / 三目拼接图），候选区域框为演示值，可点选、拖动、手动框选。</p>
+    <p>值域与推荐模板优先读本机服务 <code>/api/ai/sim/scripts</code>、<code>/api/ai/recommend</code>；读不到时用代码默认值并标注「演示值域」。自然语言页签可切换「演示脚本 / 真实接口」。</p>
+    <p>本页不写库、不下发设备；保存动作只展示将写入的契约字段。</p>
+  </aside>
+
+  <div class="phone" id="phone">
+    <div class="statusbar"><span>9:41</span><span>AI 值守 · 模拟</span><span>100%</span></div>
+    <header class="app">
+      <div class="t">
+        <b>告警设置</b>
+        <span id="devName">双目摄像机 · 门店广场</span>
+      </div>
+      <button class="iconbtn" id="btnBoundary">能力边界</button>
+      <button class="iconbtn" id="btnAbout">说明</button>
+    </header>
+    <div class="tabs" role="tablist">
+      <button role="tab" id="tabScene" aria-selected="true">按场景设置</button>
+      <button role="tab" id="tabNl" aria-selected="false">用一句话设置</button>
+    </div>
+
+    <div class="scroll" id="scroll">
+      <!-- 设备预览（两个页签共用） -->
+      <section class="card" id="previewCard">
+        <h3><span class="no">0</span>设备画面与检测范围</h3>
+        <div class="devbar">
+          <button class="chip small" id="devA" aria-pressed="true">双目 · 门店广场</button>
+          <button class="chip small" id="devB" aria-pressed="false">三目 · 路口</button>
+          <span class="grow"></span>
+          <button class="chip small" id="btnAdjust" aria-pressed="false">调整区域</button>
+          <button class="chip small" id="btnDraw" aria-pressed="false">手动框选</button>
+        </div>
+        <div class="shot" id="shot">
+          <img id="shotImg" src="assets/双目-门店广场.jpeg" alt="设备抓图">
+          <div id="boxes"></div>
+        </div>
+        <div class="shotcap">
+          <span id="shotCap">真实抓图 · 2025-06-06 12:12:55 · 宏视提供</span>
+          <span id="shotMode">点框 = 选中 / 取消</span>
+        </div>
+        <p class="hint">候选区域由 AI 识别给出（演示），需你确认或调整后才生效；「调整区域」可拖动框，「手动框选」可在画面上拉一个新框。</p>
+        <div class="chips" id="regionChips" style="margin-top:8px"></div>
+        <div style="margin-top:8px; display:flex; gap:8px;">
+          <button class="btn gray sm" id="btnRegionReset">重置候选区域</button>
+          <button class="btn gray sm" id="btnRegionNone">全不选（整幅画面）</button>
+        </div>
+      </section>
+
+      <!-- 页签一：场景化 -->
+      <div id="paneScene">
+        <section class="card">
+          <h3><span class="no">1</span>使用场景</h3>
+          <div class="chips" id="sceneChips"></div>
+          <p class="hint" id="sceneSrc"></p>
+        </section>
+
+        <section class="card">
+          <h3><span class="no">2</span>该场景的推荐配置</h3>
+          <div id="recBox"></div>
+        </section>
+
+        <section class="card">
+          <h3><span class="no">3</span>事件开关</h3>
+          <div id="eventRows"></div>
+          <div class="switchrow">
+            <span class="name">环境干扰不提醒<br><span style="font-size:11px;color:var(--ink3)">镜头起雾、反光、风吹晃动等，画面没有有效目标时不提醒</span></span>
+            <button class="sw" id="swAbstract" role="switch" aria-checked="false" aria-label="环境干扰不提醒"></button>
+          </div>
+          <p class="hint">每个事件三选一：关注 = 命中就提醒；勿扰 = 命中也不提醒；不检测 = 不参与判定。</p>
+        </section>
+
+        <section class="card">
+          <h3><span class="no">4</span>检测时间</h3>
+          <div class="switchrow" style="padding-top:0">
+            <span class="name">全天检测</span>
+            <button class="sw" id="swAllDay" role="switch" aria-checked="true" aria-label="全天检测"></button>
+          </div>
+          <div class="timerow" id="timeRow" hidden>
+            <input type="time" id="tStart" value="22:00" aria-label="开始时间">
+            <span class="sep">至</span>
+            <input type="time" id="tEnd" value="08:00" aria-label="结束时间">
+          </div>
+          <div class="crossday" id="crossHint" hidden></div>
+          <p class="hint">开始晚于结束表示跨天（如 22:00 至次日 08:00）。只说一端的时间（「晚上10点以后」）在自然语言页签里会先追问，不替你补另一端。</p>
+        </section>
+      </div>
+
+      <!-- 页签二：自然语言 -->
+      <div id="paneNl" hidden>
+        <div class="modebar">
+          <span class="badge demo" id="modeBadge">演示脚本</span>
+          <button class="chip small" id="btnMode">切换为真实接口</button>
+          <span class="grow" style="flex:1"></span>
+          <button class="chip small" id="btnClearChat">清空对话</button>
+        </div>
+        <section class="card">
+          <h3><span class="no">1</span>试着说一句</h3>
+          <div class="chips" id="exChips"></div>
+          <p class="hint">前两句是需求文档 §3.3.2.2 的原句；「晚上10点以后…」按当前实现会追问结束时间（见待确认清单第 3 条）。</p>
+        </section>
+        <section class="card">
+          <h3><span class="no">2</span>对话</h3>
+          <div id="chat"></div>
+          <div class="composer">
+            <textarea id="nlInput" placeholder="例如：晚上10点到早上8点，有人进入店铺就提醒我，宠物不要提醒。"></textarea>
+            <button class="btn" id="btnSend">发送</button>
+          </div>
+          <p class="hint" id="nlHint"></p>
+        </section>
+      </div>
+    </div>
+
+    <div class="savebar" id="saveBar">
+      <div class="sum" id="saveSum"></div>
+      <button class="btn" id="btnSave">保存设置</button>
+    </div>
+
+    <!-- 保存确认弹层 -->
+    <div class="layer" id="layerSave" role="dialog" aria-modal="true" aria-label="保存确认">
+      <div class="sheet">
+        <header><b>确认保存</b><button class="iconbtn" data-close="layerSave">关闭</button></header>
+        <div class="card" style="margin-bottom:10px">
+          <div class="kv" id="saveRestate" style="font-size:13.5px;color:var(--ink)"></div>
+        </div>
+        <div class="kv"><b>将写入的配置（契约字段）</b></div>
+        <pre class="json" id="saveJson"></pre>
+        <p class="footnote" id="saveNote"></p>
+        <div style="display:flex; gap:8px; margin-top:12px;">
+          <button class="btn ghost" style="flex:1" data-close="layerSave">返回修改</button>
+          <button class="btn" style="flex:1" id="btnConfirmSave">确认保存</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 保存结果弹层 -->
+    <div class="layer" id="layerSaved" role="dialog" aria-modal="true" aria-label="保存结果">
+      <div class="sheet">
+        <header><b>已保存</b><button class="iconbtn" data-close="layerSaved">关闭</button></header>
+        <div class="empty" id="savedMsg"></div>
+        <div class="kv" style="margin-top:10px"><b>当前生效配置</b></div>
+        <pre class="json" id="savedJson"></pre>
+        <div style="display:flex; gap:8px; margin-top:12px;">
+          <button class="btn ghost" style="flex:1" data-close="layerSaved">继续调整</button>
+          <button class="btn" style="flex:1" id="btnToNl">去用一句话设置</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 能力边界弹层 -->
+    <div class="layer" id="layerBoundary" role="dialog" aria-modal="true" aria-label="能力边界">
+      <div class="sheet full">
+        <header><b>能力边界（宏视定义）</b><button class="iconbtn" data-close="layerBoundary">关闭</button></header>
+        <div class="kv"><b>支持的场景</b>（<span id="bSceneN"></span> 项）</div>
+        <div class="chips" id="bScenes" style="margin:6px 0 12px"></div>
+        <div class="kv"><b>支持的事件标签</b>（<span id="bEventN"></span> 项）</div>
+        <div class="chips" id="bEvents" style="margin:6px 0 12px"></div>
+        <div class="kv"><b>明确不支持</b>（<span id="bUnN"></span> 类，命中即引导修改，不强行转换）</div>
+        <div id="bUnsupported" style="margin:6px 0 12px"></div>
+        <p class="footnote" id="bSrc"></p>
+      </div>
+    </div>
+
+    <!-- 说明弹层 -->
+    <div class="layer" id="layerAbout" role="dialog" aria-modal="true" aria-label="说明">
+      <div class="sheet full">
+        <header><b>这个模拟页是什么</b><button class="iconbtn" data-close="layerAbout">关闭</button></header>
+        <div class="kv"><b>覆盖的需求</b></div>
+        <p class="kv">§3.3.1 场景化：选场景 → 看推荐 → 调推荐结果 / 检测时间 / 检测范围 → 确认保存。</p>
+        <p class="kv">§3.3.2 自然语言：A 支持且明确 → 结构化 + 复述 + 确认；B 超出边界 → 提示修改并给原因，不强行转换；C 有歧义 → 追问补全。</p>
+        <p class="kv">§5.2.4 区域兜底：AI 识别候选区域 → 用户确认 / 调整 → 保存。</p>
+        <div class="divider"></div>
+        <div class="kv"><b>哪些是真的</b></div>
+        <p class="kv">设备画面：宏视提供的真实抓图（双目 2025-06-06、三目 2025-06-07）。</p>
+        <p class="kv">值域 / 推荐 / 复述口径：与后端 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">common/alarm_core.py</code> 同一份数据；同源打开时直接读接口。</p>
+        <p class="kv">自然语言「真实接口」模式：真的调 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">POST /api/ai/intent</code>，会跑模型、产生任务行。</p>
+        <div class="divider"></div>
+        <div class="kv"><b>哪些是模拟</b></div>
+        <p class="kv">候选区域框的位置与名称是演示值（真实区域识别结果待宏视接口对接）。</p>
+        <p class="kv">场景化页签的「保存」只展示契约字段，不写库：场景化保存接口在文档 §7.1 的嵌入表格里，尚未拿到。</p>
+        <p class="kv">「演示脚本」模式的对话是写好的样例，不调模型。</p>
+        <div class="divider"></div>
+        <p class="footnote">离线打开（file://）时只有演示模式。把本目录放到本机服务下（如 http://127.0.0.1:8000/web/h5/）即可读真实值域并切换真实接口。配套文档：《AI值守-待宏视确认清单.docx》16 条。</p>
+        <div style="margin-top:12px"><button class="btn block" data-close="layerAbout">知道了</button></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* 值域默认值 = common/alarm_core.py 的代码默认；同源读到接口后整体替换。 */
+const DEFAULT_SCENES = ["家庭","商铺/门店","门口/入口","院子/庭院","道路","办公室","停车场","仓库","农场/牧区","鱼塘"];
+const DEFAULT_EVENTS = ["人员进入","人员离开","人员出现","车辆出现","车辆离开","宠物出现","包裹出现"];
+const DEFAULT_UNSUPPORTED = [
+  "徘徊、逗留、一直在走动等连续/持续性行为",
+  "主观模糊表达（摸鱼、很热闹、鬼鬼祟祟）",
+  "需要多帧视频/行为分析的事件（跌倒、聚集、打架）",
+  "数量阈值与统计（来了几辆车、超过3个人、帮我统计）",
+  "身份归属（是不是快递员、认出是谁、区分熟人与陌生人）",
+  "外观与携带属性（戴帽子、背着包、拿着包裹、穿红衣服）",
+  "具体动作过程（翻墙、撬门、奔跑、挥手、撑伞）",
+];
+const DEFAULT_RECOMMEND = {
+  "商铺/门店": {label:"商铺/门店-经营状况", focus_events:["人员进入","人员出现"], mute_events:["宠物出现","车辆出现"],
+    notes:"营业时间外有人进入重点关注；宠物与门店外普通车辆经过不提醒"},
+  "家庭": {label:"家庭-日常安全", focus_events:["人员进入","包裹出现"], mute_events:["宠物出现","人员出现"],
+    notes:"家人日常活动不提醒；有人进入或包裹送达时提醒"},
+  "办公室": {label:"办公室-值守", focus_events:["人员进入","车辆出现"], mute_events:["宠物出现"],
+    notes:"非办公时间人员进入/车辆出现重点关注；日常人员活动不提醒"},
+};
+/* 候选区域：演示值，坐标为整幅拼接图的百分比。 */
+const DEVICES = {
+  a: {name:"双目摄像机 · 门店广场", img:"assets/双目-门店广场.jpeg", cap:"真实抓图 · 2025-06-06 12:12:55 · 宏视提供",
+      regions:[
+        {id:"a1", name:"店门口桌椅区", x:36, y:5,  w:40, h:18, on:true},
+        {id:"a2", name:"广场步行通道", x:1,  y:24, w:34, h:18, on:true},
+        {id:"a3", name:"花箱隔离带",   x:36, y:26, w:62, h:12, on:false},
+        {id:"a4", name:"电动车停放区", x:38, y:80, w:32, h:19, on:false},
+        {id:"a5", name:"路边停车区",   x:68, y:70, w:31, h:28, on:false},
+      ]},
+  b: {name:"三目摄像机 · 路口", img:"assets/三目-路口.jpeg", cap:"真实抓图 · 2025-06-07 09:40:06 · 宏视提供",
+      regions:[
+        {id:"b1", name:"路口车道",       x:0,  y:10, w:99, h:14, on:false},
+        {id:"b2", name:"路边停车带",     x:0,  y:3,  w:90, h:8,  on:false},
+        {id:"b3", name:"斑马线人行横道", x:2,  y:44, w:70, h:13, on:true},
+        {id:"b4", name:"店铺门前广场",   x:0,  y:74, w:55, h:14, on:true},
+        {id:"b5", name:"电动车停放区",   x:14, y:80, w:60, h:19, on:false},
+      ]},
+};
+
+const S = {
+  scenes: DEFAULT_SCENES.slice(), events: DEFAULT_EVENTS.slice(),
+  unsupported: DEFAULT_UNSUPPORTED.slice(), recommend: JSON.parse(JSON.stringify(DEFAULT_RECOMMEND)),
+  valueSrc: "演示值域（代码默认）", live: false, mode: "demo",
+  device: "a", regions: JSON.parse(JSON.stringify(DEVICES.a.regions)),
+  adjust: false, draw: false, customSeq: 0, renaming: null,
+  scene: "商铺/门店",
+  ev: {}, abstract: false, allDay: true, tStart: "22:00", tEnd: "08:00",
+  tab: "scene",
+  session: null, chat: [], busy: false,
+};
+DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+/* ---------- 契约：与 core.confirm_text / draft_default 同口径 ---------- */
+function draft() {
+  const focus = S.events.filter(e => S.ev[e] === "focus");
+  const mute = S.events.filter(e => S.ev[e] === "mute");
+  const names = S.regions.filter(r => r.on).map(r => r.name);
+  return {
+    scene: S.scene,
+    focus_events: focus,
+    mute_events: mute,
+    mute_abstract: S.abstract,
+    time_range: S.allDay ? null : {start: S.tStart, end: S.tEnd},
+    region: names.length ? names.join("、") : null,
+  };
+}
+function restate(d) {
+  const tr = d.time_range;
+  const t = tr ? tr.start + "~" + tr.end : "全天";
+  const parts = [];
+  if (d.focus_events.length) parts.push("重点关注：" + d.focus_events.join("、"));
+  if (d.mute_events.length) parts.push("勿扰事件：" + d.mute_events.join("、"));
+  if (d.mute_abstract) parts.push("画面只有环境类干扰（起雾/反光等）、没有有效目标时不提醒");
+  const region = d.region ? "，值守区域：" + d.region : "";
+  return "你希望设置为：" + t + "，" + parts.join("；") + region + "。";
+}
+
+/* ---------- 弹层：只允许显式关闭 ---------- */
+function openLayer(id) { $(id).classList.add("open"); const b = $(id).querySelector("[data-close]"); if (b) b.focus(); }
+function closeLayer(id) { $(id).classList.remove("open"); }
+document.addEventListener("click", e => {
+  const c = e.target.closest("[data-close]");
+  if (c) closeLayer(c.getAttribute("data-close"));
+});
+
+/* ---------- 设备预览与区域 ---------- */
+/* 拉伸把手：cx/cy 是把手在框上的位置（0~1），mx/my 指哪条边跟着动
+   （-1 左/上边动，+1 右/下边动，0 该轴不动）。对角锚定就靠这两个符号。 */
+const HANDLES = [
+  {k: "nw", cx: 0, cy: 0, mx: -1, my: -1, cur: "nwse-resize"},
+  {k: "n", cx: .5, cy: 0, mx: 0, my: -1, cur: "ns-resize"},
+  {k: "ne", cx: 1, cy: 0, mx: 1, my: -1, cur: "nesw-resize"},
+  {k: "e", cx: 1, cy: .5, mx: 1, my: 0, cur: "ew-resize"},
+  {k: "se", cx: 1, cy: 1, mx: 1, my: 1, cur: "nwse-resize"},
+  {k: "s", cx: .5, cy: 1, mx: 0, my: 1, cur: "ns-resize"},
+  {k: "sw", cx: 0, cy: 1, mx: -1, my: 1, cur: "nesw-resize"},
+  {k: "w", cx: 0, cy: .5, mx: -1, my: 0, cur: "ew-resize"},
+];
+const MIN_REGION = 4; // 百分比下限：再小就点不中了
+function renderShot() {
+  const d = DEVICES[S.device];
+  $("shotImg").src = d.img;
+  $("devName").textContent = d.name;
+  $("shotCap").textContent = d.cap;
+  $("devA").setAttribute("aria-pressed", String(S.device === "a"));
+  $("devB").setAttribute("aria-pressed", String(S.device === "b"));
+  $("btnAdjust").setAttribute("aria-pressed", String(S.adjust));
+  $("btnDraw").setAttribute("aria-pressed", String(S.draw));
+  $("shot").classList.toggle("draw", S.draw);
+  $("shotMode").textContent = S.draw ? "在画面上按住拖动 = 新框" : (S.adjust ? "拖框 = 移动 · 拖白点 = 改大小" : "点框 = 选中 / 取消");
+  const box = $("boxes");
+  box.innerHTML = "";
+  S.regions.forEach(r => {
+    const el = document.createElement("div");
+    el.className = "rbox" + (r.on ? " on" : "");
+    el.style.left = r.x + "%"; el.style.top = r.y + "%";
+    el.style.width = r.w + "%"; el.style.height = r.h + "%";
+    el.dataset.id = r.id;
+    el.innerHTML = '<span class="tag">' + esc(r.name) + (r.on ? " ✓" : "") + "</span>";
+    if (S.adjust) {
+      HANDLES.forEach(h => {
+        const hd = document.createElement("div");
+        hd.className = "hd";
+        hd.dataset.hd = h.k;
+        hd.style.left = "calc(" + (h.cx * 100) + "% - 6px)";
+        hd.style.top = "calc(" + (h.cy * 100) + "% - 6px)";
+        hd.style.cursor = h.cur;
+        el.appendChild(hd);
+      });
+    }
+    box.appendChild(el);
+  });
+  renderRegionChips();
+  renderSaveBar();
+}
+function renderRegionChips() {
+  const wrap = $("regionChips");
+  wrap.innerHTML = "";
+  S.regions.forEach(r => {
+    if (S.renaming === r.id) { wrap.appendChild(regionEditor(r)); return; }
+    const b = document.createElement("button");
+    b.className = "chip small rchip";
+    b.setAttribute("aria-pressed", String(r.on));
+    b.innerHTML = esc(r.name) + (r.custom
+      ? ' <span class="x" data-ren="' + r.id + '" title="改名">✎</span>'
+        + ' <span class="x" data-del="' + r.id + '" title="删除">×</span>'
+      : "");
+    b.addEventListener("click", e => {
+      if (e.target.dataset.ren) { S.renaming = r.id; renderShot(); return; }
+      if (e.target.dataset.del) {
+        S.regions = S.regions.filter(x => x.id !== r.id);
+        if (S.renaming === r.id) S.renaming = null;
+        renderShot(); return;
+      }
+      r.on = !r.on; renderShot();
+    });
+    wrap.appendChild(b);
+  });
+}
+/* 自定义区域改名：把 chip 就地换成输入框，确认写回 r.name（trim、非空），取消还原。
+   预设区域不给这个入口。写回后 renderShot 让框标签 / chips / 保存摘要 / 复述同源更新。 */
+function regionEditor(r) {
+  const wrap = document.createElement("span");
+  wrap.className = "chip small rchip editing";
+  const inp = document.createElement("input");
+  inp.type = "text"; inp.className = "ren-input"; inp.maxLength = 20;
+  inp.value = r.name; inp.setAttribute("aria-label", "区域名称");
+  const ok = document.createElement("button");
+  ok.className = "ren-ok"; ok.type = "button"; ok.title = "确认"; ok.textContent = "✓";
+  const no = document.createElement("button");
+  no.className = "ren-no"; no.type = "button"; no.title = "取消"; no.textContent = "✕";
+  const commit = () => {
+    const v = inp.value.trim();
+    if (!v) { inp.classList.add("bad"); inp.value = ""; inp.placeholder = "名称不能为空"; inp.focus(); return; }
+    r.name = v; S.renaming = null; renderShot();
+  };
+  const cancel = () => { S.renaming = null; renderShot(); };
+  ok.addEventListener("click", commit);
+  no.addEventListener("click", cancel);
+  inp.addEventListener("keydown", e => {
+    if (e.key === "Enter") { e.preventDefault(); commit(); }
+    else if (e.key === "Escape") { e.preventDefault(); cancel(); }
+  });
+  inp.addEventListener("input", () => inp.classList.remove("bad"));
+  wrap.append(inp, ok, no);
+  requestAnimationFrame(() => { inp.focus(); inp.select(); });
+  return wrap;
+}
+function switchDevice(k) {
+  if (S.device === k) return;
+  S.device = k; S.customSeq = 0; S.renaming = null;
+  S.regions = JSON.parse(JSON.stringify(DEVICES[k].regions));
+  S.adjust = false; S.draw = false;
+  renderShot();
+}
+$("devA").addEventListener("click", () => switchDevice("a"));
+$("devB").addEventListener("click", () => switchDevice("b"));
+$("btnAdjust").addEventListener("click", () => { S.adjust = !S.adjust; if (S.adjust) S.draw = false; renderShot(); });
+$("btnDraw").addEventListener("click", () => { S.draw = !S.draw; if (S.draw) S.adjust = false; renderShot(); });
+$("btnRegionReset").addEventListener("click", () => {
+  S.regions = JSON.parse(JSON.stringify(DEVICES[S.device].regions)); S.customSeq = 0; S.renaming = null; renderShot();
+});
+$("btnRegionNone").addEventListener("click", () => { S.regions.forEach(r => r.on = false); renderShot(); });
+
+/* 框的交互：点选 / 拖动 / 拉新框 */
+(function () {
+  const shot = $("shot");
+  let drag = null;
+  const pct = e => {
+    const r = shot.getBoundingClientRect();
+    return {x: (e.clientX - r.left) / r.width * 100, y: (e.clientY - r.top) / r.height * 100};
+  };
+  shot.addEventListener("pointerdown", e => {
+    const p = pct(e);
+    const boxEl = e.target.closest(".rbox");
+    if (S.draw) {
+      drag = {kind: "new", x0: p.x, y0: p.y, el: document.createElement("div")};
+      drag.el.className = "rbox tmp";
+      $("boxes").appendChild(drag.el);
+    } else if (boxEl) {
+      const r = S.regions.find(x => x.id === boxEl.dataset.id);
+      if (!r) return;
+      const hdEl = e.target.closest(".hd");
+      if (S.adjust && hdEl) {
+        drag = {kind: "resize", r, h: HANDLES.find(x => x.k === hdEl.dataset.hd),
+                x0: p.x, y0: p.y, start: {x: r.x, y: r.y, w: r.w, h: r.h}};
+      } else if (S.adjust) drag = {kind: "move", r, dx: p.x - r.x, dy: p.y - r.y, moved: false};
+      else drag = {kind: "tap", r, moved: false};
+    } else return;
+    try { shot.setPointerCapture(e.pointerId); } catch (err) { /* 合成指针事件无活跃指针 */ }
+    e.preventDefault();
+  });
+  shot.addEventListener("pointermove", e => {
+    if (!drag) return;
+    const p = pct(e);
+    if (drag.kind === "new") {
+      const x = Math.min(drag.x0, p.x), y = Math.min(drag.y0, p.y);
+      const w = Math.abs(p.x - drag.x0), h = Math.abs(p.y - drag.y0);
+      Object.assign(drag.el.style, {left: x + "%", top: y + "%", width: w + "%", height: h + "%"});
+      drag.rect = {x, y, w, h};
+    } else if (drag.kind === "resize") {
+      const s = drag.start, m = drag.h;
+      const dx = p.x - drag.x0, dy = p.y - drag.y0;
+      const cl = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+      if (m.mx === -1) { drag.r.x = cl(s.x + dx, 0, s.x + s.w - MIN_REGION); drag.r.w = s.x + s.w - drag.r.x; }
+      if (m.mx === 1) { drag.r.w = cl(s.w + dx, MIN_REGION, 100 - s.x); }
+      if (m.my === -1) { drag.r.y = cl(s.y + dy, 0, s.y + s.h - MIN_REGION); drag.r.h = s.y + s.h - drag.r.y; }
+      if (m.my === 1) { drag.r.h = cl(s.h + dy, MIN_REGION, 100 - s.y); }
+      const el = $("boxes").querySelector('[data-id="' + drag.r.id + '"]');
+      if (el) Object.assign(el.style, {left: drag.r.x + "%", top: drag.r.y + "%",
+                                      width: drag.r.w + "%", height: drag.r.h + "%"});
+    } else if (drag.kind === "move") {
+      drag.moved = true;
+      drag.r.x = Math.max(0, Math.min(100 - drag.r.w, p.x - drag.dx));
+      drag.r.y = Math.max(0, Math.min(100 - drag.r.h, p.y - drag.dy));
+      const el = $("boxes").querySelector('[data-id="' + drag.r.id + '"]');
+      if (el) { el.style.left = drag.r.x + "%"; el.style.top = drag.r.y + "%"; }
+    } else if (Math.abs(p.x - drag.x0 || 0) > 1) drag.moved = true;
+  });
+  shot.addEventListener("pointerup", e => {
+    if (!drag) return;
+    if (drag.kind === "new") {
+      drag.el.remove();
+      const r = drag.rect;
+      if (r && r.w > 3 && r.h > 3) {
+        S.customSeq += 1;
+        S.regions.push({id: "c" + S.customSeq, name: "自定义区域" + S.customSeq,
+          x: +r.x.toFixed(1), y: +r.y.toFixed(1), w: +r.w.toFixed(1), h: +r.h.toFixed(1), on: true, custom: true});
+      }
+    } else if (drag.kind === "tap" && !drag.moved) {
+      drag.r.on = !drag.r.on;
+    } else if (drag.kind === "resize") {
+      ["x", "y", "w", "h"].forEach(k => { drag.r[k] = +drag.r[k].toFixed(1); });
+    }
+    drag = null;
+    renderShot();
+  });
+  shot.addEventListener("pointercancel", () => { if (drag && drag.el) drag.el.remove(); drag = null; renderShot(); });
+})();
+
+/* ---------- 场景 / 推荐 / 事件 / 时间 ---------- */
+function renderScenes() {
+  const wrap = $("sceneChips");
+  wrap.innerHTML = "";
+  S.scenes.forEach(sc => {
+    const b = document.createElement("button");
+    b.className = "chip"; b.textContent = sc;
+    b.setAttribute("aria-pressed", String(sc === S.scene));
+    b.addEventListener("click", () => { S.scene = sc; renderScenes(); renderRecommend(); renderSaveBar(); });
+    wrap.appendChild(b);
+  });
+  $("sceneSrc").textContent = "场景清单：" + S.valueSrc + "，共 " + S.scenes.length + " 项。";
+}
+function renderRecommend() {
+  const box = $("recBox");
+  const rec = S.recommend[S.scene];
+  if (!rec) {
+    box.innerHTML = '<div class="empty">场景「' + esc(S.scene) + '」暂无推荐模板，可直接用自然语言描述需求；已有模板的场景：'
+      + esc(Object.keys(S.recommend).join("、")) + '。</div>'
+      + '<div style="margin-top:8px"><button class="btn ghost sm" id="recToNl">去用一句话设置</button></div>'
+      + '<p class="hint">推荐模板来自后端 RECOMMEND_TABLE（v0 示例），宏视正式场景标签表到位后替换数据源。</p>';
+    $("recToNl").addEventListener("click", () => setTab("nl"));
+    return;
+  }
+  box.innerHTML = '<div class="rec"><div class="lab">' + esc(rec.label) + "</div>"
+    + '<div class="row"><span class="k">重点关注</span><span class="taglist">' + rec.focus_events.map(e => '<span class="tg f">' + esc(e) + "</span>").join("") + "</span></div>"
+    + '<div class="row"><span class="k">勿扰事件</span><span class="taglist">' + rec.mute_events.map(e => '<span class="tg m">' + esc(e) + "</span>").join("") + "</span></div>"
+    + '<div class="row"><span class="k">说明</span><span>' + esc(rec.notes) + "</span></div>"
+    + '<button class="btn sm" id="recApply">套用推荐</button></div>'
+    + '<p class="hint">套用后仍可逐项调整；推荐只是起点，不是最终配置。</p>';
+  $("recApply").addEventListener("click", () => {
+    S.events.forEach(e => S.ev[e] = "off");
+    rec.focus_events.forEach(e => { if (e in S.ev) S.ev[e] = "focus"; });
+    rec.mute_events.forEach(e => { if (e in S.ev) S.ev[e] = "mute"; });
+    renderEvents(); renderSaveBar();
+  });
+}
+function renderEvents() {
+  const wrap = $("eventRows");
+  wrap.innerHTML = "";
+  S.events.forEach(ev => {
+    const row = document.createElement("div");
+    row.className = "evrow";
+    row.innerHTML = '<span class="name">' + esc(ev) + "</span>"
+      + '<span class="seg" role="group" aria-label="' + esc(ev) + '">'
+      + ["focus","mute","off"].map(v => '<button data-v="' + v + '" aria-pressed="' + (S.ev[ev] === v) + '">'
+        + ({focus:"关注", mute:"勿扰", off:"不检测"})[v] + "</button>").join("") + "</span>";
+    row.querySelectorAll(".seg button").forEach(b => {
+      b.addEventListener("click", () => { S.ev[ev] = b.dataset.v; renderEvents(); renderSaveBar(); });
+    });
+    wrap.appendChild(row);
+  });
+  $("swAbstract").setAttribute("aria-checked", String(S.abstract));
+}
+$("swAbstract").addEventListener("click", () => { S.abstract = !S.abstract; renderEvents(); renderSaveBar(); });
+function renderTime() {
+  $("swAllDay").setAttribute("aria-checked", String(S.allDay));
+  $("timeRow").hidden = S.allDay;
+  $("tStart").value = S.tStart; $("tEnd").value = S.tEnd;
+  const hint = $("crossHint");
+  if (!S.allDay && S.tStart && S.tEnd) {
+    if (S.tStart > S.tEnd) { hint.hidden = false; hint.textContent = "跨天：当天 " + S.tStart + " 至次日 " + S.tEnd + "。"; }
+    else if (S.tStart === S.tEnd) { hint.hidden = false; hint.textContent = "起止时间相同，请确认是否想设全天。"; }
+    else hint.hidden = true;
+  } else hint.hidden = true;
+}
+$("swAllDay").addEventListener("click", () => { S.allDay = !S.allDay; renderTime(); renderSaveBar(); });
+$("tStart").addEventListener("change", e => { S.tStart = e.target.value || "00:00"; renderTime(); renderSaveBar(); });
+$("tEnd").addEventListener("change", e => { S.tEnd = e.target.value || "00:00"; renderTime(); renderSaveBar(); });
+
+function renderSaveBar() {
+  const d = draft();
+  const t = d.time_range ? d.time_range.start + "~" + d.time_range.end : "全天";
+  $("saveSum").innerHTML = "关注 <b>" + d.focus_events.length + "</b> · 勿扰 <b>" + d.mute_events.length + "</b>"
+    + (d.mute_abstract ? " · 环境干扰不提醒" : "") + "<br>" + esc(t)
+    + (d.region ? " · " + esc(d.region) : " · 整幅画面");
+  $("saveBar").style.display = S.tab === "scene" ? "flex" : "none";
+}
+$("btnSave").addEventListener("click", () => {
+  const d = draft();
+  if (!d.focus_events.length && !d.mute_events.length && !d.mute_abstract) {
+    openLayer("layerSaved");
+    $("savedMsg").textContent = "还没有任何关注或勿扰项：至少给一个事件选「关注」或「勿扰」，或打开环境干扰不提醒，再保存。";
+    $("savedJson").textContent = JSON.stringify(d, null, 2);
+    $("layerSaved").querySelector("header b").textContent = "还差一步";
+    return;
+  }
+  $("layerSaved").querySelector("header b").textContent = "已保存";
+  $("saveRestate").textContent = restate(d);
+  $("saveJson").textContent = JSON.stringify(d, null, 2);
+  $("saveNote").textContent = "模拟保存：场景化配置的写库接口在需求文档 §7.1 的嵌入表格中，尚未拿到；此处只展示将写入的契约字段（scene / focus_events / mute_events / mute_abstract / time_range / region）。";
+  openLayer("layerSave");
+});
+$("btnConfirmSave").addEventListener("click", () => {
+  closeLayer("layerSave");
+  $("savedMsg").textContent = "已保存（模拟，未写库、未下发设备）。真实链路里这一步由宏视 App 侧落库并同步到设备；本页到展示契约字段为止。";
+  $("savedJson").textContent = JSON.stringify(draft(), null, 2);
+  openLayer("layerSaved");
+});
+$("btnToNl").addEventListener("click", () => { closeLayer("layerSaved"); setTab("nl"); });
+
+/* ---------- 页签 ---------- */
+function setTab(t) {
+  S.tab = t;
+  $("tabScene").setAttribute("aria-selected", String(t === "scene"));
+  $("tabNl").setAttribute("aria-selected", String(t === "nl"));
+  $("paneScene").hidden = t !== "scene";
+  $("paneNl").hidden = t !== "nl";
+  renderSaveBar();
+  $("scroll").scrollTop = 0;
+}
+$("tabScene").addEventListener("click", () => setTab("scene"));
+$("tabNl").addEventListener("click", () => setTab("nl"));
+
+/* ---------- 能力边界 / 说明 ---------- */
+function renderBoundary() {
+  $("bSceneN").textContent = S.scenes.length;
+  $("bEventN").textContent = S.events.length;
+  $("bUnN").textContent = S.unsupported.length;
+  $("bScenes").innerHTML = S.scenes.map(s => '<span class="chip small" aria-pressed="false">' + esc(s) + "</span>").join("");
+  $("bEvents").innerHTML = S.events.map(s => '<span class="chip small" aria-pressed="false">' + esc(s) + "</span>").join("");
+  $("bUnsupported").innerHTML = S.unsupported.map(s => '<div class="empty" style="margin-bottom:6px">' + esc(s) + "</div>").join("");
+  $("bSrc").textContent = "来源：" + S.valueSrc + "。运行期对应设置中心 ALARM_SCENES / ALARM_EVENTS / ALARM_UNSUPPORTED 三个配置项，未配置时用代码默认；宏视确认能支持某类后删一条即可，不改提示词散文。";
+}
+$("btnBoundary").addEventListener("click", () => { renderBoundary(); openLayer("layerBoundary"); });
+$("btnAbout").addEventListener("click", () => openLayer("layerAbout"));
+
+/* ---------- 自然语言：演示脚本 ---------- */
+const EXAMPLES = [
+  {t: "晚上10点到早上8点，有人进入店铺就提醒我，宠物不要提醒。", k: "A 支持且明确"},
+  {t: "有人进店的时候提醒我。", k: "C 缺时间，追问"},
+  {t: "晚上10点以后，如果有人进入店里就提醒我，宠物就不要提醒。", k: "文档原句 · 只说一端"},
+  {t: "如果有人鬼鬼祟祟地在店门口徘徊超过5分钟就提醒我。", k: "B 超出边界"},
+  {t: "镜头起雾、反光的时候不要提醒我。", k: "A 环境类勿扰"},
+];
+function demoReply(text) {
+  const has = (...ws) => ws.some(w => text.includes(w));
+  if (has("徘徊", "鬼鬼祟祟", "摸鱼", "跌倒", "打架", "超过3个人", "几个人", "戴帽子", "背着包", "快递员")) {
+    return {status: "unsupported", code: null,
+      reply: "当前暂不支持「徘徊」等连续行为识别，也不做主观判断、数量统计、身份与外观识别。请尝试设置为支持的事件，例如「有人进入店铺时提醒我」。",
+      config: emptyDraft()};
+  }
+  if (has("起雾", "反光", "风吹", "晃动")) {
+    const cfg = emptyDraft(); cfg.mute_abstract = true; cfg.scene = S.scene;
+    return {status: "pending_confirm", config: cfg, confirm_text: restate(cfg),
+      reply: restate(cfg)};
+  }
+  const cfg = emptyDraft();
+  cfg.scene = has("店", "商铺", "门店") ? "商铺/门店" : (has("家") ? "家庭" : S.scene);
+  if (has("宠物", "狗", "猫")) cfg.mute_events.push("宠物出现");
+  if (has("车")) cfg.mute_events.push("车辆出现");
+  if (has("进入", "进店", "进来")) cfg.focus_events.push("人员进入");
+  else if (has("人")) cfg.focus_events.push("人员出现");
+  if (has("包裹", "快递")) cfg.focus_events.push("包裹出现");
+  const m = text.match(/(凌晨|早上|上午|中午|下午|晚上)?(\d{1,2})(?:[点时:：](\d{2})?)?\s*(?:到|至|~|-)\s*(凌晨|早上|上午|中午|下午|晚上)?(\d{1,2})(?:[点时:：](\d{2})?)?/);
+  if (m) {
+    const pad = n => String(n).padStart(2, "0");
+    const hr = (p, h) => {
+      h = +h;
+      if ((p === "下午" || p === "晚上") && h < 12) h += 12;
+      if (p === "中午" && h < 11) h += 12;
+      return pad(h);
+    };
+    cfg.time_range = {start: hr(m[1], m[2]) + ":" + (m[3] || "00"), end: hr(m[4], m[5]) + ":" + (m[6] || "00")};
+    return {status: "pending_confirm", config: cfg, confirm_text: restate(cfg), reply: restate(cfg)};
+  }
+  if (has("以后", "之后", "前")) {
+    return {status: "clarify", config: cfg,
+      reply: "你说的时间段只有一端：从几点到几点结束？另一端你没说明，我不替你补。",
+      clarify: {question: "检测时间段到几点结束？", options: ["全天都提醒", "22:00~08:00", "18:00~08:00"]}};
+  }
+  return {status: "clarify", config: cfg,
+    reply: "需要设置特定时间段吗？如果全天都提醒，请确认。",
+    clarify: {question: "检测时间段怎么设？", options: ["全天都提醒", "22:00~08:00", "08:00~22:00"]}};
+}
+function emptyDraft() {
+  return {scene: "未提及", focus_events: [], mute_events: [], mute_abstract: false, time_range: null, region: null};
+}
+
+/* ---------- 自然语言：对话渲染 ---------- */
+function pushMsg(m) { S.chat.push(m); renderChat(); }
+function renderChat() {
+  const wrap = $("chat");
+  wrap.innerHTML = "";
+  if (!S.chat.length) {
+    wrap.innerHTML = '<div class="empty">还没有对话。点上面的例句，或自己写一句需求。</div>';
+    return;
+  }
+  S.chat.forEach((m, i) => {
+    const div = document.createElement("div");
+    div.className = "msg " + (m.role === "me" ? "me" : "ai");
+    if (m.role === "me") {
+      div.innerHTML = '<div class="who">我</div><div class="bubble">' + esc(m.text) + "</div>";
+    } else {
+      const st = m.status;
+      const stName = {pending_confirm:"待确认", clarify:"需补充", unsupported:"不支持", saved:"已保存", running:"仍在处理"}[st] || st;
+      let html = '<div class="who">AI 值守' + (m.src ? " · " + esc(m.src) : "") + "</div><div class=\"bubble\">"
+        + '<span class="st ' + esc(st) + '">' + esc(stName) + "</span>"
+        + "<div>" + esc(m.reply || "") + "</div>";
+      const cfg = m.config;
+      if (cfg && (cfg.focus_events.length || cfg.mute_events.length || cfg.mute_abstract || cfg.time_range)) {
+        html += '<div class="cfgline">'
+          + (cfg.scene && cfg.scene !== "未提及" ? '<span class="tg m">' + esc(cfg.scene) + "</span>" : "")
+          + cfg.focus_events.map(e => '<span class="tg f">关注 ' + esc(e) + "</span>").join("")
+          + cfg.mute_events.map(e => '<span class="tg m">勿扰 ' + esc(e) + "</span>").join("")
+          + (cfg.mute_abstract ? '<span class="tg m">环境干扰不提醒</span>' : "")
+          + (cfg.time_range ? '<span class="tg m">' + esc(cfg.time_range.start + "~" + cfg.time_range.end) + "</span>" : '<span class="tg m">全天</span>')
+          + "</div>";
+      }
+      if (st === "clarify" && m.clarify && m.clarify.options && m.clarify.options.length) {
+        html += '<div class="optrow">' + m.clarify.options.map((o, j) =>
+          '<button class="chip small" data-opt="' + i + ":" + j + '">' + esc(o) + "</button>").join("") + "</div>";
+      }
+      if (st === "pending_confirm") {
+        html += '<div class="optrow"><button class="btn sm" data-confirm="' + i + '">确认保存</button>'
+          + '<button class="btn gray sm" data-edit="' + i + '">改用场景化调整</button></div>';
+      }
+      if (st === "running" && m.task_id) {
+        html += '<div class="cfgline"><span class="tg m">task_id ' + esc(m.task_id) + "</span></div>"
+          + '<div class="optrow"><button class="btn sm" data-poll="' + i + '">查询结果</button></div>';
+      }
+      if (m.code) html += '<div class="cfgline"><span class="tg m">错误码 ' + esc(m.code) + "</span></div>";
+      html += "</div>";
+      div.innerHTML = html;
+    }
+    wrap.appendChild(div);
+  });
+  wrap.querySelectorAll("[data-opt]").forEach(b => b.addEventListener("click", () => answerOpt(b.dataset.opt)));
+  wrap.querySelectorAll("[data-confirm]").forEach(b => b.addEventListener("click", () => confirmNl(+b.dataset.confirm)));
+  wrap.querySelectorAll("[data-edit]").forEach(b => b.addEventListener("click", () => applyToScene(+b.dataset.edit)));
+  wrap.querySelectorAll("[data-poll]").forEach(b => b.addEventListener("click", () => pollTask(+b.dataset.poll)));
+  $("scroll").scrollTop = $("scroll").scrollHeight;
+}
+function applyToScene(i) {
+  const cfg = S.chat[i].config;
+  if (!cfg) return;
+  if (S.scenes.includes(cfg.scene)) S.scene = cfg.scene;
+  S.events.forEach(e => S.ev[e] = "off");
+  cfg.focus_events.forEach(e => { if (e in S.ev) S.ev[e] = "focus"; });
+  cfg.mute_events.forEach(e => { if (e in S.ev) S.ev[e] = "mute"; });
+  S.abstract = !!cfg.mute_abstract;
+  S.allDay = !cfg.time_range;
+  if (cfg.time_range) { S.tStart = cfg.time_range.start; S.tEnd = cfg.time_range.end; }
+  renderScenes(); renderRecommend(); renderEvents(); renderTime(); renderSaveBar();
+  setTab("scene");
+}
+async function answerOpt(key) {
+  const [i, j] = key.split(":").map(Number);
+  const m = S.chat[i];
+  const opt = m.clarify.options[j];
+  pushMsg({role: "me", text: opt});
+  const cfg = JSON.parse(JSON.stringify(m.config || emptyDraft()));
+  if (opt === "全天都提醒") cfg.time_range = null;
+  else {
+    const mm = opt.match(/(\d{2}:\d{2})~(\d{2}:\d{2})/);
+    if (mm) cfg.time_range = {start: mm[1], end: mm[2]};
+  }
+  if (S.mode === "live") { await sendLive(opt, cfg); return; }
+  pushMsg({role: "ai", src: "演示脚本", status: "pending_confirm", config: cfg, reply: restate(cfg), confirm_text: restate(cfg)});
+}
+async function confirmNl(i) {
+  const m = S.chat[i];
+  pushMsg({role: "me", text: "确认保存"});
+  if (S.mode === "live") { await sendLive("确认保存", m.config, "confirm"); return; }
+  pushMsg({role: "ai", src: "演示脚本", status: "saved", config: m.config,
+    reply: "已保存你的告警配置（演示，未写库）。"});
+}
+
+/* ---------- 自然语言：真实接口 ---------- */
+async function api(path, opt) {
+  // 被嵌在 /h5/ 这类子路径下时，相对路径会落到 /h5/api/…；接口一律挂在根上。
+  const url = path.startsWith("/") ? path : "/" + path;
+  const r = await fetch(url, opt);
+  const j = await r.json();
+  if (!j || j.ok !== true) throw new Error((j && (j.error || j.code)) || ("HTTP " + r.status));
+  return j.data;
+}
+async function sendLive(text, cfgHint, action) {
+  S.busy = true; renderNlHint();
+  const body = {message: text, wait_secs: 60};
+  if (S.session) body.session_id = S.session;
+  if (action) body.action = action;
+  try {
+    const d = await api("api/ai/intent", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    S.session = d.session_id || S.session;
+    const m = {role: "ai", src: "真实接口", status: d.status, reply: d.reply, config: d.config || cfgHint,
+      clarify: d.clarify, confirm_text: d.confirm_text, task_id: d.task_id, code: d.code};
+    pushMsg(m);
+  } catch (e) {
+    pushMsg({role: "ai", src: "真实接口", status: "unsupported", code: "CALL_FAILED",
+      reply: "调用失败：" + e.message + "。可切回演示脚本继续看流程。", config: cfgHint || emptyDraft()});
+  }
+  S.busy = false; renderNlHint();
+}
+async function pollTask(i) {
+  const m = S.chat[i];
+  if (!m.task_id) return;
+  try {
+    const d = await api("api/ai/tasks/" + encodeURIComponent(m.task_id));
+    if (d.status === "succeeded" || d.status === "failed") {
+      const res = await api("api/ai/tasks/" + encodeURIComponent(m.task_id) + "/result");
+      const out = res.result || {};
+      const cfg = out.config || (out.confirm_save && out.confirm_save.config) || null;
+      if (d.status === "failed") {
+        Object.assign(m, {status: "unsupported", reply: res.error || d.error || "任务失败", config: cfg || emptyDraft()});
+      } else if (cfg) {
+        Object.assign(m, {status: "saved", config: cfg, reply: out.confirm_text || "任务已完成，配置如下。", task_id: null});
+      } else {
+        Object.assign(m, {status: "saved", config: emptyDraft(), task_id: null,
+          reply: "任务已完成。结果字段：" + JSON.stringify(out)});
+      }
+      renderChat();
+    } else {
+      m.reply = "任务当前状态：" + d.status + "，稍后再查。";
+      renderChat();
+    }
+  } catch (e) {
+    m.reply = "查询失败：" + e.message;
+    renderChat();
+  }
+}
+function renderNlHint() {
+  $("nlHint").innerHTML = S.busy ? '<span class="spin"></span>正在理解…（真实接口最长等 60 秒，超时回 task_id）'
+    : (S.mode === "live" ? "真实接口：会跑模型、在任务表留行；会话 session_id 保持连续。"
+      : "演示脚本：不调模型、不写库，只演示 A/B/C 三种判断后处理的界面形态。");
+  $("btnSend").disabled = S.busy;
+}
+async function send() {
+  const text = $("nlInput").value.trim();
+  if (!text || S.busy) return;
+  $("nlInput").value = "";
+  pushMsg({role: "me", text});
+  if (S.mode === "live") { await sendLive(text); return; }
+  await new Promise(r => setTimeout(r, 350));
+  const d = demoReply(text);
+  pushMsg(Object.assign({role: "ai", src: "演示脚本"}, d));
+}
+$("btnSend").addEventListener("click", send);
+$("nlInput").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
+$("btnClearChat").addEventListener("click", () => { S.chat = []; S.session = null; renderChat(); });
+function renderExamples() {
+  const wrap = $("exChips");
+  wrap.innerHTML = "";
+  EXAMPLES.forEach(ex => {
+    const b = document.createElement("button");
+    b.className = "chip small"; b.textContent = ex.k; b.title = ex.t;
+    b.addEventListener("click", () => { $("nlInput").value = ex.t; send(); });
+    wrap.appendChild(b);
+  });
+}
+function renderMode() {
+  $("modeBadge").className = "badge " + (S.mode === "live" ? "live" : "demo");
+  $("modeBadge").textContent = S.mode === "live" ? "真实接口" : "演示脚本";
+  $("btnMode").textContent = S.mode === "live" ? "切换为演示脚本" : "切换为真实接口";
+  $("btnMode").disabled = !S.live && S.mode !== "live";
+  if (!S.live) $("btnMode").title = "以 file:// 打开或服务不可达时只有演示模式";
+  renderNlHint();
+}
+$("btnMode").addEventListener("click", () => {
+  if (!S.live && S.mode !== "live") return;
+  S.mode = S.mode === "live" ? "demo" : "live";
+  S.session = null;
+  renderMode();
+});
+
+/* ---------- 启动：同源读值域，读不到用默认 ---------- */
+async function boot() {
+  renderShot(); renderScenes(); renderRecommend(); renderEvents(); renderTime(); renderSaveBar();
+  renderExamples(); renderChat(); renderMode();
+  if (location.protocol === "http:" || location.protocol === "https:") {
+    try {
+      const d = await api("api/ai/sim/scripts");
+      if (Array.isArray(d.scenes) && d.scenes.length) S.scenes = d.scenes;
+      if (Array.isArray(d.events) && d.events.length) {
+        S.events = d.events;
+        const keep = S.ev; S.ev = {};
+        S.events.forEach(e => S.ev[e] = keep[e] || "off");
+      }
+      S.live = true;
+      S.valueSrc = "本机服务 /api/ai/sim/scripts";
+      try {
+        const rec = await api("api/ai/recommend");
+        if (Array.isArray(rec) && rec.length) {
+          S.recommend = {};
+          rec.forEach(r => { S.recommend[r.scene] = r; });
+        }
+      } catch (e) { /* 推荐读不到就保留默认表，界面已标注来源 */ }
+      if (!S.scenes.includes(S.scene)) S.scene = S.scenes[0];
+    } catch (e) {
+      S.live = false;
+      S.valueSrc = "演示值域（代码默认，服务不可达）";
+    }
+  }
+  renderScenes(); renderRecommend(); renderEvents(); renderSaveBar(); renderMode();
+}
+boot();
+</script>
+</body>
+</html>

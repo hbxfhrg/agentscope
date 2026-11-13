@@ -6,7 +6,7 @@
 """
 from fastapi import APIRouter
 
-from common.alarm_core import RECOMMEND_TABLE
+from common.alarm_core import RECOMMEND_TABLE, supported_scenes
 from common.result import fail_envelope, ok_envelope
 
 router = APIRouter()
@@ -20,5 +20,9 @@ async def recommend(scene: str | None = None) -> dict:
                            valuetype="json")
     item = RECOMMEND_TABLE.get(scene)
     if not item:
-        return fail_envelope("暂不支持场景「%s」，可选：%s" % (scene, "、".join(RECOMMEND_TABLE)))
+        # 场景在值域里但没模板，和场景压根不支持是两件事，别用同一句话糊过去。
+        if scene in supported_scenes():
+            return fail_envelope("场景「%s」暂无推荐模板，可直接用自然语言描述需求；"
+                                 "已有模板的场景：%s" % (scene, "、".join(RECOMMEND_TABLE)))
+        return fail_envelope("暂不支持场景「%s」，可选：%s" % (scene, "、".join(supported_scenes())))
     return ok_envelope({"scene": scene, **item}, valuetype="json")

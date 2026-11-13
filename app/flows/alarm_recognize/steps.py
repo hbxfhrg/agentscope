@@ -26,6 +26,17 @@ _DEMO_CONFIG = {
 }
 
 
+def _tz() -> str | None:
+    """用户配的时段按哪个时区判（设置中心 ALARM_TIMEZONE，留空 = 认时间戳自带的偏移）。
+
+    在流程这一层读、传给共享核心，而不是让 alarm_core 自己读：核心同时被两条路用，
+    配置读取留在调用侧，单测才能不碰库就把时区口径测全。
+    """
+    from common import settings
+
+    return settings.get_str("ALARM_TIMEZONE").strip() or None
+
+
 @step(desc="接收报警事件：解析图片URL / 拍摄时间 / 用户配置")
 async def receive_alarm(ctx: dict) -> StepResult:
     raw = (ctx.get("text") or "").strip()
@@ -82,7 +93,7 @@ async def check_time_window(ctx: dict) -> StepResult:
     a = ctx["receive_alarm"]
     tr = (a["config"] or {}).get("time_range")
     return StepResult.success(
-        {"time_in_range": core.in_time_range(a.get("captured_at"), tr)},
+        {"time_in_range": core.in_time_range(a.get("captured_at"), tr, _tz())},
         valuetype="json",
     )
 
@@ -91,12 +102,7 @@ async def check_time_window(ctx: dict) -> StepResult:
       requires=["perceive_image", "check_time_window"])
 async def match_rules(ctx: dict) -> StepResult:
     a, p = ctx["receive_alarm"], ctx["perceive_image"]
-    data = core.match(p, a["config"] or {}, a.get("captured_at"))
-    # 「这一条是谁认出来的」要报实际那一档：core.match 只会读设置中心的视觉模型，编排台
-    # 把 perceive_image 换成别的档时它报的就是没参与这次调用的名字。用替身时模型没跑过，
-    # 保持它给的默认值（这一格本来就是「按默认档记账」的意思）。
-    if not p.get("stand_in"):
-        data["model"] = pp.resolved_runtime("perceive_image")["model"]
+    data = core.match(p, a["config"] or {}, a.get("captured_at"), tz=_tz())
     data["event_id"] = a.get("event_id")
     data["device_id"] = a.get("device_id")
     return StepResult.success(data, valuetype="json")

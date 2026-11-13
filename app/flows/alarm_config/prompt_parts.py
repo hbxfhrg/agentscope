@@ -24,7 +24,8 @@ _cfg = RuntimeNodes(
     flow_label="两步模型调用的公共档",
     applies_label="本流程两步模型调用",
     flow_desc="改这里一次管到 understand 与 clarify_time；节点自己写过覆盖以节点为准。"
-              "同步接口 /api/ai/intent 不吃这里的档位。",
+              "同步接口 /api/ai/intent 跑的也是这条流程，所以这一档对它同样生效。",
+    fallback_key="ALARM_FALLBACK_MODEL",
 )
 
 FLOW_LABEL = "AI 值守配置"

@@ -236,6 +236,15 @@ class NoCacheHtmlStatic(StaticFiles):
 if os.path.isdir(_static_web):
     app.mount("/web", NoCacheHtmlStatic(directory=_static_web, html=True), name="web")
 
+# H5 设置界面模拟只有一份（deliverables/ 下那份，双击也能离线开）。模拟页的弹层同源
+# 加载它，不往 web/ 里复制第二份 —— 复制的那份迟早和交付物漂开。
+_h5_demo = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "deliverables", "AI值守-H5设置界面模拟",
+)
+if os.path.isdir(_h5_demo):
+    app.mount("/h5", NoCacheHtmlStatic(directory=_h5_demo, html=True), name="h5")
+
 
 # ---------------------------------------------------------------------------
 # 长任务运行时：任务库 + worker 池 + 租约回收 + 回调投递，绑在应用生命周期上。

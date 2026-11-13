@@ -1113,6 +1113,48 @@ def layer_e2e(rep: Report) -> bool:
         rep.check("回调计数增加", rt["runtime"]["callbacks_delivered"] >= 1, rt)
         rep.check("任务计数非空", bool(rt["task_counts"]), rt)
         rep.note("task_id", task_id)
+        # 12. 撤销竞态：取消落在「已抢到租约、首步还没落库」那个窗口里时，任务必须
+        #     自己走到终态。曾经这里是永久 canceling —— 步骤落库的租约校验只认
+        #     running，worker 抛 LeaseLost 后弃坑不写终态。用感知替身跑，零模型开销。
+        cat = c.get("/api/ai/sim/scripts", timeout=20).json().get("data") or {}
+        stand_in = next((s["perception"] for s in cat.get("scripts", [])
+                         if s.get("key") == "event:人员进入"), None)
+        if stand_in is None:
+            rep.warn("撤销竞态：模拟剧本里没有「人员进入」，这一条没验过（不是通过）")
+        else:
+            raced, tids = 0, []
+            for i in range(3):
+                payload = {"image_url": "", "captured_at": None,
+                           "event_id": f"verify-cancel-{int(time.time() * 1000)}-{i}",
+                           "config": {"scene": "家庭", "focus_events": ["人员进入"],
+                                      "mute_events": [], "mute_abstract": False,
+                                      "time_range": None, "region": None}}
+                sub = c.post("/api/ai/tasks", json={
+                    "type": "alarm_recognize",
+                    "input": {"text": json.dumps(payload, ensure_ascii=False),
+                              "perception_stand_in": stand_in},
+                    "biz_key": payload["event_id"], "wait_secs": 0, "max_attempts": 1,
+                }).json()
+                if not sub.get("ok"):
+                    rep.check("撤销竞态：提交被接受", False, sub)
+                    break
+                tid = sub["data"]["task_id"]
+                tids.append(tid)
+                # 不 sleep：紧跟提交取消，才撞得进那个窗口
+                cr = c.post(f"/api/ai/tasks/{tid}/cancel").json()
+                if (cr.get("data") or {}).get("status") == "canceling":
+                    raced += 1
+            else:
+                rep.check("撤销竞态：提交后立刻取消，接口接受", True)
+                stuck = []
+                for tid in tids:
+                    det = _wait_terminal(c, tid, 60)
+                    if det.get("status") not in ("succeeded", "failed", "canceled"):
+                        stuck.append((tid, det.get("status")))
+                rep.check("撤销竞态：60s 内全部落终态，没有一条停在 canceling",
+                          not stuck, f"卡住 {stuck}" if stuck else "")
+                rep.note("撤销竞态观测", f"{len(tids)} 条里 {raced} 条回执是 canceling"
+                                        f"（这些才真正走了竞态路径）")
     finally:
         # 收尾：把还挂在 awaiting 的两条取消掉，别在开发库里留孤儿
         for t in (bid, task_id):

@@ -50,9 +50,10 @@ def scripts(scene: str | None = None) -> list[dict]:
     ``perception`` 已经是能直接提交的形状（scene 用调用方给的那一个），前端只搬运、
     不拼装，也就没有第二份「什么样的感知结果算人员进入」的事实。
     """
-    sc = scene if scene in core.SUPPORTED_SCENES else core.SUPPORTED_SCENES[0]
+    scenes, events = core.supported_scenes(), core.supported_events()
+    sc = scene if scene in scenes else scenes[0]
     out = []
-    for ev in core.SUPPORTED_EVENTS:
+    for ev in events:
         out.append({
             "key": f"event:{ev}", "label": ev, "kind": "事件",
             "hint": f"只识别到「{ev}」：配成关注该报警、配成勿扰则压掉",
@@ -73,11 +74,11 @@ def scripts(scene: str | None = None) -> list[dict]:
                             "无法确认目标。", valuable=False),
     })
     out.append({
-        "key": _ALL, "label": f"同时出现（{len(core.SUPPORTED_EVENTS)} 个事件）",
+        "key": _ALL, "label": f"同时出现（{len(events)} 个事件）",
         "kind": "组合",
-        "hint": "关注与勿扰同时命中：验证勿扰优先级高于关注",
-        "perception": _body(list(core.SUPPORTED_EVENTS), sc,
-                            f"画面同时出现「{'、'.join(core.SUPPORTED_EVENTS)}」。"),
+        "hint": "关注与勿扰同时命中：两类命中都如实带出，谁优先由宏视规则引擎判",
+        "perception": _body(list(events), sc,
+                            f"画面同时出现「{'、'.join(events)}」。"),
     })
     return out
 

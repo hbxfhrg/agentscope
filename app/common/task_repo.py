@@ -678,20 +678,23 @@ async def finish_canceled(task_id: str, node_id: str) -> None:
 # ---------------------------------------------------------------------------
 
 async def sweep_expired_leases() -> dict[str, int]:
-    """把租约过期的 running 任务退回 pending（次数用尽则判 failed）。
+    """租约过期回收：running 退回 pending（次数用尽判 failed），canceling 判 canceled。
 
     这是「DB 当真相」的兜底：进程被 kill -9、机器重启、事件循环卡死都只表现为
     心跳停止，任务不会永远卡在 running。
+
+    canceling 一并收：用户已点取消、worker 却没来得及落终态就死了，这种行不该
+    退回重跑（重跑等于把用户撤掉的任务又跑一遍），直接判 canceled。
     """
     now = utcnow()
-    stats = {"requeued": 0, "failed": 0}
+    stats = {"requeued": 0, "failed": 0, "canceled": 0}
     async with session() as s:
         stale = list(
             (
                 await s.scalars(
                     select(FlowTaskRow).where(
                         and_(
-                            FlowTaskRow.status == RUNNING,
+                            FlowTaskRow.status.in_((RUNNING, CANCELING)),
                             FlowTaskRow.lease_expires_at.is_not(None),
                             FlowTaskRow.lease_expires_at < now,
                         )
@@ -700,7 +703,30 @@ async def sweep_expired_leases() -> dict[str, int]:
             ).all()
         )
         for row in stale:
-            if row.attempt < row.max_attempts:
+            if row.status == CANCELING:
+                await s.execute(
+                    update(FlowTaskRow)
+                    .where(
+                        and_(
+                            FlowTaskRow.task_id == row.task_id,
+                            FlowTaskRow.status == CANCELING,
+                        )
+                    )
+                    .values(
+                        status=CANCELED,
+                        finished_at=now,
+                        updated_at=now,
+                        lease_expires_at=None,
+                        processing_node=None,
+                        error="已取消（租约过期，由回收兜底落终态）",
+                        callback_status=(
+                            CALLBACK_PENDING if row.callback_url else CALLBACK_SKIPPED
+                        ),
+                        callback_next_at=now,
+                    )
+                )
+                stats["canceled"] += 1
+            elif row.attempt < row.max_attempts:
                 await s.execute(
                     update(FlowTaskRow)
                     .where(

@@ -209,7 +209,8 @@ class RuntimeNodes:
                  model_key: str = "", thinking_key: str = "",
                  model_hint: str = _DEFAULT_MODEL_HINT,
                  runtime_note: str = "",
-                 thinking_hint: str = _DEFAULT_THINKING_HINT) -> None:
+                 thinking_hint: str = _DEFAULT_THINKING_HINT,
+                 fallback_key: str = "") -> None:
         self.flow_type = flow_type
         self.kind = kind
         # kind="vl" 表示这条流程的模型调用走视觉接口（vl_completion）而不是对话接口。
@@ -217,6 +218,10 @@ class RuntimeNodes:
         self.vl = kind == "vl"
         self.model_key = model_key
         self.thinking_key = thinking_key
+        # 备用档是另一根轴：主档**调用失败**时换谁再打一次，不是「主档留空时往下落谁」。
+        # 所以它不进 runtime_chain（那条链讲的是主档怎么定），也只有声明了这个键的流程
+        # 才会在 llm_args 里多拿到一个 fallback —— 别的流程调用点一个字都不用改。
+        self.fallback_key = fallback_key
         self.applies_label = applies_label
         self._runtime_note = runtime_note
         self.flow_node = f"{kind}.*"
@@ -399,7 +404,12 @@ class RuntimeNodes:
 
     def llm_args(self, node: str) -> dict[str, Any]:
         """调用点用这一行：``await chat_completion(..., **cfg.llm_args("extract"))``。"""
-        return llm_args(self.resolved_runtime(node))
+        args = llm_args(self.resolved_runtime(node))
+        if self.fallback_key:
+            from common import settings
+
+            args["fallback"] = settings.get_str(self.fallback_key).strip() or None
+        return args
 
     # ---- 写：校验 ----------------------------------------------------------
 

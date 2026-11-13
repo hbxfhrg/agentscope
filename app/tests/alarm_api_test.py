@@ -51,7 +51,7 @@ if _APP_ROOT not in sys.path:
 from common import alarm_core as core  # noqa: E402
 from common import alarm_sim as sim  # noqa: E402
 from common import error_codes as ec  # noqa: E402
-from common import callback, llm_client, runtime, task_db, task_repo  # noqa: E402
+from common import callback, llm_client, outward, runtime, settings, task_db, task_repo  # noqa: E402
 
 API_KEY = "***"
 
@@ -89,7 +89,7 @@ class _Scripted:
 
 def _intent_json(**over) -> str:
     base = {"understood": True, "supported": True, "unsupported_reason": "",
-            "scene": "店铺", "focus_events": ["人员进入"], "mute_events": ["宠物出现"],
+            "scene": "商铺/门店", "focus_events": ["人员进入"], "mute_events": ["宠物出现"],
             "mute_abstract": False, "time_range": {"start": "22:00", "end": "08:00"},
             "region": None, "summary": "晚上10点到早上8点，有人进店提醒，宠物不提醒"}
     base.update(over)
@@ -127,7 +127,7 @@ def _http_status(code: int, text: str) -> httpx.HTTPStatusError:
 
 def _perception_json(**over) -> str:
     base = {
-        "scene": "店铺",
+        "scene": "商铺/门店",
         "has_valuable_target": True,
         "detected_events": ["人员进入"],
         "targets": [{"label": "人", "bbox": [0.1, 0.2, 0.3, 0.6], "confidence": 0.9}],
@@ -329,7 +329,7 @@ class IntentContractTest(_AlarmBase):
         self.script_chat(_intent_json(
             supported=False, understood=True,
             unsupported_reason="当前暂不支持「徘徊」等连续行为识别，"
-                               "可改为有人进入店铺时提醒。"))
+                               "可改为有人进入商铺/门店时提醒。"))
         data = self.data(await self.client.post(
             "/api/ai/intent", json={"message": "有人在店门口徘徊超过5分钟提醒我"}))
         self.assertEqual(data["status"], "unsupported")
@@ -427,9 +427,37 @@ class RecognizeContractTest(_AlarmBase):
         self.assertEqual(data["focus_hit"], ["人员进入"])
         self.assertEqual(data["mute_hit"], [])
         self.assertEqual(data["targets"][0]["bbox"], [0.1, 0.2, 0.3, 0.6])
-        self.assertEqual(data["model"], llm_client.default_vl_model())
         self.assertTrue(data["task_id"])
-        self.assertIsInstance(data["trace"], list)
+
+    async def test_outward_body_is_exactly_the_declared_contract(self) -> None:
+        """三个出口同一份声明：直调回执、按 event_id 查询、回调体，键集逐字相同。
+
+        改造前直调这里手抄 ``match_rules`` 还多塞一个 ``trace``（步骤轨迹）——
+        轨迹是排障用的，宏视按契约字段取值，多这一格既没人读又把内部步骤名泄出去。
+        键集从 ``FLOW_META["output"]`` 现读，不写死一份清单：以后加一格业务字段，
+        这条用例跟着走，而不是变成「又漏了一处」的假绿。
+        """
+        from flows import FLOW_REGISTRY
+        declared = set(FLOW_REGISTRY["alarm_recognize"]["output"]["fields"])
+        self.script_vl(_perception_json())
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/contract.jpg", "event_id": "ev-contract",
+            "captured_at": "2026-11-05T23:00:00+08:00",
+            "config": {"focus_events": ["人员进入"]}}))
+        self.assertEqual(set(data), declared | {"task_id", "elapsed_ms",
+                                                "queue_pending", "queue_running", "throttle"})
+        self.assertEqual(data["captured_at"], "2026-11-05T23:00:00+08:00")
+
+        got = self.data(await self.client.get("/api/ai/recognize/ev-contract"))
+        self.assertEqual(set(got["match_rules"]), declared)
+
+        row = await task_repo.get(data["task_id"])
+        payload = callback.build_payload(row, result=await outward.public_result(row))
+        self.assertEqual(set(payload["result"]), declared)
+        # 记账那一格（实际用的哪一档）留在步骤表里，不跟着对外发
+        self.assertNotIn("model", data)
+        full = await task_repo.step_full(data["task_id"], "match_rules")
+        self.assertEqual(full["data"]["model"], llm_client.default_vl_model())
 
     async def test_node_tier_from_orchestrator_reaches_the_vl_call(self) -> None:
         """编排台上给 ``perceive_image`` 换档，识别那一次调用真发这个模型名。
@@ -450,7 +478,8 @@ class RecognizeContractTest(_AlarmBase):
             self.assertEqual(vl.calls[0][1]["model"], "qwen3-vl-plus")
             # 没在页面上表态思考 → 这个键交出去但值为 None，由 vl_completion 决定不发
             self.assertIsNone(vl.calls[0][1]["enable_thinking"])
-            self.assertEqual(data["model"], "qwen3-vl-plus")
+            full = await task_repo.step_full(data["task_id"], "match_rules")
+            self.assertEqual(full["data"]["model"], "qwen3-vl-plus")
         finally:
             await self.client.delete("/api/flow/config/prompt", params={
                 "type": "alarm_recognize", "node": "perceive_image",
@@ -460,11 +489,29 @@ class RecognizeContractTest(_AlarmBase):
             "image_url": "http://img/3.jpg", "event_id": "ev-tier-back"}))
         self.assertEqual(vl2.calls[0][1]["model"], llm_client.default_vl_model())
 
-    async def test_mute_hit_blocks_alarm(self) -> None:
-        """命中勿扰优先于关注：这一条要压住，否则用户设了「宠物不提醒」还在推。"""
+    async def test_focus_and_mute_both_hit_are_returned_without_a_verdict(self) -> None:
+        """关注与勿扰同时命中：两类都带回去，分析层不替宏视排优先级。
+
+        docx §5.4.1「宏视报警服务器获取 AI 分析结果后，结合用户自定义报警配置及现有
+        业务规则进行最终匹配判断」，§5.2.4.2 也把「与/或/并」的最终判断划给宏视。
+        人+宠物同框时建议提醒 —— 纪要业务规则段那句「只要检测到人就推送」是这个意思。
+        """
         self.script_vl(_perception_json(detected_events=["宠物出现", "人员进入"]))
         data = self.data(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img/2.jpg", "event_id": "ev-mute",
+            "config": {"focus_events": ["人员进入"], "mute_events": ["宠物出现"]}}))
+        self.assertTrue(data["suggest_alarm"])
+        self.assertEqual(data["focus_hit"], ["人员进入"])
+        self.assertEqual(data["mute_hit"], ["宠物出现"])
+        self.assertIn("命中重点关注事件", data["business_reason"])
+        self.assertIn("命中勿扰事件", data["business_reason"])
+        self.assertIn("宏视规则引擎", data["business_reason"])
+
+    async def test_mute_alone_still_suppresses(self) -> None:
+        """只命中勿扰、没有关注命中：这一条仍然压住，否则「宠物不提醒」就白设了。"""
+        self.script_vl(_perception_json(detected_events=["宠物出现"]))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/2b.jpg", "event_id": "ev-mute-only",
             "config": {"focus_events": ["人员进入"], "mute_events": ["宠物出现"]}}))
         self.assertFalse(data["suggest_alarm"])
         self.assertIn("命中勿扰事件", data["business_reason"])
@@ -478,17 +525,33 @@ class RecognizeContractTest(_AlarmBase):
         self.assertFalse(data["suggest_alarm"])
         self.assertIn("无有价值目标", data["business_reason"])
 
-    async def test_time_window_blocks_when_out_of_range(self) -> None:
-        """拍摄时间在检测时段外：不看画面就该压住，且原因里要说清是哪段。"""
+    async def test_time_window_blocks_when_no_focus_hit(self) -> None:
+        """拍摄时间在检测时段外、又没命中关注：压住，且原因里要说清是哪段。"""
         self.script_vl(_perception_json())
         data = self.data(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img/4.jpg", "event_id": "ev-time",
             "captured_at": "2026-11-05T12:00:00+08:00",
-            "config": {"focus_events": ["人员进入"],
+            "config": {"focus_events": ["包裹出现"],
                        "time_range": {"start": "22:00", "end": "08:00"}}}))
         self.assertFalse(data["suggest_alarm"])
         self.assertIs(False, data["time_in_range"])
         self.assertIn("22:00~08:00", data["business_reason"])
+
+    async def test_time_window_does_not_suppress_a_focus_hit(self) -> None:
+        """时段外但命中关注：不再压掉，把「不在时段内」一起写进理由交给宏视判。
+
+        时间窗和勿扰是同一类东西 —— 都是宏视规则引擎的输入，不是分析层的裁决权。
+        """
+        self.script_vl(_perception_json())
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/4b.jpg", "event_id": "ev-time-focus",
+            "captured_at": "2026-11-05T12:00:00+08:00",
+            "config": {"focus_events": ["人员进入"],
+                       "time_range": {"start": "22:00", "end": "08:00"}}}))
+        self.assertTrue(data["suggest_alarm"])
+        self.assertIs(False, data["time_in_range"])
+        self.assertIn("22:00~08:00", data["business_reason"])
+        self.assertIn("宏视规则引擎", data["business_reason"])
 
     async def test_time_window_allows_inside_cross_day(self) -> None:
         """跨天窗口的凌晨要放行 —— 这条判反了就是「设了夜间告警结果白天狂推」。"""
@@ -643,7 +706,8 @@ class RecognizeContractTest(_AlarmBase):
         self.assertEqual(got["status"], task_db.FAILED)
         self.assertEqual(got["code"], ec.IMAGE_UNAVAILABLE)
         self.assertNotIn(ec.IMAGE_UNAVAILABLE, got["error"])
-        self.assertIsNone(got["match_rules"])
+        # 失败任务没有 match_rules 那一步：对外是一份空结果，不是凭空造字段
+        self.assertEqual(got["match_rules"], {})
 
     async def test_callback_body_carries_the_same_code(self) -> None:
         """回调体的 code 与查询出口同源：两处都从 task.error 现拆，不能一个有一个没有。"""
@@ -728,23 +792,34 @@ class RecommendContractTest(_AlarmBase):
             self.assertTrue(d["focus_events"])
 
     async def test_single_scene_matches_table(self) -> None:
-        item = core.RECOMMEND_TABLE["店铺"]
-        data = self.data(await self.client.get("/api/ai/recommend?scene=店铺"))
-        self.assertEqual(data["scene"], "店铺")
+        item = core.RECOMMEND_TABLE["商铺/门店"]
+        data = self.data(await self.client.get("/api/ai/recommend?scene=商铺/门店"))
+        self.assertEqual(data["scene"], "商铺/门店")
         self.assertEqual(data["focus_events"], item["focus_events"])
         self.assertEqual(data["mute_events"], item["mute_events"])
 
     async def test_unknown_scene_lists_options(self) -> None:
         """场景名不对要说清有哪些可选，否则 APP 侧只能靠猜。"""
-        body = self.body_of(await self.client.get("/api/ai/recommend?scene=仓库"))
+        body = self.body_of(await self.client.get("/api/ai/recommend?scene=机房"))
         self.assertFalse(body["ok"])
         self.assertIn("暂不支持场景", body["error"])
-        for scene in core.RECOMMEND_TABLE:
+        for scene in core.supported_scenes():
             self.assertIn(scene, body["error"])
 
+    async def test_supported_scene_without_template_says_so(self) -> None:
+        """在值域里但没推荐模板，与压根不支持是两件事，不能用同一句话糊过去。"""
+        body = self.body_of(await self.client.get("/api/ai/recommend?scene=鱼塘"))
+        self.assertFalse(body["ok"])
+        self.assertIn("暂无推荐模板", body["error"])
+        self.assertNotIn("暂不支持场景", body["error"])
+
     async def test_recommend_scenes_share_boundary_list(self) -> None:
-        """推荐表与能力边界的场景集合必须同源（两处各写一份迟早会漂）。"""
-        self.assertEqual(set(core.RECOMMEND_TABLE), set(core.SUPPORTED_SCENES))
+        """推荐表的场景必须都在能力边界值域里（两处各写一份迟早会漂）。
+
+        只要求子集：值域扩到语料覆盖的十个场景，而推荐模板只有宏视给过示例的那几个，
+        没模板的场景由接口如实回「暂无推荐」，不编一份充数。
+        """
+        self.assertLessEqual(set(core.RECOMMEND_TABLE), set(core.supported_scenes()))
 
     async def test_recommended_events_are_all_detectable(self) -> None:
         """推荐的每个事件都必须在可检测词表里，否则用户确认后报警永远不命中。"""
@@ -763,7 +838,7 @@ class RecommendContractTest(_AlarmBase):
 class StandInRecognizeTest(_AlarmBase):
     """``input.perception_stand_in`` 只从 /api/ai/tasks 进来，判定链一步不少。
 
-    替身省的不是判定，是视觉模型：清洗尺子、时间窗、关注/勿扰优先级必须和实图路径
+    替身省的不是判定，是视觉模型：清洗尺子、时间窗、关注/勿扰命中必须和实图路径
     完全一致，否则页面演示出来的结论不代表真环境。所以这一屏既断言「模型一次没打」，
     也断言「脏替身照样被同一把尺子削」。
     """
@@ -778,10 +853,9 @@ class StandInRecognizeTest(_AlarmBase):
         }))
 
     async def _result(self, task_id: str) -> dict:
-        """识别流程没声明 FLOW_META.output，对外给的就是「全部步骤正文」那一份。"""
-        result = self.data(await self.client.get(
+        """识别流程声明了 FLOW_META.output，对外给的就是 match_rules 那几格（扁平）。"""
+        return self.data(await self.client.get(
             f"/api/ai/tasks/{task_id}/result"))["result"]
-        return result["steps"]
 
     async def _run(self, stand_in, **over) -> tuple[dict, dict]:
         task = await self._submit(stand_in, **over)
@@ -791,35 +865,35 @@ class StandInRecognizeTest(_AlarmBase):
     async def test_stand_in_needs_no_image_and_no_model_call(self) -> None:
         """没有公网真图也跑得通：一次模型都不打，关注命中照样算出来。"""
         fake = self.script_vl(_perception_json())
-        task, result = await self._run(
-            sim.perception_for("event:人员进入", "店铺"),
+        task, match = await self._run(
+            sim.perception_for("event:人员进入", "商铺/门店"),
             captured_at="2026-11-05T23:00:00",
             config={"focus_events": ["人员进入"],
                     "time_range": {"start": "22:00", "end": "08:00"}})
         self.assertEqual(fake.n, 0, "替身不该惊动视觉模型")
-        self.assertIs(result["perceive_image"]["stand_in"], True)
-        match = result["match_rules"]
+        # 替身标记是排障信息，不在对外契约里：从步骤全文读
+        full = await task_repo.step_full(task["task_id"], "perceive_image")
+        self.assertIs(full["data"]["stand_in"], True)
         self.assertEqual(match["focus_hit"], ["人员进入"])
         self.assertTrue(match["suggest_alarm"])
         self.assertTrue(match["time_in_range"])
 
-    async def test_stand_in_mute_beats_focus(self) -> None:
-        """全事件剧本：关注与勿扰同时命中时，优先级仍由 match() 那套规则决定。"""
+    async def test_stand_in_focus_and_mute_both_reported(self) -> None:
+        """全事件剧本：关注与勿扰同时命中时，两类都带回去，判定权在宏视。"""
         self.script_vl(_perception_json())
-        _, result = await self._run(
+        _, match = await self._run(
             sim.perception_for("all_events"),
             captured_at="2026-11-05T23:00:00",
             config={"focus_events": ["人员进入"], "mute_events": ["车辆出现"]})
-        match = result["match_rules"]
         self.assertIn("车辆出现", match["mute_hit"])
-        self.assertFalse(match["suggest_alarm"])
+        self.assertIn("人员进入", match["focus_hit"])
+        self.assertTrue(match["suggest_alarm"])
         self.assertIn("勿扰", match["business_reason"])
 
     async def test_stand_in_empty_scene_uses_the_same_fallback(self) -> None:
         self.script_vl(_perception_json())
-        _, result = await self._run(
+        _, match = await self._run(
             sim.perception_for("empty"), config={"focus_events": ["人员进入"]})
-        match = result["match_rules"]
         self.assertFalse(match["suggest_alarm"])
         self.assertIn("无有价值目标", match["business_reason"])
 
@@ -830,11 +904,10 @@ class StandInRecognizeTest(_AlarmBase):
                  "detected_events": ["人员进入", "UFO"],
                  "targets": [{"label": "人", "bbox": [100, 200, 300, 600]}],
                  "summary": "有人进店", "rationale": ""}
-        _, result = await self._run(dirty, config={"focus_events": ["UFO"]})
-        perceive = result["perceive_image"]
-        self.assertEqual(perceive["scene"], "其他")
-        self.assertEqual(perceive["detected_events"], ["人员进入"])
-        self.assertEqual(perceive["targets"][0]["bbox"], [0.1, 0.2, 0.3, 0.6])
+        _, match = await self._run(dirty, config={"focus_events": ["UFO"]})
+        self.assertEqual(match["scene"], "其他")
+        self.assertEqual(match["detected_events"], ["人员进入"])
+        self.assertEqual(match["targets"][0]["bbox"], [0.1, 0.2, 0.3, 0.6])
 
     async def test_stand_in_without_summary_fails_with_a_code(self) -> None:
         """缺必填字段：任务表那一列存的原样也拆得出码，页面当场能读出不合法在哪。"""
@@ -882,26 +955,27 @@ class AlarmSimCatalogTest(_AlarmBase):
                                             "abstract_mute_keywords", "scripts"})
 
     async def test_one_script_per_supported_event_plus_edges(self) -> None:
-        """事件剧本与 SUPPORTED_EVENTS 一一对应；边界/组合剧本按 kind 数，不写死条数。"""
+        """事件剧本与支持事件一一对应；边界/组合剧本按 kind 数，不写死条数。"""
         data = self.data(await self.client.get("/api/ai/sim/scripts"))
+        events, scenes = core.supported_events(), core.supported_scenes()
         keys = {s["key"] for s in data["scripts"]}
-        for ev in core.SUPPORTED_EVENTS:
+        for ev in events:
             self.assertIn(f"event:{ev}", keys)
         self.assertEqual(len([s for s in data["scripts"] if s["kind"] == "事件"]),
-                         len(core.SUPPORTED_EVENTS))
+                         len(events))
         self.assertTrue([s for s in data["scripts"] if s["kind"] != "事件"])
-        self.assertEqual(set(data["scenes"]), set(core.SUPPORTED_SCENES))
-        self.assertEqual(data["events"], core.SUPPORTED_EVENTS)
+        self.assertEqual(set(data["scenes"]), set(scenes))
+        self.assertEqual(data["events"], events)
 
     async def test_every_script_body_is_already_valid(self) -> None:
         """页面拿到的剧本必须逐字节过得了清洗尺子，否则展示的和推出来的不是一回事。"""
-        for item in sim.scripts("店铺"):
+        for item in sim.scripts("商铺/门店"):
             body = item["perception"]
             self.assertEqual(core.validate_perception(dict(body)), body, item["key"])
 
     async def test_unsupported_scene_falls_back_to_the_default_one(self) -> None:
-        data = self.data(await self.client.get("/api/ai/sim/scripts?scene=仓库"))
-        self.assertEqual(data["scene"], core.SUPPORTED_SCENES[0])
+        data = self.data(await self.client.get("/api/ai/sim/scripts?scene=机房"))
+        self.assertEqual(data["scene"], core.supported_scenes()[0])
         self.assertEqual(data["scripts"][0]["perception"]["scene"], data["scene"])
 
     async def test_times_for_a_cross_day_range(self) -> None:
@@ -939,6 +1013,310 @@ class AlarmSimCatalogTest(_AlarmBase):
         self.assertIn("外星人", str(ctx.exception))
         for key in sim.script_keys():
             self.assertIn(key, str(ctx.exception))
+
+
+# ===========================================================================
+# 拍摄时间的时区口径（纪要：宏视可能统一给 UTC，用户配的时段是设备当地时间）
+# ===========================================================================
+class TimeWindowTimezoneTest(unittest.TestCase):
+    """纯函数那一层：不碰库、不打模型，把「偏 8 小时会判反」这件事钉死。"""
+
+    NIGHT = {"start": "22:00", "end": "08:00"}
+
+    def test_utc_timestamp_is_converted_before_comparing(self) -> None:
+        """UTC 15:00 = 北京 23:00，落在夜间窗口内；不换算就会当成下午而压掉。"""
+        ts = "2026-11-05T15:00:00Z"
+        self.assertIs(core.in_time_range(ts, self.NIGHT, "Asia/Shanghai"), True)
+        self.assertIs(core.in_time_range(ts, self.NIGHT), False)
+
+    def test_non_cross_day_window_also_shifts(self) -> None:
+        """白天窗口同样要换算：UTC 01:00 = 北京 09:00，在 08:00~18:00 内。"""
+        ts = "2026-11-05T01:00:00+00:00"
+        day = {"start": "08:00", "end": "18:00"}
+        self.assertIs(core.in_time_range(ts, day, "Asia/Shanghai"), True)
+        self.assertIs(core.in_time_range(ts, day), False)
+
+    def test_other_timezone_is_not_hardcoded_to_shanghai(self) -> None:
+        """时区是配置项不是常量：莫斯科 UTC+3，同一时间戳算出来是 18:00。"""
+        ts = "2026-11-05T15:00:00Z"
+        self.assertIs(core.in_time_range(ts, self.NIGHT, "Europe/Moscow"), False)
+        self.assertIs(core.in_time_range(ts, {"start": "17:00", "end": "19:00"},
+                                         "Europe/Moscow"), True)
+
+    def test_naive_timestamp_is_compared_as_is(self) -> None:
+        """时间戳不带偏移时无从换算：按原样比，不能拿本地时区去猜。"""
+        self.assertIs(core.in_time_range("2026-11-05T23:00:00", self.NIGHT,
+                                         "Asia/Shanghai"), True)
+        self.assertIs(core.in_time_range("2026-11-05T12:00:00", self.NIGHT,
+                                         "Asia/Shanghai"), False)
+
+    def test_unknown_timezone_reports_unknown_not_a_wrong_hour(self) -> None:
+        """时区名写错 → 判不了就说判不了，不要拿一个错的小时数替用户决定。"""
+        self.assertIsNone(core.in_time_range("2026-11-05T15:00:00Z", self.NIGHT,
+                                             "Mars/Olympus"))
+
+    def test_missing_inputs_still_report_unknown(self) -> None:
+        self.assertIsNone(core.in_time_range(None, self.NIGHT, "Asia/Shanghai"))
+        self.assertIsNone(core.in_time_range("2026-11-05T15:00:00Z", None,
+                                             "Asia/Shanghai"))
+        self.assertIsNone(core.in_time_range("不是时间", self.NIGHT, "Asia/Shanghai"))
+
+    def test_match_echoes_captured_at_and_honours_tz(self) -> None:
+        """判定那一步要把拍摄时间原样带回去，且用的是同一个时区口径。"""
+        p = {"has_valuable_target": True, "detected_events": ["人员进入"],
+             "scene": "商铺/门店", "targets": [], "summary": "有人进店", "rationale": ""}
+        cfg = {"focus_events": ["人员进入"], "time_range": self.NIGHT}
+        ts = "2026-11-05T15:00:00Z"
+        out = core.match(p, cfg, ts, tz="Asia/Shanghai")
+        self.assertEqual(out["captured_at"], ts)
+        self.assertIs(out["time_in_range"], True)
+        self.assertIs(core.match(p, cfg, ts)["time_in_range"], False)
+
+
+class TimezoneSettingTest(_AlarmBase):
+    """设置中心那一格真的接到了流程上（不是只有纯函数认这个参数）。"""
+
+    async def test_setting_reaches_the_time_window_step(self) -> None:
+        await settings.set_many({"ALARM_TIMEZONE": "Asia/Shanghai"})
+        self.script_vl(_perception_json())
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/tz.jpg", "event_id": "ev-tz",
+            "captured_at": "2026-11-05T15:00:00Z",
+            "config": {"focus_events": ["包裹出现"],
+                       "time_range": {"start": "22:00", "end": "08:00"}}}))
+        self.assertIs(data["time_in_range"], True)
+        self.assertEqual(data["captured_at"], "2026-11-05T15:00:00Z")
+        self.assertFalse(data["suggest_alarm"])  # 没命中关注，时段内也不推
+
+    async def test_blank_setting_keeps_the_old_behaviour(self) -> None:
+        """留空 = 认时间戳自带的偏移：老配置不许因为加了这一格就变判定。"""
+        await settings.set_many({"ALARM_TIMEZONE": ""})
+        self.script_vl(_perception_json())
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/tz2.jpg", "event_id": "ev-tz-blank",
+            "captured_at": "2026-11-05T15:00:00Z",
+            "config": {"focus_events": ["包裹出现"],
+                       "time_range": {"start": "22:00", "end": "08:00"}}}))
+        self.assertIs(data["time_in_range"], False)
+
+
+# ===========================================================================
+# 排队 / 超频信号（纪要：高峰达处理上限采取排队策略，并返回超频警告以便上游控流）
+# ===========================================================================
+class QueueSignalTest(_AlarmBase):
+
+    async def test_receipt_carries_queue_depth_and_throttle_flag(self) -> None:
+        """异步回执带三格：待跑条数、在跑条数、是否建议降速。默认阈值下不该误报拥塞。"""
+        self.script_vl(_perception_json())
+        receipt = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/q.jpg", "event_id": "ev-queue", "wait_secs": 0,
+            "config": {"focus_events": ["人员进入"]}}))
+        self.assertIsInstance(receipt["queue_pending"], int)
+        self.assertIsInstance(receipt["queue_running"], int)
+        self.assertGreaterEqual(receipt["queue_pending"] + receipt["queue_running"], 1)
+        self.assertIs(receipt["throttle"], False)
+
+    async def test_sync_success_also_carries_the_signal(self) -> None:
+        """同步成功那一条也要带：轻度拥塞时每条都跑得完，只挂超时等于永远不提示降速。
+
+        这一刻任务已经终态，两个数可能是 0 —— 所以这里钉的是「三格都在、判据与两个数
+        同源」；阈值翻转由下面两条回执用例钉（那时任务还在队列里，数是确定的）。
+        """
+        self.script_vl(_perception_json())
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/q5.jpg", "event_id": "ev-queue-sync",
+            "config": {"focus_events": ["人员进入"]}}))
+        self.assertTrue(data["suggest_alarm"])
+        self.assertIsInstance(data["queue_pending"], int)
+        self.assertIsInstance(data["queue_running"], int)
+        self.assertIs(data["throttle"],
+                      data["queue_pending"] + data["queue_running"]
+                      >= settings.get_int("ALARM_QUEUE_WARN"))
+
+    async def test_throttle_flips_when_the_threshold_is_reached(self) -> None:
+        """阈值是配置项：调到 1 就该报拥塞，且任务照样登记（不是限流闸门）。"""
+        await settings.set_many({"ALARM_QUEUE_WARN": "1"})
+        self.script_vl(_perception_json())
+        receipt = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/q2.jpg", "event_id": "ev-queue-hot",
+            "callback_url": "http://127.0.0.1:9099/hook",
+            "config": {"focus_events": ["人员进入"]}}))
+        self.assertIs(receipt["throttle"], True)
+        self.assertTrue(receipt["task_id"])
+        row = await self.wait_status(receipt["task_id"], *list(task_db.TERMINAL))
+        self.assertEqual(row.status, task_db.SUCCEEDED, "拥塞信号不许把任务拦下来")
+
+    async def test_wait_timeout_receipt_also_carries_the_signal(self) -> None:
+        """同步等超时转异步那条路也要带：宏视正是在这一刻决定要不要降速。
+
+        这一刻任务已经被 worker 领走、正在跑，待跑队列是空的 —— 只数 pending 会报
+        「不忙」，所以判据必须把在跑的那几条算进去。
+        """
+        await settings.set_many({"ALARM_QUEUE_WARN": "1"})
+        self.script_vl(("sleep", 3, _perception_json()))
+        receipt = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/q3.jpg", "event_id": "ev-queue-slow",
+            "wait_secs": 0.3, "config": {"focus_events": ["人员进入"]}}))
+        self.assertTrue(receipt["async"])
+        self.assertIs(receipt["throttle"], True)
+        self.assertGreaterEqual(receipt["queue_running"], 1)
+        self.assertIn("可轮询", receipt["message"])
+
+    async def test_signal_is_not_an_error_code(self) -> None:
+        """拥塞是「服务正常、只是忙」，不许混进 §5.4.4.5 那七类失败码里。"""
+        await settings.set_many({"ALARM_QUEUE_WARN": "1"})
+        self.script_vl(_perception_json())
+        body = self.body_of(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/q4.jpg", "event_id": "ev-queue-ok",
+            "wait_secs": 0, "config": {"focus_events": ["人员进入"]}}))
+        self.assertTrue(body["ok"])
+        self.assertIsNone(body["error"])
+        self.assertNotIn("code", body)
+
+
+# ===========================================================================
+# 备用档（纪要：模型调用异常或限额时自动切换备用模型，不触发重试）
+# ===========================================================================
+class WorthFallbackTest(unittest.TestCase):
+    """哪些失败换一档能治，哪些不能 —— 判据单独测，不和调用链混在一起。"""
+
+    def test_transport_and_gateway_failures_are_worth_switching(self) -> None:
+        for exc in (httpx.TimeoutException("slow"), httpx.ConnectError("refused"),
+                    httpx.ReadTimeout(""), _http_status(404, "model not found"),
+                    _http_status(408, "timeout"), _http_status(429, "throttled"),
+                    _http_status(500, "boom"), _http_status(503, "unavailable")):
+            self.assertTrue(llm_client.worth_fallback(exc), type(exc).__name__)
+
+    def test_bad_request_auth_and_image_are_not(self) -> None:
+        """入参写错、钥匙不对、图下载不到：换模型治不了，换了只是多花一次钱。"""
+        for exc in (_http_status(400, "Failed to download the image from url"),
+                    _http_status(401, "invalid api key"), _http_status(403, "forbidden"),
+                    ValueError("DASHSCOPE_API_KEY 未设置")):
+            self.assertFalse(llm_client.worth_fallback(exc), str(exc))
+
+
+class WithFallbackTest(unittest.IsolatedAsyncioTestCase):
+    """换档机制本身：只换一次、不重试原档、该抛的照抛。"""
+
+    async def test_primary_success_calls_once(self) -> None:
+        calls = []
+
+        async def call(*, model):
+            calls.append(model)
+            return "ok"
+
+        out, used = await llm_client.with_fallback(call, model="主", backup="备")
+        self.assertEqual((out, used), ("ok", "主"))
+        self.assertEqual(calls, ["主"])
+
+    async def test_failure_switches_once_and_reports_the_backup(self) -> None:
+        calls = []
+
+        async def call(*, model):
+            calls.append(model)
+            if model == "主":
+                raise _http_status(429, "throttled")
+            return "ok"
+
+        out, used = await llm_client.with_fallback(call, model="主", backup="备")
+        self.assertEqual((out, used), ("ok", "备"))
+        self.assertEqual(calls, ["主", "备"], "不许重试原档，也不许换第二次")
+
+    async def test_no_backup_or_same_name_raises_without_a_second_call(self) -> None:
+        for backup in (None, "", "主"):
+            calls = []
+
+            async def call(*, model):
+                calls.append(model)
+                raise _http_status(429, "throttled")
+
+            with self.assertRaises(httpx.HTTPStatusError):
+                await llm_client.with_fallback(call, model="主", backup=backup)
+            self.assertEqual(calls, ["主"], backup)
+
+    async def test_untreatable_failure_raises_without_switching(self) -> None:
+        calls = []
+
+        async def call(*, model):
+            calls.append(model)
+            raise _http_status(400, "Failed to download the image from url")
+
+        with self.assertRaises(httpx.HTTPStatusError):
+            await llm_client.with_fallback(call, model="主", backup="备")
+        self.assertEqual(calls, ["主"])
+
+    async def test_backup_failure_propagates(self) -> None:
+        async def call(*, model):
+            raise _http_status(503, f"{model} down")
+
+        with self.assertRaises(httpx.HTTPStatusError) as ctx:
+            await llm_client.with_fallback(call, model="主", backup="备")
+        self.assertIn("备", ctx.exception.response.text)
+
+
+class FallbackWiringTest(_AlarmBase):
+    """设置中心 → 档位解析 → 调用点 → 记账，四段接没接上，从接口出口断言。"""
+
+    async def test_vl_rate_limit_switches_and_accounts_the_backup(self) -> None:
+        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-vl-backup"})
+        vl = self.script_vl(_http_status(429, "Requests are throttled"),
+                            _perception_json())
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/fb.jpg", "event_id": "ev-fallback",
+            "config": {"focus_events": ["人员进入"]}}))
+        self.assertTrue(data["suggest_alarm"])
+        self.assertEqual(vl.n, 2)
+        self.assertEqual(vl.calls[0][1]["model"], llm_client.default_vl_model())
+        self.assertEqual(vl.calls[1][1]["model"], "qwen-vl-backup")
+        full = await task_repo.step_full(data["task_id"], "match_rules")
+        self.assertEqual(full["data"]["model"], "qwen-vl-backup",
+                         "换过档还报主档名字，等于让报表说谎")
+
+    async def test_image_unavailable_does_not_switch(self) -> None:
+        """图下载不到：换一档也认不出同一张图，一次就该按 IMAGE_UNAVAILABLE 出去。"""
+        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-vl-backup"})
+        vl = self.script_vl(_http_status(400, "Failed to download the image from url"))
+        body = self.body_of(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/fb2.jpg", "event_id": "ev-fallback-img"}))
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["code"], ec.IMAGE_UNAVAILABLE)
+        self.assertEqual(vl.n, 1)
+
+    async def test_content_retry_does_not_multiply_with_switching(self) -> None:
+        """答得不对走回灌（三遍、都在主档），打不通才换档：两根轴不许叠成六次。"""
+        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-vl-backup"})
+        vl = self.script_vl("非 JSON", "还是非 JSON", "仍然非 JSON")
+        body = self.body_of(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/fb3.jpg", "event_id": "ev-fallback-junk"}))
+        self.assertEqual(body["code"], ec.AI_PARSE_FAILED)
+        self.assertEqual(vl.n, 3)
+        self.assertEqual({c[1]["model"] for c in vl.calls},
+                         {llm_client.default_vl_model()})
+
+    async def test_blank_backup_keeps_today_behaviour(self) -> None:
+        """没配备用档：限流直接按 PROVIDER_ERROR 出去，不偷偷多打一次。"""
+        vl = self.script_vl(_http_status(429, "Requests are throttled"))
+        body = self.body_of(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/fb4.jpg", "event_id": "ev-fallback-off"}))
+        self.assertEqual(body["code"], ec.PROVIDER_ERROR)
+        self.assertEqual(vl.n, 1)
+
+    async def test_text_path_switches_too(self) -> None:
+        """意图理解那一路用的是另一个设置项，判据相同。"""
+        await settings.set_many({"ALARM_FALLBACK_MODEL": "qwen-text-backup"})
+        chat = self.script_chat(_http_status(503, "gateway down"), _intent_json())
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "晚上10点后有人进店提醒我", "session_id": "sess-fb"}))
+        self.assertEqual(chat.n, 2)
+        self.assertEqual(chat.calls[1][1]["model"], "qwen-text-backup")
+        self.assertIn(data["status"], {"clarify", "pending_confirm", "saved"})
+
+    async def test_other_flows_do_not_get_a_fallback_key(self) -> None:
+        """备用档是按流程声明的：没声明的流程调用点一个字都不该变。"""
+        from flows.badge_qc import prompt_parts as badge
+        from flows.text_qc import prompt_parts as tqc
+        for pp in (badge, tqc):
+            self.assertNotIn("fallback", pp.llm_args(pp.nodes()[1]["node"]))
 
 
 if __name__ == "__main__":

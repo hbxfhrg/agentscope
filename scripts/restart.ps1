@@ -36,9 +36,17 @@ function Get-ListenerPid([int]$Port) {
   # （进程还在、HTTP 还应答），加了 -State Listen 就查成「没人监听」—— 脚本于是跳过停旧
   # 进程直接起新的，新的撞 10048 当场退出，健康检查却由旧进程答了 200，整条链看着像重启
   # 成功，服务里跑的还是两天前那一版。TimeWait 不挡 bind，PID 0 是残留表项，两者都排掉。
-  (Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue |
+  #
+  # 只认还活着的进程。Stop-Process 之后套接字表项会在 FinWait/CloseWait 里 linger 一阵，
+  # 仍挂在已死的 PID 上；把这种残留当「端口没让出」，等待循环会白等满 10 秒再抛错，服务
+  # 停在半路 —— 而它根本不挡 bind。进程死没死才是该等的那件事。
+  $owners = @(Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue |
       Where-Object { $_.OwningProcess -gt 0 -and $_.State -ne "TimeWait" } |
-      Select-Object -First 1).OwningProcess
+      Select-Object -ExpandProperty OwningProcess -Unique)
+  foreach ($owner in $owners) {
+    if (Get-Process -Id $owner -ErrorAction SilentlyContinue) { return $owner }
+  }
+  return $null
 }
 
 function Get-CmdLine([int]$ProcId) {
@@ -196,7 +204,10 @@ if ($procId) {
     if (-not (Get-ListenerPid $Port)) { break }
     Start-Sleep -Milliseconds 250
   }
-  if (Get-ListenerPid $Port) { throw "PID $procId 没让出 :$Port" }
+  $still = Get-ListenerPid $Port
+  if ($still) {
+    throw "PID $procId 已停，但 :$Port 仍被 PID $still（$(Get-CmdLine $still)）占着；确认后再手工处理。"
+  }
   Write-Host "[restart] :$Port 已释放" -ForegroundColor DarkGray
 } else {
   Write-Host "[restart] :$Port 本来空着，直接起" -ForegroundColor DarkGray

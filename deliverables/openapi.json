@@ -3,7 +3,7 @@
   "info": {
     "title": "AgentScope",
     "version": "2.0.11dev",
-    "x-generated-at": "2026-11-12 11:56:04",
+    "x-generated-at": "2026-11-12 16:12:06",
     "x-generated-by": "scripts/export_openapi.py（从磁盘代码现算，非运行中服务）"
   },
   "paths": {

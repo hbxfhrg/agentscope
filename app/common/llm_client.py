@@ -226,6 +226,47 @@ def _describe_call_failure(exc: Exception, waited: float) -> str:
     return f"调用失败: {detail}（等了 {waited:.0f} 秒）"
 
 
+#: 换一档再打有意义的网关状态：模型名不存在(404)、请求超时(408)、限流(429)、网关自己坏了
+#: (5xx)。400/401/403 不在内 —— 入参写错、钥匙不对、没权限，换模型治不了。
+_FALLBACK_STATUS = frozenset({404, 408, 429, 500, 502, 503, 504})
+
+
+def worth_fallback(exc: Exception) -> bool:
+    """这次调用失败，换备用档有没有意义。
+
+    与 :func:`common.error_codes.classify_exc` 的分工：那边判「这是七类里的哪一类」给
+    宏视兜底用，这边判「换一档能不能治」。图片下载不到会被那边归成 IMAGE_UNAVAILABLE，
+    但网关回的是 4xx 且不在上面那张表里，所以这里天然不换档 —— 换模型认不出同一张图。
+    """
+    if isinstance(exc, httpx.TimeoutException):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in _FALLBACK_STATUS
+    if isinstance(exc, httpx.RequestError):
+        return True
+    return False
+
+
+async def with_fallback(call, *, model: str | None,
+                        backup: str | None) -> tuple[Any, str | None]:
+    """主档打不通就换备用档再打一次，返回 ``(结果, 实际出结果的档位)``。
+
+    ``call`` 是接收 ``model`` 关键字的协程函数（调用点用 lambda 把其余参数固定住）。
+    **不重试原档**：纪要技术接口段定的是「模型调用异常或限额时自动切换备用模型，不触发
+    重试」，重打同一档只是把同一个故障再撞一遍。内容不合规也不在这里管 —— 那是调用方
+    自己的回灌逻辑，跟换档是两件事。
+
+    备用档留空、与主档同名、或失败不属于换档能治的（:func:`worth_fallback`），原样把
+    异常抛出去，让上层按七类码归类。
+    """
+    try:
+        return await call(model=model), model
+    except Exception as exc:
+        if not backup or backup == model or not worth_fallback(exc):
+            raise
+    return await call(model=backup), backup
+
+
 async def model_json(
     system: str, user: str, *, runtime: dict | None = None,
     temperature: float = 0.3, require: tuple[str, ...] = (),

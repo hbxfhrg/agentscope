@@ -20,7 +20,10 @@ const small = { fontSize: 11, color: "#57606a", lineHeight: 1.7 };
 // 就是个小函数，拿它当身份的话「清理—重挂」会把它重新压到栈顶，栈顶就不再是最里面那层了。
 const openLayers = [];
 
-export default function Layer({ title = "提示词模板", flowName, type, onClose, msg, children }) {
+export default function Layer({
+  title = "提示词模板", flowName, type, onClose, msg, children,
+  width = "min(1180px, 96vw)", bodyPad = "10px 16px 16px",
+}) {
   // 每次渲染都记下最新的 onClose；挂载效果只跑一次，只管进出栈
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -54,7 +57,7 @@ export default function Layer({ title = "提示词模板", flowName, type, onClo
     >
       <div
         style={{
-          width: "min(1180px, 96vw)",
+          width,
           maxHeight: "92vh",
           display: "flex",
           flexDirection: "column",
@@ -102,7 +105,7 @@ export default function Layer({ title = "提示词模板", flowName, type, onClo
             关闭（ESC）
           </button>
         </div>
-        <div style={{ overflowY: "auto", padding: "10px 16px 16px" }}>{children}</div>
+        <div style={{ overflowY: "auto", padding: bodyPad }}>{children}</div>
       </div>
     </div>
   );

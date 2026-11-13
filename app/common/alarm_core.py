@@ -6,36 +6,75 @@ flows 层流程（alarm_config、alarm_recognize）共用本模块，
 """
 import re
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from common import error_codes as ec
+from common import settings
 from common.llm_client import (
     _safe_json,
     chat_completion,
     default_vl_model,
     vl_completion,
+    with_fallback,
 )
 
 # ---------------------------------------------------------------------------
-# 能力边界规则表 v0（宏视确认后可扩充/修订，建议后续迁 DB）
+# 能力边界规则表（宏视定义）。下面三份清单是**代码默认值**，运行期读
+# supported_scenes() / supported_events() / unsupported_notes()，设置中心可热改。
+# 场景与事件同时是意图抽取的值域、感知输出的过滤尺子、规则匹配的判据 —— 一份数据
+# 三处用，不在提示词里另抄一遍。
 # ---------------------------------------------------------------------------
 SUPPORTED_EVENTS = [
     "人员进入", "人员离开", "人员出现",
     "车辆出现", "车辆离开",
     "宠物出现", "包裹出现",
 ]  # 徘徊/逗留等连续行为暂不支持（文档 3.3.2.2）
-SUPPORTED_SCENES = ["家庭", "店铺", "办公室"]
+SUPPORTED_SCENES = [
+    "家庭", "商铺/门店", "门口/入口", "院子/庭院", "道路",
+    "办公室", "停车场", "仓库", "农场/牧区", "鱼塘",
+]
+#: 明确判为超出边界的需求类别。语料里「应正常通过」但我们做不到的那几类都在这儿，
+#: 写成数据是为了宏视确认能做了就删一条，而不是去改提示词里的散文。
+UNSUPPORTED_NOTES = [
+    "徘徊、逗留、一直在走动等连续/持续性行为",
+    "主观模糊表达（摸鱼、很热闹、鬼鬼祟祟）",
+    "需要多帧视频/行为分析的事件（跌倒、聚集、打架）",
+    "数量阈值与统计（来了几辆车、超过3个人、帮我统计）",
+    "身份归属（是不是快递员、认出是谁、区分熟人与陌生人）",
+    "外观与携带属性（戴帽子、背着包、拿着包裹、穿红衣服）",
+    "具体动作过程（翻墙、撬门、奔跑、挥手、撑伞）",
+]
 ABSTRACT_MUTE_KEYWORDS = ["起雾", "雾", "反光", "反射", "光线", "风吹", "晃动", "模糊"]
 CONFIRM_WORDS = {"确认", "确认保存", "保存", "确定", "ok", "OK", "Yes", "yes", "是"}
 
+
+def _boundary_list(key: str, default: list[str]) -> list[str]:
+    """值域配置项 → 清单。空值/全是分隔符时回落代码默认，不让提示词出现空值域。"""
+    items = [p.strip() for p in re.split(r"[、,，]", settings.get_str(key)) if p.strip()]
+    return list(dict.fromkeys(items)) or list(default)
+
+
+def supported_events() -> list[str]:
+    return _boundary_list("ALARM_EVENTS", SUPPORTED_EVENTS)
+
+
+def supported_scenes() -> list[str]:
+    return _boundary_list("ALARM_SCENES", SUPPORTED_SCENES)
+
+
+def unsupported_notes() -> list[str]:
+    return _boundary_list("ALARM_UNSUPPORTED", UNSUPPORTED_NOTES)
+
 # ---------------------------------------------------------------------------
 # 场景化事件推荐表 v0（文档 3.3.1/5.3：标签体系由宏视定义，此为示例数据）
+# 只覆盖一部分场景：没模板的场景由 /api/ai/recommend 如实回「暂无推荐」，不编一份。
 # ---------------------------------------------------------------------------
 RECOMMEND_TABLE = {
-    "店铺": {
-        "label": "店铺-经营状况",
+    "商铺/门店": {
+        "label": "商铺/门店-经营状况",
         "focus_events": ["人员进入", "人员出现"],
         "mute_events": ["宠物出现", "车辆出现"],
-        "notes": "营业时间外有人进入重点关注；宠物与店铺外普通车辆经过不提醒",
+        "notes": "营业时间外有人进入重点关注；宠物与门店外普通车辆经过不提醒",
     },
     "家庭": {
         "label": "家庭-日常安全",
@@ -59,19 +98,28 @@ _INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
 【能力边界】
 支持的场景：{scenes}
 支持的事件标签：{events}
-不支持（判为超出边界）：徘徊、逗留、一直在走动等连续/持续性行为；主观模糊表达
-（摸鱼、很热闹、鬼鬼祟祟）；需要多帧视频/行为分析的事件（跌倒、聚集、打架）。
+不支持（判为超出边界）：{unsupported}。
 画面质量类表达（起雾、反光）按勿扰兜底处理，不作为关注事件。
 
 【你的任务】
 1. supported：判断需求是否属于能力边界。不属于时 supported=false，unsupported_reason
    用一句中文解释原因，并给出一句修改建议（参考支持的事件标签）；
 2. 抽取：场景、关注事件(focus_events)、勿扰事件(mute_events)、时间条件(time_range)、区域(region)；
-3. 时间标准化为 24 小时制 "HH:MM"，跨天用 start>end 表达（"晚上10点以后"→22:00~08:00）；
+3. 时间标准化为 24 小时制 "HH:MM"，**两端都由用户说明了才输出**；跨天用 start>end
+   表达（"晚上10点到早上8点"→22:00~08:00）；
+   只说了起点（"晚上8点以后"）或只说了终点（"早上7点前"）时，另一端用户没说明，
+   不许自己补一个钟点，time_range 输出 null 交澄清；
+   一句话里有多个不连续时段（"早上7点前和晚上10点后"）也输出 null；
    无法确定的时间表达（如下班以后、一会儿）输出 null；
 4. mute_abstract：勿扰表达属于环境/画面质量类（镜头起雾、光线反射、风吹草动等）时为 true，此时 mute_events 可为空；
-5. 多语言输入：事件标签一律归一为上方中文标签；
+5. 输入语种：需求要用中文说。句子里用外文单词或拼音**替代了本该用中文说的词**
+   （"有人 enter 我的 shop"、"you ren jin ru dian pu"、"有人进店就 notify me"）时，
+   不要猜译，supported=false，unsupported_reason 提示用户改用中文重新描述；
+   输出的事件标签一律用上方中文标签；
 6. focus_events / mute_events 只能从支持标签中选择，无法对应的目标不要强行映射；
+   一次可以给多个标签。「同时、并且、一起、都」这类组合关系由下游规则引擎判定，
+   本身不是拒绝理由：目标认得出来就照常给出这几个标签（"院子里同时有人和狗"→
+   focus_events=["人员出现","宠物出现"]）；上面不支持清单里的那几类仍然判不支持；
 7. summary：用一句中文复述用户需求。
 
 【当前会话状态】
@@ -81,12 +129,14 @@ _INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
 
 【输出 JSON Schema】只输出 JSON：
 {{"understood": true, "supported": true, "unsupported_reason": "",
-  "scene": "家庭|店铺|办公室|未提及", "focus_events": [], "mute_events": [],
+  "scene": "{scene_enum}|未提及", "focus_events": [], "mute_events": [],
   "mute_abstract": false, "time_range": null, "region": null, "summary": ""}}
 time_range 结构：{{"start": "HH:MM", "end": "HH:MM"}} 或 null。
 """
 
 _TIME_SYSTEM = """从用户输入中抽取告警检测时间段。24 小时制，跨天如 22:00~08:00，全天为 00:00~23:59。
+两端都由用户说明了才输出：只说起点（"晚上8点以后"）或只说终点（"早上7点前"）时不许自己补另一端，
+多个不连续时段（"早上7点前和晚上10点后"）同样输出 null。
 无法确定时输出 null。只输出 JSON：{"start": "HH:MM", "end": "HH:MM"} 或 null"""
 
 
@@ -110,7 +160,8 @@ def norm_tr(tr) -> dict | None:
 
 async def extract_intent(message: str, draft=None, pending=None, *,
                          model: str | None = None,
-                         enable_thinking: bool | None = None) -> dict:
+                         enable_thinking: bool | None = None,
+                         fallback: str | None = None) -> dict:
     """LLM 意图理解（含能力边界判断）。输出非法时回灌重试，最终失败抛
     :class:`common.error_codes.AlarmError`（码见 §5.4.4.5：不是 JSON 归「AI结果无法解析」，
     缺 understood 字段归「必要字段缺失」）。
@@ -120,16 +171,24 @@ async def extract_intent(message: str, draft=None, pending=None, *,
     ``/api/ai/intent`` 不传，两个默认值保持今天的行为（落默认大模型、不碰思考这个键）。
     共享核心的这两个函数同时被流程和接口用，档位不能在这里自己读配置 —— 那样一改
     就是两条路一起改，而这两条路的成本和延迟要求并不一样。
+
+    ``fallback`` 是备用档（同样由流程传，见 ``ALARM_FALLBACK_MODEL``）：主档**调用失败**
+    时换它再打一次，不重试原档。回灌那三遍管的是「答得不对」，换档管的是「打不通」，
+    两件事各走各的，不会叠成六次调用。
     """
+    scenes = supported_scenes()
     system = _INTENT_SYSTEM.format(
-        scenes="、".join(SUPPORTED_SCENES), events="、".join(SUPPORTED_EVENTS),
+        scenes="、".join(scenes), events="、".join(supported_events()),
+        unsupported="；".join(unsupported_notes()), scene_enum="|".join(scenes),
         draft=draft or draft_default(), pending=pending,
     )
     msg = message
     last: ec.AlarmError | None = None
     for _ in range(3):
-        raw = await chat_completion(system, f"用户输入：{msg}", temperature=0.1,
-                                    model=model, enable_thinking=enable_thinking)
+        raw, _used = await with_fallback(
+            lambda model: chat_completion(system, f"用户输入：{msg}", temperature=0.1,
+                                          model=model, enable_thinking=enable_thinking),
+            model=model, backup=fallback)
         try:
             cand = _safe_json(raw)
         except Exception as e:
@@ -145,11 +204,12 @@ async def extract_intent(message: str, draft=None, pending=None, *,
 
 def merge_draft(draft: dict, ext: dict) -> dict:
     """增量合并：标量以后者为准，事件列表追加新项（文档 3.1）。"""
-    if ext.get("scene") in SUPPORTED_SCENES:
+    scenes, events = supported_scenes(), supported_events()
+    if ext.get("scene") in scenes:
         draft["scene"] = ext["scene"]
     for key in ("focus_events", "mute_events"):
         for item in ext.get(key) or []:
-            if item in SUPPORTED_EVENTS and item not in draft[key]:
+            if item in events and item not in draft[key]:
                 draft[key].append(item)
     if ext.get("mute_abstract"):
         draft["mute_abstract"] = True
@@ -176,16 +236,19 @@ def confirm_text(draft: dict) -> str:
 
 
 async def extract_time(text: str, *, model: str | None = None,
-                       enable_thinking: bool | None = None) -> dict | None:
+                       enable_thinking: bool | None = None,
+                       fallback: str | None = None) -> dict | None:
     """从一句话中抽取时间段（澄清回答用）；无法解析返回 None。
 
-    ``model`` / ``enable_thinking`` 与 :func:`extract_intent` 同一个意思：流程按节点
-    传档，不传就照旧。
+    ``model`` / ``enable_thinking`` / ``fallback`` 与 :func:`extract_intent` 同一个意思：
+    流程按节点传档，不传就照旧。
     """
     try:
-        d = _safe_json(await chat_completion(_TIME_SYSTEM, text, temperature=0.0,
-                                             model=model,
-                                             enable_thinking=enable_thinking))
+        raw, _used = await with_fallback(
+            lambda model: chat_completion(_TIME_SYSTEM, text, temperature=0.0,
+                                          model=model, enable_thinking=enable_thinking),
+            model=model, backup=fallback)
+        d = _safe_json(raw)
     except Exception:
         return None
     return norm_tr(d) if isinstance(d, dict) else None
@@ -195,7 +258,7 @@ async def extract_time(text: str, *, model: str | None = None,
 # 图片感知（报警抓图 → 场景/事件/归一化目标坐标）
 # ---------------------------------------------------------------------------
 _PERCEPTION_SCHEMA = """{
-  "scene": "家庭|店铺|办公室|其他 四选一",
+  "scene": "从下方场景清单里选一个，认不出填其他",
   "has_valuable_target": true,
   "detected_events": ["只允许从支持标签中选择"],
   "targets": [{"label": "目标名称", "bbox": [x1, y1, x2, y2], "confidence": 0.95}],
@@ -232,13 +295,14 @@ def validate_perception(d) -> dict:
     """
     if not isinstance(d, dict):
         raise ec.AlarmError(ec.RESULT_INVALID, f"感知结果不是 JSON 对象，而是 {type(d).__name__}")
-    if d.get("scene") not in SUPPORTED_SCENES + ["其他"]:
+    if d.get("scene") not in supported_scenes() + ["其他"]:
         d["scene"] = "其他"
     ev = d.get("detected_events")
     if not isinstance(ev, list):
         raise ec.AlarmError(ec.RESULT_INVALID,
                             f"detected_events 必须是数组，现在是 {type(ev).__name__}")
-    d["detected_events"] = [e for e in ev if e in SUPPORTED_EVENTS]
+    events = supported_events()
+    d["detected_events"] = [e for e in ev if e in events]
     targets = []
     for t in d.get("targets") or []:
         if not isinstance(t, dict):
@@ -271,7 +335,8 @@ def validate_perception(d) -> dict:
 
 async def perceive(image_url: str, region: str | None = None,
                    model: str | None = None,
-                   enable_thinking: bool | None = None) -> dict:
+                   enable_thinking: bool | None = None,
+                   fallback: str | None = None) -> dict:
     """视觉感知：报警抓图 → 场景/事件/目标归一化坐标。非法输出回灌重试 3 次。
 
     抛 :class:`common.error_codes.AlarmError`：调用方的异常一类归一类（超时、下载不到图、
@@ -281,10 +346,14 @@ async def perceive(image_url: str, region: str | None = None,
     ``model`` / ``enable_thinking`` 与 :func:`extract_intent` 同义：档位由流程按**节点**
     传（编排台上 ``perceive_image`` 那一档），这里不自己读配置 —— 视觉这一档和文本的
     「默认大模型」是两层不同的东西，落到共享核心里读配置就把 PIA 的扫描件兜底也一起换了。
+
+    ``fallback`` 是视觉备用档（``ALARM_VL_FALLBACK_MODEL``）：主档打不通就换它再打一次，
+    不重试原档。返回体里的 ``model`` 记的是**实际出结果的那一档** —— 换过档还报主档名字，
+    等于让报表和「这一条是谁认出来的」一起说谎。
     """
     system = _PERCEPTION_SYSTEM.format(
-        labels="、".join(SUPPORTED_EVENTS), schema=_PERCEPTION_SCHEMA,
-        scenes="、".join(SUPPORTED_SCENES + ["其他"]),
+        labels="、".join(supported_events()), schema=_PERCEPTION_SCHEMA,
+        scenes="、".join(supported_scenes() + ["其他"]),
     )
     user = "请分析这张报警抓图。"
     if region:
@@ -292,8 +361,10 @@ async def perceive(image_url: str, region: str | None = None,
     last: ec.AlarmError | None = None
     for _ in range(3):
         try:
-            raw = await vl_completion(system, user, image_url, model=model,
-                                      enable_thinking=enable_thinking)
+            raw, used = await with_fallback(
+                lambda model: vl_completion(system, user, image_url, model=model,
+                                            enable_thinking=enable_thinking),
+                model=model, backup=fallback)
         except Exception as e:
             raise ec.classify_exc(e) from e
         try:
@@ -302,9 +373,12 @@ async def perceive(image_url: str, region: str | None = None,
             last = ec.AlarmError(ec.AI_PARSE_FAILED, f"模型返回的不是 JSON（{e}）")
         else:
             try:
-                return validate_perception(data)
+                p = validate_perception(data)
             except ec.AlarmError as e:
                 last = e
+            else:
+                p["model"] = used or default_vl_model()
+                return p
         user += (f"\n\n上次输出不符合约定 Schema（{last.detail}）。"
                  "请严格按 JSON Schema 重新输出，不要输出任何解释文字。")
     raise last or ec.AlarmError(ec.RESULT_INVALID, "连续 3 次没有得到合规的感知结果")
@@ -314,14 +388,30 @@ async def perceive(image_url: str, region: str | None = None,
 # 规则匹配（确定性计算：AI 只做感知，匹配判定可回归）
 # ---------------------------------------------------------------------------
 
-def in_time_range(captured_at: str | None, tr: dict | None) -> bool | None:
-    """拍摄时间是否在检测时段内；无法判断返回 None。tr={"start","end"}，start>end 为跨天。"""
+def in_time_range(captured_at: str | None, tr: dict | None,
+                  tz: str | None = None) -> bool | None:
+    """拍摄时间是否在检测时段内；无法判断返回 None。tr={"start","end"}，start>end 为跨天。
+
+    用户配的时段是**设备当地时间**，而 captured_at 带的偏移不一定是设备当地的（宏视可能
+    统一给 UTC 的 Z）。``tz`` 给了就先换算到那个时区再比：不换算的话「22:00~08:00」遇到
+    一条 UTC 时间戳会整体偏 8 小时，跨天窗口尤其容易判反。
+
+    ``tz`` 留空 = 认时间戳自带的偏移（时间戳本来就是设备当地时间时这样是对的）；时间戳
+    不带偏移时无从换算，按原样比。时区名认不出来同样返回 None —— 判不了就说判不了，
+    不要拿一个错的小时数去替用户决定要不要告警。
+    """
     if not captured_at or not tr:
         return None
     try:
-        t = datetime.fromisoformat(str(captured_at).replace("Z", "+00:00")).strftime("%H:%M")
+        dt = datetime.fromisoformat(str(captured_at).replace("Z", "+00:00"))
     except ValueError:
         return None
+    if tz and dt.tzinfo is not None:
+        try:
+            dt = dt.astimezone(ZoneInfo(tz))
+        except (KeyError, ValueError):
+            return None
+    t = dt.strftime("%H:%M")
     s, e = tr.get("start"), tr.get("end")
     if not s or not e:
         return None
@@ -341,35 +431,58 @@ def is_abstract_mute(mute_events: list) -> bool:
     return any(any(k in str(m) for k in ABSTRACT_MUTE_KEYWORDS) for m in mute_events)
 
 
-def match(perception: dict, config: dict, captured_at: str | None = None) -> dict:
-    """感知结果 + 用户配置 → 命中/时间窗/告警建议（文档 5.4：最终推送由宏视规则引擎判定）。"""
+def match(perception: dict, config: dict, captured_at: str | None = None,
+          *, tz: str | None = None) -> dict:
+    """感知结果 + 用户配置 → 命中/时间窗/告警建议。
+
+    **最终匹配判断在宏视侧**：docx §5.4.1「宏视报警服务器获取 AI 分析结果后，结合用户
+    自定义报警配置及现有业务规则进行最终匹配判断，决定该报警事件是否需要向用户发送告警」，
+    §5.2.4.2 也把「与/或/并」的最终业务规则判断划给宏视。纪要产品决策段同样已确认
+    「不建议在分析层做复杂优先级排序，将关注事件和勿扰事件同时返回，由下游自行判断」。
+
+    所以这里不替宏视排优先级：**关注命中时，勿扰事件和时间窗都不再压掉它**，两类命中
+    同时留在 focus_hit / mute_hit 里，business_reason 把冲突说明白。人+宠物同框时建议
+    提醒 —— 纪要业务规则段那句「只要检测到人就推送」也是这个意思。
+
+    仍然建议不提醒的三种情况都不是「排序」，而是画面或配置本身没有可提醒的东西：
+    无有价值目标、时间窗外且无关注命中、未命中任何已配置的关注事件。
+    """
     cfg = config or {}
-    focus_cfg = [e for e in cfg.get("focus_events") or [] if e in SUPPORTED_EVENTS]
+    events = supported_events()
+    focus_cfg = [e for e in cfg.get("focus_events") or [] if e in events]
     raw_mute = cfg.get("mute_events") or []
-    mute_cfg = [e for e in raw_mute if e in SUPPORTED_EVENTS]
+    mute_cfg = [e for e in raw_mute if e in events]
     detected = perception.get("detected_events") or []
     focus_hit = [e for e in detected if e in focus_cfg]
     mute_hit = [e for e in detected if e in mute_cfg]
-    tir = in_time_range(captured_at, cfg.get("time_range"))
+    tir = in_time_range(captured_at, cfg.get("time_range"), tz)
     # 关键词要拿过滤**前**的列表去认：起雾、反光这些词一个都不在 SUPPORTED_EVENTS 里，
     # 用 mute_cfg 猜等于永远猜不中，宏视直传的「镜头起雾」会被静默丢掉。
     abstract_mute = bool(cfg.get("mute_abstract")) or is_abstract_mute(raw_mute)
+    tr = cfg.get("time_range") or {}
+    out_of_window = f"拍摄时间不在检测时间段 {tr.get('start')}~{tr.get('end')} 内"
+    mute_text = f"命中勿扰事件：{'、'.join(mute_hit)}"
 
-    if mute_hit:
-        suggest, reason = False, f"命中勿扰事件：{'、'.join(mute_hit)}"
-    elif not perception.get("has_valuable_target"):
+    if not perception.get("has_valuable_target"):
         # 文档 5.2.4.2 第二类勿扰落在这一格：用户说「起雾/反光/风吹草动别提醒」，意思是
         # 「画面里没有有价值的目标就别告警」，不是「有目标也压掉」。所以它只改归因、
         # 不改判定 —— 真有人在镜头里，勾了这一项也照样提醒。
         suggest = False
         reason = ("按你设置的环境类勿扰：画面无有价值目标或有效事件，不提醒"
                   if abstract_mute else "画面无有价值目标或有效事件（勿扰兜底）")
-    elif tir is False:
-        suggest = False
-        tr = cfg.get("time_range") or {}
-        reason = f"拍摄时间不在检测时间段 {tr.get('start')}~{tr.get('end')} 内"
     elif focus_hit:
-        suggest, reason = True, f"命中重点关注事件：{'、'.join(focus_hit)}"
+        suggest = True
+        reason = f"命中重点关注事件：{'、'.join(focus_hit)}"
+        if mute_hit:
+            reason += f"；同时{mute_text}"
+        if tir is False:
+            reason += f"；{out_of_window}"
+        if mute_hit or tir is False:
+            reason += "。是否提醒由宏视规则引擎判定"
+    elif tir is False:
+        suggest, reason = False, out_of_window
+    elif mute_hit:
+        suggest, reason = False, mute_text
     elif focus_cfg:
         suggest, reason = False, "未命中任何重点关注事件"
     else:
@@ -386,6 +499,9 @@ def match(perception: dict, config: dict, captured_at: str | None = None) -> dic
         "rationale": perception.get("rationale"),
         "business_reason": reason,
         "time_in_range": tir,
+        "captured_at": captured_at,
         "suggest_alarm": suggest,
-        "model": default_vl_model(),
+        # 实际出结果的那一档：perceive 换过备用档时它记的就是备用档，替身路径没这一格，
+        # 退回设置中心的视觉模型（「按默认档记账」）。
+        "model": perception.get("model") or default_vl_model(),
     }

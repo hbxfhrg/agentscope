@@ -120,6 +120,28 @@ def _build_held() -> Flow:
     return Flow("租约演示").add(hold)
 
 
+# 取消竞态夹具：第一步等测试放闸才返回，好把「用户取消」精确卡在首次落库之前。
+# 每个用例自己 new 一个 Event（绑本用例的事件循环），跑完置回 None。
+_GATE: asyncio.Event | None = None
+
+
+@step(desc="等闸门开了才落库")
+async def gated(ctx: dict) -> StepResult:
+    if _GATE is not None:
+        await _GATE.wait()
+    return StepResult.success({"gated": True}, valuetype="json")
+
+
+@step(desc="闸门后的慢步骤", requires=["gated"])
+async def after_gate(ctx: dict) -> StepResult:
+    await asyncio.sleep(30)
+    return StepResult.success("不该到达")
+
+
+def _build_gated() -> Flow:
+    return Flow("取消竞态演示").add(gated).add(after_gate)
+
+
 # 转写/大模型输出这类大正文：单步几十 KB，用来验证「一步一行 + 压缩 + 预览」这套
 BIG_TEXT = "客厅里有人站在沙发旁边。" * 4000  # 约 15 万字节，正是线上单步正文的量级
 
@@ -146,6 +168,7 @@ DEMO_FLOWS = {
     "demo_flaky": _build_flaky,
     "demo_slow": _build_slow,
     "demo_held": _build_held,
+    "demo_gated": _build_gated,
     "demo_big": _build_big,
 }
 
@@ -618,6 +641,114 @@ class FlowRuntimeTest(IsolatedAsyncioTestCase):
         self.assertEqual(await task_repo.request_cancel(row.task_id),
                          task_db.CANCELED, "终态不可再取消")
 
+    async def test_cancel_before_first_step_write_still_reaches_terminal(self) -> None:
+        """取消落在首次落库之前：步骤照样写得进去，任务最终落 canceled。
+
+        回归的是这条竞态：request_cancel 把 running 改成 canceling，而步骤落库的
+        租约 CAS 只认 running → 抛 LeaseLost → worker 弃坑不写终态 → 永久卡在
+        canceling，调用方轮询终态会一直等下去。
+        """
+        global _GATE
+        _GATE = asyncio.Event()
+        try:
+            row, _ = await task_repo.submit("demo_gated", input={"text": "g"})
+            await self.wait_for(lambda: _running(row.task_id), what="进入 running")
+            self.assertEqual(await task_repo.request_cancel(row.task_id),
+                             task_db.CANCELING)
+            # 放闸：这一步的落库必然发生在 canceling 之后，正是线上撞到的次序
+            _GATE.set()
+
+            done = await self.wait_for(lambda: _is_terminal(row.task_id),
+                                       timeout=10, what="取消后落终态")
+            self.assertEqual(done.status, task_db.CANCELED)
+            self.assertIsNone(done.processing_node)
+            self.assertIsNotNone(done.finished_at)
+            self.assertEqual(len(self.pool._live), 0, "取消后不应留下在跑协程")
+
+            fresh = flow_store.DbStore()
+            await fresh.open(row.task_id)
+            stored = await fresh.get(row.task_id, "gated")
+            self.assertEqual(stored["data"], {"gated": True},
+                             "取消前跑完的那一步，正文不该丢")
+            await fresh.release(row.task_id)
+        finally:
+            _GATE = None
+
+    async def test_step_write_is_allowed_while_canceling(self) -> None:
+        """步骤落库的租约 CAS 放行 canceling，与 heartbeat / save_progress 同口径。"""
+        row, _ = await task_repo.submit("demo_held", input={"text": "h"})
+        await self.wait_for(lambda: _is_terminal(row.task_id), what="先跑完")
+        async with task_db.session() as s:
+            await s.execute(
+                update(FlowTaskRow)
+                .where(FlowTaskRow.task_id == row.task_id)
+                .values(status=task_db.CANCELING, processing_node="test-node")
+            )
+            await s.commit()
+
+        store = flow_store.DbStore()
+        await store.open(row.task_id, node_id="test-node")
+        await store.put(row.task_id, "late", {"ok": True})   # 不该抛 LeaseLost
+        await store.release(row.task_id)
+
+        fresh = flow_store.DbStore()
+        await fresh.open(row.task_id)
+        self.assertEqual(await fresh.get(row.task_id, "late"), {"ok": True})
+        await fresh.release(row.task_id)
+
+    async def test_step_write_still_refused_after_lease_changed_hands(self) -> None:
+        """真易主仍然拒写：放行 canceling 不等于把租约校验拆掉。"""
+        row, _ = await task_repo.submit("demo_held", input={"text": "h"})
+        await self.wait_for(lambda: _is_terminal(row.task_id), what="先跑完")
+        async with task_db.session() as s:
+            await s.execute(
+                update(FlowTaskRow)
+                .where(FlowTaskRow.task_id == row.task_id)
+                .values(status=task_db.RUNNING, processing_node="other-node")
+            )
+            await s.commit()
+
+        store = flow_store.DbStore()
+        await store.open(row.task_id, node_id="test-node")
+        with self.assertRaises(LeaseLost):
+            await store.put(row.task_id, "late", {"ok": True})
+        await store.release(row.task_id)
+
+    async def test_sweeper_finalizes_an_abandoned_canceling_row(self) -> None:
+        """worker 死了没落终态的 canceling：回收判 canceled，不退回重跑。
+
+        退回 pending 等于把用户已经撤掉的任务又跑一遍，还会再烧一次模型调用。
+        """
+        row, _ = await task_repo.submit(
+            "demo_held", input={"text": "h"},
+            callback_url="https://example.invalid/hook",
+        )
+        await self.wait_for(lambda: _is_terminal(row.task_id), what="先跑完")
+        async with task_db.session() as s:
+            await s.execute(
+                update(FlowTaskRow)
+                .where(FlowTaskRow.task_id == row.task_id)
+                .values(
+                    status=task_db.CANCELING,
+                    processing_node="dead-node",
+                    lease_expires_at=task_db.utcnow() - timedelta(seconds=30),
+                    finished_at=None,
+                    callback_status=None,
+                )
+            )
+            await s.commit()
+
+        stats = await task_repo.sweep_expired_leases()
+        self.assertEqual(stats["canceled"], 1)
+        self.assertEqual(stats["requeued"], 0, "取消过的任务不许复活")
+        done = await _row(row.task_id)
+        self.assertEqual(done.status, task_db.CANCELED)
+        self.assertIsNone(done.processing_node)
+        self.assertIsNone(done.lease_expires_at)
+        self.assertIsNotNone(done.finished_at)
+        self.assertEqual(done.callback_status, task_db.CALLBACK_PENDING,
+                         "兜底落的终态同样要通知第三方")
+
     async def test_callback_delivers_with_signature(self) -> None:
         """回调带 HMAC 签名头，接收方可用同一算法验签；成功后不重复投递。"""
         self.fake.codes = [200]
@@ -728,7 +859,7 @@ class FlowRuntimeTest(IsolatedAsyncioTestCase):
     async def test_counts_and_sweeper_are_callable_when_idle(self) -> None:
         """运维出口：状态分布统计 + sweeper 空库不报错。"""
         self.assertEqual(await task_repo.sweep_expired_leases(),
-                         {"requeued": 0, "failed": 0})
+                         {"requeued": 0, "failed": 0, "canceled": 0})
         self.assertEqual(await task_repo.count_by_status(), {})
 
         row, _ = await task_repo.submit("demo_linear", input={"text": "s"})

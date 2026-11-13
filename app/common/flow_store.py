@@ -17,7 +17,7 @@ from typing import Any
 from sqlalchemy import and_, select, update
 
 from common import task_db
-from common.task_db import RUNNING, FlowTaskRow, FlowTaskStepRow, session
+from common.task_db import CANCELING, RUNNING, FlowTaskRow, FlowTaskStepRow, session
 
 # 后台旁路步骤失败时写进 payload 的错误键，沿用引擎既有命名
 _ERROR_SUFFIX = "__error"
@@ -125,13 +125,20 @@ class DbStore:
         self._owner.pop(fid, None)
 
     async def _touch_lease(self, fid: str) -> None:
-        """主表上只更新 ``updated_at``：顺带确认自己仍是租约持有者。"""
+        """主表上只更新 ``updated_at``：顺带确认自己仍是租约持有者。
+
+        CANCELING 也算持有：用户点取消后任务仍在本 worker 手里等它协作退出，
+        这里若只认 RUNNING，取消刚好落在步骤落库前就会抛 LeaseLost，worker 弃坑
+        不写终态，任务永久卡在 canceling。与 heartbeat / save_progress / _finish
+        同一口径。
+        """
         from common.task_repo import LeaseLost
 
         node_id = self._owner.get(fid)
         cond = [FlowTaskRow.task_id == fid]
         if node_id is not None:
-            cond += [FlowTaskRow.status == RUNNING, FlowTaskRow.processing_node == node_id]
+            cond += [FlowTaskRow.status.in_((RUNNING, CANCELING)),
+                     FlowTaskRow.processing_node == node_id]
         async with session() as s:
             res = await s.execute(
                 update(FlowTaskRow).where(and_(*cond)).values(

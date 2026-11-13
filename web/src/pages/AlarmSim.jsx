@@ -5,7 +5,7 @@
 // 三个屏共用的是一条真实链路，不是演示脚本：配置那一屏会真的在 flow_tasks 里留下一条
 // alarm_config 任务（挂起态、确认态都能在任务运维中心查到同一条），报警那一屏留下的就是
 // 宏视将来推给我们时会出现的那条任务。所以这里不写「假如模型说……」：模型只负责感知，
-// 感知由 common/alarm_sim.py 的替身顶上，清洗、时间窗、关注/勿扰优先级全是真规则。
+// 感知由 common/alarm_sim.py 的替身顶上，清洗、时间窗、关注/勿扰命中判定全是真规则。
 //
 // 为什么感知默认走替身：公网真图还没给（宏视的预签名 URL 我们这边要能下载），而每次真打
 // 视觉模型都是真花钱。勾上「用真图」才会打模型，勾与不勾在结果区写得明明白白。
@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import * as api from "../api.js";
 import { alarmConfigPayload, configSummary } from "../alarmPush.js";
 import TaskRunLayer from "../TaskRunLayer.jsx";
+import Layer from "../Layer.jsx";
 import { Badge, Btn, C, Field, KV, STATUS_META, inputStyle } from "../ui.jsx";
 
 const STORE = "qc.alarm_sim";
@@ -221,7 +222,8 @@ function ConfigPane({ catalog, config, setConfig, saved }) {
   const toggle = (key, ev) => {
     const list = config[key] || [];
     const next = list.includes(ev) ? list.filter((x) => x !== ev) : [...list, ev];
-    // 同一件事不能既「重点关注」又「勿扰」：识别那条判定里勿扰优先，同时勾等于让它永远不响
+    // 同一件事不该既「重点关注」又「勿扰」：分析层现在两类命中都如实返回、不替宏视裁决，
+    // 同时勾等于把一份自相矛盾的规则交给下游的规则引擎，所以在这儿就互斥掉
     const other = key === "focus_events" ? "mute_events" : "focus_events";
     setConfig({ ...config, [key]: next,
                 [other]: (config[other] || []).filter((x) => !next.includes(x)) });
@@ -480,9 +482,9 @@ function ResultPane({ push, detail, err, onOpenRun }) {
       <KV k="画面摘要" v={m.summary} />
       <KV k="目标框" v={`${(m.targets || []).length} 个${
         (m.targets || []).length ? ` · ${JSON.stringify(m.targets[0].bbox)}` : ""}`} mono />
-      {/* 判定那一步无论感知从哪来都会回一个模型名（它是配置的默认档），
-          替身这一条要照实说「没打过」，否则这屏会把没花的那次调用记成花了。 */}
-      <KV k="用的模型" v={push.stand_in ? "（替身：视觉模型没参与）" : (m.model || "-")} mono={!push.stand_in} />
+      {/* 模型名不在对外契约里（那是记账），从感知那一步的全文读；替身这一条要照实说
+          「没打过」，否则这屏会把没花的那次调用记成花了。 */}
+      <KV k="用的模型" v={push.stand_in ? "（替身：视觉模型没参与）" : (push.model || "-")} mono={!push.stand_in} />
       <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 2, flexWrap: "wrap" }}>
         <Btn onClick={onOpenRun}>看运算过程</Btn>
         <span style={sub}>{`task_id ${push.task_id || "-"}`}</span>
@@ -507,6 +509,7 @@ export default function AlarmSim() {
   const [push, setPush] = useState(null);
   const [detail, setDetail] = useState(null);
   const [layerErr, setLayerErr] = useState("");
+  const [h5Open, setH5Open] = useState(false);
   const [form, setForm] = useState({
     mode: "stand", scriptKey: "", imageUrl: "", capturedAt: "",
     eventId: `sim-${shortId()}`, async: false,
@@ -618,14 +621,20 @@ export default function AlarmSim() {
         d = again.data.data;
       }
       const res = await api.taskResult(d.task_id);
-      const steps = (res.ok ? res.data.result : null)?.steps || {};
+      // 这一屏给的就是宏视会拿到的那几格（流程声明的 output），中间步骤与记账不在里面。
+      // 替身标记和「实际用的哪一档」属于排障信息，另从感知那一步的全文取。
+      const view = res.ok ? res.data.result : null;
+      const m = view && Object.keys(view).length ? view : null;
+      const perc = m ? await api.taskStepFull(d.task_id, "perceive_image").catch(() => null) : null;
+      const p = perc?.ok ? perc.data.data : null;
       const why = d.error || (res.ok ? "" : (res.error || "结果没读回来"));
       setPush({
         task_id: d.task_id, status: d.status, error: d.status === "succeeded" ? "" : why,
         biz_key: payload.event_id, async: form.async, ms: d.elapsed_ms,
         captured_at: payload.captured_at,
-        match_rules: steps.match_rules || null,
-        stand_in: steps.perceive_image?.stand_in === true,
+        match_rules: m,
+        stand_in: p?.stand_in === true,
+        model: p?.model || null,
       });
     } finally {
       setPushBusy(false);
@@ -643,6 +652,9 @@ export default function AlarmSim() {
       >
         <b style={{ fontSize: 13 }}>AI 值守模拟</b>
         <Badge color={C.blue}>{`会话 ${sessionId}`}</Badge>
+        <Btn onClick={() => setH5Open(true)} title="弹出一台手机：APP 侧那份 H5 设置界面，与交付物同一份文件">
+          模拟 H5
+        </Btn>
         <span style={sub}>
           左边说需求（真打 /api/ai/intent 的五态）→ 中间看这份配置 → 右边推一条报警（真登记 alarm_recognize 任务）
         </span>
@@ -686,6 +698,30 @@ export default function AlarmSim() {
 
       {detail && (
         <TaskRunLayer detail={detail} err={layerErr} onClose={() => setDetail(null)} />
+      )}
+
+      {h5Open && (
+        <Layer
+          title="H5 设置界面（模拟）"
+          width="min(432px, 96vw)"
+          bodyPad="0"
+          onClose={() => setH5Open(false)}
+        >
+          {/* 同源加载交付物那份 index.html（服务挂在 /h5），不另存一份副本：
+              双击离线开和这里弹出来的是同一个文件，改一处两边一起变。 */}
+          <iframe
+            src="/h5/index.html"
+            title="AI 值守 H5 设置界面模拟"
+            style={{
+              display: "block", width: "100%", border: 0, background: "#fff",
+              height: "min(844px, calc(92vh - 108px))",
+            }}
+          />
+          <div style={{ ...hint, padding: "8px 12px", borderTop: `1px solid ${C.line}` }}>
+            与双击打开的 index.html 是同一份文件；此处同源加载，值域与「用一句话设置」读真实接口。
+            关闭只认右上角按钮或 ESC。
+          </div>
+        </Layer>
       )}
     </div>
   );

@@ -496,7 +496,7 @@ class Sweeper:
             try:
                 await settings.load()          # 让清理窗口跟上页面上的改动
                 self.last_stats = await task_repo.sweep_expired_leases()
-                if self.last_stats.get("requeued") or self.last_stats.get("failed"):
+                if any(self.last_stats.values()):
                     print(f"[sweeper] 回收过期租约: {self.last_stats}", flush=True)
                 self._rounds += 1
                 every = _int_env("FLOW_EVENT_PURGE_EVERY", 20)

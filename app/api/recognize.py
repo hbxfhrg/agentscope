@@ -19,7 +19,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from common import error_codes as ec
-from common import result_refs, runtime, task_repo
+from common import outward, runtime, settings, task_db, task_repo
 from common.flow_runner import FlowTimeout, run_flow
 from common.result import fail_envelope, ok_envelope
 
@@ -75,10 +75,38 @@ def _payload(req: RecognizeRequest) -> dict:
 
 
 def _data_from(result: dict) -> dict:
-    data = dict(result.get("match_rules") or {})
+    """直调回执的业务体：与回调、按 event_id 查询同一份声明（FLOW_META.output）。
+
+    以前这里手抄 ``match_rules`` 再塞一个 ``trace``（步骤轨迹）—— 轨迹是排障用的，
+    宏视按契约字段取值，多这一格既没人读又把内部步骤名泄出去。
+    """
+    data = outward.from_ctx(_RECOGNIZE_FLOW, result)
     data["task_id"] = result.get("_fid")
-    data["trace"] = result.get("_trace") or []
     return data
+
+
+async def _congestion() -> dict:
+    """排队信号：纪要技术接口段「高峰达处理上限采取排队策略，并返回超频警告以便上游控流」。
+
+    不是限流闸门 —— 任务照样登记、照样排队跑，这里只把拥塞如实告诉宏视。单独几格而不是
+    塞进 ``code``：§5.4.4.5 那七类说的是「这次调用出事了」，排队说的是「服务正常、只是忙」，
+    混进去会让宏视把拥塞当失败去走异常兜底。
+
+    「达处理上限」要看**待跑 + 在跑**：worker 全占满、队列暂时为空时只看 pending 会报
+    「不忙」，而那正是同步等待要整片超时的时刻。两个数分开给，宏视想自己算等待时长
+    （在跑的那几条马上就让位）也算得出来。
+
+    数的是整个服务的盘子，不按租户切：worker 池共用，只看自己那几条会低估。
+
+    POST 的三种结局都带它（同步成功、异步回执、同步等超时）。只挂在超时那一条上等于
+    「轻度拥塞永远收不到提示」：排队二十条但仍能在等待上限内跑完时，每一条都成功，
+    降速信号却一次都不发 —— 而宏视是持续推报警的，它要在下一条之前就知道该不该慢下来。
+    """
+    counts = await task_repo.count_by_status()
+    pending = counts.get(task_db.PENDING, 0)
+    running = counts.get(task_db.RUNNING, 0)
+    return {"queue_pending": pending, "queue_running": running,
+            "throttle": pending + running >= settings.get_int("ALARM_QUEUE_WARN")}
 
 
 async def _receipt(row) -> dict:
@@ -89,6 +117,7 @@ async def _receipt(row) -> dict:
         "accepted_at": row.created_at.isoformat(timespec="seconds")
         if row.created_at else None,
         "result_url": f"/api/ai/recognize/{row.biz_key}",
+        **await _congestion(),
     }, valuetype="json")
 
 
@@ -126,13 +155,14 @@ async def ai_recognize(request: Request, req: RecognizeRequest) -> dict:
             "task_id": row.task_id, "status": row.status, "async": True,
             "message": f"识别未在 {req.wait_secs:.0f}s 内完成，"
                        f"可轮询 /api/ai/tasks/{row.task_id}",
+            **await _congestion(),
         }, valuetype="json")
     except RuntimeError as e:
         return ec.fail_envelope(_strip_engine_prefix(str(e)))
 
     data = _data_from(result)
     data["elapsed_ms"] = int((time.time() - start) * 1000)
-    return ok_envelope(data, valuetype="json")
+    return ok_envelope({**data, **await _congestion()}, valuetype="json")
 
 
 @router.get("/api/ai/recognize/{event_id}")
@@ -145,13 +175,13 @@ async def recognize_result(request: Request, event_id: str) -> dict:
         row = None
     if row is None:
         return fail_envelope(f"未找到 event_id 对应的任务: {event_id}")
-    # result 里大正文只是引用，取 match_rules 前要按步回表换成全文
-    result = await result_refs.expand(row.result or {}, row.task_id)
+    # 只取声明的那几格（引用会按步回表换全文）；诊断与中间步骤留在任务表里
+    data = await outward.public_result(row)
     # 任务行只有 error 一个字符串列（里面是「CODE: 原因」），对外拆成两格
     code, detail = ec.split(row.error)
     return ok_envelope({
         "task_id": row.task_id, "status": row.status, "error": detail, "code": code,
-        "match_rules": (result.get("steps") or {}).get("match_rules"),
-        "elapsed_ms": result.get("elapsed_ms"),
+        "match_rules": data,
+        "elapsed_ms": (row.result or {}).get("elapsed_ms"),
         "callback_status": row.callback_status,
     }, valuetype="json")

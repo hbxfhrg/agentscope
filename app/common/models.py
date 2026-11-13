@@ -145,8 +145,8 @@ async def list_models() -> list[dict[str, Any]]:
 def model_setting_keys() -> list[str]:
     """设置中心里「值是模型名」的那些键，按 SPEC 现挑，不写死一份清单。
 
-    判据是 ``kind == "text"`` 且键名以 ``MODEL`` 结尾：今天命中 6 项（默认大模型、
-    视觉、提示词解析、标签提取、ASR 两档），以后加一项不用回来改这里。
+    判据是 ``kind == "text"`` 且键名以 ``MODEL`` 结尾（默认大模型、视觉、提示词解析、
+    标签提取、ASR 两档、值守两个备用档），以后加一项不用回来改这里。
     """
     return [k for k, spec in settings.SPEC.items()
             if spec.get("kind") == "text" and k.endswith("MODEL")]

@@ -43,6 +43,7 @@ _cfg = RuntimeNodes(
     applies_label="本流程的视觉感知调用",
     model_hint=_VL_MODEL_HINT,
     thinking_hint=_VL_THINKING_HINT,
+    fallback_key="ALARM_VL_FALLBACK_MODEL",
 )
 
 FLOW_LABEL = "设备报警识别"

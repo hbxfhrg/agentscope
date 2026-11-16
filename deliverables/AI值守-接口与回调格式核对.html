@@ -98,7 +98,7 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
   <p class="sub">你们只需要接两个 HTTP 接口：一个把用户说的人话换成告警规则，一个把一帧抓图换成「这一帧看到了什么」。<br>
      这份稿子按这两个接口讲，中间插的报文全部是真跑出来的原文，不是照着文档写的示意。</p>
   <div class="meta">
-    <span>代码口径 8c07d98c9770</span>
+    <span>代码口径 3f652351b7be</span>
     <span>报文为 2026-11-16 本机实跑原文</span>
     <span>模型层打桩 · 未产生 token 费用</span>
     <span>要你们今天定的：5 件</span>
@@ -960,7 +960,7 @@ HTTP 200
     业务口径：app/common/alarm_core.py:27-49（值域）, 319-357（清洗）, 392-393（区域提示）, 531-558（时段判定）, 574-647（命中匹配）<br>
     投递与幂等：app/common/callback.py:62-100（回调体与签名）, 103-134（投递） · app/common/task_repo.py:84-104 · app/common/task_db.py:162, 226, 241 · app/common/outward.py<br>
     配置项：app/common/settings.py:98-127（两张退避表）, 333-385（AI 值守组） · app/api/_auth.py<br>
-    代码口径提交：<b>8c07d98c9770</b>
+    代码口径提交：<b>3f652351b7be</b>
   </p>
   <div class="callout bad">
     <b>这份稿里没验的东西，说清楚。</b>
@@ -969,7 +969,7 @@ HTTP 200
     ③ 第 4 节 9 条是<b>将要改成</b>的形状，现在实跑仍是本稿贴的样子（尤其回调体 11 键、422 用框架格式）。结果里的 <code>image_width</code> / <code>image_height</code> 两格本日已实现并重跑报文，识别链契约测试 100 项全绿（含一条专测这两格的用例）。
     ④ 页面只做了浏览器里的结构校验（标签块、页签切换、复制按钮），像素级观感未逐屏确认。
   </div>
-  <footer>AI 值守 · 两个接口怎么对接 ｜ 2026-11-16 ｜ 代码口径 8c07d98c9770 ｜ 第 4 节落地后本稿整体换版，不做局部修订</footer>
+  <footer>AI 值守 · 两个接口怎么对接 ｜ 2026-11-16 ｜ 代码口径 3f652351b7be ｜ 第 4 节落地后本稿整体换版，不做局部修订</footer>
 </section>
 
 </div>

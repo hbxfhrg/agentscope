@@ -1,5 +1,5 @@
 -- AI 服务后端 数据结构（任务库）
--- 由 scripts/schema_ddl.py --full 从 app/common/task_db.py 的映射类现算，生成于 2026-11-11 09:22
+-- 由 scripts/schema_ddl.py --full 从 app/common/task_db.py 的映射类现算，生成于 2026-11-16 09:59
 -- 共 15 张表，只建表、不删表、不带数据。
 -- 全新库按顺序整份执行即可；库里已有同名表时本脚本的语句会报「表已存在」，补列/补索引请用 python scripts/schema_ddl.py（不带 --full，它只列库里缺的那几句）。
 
@@ -126,6 +126,10 @@ CREATE TABLE flow_tasks (
 	trace JSON NOT NULL COMMENT '进度快照', 
 	result JSON COMMENT '结果', 
 	error TEXT COMMENT '错误信息', 
+	usage_prompt_tokens INTEGER NOT NULL COMMENT '输入token', 
+	usage_completion_tokens INTEGER NOT NULL COMMENT '输出token', 
+	usage_cached_tokens INTEGER NOT NULL COMMENT '缓存命中token', 
+	usage_calls INTEGER NOT NULL COMMENT '模型调用次数', 
 	suspend_step VARCHAR(64) COMMENT '挂起步骤', 
 	suspend_index INTEGER COMMENT '断点下标', 
 	decision TEXT COMMENT '人工决策', 

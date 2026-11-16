@@ -1,0 +1,299 @@
+# -*- coding: utf-8 -*-
+"""上传接口的契约测试：POST 存件、GET 取件、取件那一条的安全收口，以及拿上传件认区域。
+
+跑法::
+
+    python app/tests/upload_test.py
+
+为什么要专门盯 GET：``uploads/`` 是一个目录混着放的地方 —— PIA 的 xlsx/docx、ASR 的
+录音、模拟 H5 页选的抓图都写在这儿，而后台口令存在服务同源浏览器的 localStorage 里。
+整目录静态挂出去的话，哪天传上来一个 ``.html``，浏览器就会以本服务同源的身份执行它 ——
+上传即 XSS。所以取件这一条只认 uuid 那 32 位十六进制、只放图片后缀，而且不写进
+``/openapi.json``：对外契约里上传那条只有 POST，已交付的快照不该因为模拟页取图多一个口。
+
+``POST /api/ai/regions`` 也放在这一份里：它的入参就是这里的 ``file_id``，认不出图时
+「取件取不到」和「没打模型」是同一个前提，两个用例共用一套临时目录与替身。
+
+用例只往临时目录写，不碰运行时那一份 ``app/uploads/``；跑完把改过的环境变量还原回原样，
+不留给同进程的后一个套件（这一条在 flow_api_test 那边已经欠过一次）。
+"""
+import base64
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import httpx
+
+_APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _APP_ROOT not in sys.path:
+    sys.path.insert(0, _APP_ROOT)
+
+from common import runtime  # noqa: E402
+
+API_KEY = "***"
+
+# 1x1 的 PNG：够浏览器和类型判断认成图片，不必往仓库里塞二进制素材
+_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
+
+def _build_app():
+    from fastapi import FastAPI
+
+    from api import routers
+
+    app = FastAPI()
+    for r in routers:
+        app.include_router(r)
+    return app
+
+
+class _UploadBase(unittest.IsolatedAsyncioTestCase):
+    """鉴权依赖要设置中心、设置中心要库 —— 所以这一份也得起临时 sqlite + runtime。"""
+
+    _TOUCH = ("FLOW_DB_URL", "API_KEY", "FLOW_WORKER_CONCURRENCY", "FLOW_RUNTIME")
+
+    async def asyncSetUp(self) -> None:
+        from common import uploads as up
+
+        self._env_backup = {k: os.environ.get(k) for k in self._TOUCH}
+        self.tmpdir = Path(tempfile.mkdtemp(prefix="upload_test_"))
+        db = os.path.join(self.tmpdir, "upload.db").replace("\\", "/")
+        os.environ["FLOW_DB_URL"] = f"sqlite+aiosqlite:///{db}"
+        os.environ["API_KEY"] = API_KEY
+        os.environ["FLOW_WORKER_CONCURRENCY"] = "1"
+        # 这一份只验「存进去取得回来」，不跑任务：关掉运行时就只连库、不拉 worker
+        # 和回调分发（回调客户端会去解析代理环境，测试里没必要趟这一趟）。
+        os.environ["FLOW_RUNTIME"] = "off"
+
+        self.up = up
+        self.updir = self.tmpdir / "uploads"
+        # 存件路由与取件尺子都读 common/uploads.UPLOAD_DIR，换掉它等于换掉落盘位置
+        self._patch = mock.patch.object(up, "UPLOAD_DIR", self.updir)
+        self._patch.start()
+
+        await runtime.start_runtime()
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=_build_app()),
+            base_url="http://svc",
+            headers={"X-API-Key": API_KEY},
+            timeout=30,
+        )
+
+    async def asyncTearDown(self) -> None:
+        await self.client.aclose()
+        await runtime.stop_runtime(drain_secs=2)
+        self._patch.stop()
+        for k, v in self._env_backup.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    async def _post(self, filename: str, data: bytes, ctype: str) -> dict:
+        r = await self.client.post(
+            "/api/upload", files={"file": (filename, data, ctype)}
+        )
+        return r.json()
+
+
+class TestUploadFetch(_UploadBase):
+    async def test_image_roundtrip_is_byte_identical(self) -> None:
+        """传进去的图和取回来的图一模一样，且只带图片该有的类型。"""
+        body = await self._post("抓图.png", _PNG, "image/png")
+        self.assertTrue(body["ok"], body)
+        fid = body["data"]["file_id"]
+        self.assertRegex(fid, r"\A[0-9a-f]{32}\Z")
+
+        r = await self.client.get(f"/api/upload/{fid}")
+        self.assertEqual(r.content, _PNG)
+        self.assertEqual(r.headers["content-type"], "image/png")
+        self.assertEqual(r.headers["x-content-type-options"], "nosniff")
+
+    async def test_saved_inside_uploads_dir(self) -> None:
+        """saved_path 必须落在 uploads/ 里：客户端文件名不参与拼接，只留后缀。"""
+        body = await self._post("../../evil.png", _PNG, "image/png")
+        self.assertTrue(body["ok"], body)
+        self.assertTrue(
+            Path(body["data"]["saved_path"]).resolve().is_relative_to(
+                self.updir.resolve()
+            ),
+            body["data"]["saved_path"],
+        )
+
+    async def test_non_image_upload_is_not_served(self) -> None:
+        """非图片后缀的上传件不许被当内容取回 —— 这条一松就是上传即 XSS。"""
+        body = await self._post("x.html", b"<script>alert(1)</script>", "text/html")
+        self.assertTrue(body["ok"], body)
+        fid = body["data"]["file_id"]
+        self.assertTrue((self.updir / f"{fid}.html").exists())
+
+        r = await self.client.get(f"/api/upload/{fid}")
+        env = r.json()
+        self.assertFalse(env["ok"])
+        self.assertEqual(env["code"], "FILE_NOT_FOUND")
+        self.assertNotIn("alert", r.text)
+
+    async def test_missing_file_id_reports_not_found(self) -> None:
+        env = (await self.client.get(f"/api/upload/{'0' * 32}")).json()
+        self.assertFalse(env["ok"])
+        self.assertEqual(env["code"], "FILE_NOT_FOUND")
+
+    async def test_weird_file_id_never_reads_a_file(self) -> None:
+        """只认 32 位十六进制：带点、带斜杠、编码过的都不许吐字节。
+
+        编码过的 ``../..`` 到底落在取件路由还是 404 由 ASGI 的路径解码决定，两种都算挡在
+        门外 —— 断言只看一件事：拿不到任何文件内容。
+        """
+        await self._post("抓图.png", _PNG, "image/png")
+        for bad in ("not-a-hex-id", "Z" * 32, "0" * 31, "0" * 33,
+                    "%2e%2e%2f%2e%2e%2fapp%2fmain"):
+            r = await self.client.get(f"/api/upload/{bad}")
+            self.assertNotIn(_PNG, r.content, bad)
+            self.assertNotIn("image/png", r.headers.get("content-type", ""), bad)
+            if r.status_code == 200:
+                self.assertEqual(r.json()["code"], "INVALID_FILE_ID", bad)
+            else:
+                self.assertIn(r.status_code, (404, 405), bad)
+
+    async def test_fetch_route_stays_out_of_openapi(self) -> None:
+        """对外契约快照里没有取件这一条：POST /api/upload 才是交付出去的那个口。"""
+        paths = (await self.client.get("/openapi.json")).json()["paths"]
+        self.assertIn("/api/upload", paths)
+        self.assertNotIn("/api/upload/{file_id}", paths)
+
+
+class _RegionBase(_UploadBase):
+    """候选区域这一条只打桩最下面那层：清洗闸、重试、换档、错误码全照真跑。"""
+
+    async def asyncSetUp(self) -> None:
+        from common import alarm_core as core
+
+        await super().asyncSetUp()
+        self.core = core
+        self.vl = _ScriptedVl()
+        patch = mock.patch.object(core, "vl_completion", self.vl)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    async def _upload(self, data: bytes = _PNG, name: str = "抓图.png") -> str:
+        body = await self._post(name, data, "image/png")
+        self.assertTrue(body["ok"], body)
+        return body["data"]["file_id"]
+
+    async def _regions(self, fid: str):
+        return await self.client.post("/api/ai/regions", json={"file_id": fid})
+
+
+class _ScriptedVl:
+    def __init__(self, *replies) -> None:
+        self.replies = list(replies) or [_OK_REGIONS]
+        self.calls = []
+
+    async def __call__(self, system, user, image_url, **kwargs):  # noqa: ARG002
+        self.calls.append({"system": system, "user": user, "image_url": image_url})
+        item = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    @property
+    def n(self) -> int:
+        return len(self.calls)
+
+
+_OK_REGIONS = json.dumps({"regions": [
+    {"name": "店门口", "bbox": [0.36, 0.05, 0.76, 0.23]},
+    {"name": "电动车停放区", "bbox": [380, 800, 700, 990]},
+]}, ensure_ascii=False)
+
+class TestRegionRecognition(_RegionBase):
+    async def test_regions_are_cleaned_before_they_reach_the_page(self) -> None:
+        """脏输出从接口上就得是干净的：0~1000 归一化、越界与同名剔除、条数截到上限。"""
+        self.vl.replies = [json.dumps({"regions": [
+            {"name": "店门口", "bbox": [0.1, 0.1, 0.5, 0.4]},
+            {"name": "人行通道", "bbox": [1, 240, 350, 420]},
+            {"name": "框反了", "bbox": [0.9, 0.1, 0.2, 0.5]},
+            {"name": "超出 1000", "bbox": [0, 0, 3000, 3000]},
+            {"name": "店门口", "bbox": [0.6, 0.6, 0.8, 0.9]},
+            {"name": "", "bbox": [0.1, 0.6, 0.3, 0.9]},
+            {"name": "没框"},
+        ] + [{"name": f"凑数{i}", "bbox": [0.01 * i, 0.9, 0.01 * i + 0.05, 0.99]}
+             for i in range(1, 8)]}, ensure_ascii=False)]
+        env = (await self._regions(await self._upload())).json()
+        self.assertTrue(env["ok"], env)
+        got = env["data"]["regions"]
+        names = [r["name"] for r in got]
+        self.assertEqual(names[:2], ["店门口", "人行通道"], got)
+        self.assertEqual(len(got), self.core.REGION_LIMIT, got)
+        self.assertNotIn("框反了", names)
+        self.assertNotIn("超出 1000", names)
+        self.assertNotIn("没名字", names)
+        self.assertEqual(got[1]["bbox"], [0.001, 0.24, 0.35, 0.42], got[1])
+
+    async def test_the_image_goes_inline_as_base64(self) -> None:
+        """上传件没有公网地址：送出去的必须是 data: 内联，而不是 127.0.0.1 那条取件地址。"""
+        await self._regions(await self._upload())
+        sent = self.vl.calls[-1]["image_url"]
+        self.assertTrue(sent.startswith("data:image/png;base64,"), sent[:40])
+        self.assertIn(base64.b64encode(_PNG).decode(), sent)
+        self.assertNotIn("127.0.0.1", sent)
+
+    async def test_envelope_carries_only_the_contract_fields(self) -> None:
+        """data 里只有 regions、耗时、这一单的 token 账：实际出结果的是哪一档属排障，不跟回去。
+
+        ``usage`` 是这一路唯一的记账出口 —— 配置时的区域识别既不落任务行也不落步骤行，
+        账不跟着响应回去就等于没记。几次尝试各扣多少、备用档那笔怎么算见
+        :mod:`tests.alarm_usage_account_test`；这里替身不写桶，所以读到的是空 dict
+        （空 = 打了模型但网关没回 usage，跟「没打模型」的 ``{"calls": 0}`` 分得开）。
+        """
+        env = (await self._regions(await self._upload())).json()
+        self.assertEqual(sorted(env["data"]), ["elapsed_ms", "regions", "usage"], env["data"])
+        self.assertGreaterEqual(env["data"]["elapsed_ms"], 0)
+
+    async def test_empty_regions_is_a_success_not_an_error(self) -> None:
+        """模型说「这张图切不出功能区」是合法回答，页面据此提示用户自己画。"""
+        self.vl.replies = [json.dumps({"regions": []}, ensure_ascii=False)]
+        env = (await self._regions(await self._upload())).json()
+        self.assertTrue(env["ok"], env)
+        self.assertEqual(env["data"]["regions"], [])
+
+    async def test_unknown_file_id_does_not_burn_a_call(self) -> None:
+        env = (await self._regions("0" * 32)).json()
+        self.assertFalse(env["ok"])
+        self.assertEqual(env["code"], "FILE_NOT_FOUND")
+        self.assertEqual(self.vl.n, 0)
+
+    async def test_oversized_image_is_refused_before_the_call(self) -> None:
+        from common import uploads
+
+        with mock.patch.object(uploads, "MAX_IMAGE_BYTES", len(_PNG) - 1):
+            env = (await self._regions(await self._upload())).json()
+        self.assertFalse(env["ok"])
+        self.assertEqual(env["code"], "IMAGE_UNAVAILABLE")
+        self.assertIn("MB", env["error"])
+        self.assertEqual(self.vl.n, 0)
+
+    async def test_transport_failure_keeps_the_seven_codes(self) -> None:
+        self.vl.replies = [httpx.TimeoutException("too slow")]
+        env = (await self._regions(await self._upload())).json()
+        self.assertFalse(env["ok"])
+        self.assertEqual(env["code"], "MODEL_TIMEOUT")
+
+    async def test_garbage_reply_is_feeded_back_three_times(self) -> None:
+        """回灌三遍才认输，且最后一遍的错误码是「解析不出来」而不是被吞成成功。"""
+        self.vl.replies = ["这不是 JSON"]
+        env = (await self._regions(await self._upload())).json()
+        self.assertFalse(env["ok"])
+        self.assertEqual(env["code"], "AI_PARSE_FAILED")
+        self.assertEqual(self.vl.n, 3, self.vl.n)
+        self.assertIn("上次输出不符合约定 Schema", self.vl.calls[-1]["user"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

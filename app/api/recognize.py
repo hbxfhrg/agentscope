@@ -57,6 +57,10 @@ class RecognizeRequest(BaseModel):
     device_id: Optional[str] = None
     captured_at: Optional[str] = Field(default=None,
                                        description="拍摄时间（含时区），由宏视随告警事件携带")
+    image_width: Optional[int] = Field(
+        default=None, description="抓图像素宽，由宏视携带；AI 侧不下载图片、原样回显")
+    image_height: Optional[int] = Field(
+        default=None, description="抓图像素高，由宏视携带；AI 侧不下载图片、原样回显")
     config: AlarmConfig = Field(default_factory=AlarmConfig)
     callback_url: Optional[str] = Field(
         default=None, description="给了就走异步：立即 202 回执，终态时回调此地址")
@@ -71,6 +75,7 @@ def _strip_engine_prefix(msg: str) -> str:
 def _payload(req: RecognizeRequest) -> dict:
     return {"image_url": req.image_url, "captured_at": req.captured_at,
             "event_id": req.event_id, "device_id": req.device_id,
+            "image_width": req.image_width, "image_height": req.image_height,
             "config": req.config.model_dump()}
 
 

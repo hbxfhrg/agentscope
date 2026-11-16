@@ -10,6 +10,7 @@ from fastapi import APIRouter
 
 from common import alarm_core as core
 from common import alarm_sim as sim
+from common import uploads
 from common.result import fail_envelope, ok_envelope
 
 router = APIRouter()
@@ -17,13 +18,19 @@ router = APIRouter()
 
 @router.get("/api/ai/sim/scripts")
 async def sim_scripts(scene: str | None = None) -> dict:
-    """剧本清单 + 可选场景。给了不支持的 scene 就退回默认场景，不报错。"""
+    """剧本清单 + 可选场景。给了不支持的 scene 就退回默认场景，不报错。
+
+    ``max_image_bytes`` 是「本地图片」那一路的尺寸闸，现读 :mod:`common.uploads`
+    那一处权威：前端拿它写提示、也在上传前拦一道，自己不再抄一遍数字。抄过一次就
+    出现过「前端说 8MB、后端放行 12MB」这种两边各自演的情形。
+    """
     scenes = core.supported_scenes()
     return ok_envelope({
         "scenes": scenes,
         "scene": scene if scene in scenes else scenes[0],
         "events": core.supported_events(),
         "abstract_mute_keywords": core.ABSTRACT_MUTE_KEYWORDS,
+        "max_image_bytes": uploads.MAX_IMAGE_BYTES,
         "scripts": sim.scripts(scene),
     }, valuetype="json")
 

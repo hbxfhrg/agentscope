@@ -219,6 +219,32 @@ export function KB(n) {
   return `${(v / 1024 / 1024).toFixed(2)} MB`;
 }
 
+// 模型用量那一格。四格数字来自 ``flow_tasks.usage_*``（单任务）或它们的 SUM（按家汇总），
+// 两边键名同一套，所以这一处格式化能同时喂任务列表的每一行、租户账目和门户。
+// 返回 {head, detail}：表格那一列只放得下 head（调用次数），把入/出/缓存塞进去会把行挤散；
+// 卡片那一屏 head 做大字、detail 做副行。分两处写数字迟早有一处的口径和另一处对不上。
+// 一处不出数就全出数，一处没账就整格「—」：历史任务在记账列落地之前跑完，读出来是四个 0，
+// 印成「0 次 · 0」会被当成「这条没花模型」，那是假账。
+export function tokensText(usage) {
+  const u = usage || {};
+  const calls = Number(u.llm_calls || 0);
+  const tin = Number(u.tokens_prompt || 0);
+  const tout = Number(u.tokens_completion || 0);
+  const cached = Number(u.tokens_cached || 0);
+  if (!calls && !tin && !tout) return { empty: true, head: "—", detail: "没有记账" };
+  const hit = tin >= 1000 ? ` · 缓存占 ${Math.round((cached / tin) * 100)}%` : "";
+  return {
+    empty: false,
+    head: `${calls} 次`,
+    detail: `入 ${nfmt(tin)} / 出 ${nfmt(tout)}${hit}`,
+  };
+}
+
+// token 动辄几万，四位一切比 MB 那套更常用；不给小数，读的人要的是量级
+function nfmt(v) {
+  return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
 export function ago(iso) {
   if (!iso) return "-";
   const t = new Date(iso.endsWith("Z") ? iso : iso + "Z").getTime();

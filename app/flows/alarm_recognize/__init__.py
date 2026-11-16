@@ -24,6 +24,7 @@ FLOW_META = {
             "focus_hit", "mute_hit", "targets",
             "summary", "rationale", "business_reason",
             "time_in_range", "suggest_alarm",
+            "image_width", "image_height",
         ],
     },
 }

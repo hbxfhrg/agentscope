@@ -29,6 +29,7 @@ import {
   STATUS_META,
   ago,
   inputStyle,
+  tokensText,
   when,
 } from "../ui.jsx";
 
@@ -374,6 +375,7 @@ export default function PortalPage() {
   }
 
   const u = usage || me.usage || {};
+  const tk = tokensText(u);
   // 「调的哪个方法」的下拉只列这一家真调过的：门户拿不到后台那份流程注册表
   // （/api/flow/* 是后台侧接口，租户钥匙进去是 403），而且这个口径正是这一屏要回答的。
   const flowOpts = (me.usage && me.usage.flows) || [];
@@ -459,6 +461,9 @@ export default function PortalPage() {
             value={KB(u.step_raw_bytes)}
             sub={u.step_rows ? `${u.step_rows} 步 · 压缩后 ${KB(u.step_stored_bytes)}` : "尚无步骤记录"}
           />
+          {/* 这四格数字是 flow_tasks 上那四列的 SUM：调用次数 + 输入/输出/缓存命中 token。
+              钱不在这里 —— 换成本要一张价目表，后台没有，就不在客户屏上编一个数。 */}
+          <Stat label="模型用量" value={tk.head} sub={tk.detail} />
         </div>
 
         <Panel

@@ -8,8 +8,13 @@
 字段固定四个：
     ok        执行结果（True/False）
     valuetype 结果类型（text / json / object / list ...，方便下游按类型处理）
-    data      返回值（业务数据；失败时为 None）
+    data      返回值（业务数据；失败时默认 None）
     error     出错信息（成功时为 None）
+
+``data`` 在失败时默认还是空的，但 :meth:`Result.fail` 允许带一份：模型打了三遍都没出合规
+结果，钱是三遍真花掉的，返回体却因为 ``ok=False`` 整个被丢掉，这笔支出就永远落不到账上。
+带出去的只有记账这一类小东西（token 数），不是把半成品结果当成功往外发 —— 判成功的
+仍然是 ``ok``，下游按 ``ok`` 分支的代码一行都没变。
 
 第五个 ``code`` 是**可选**的，只在失败且能归进文档 §5.4.4.5 那七类异常时才出现（码表见
 :mod:`common.error_codes`）。为什么可选而不是必填：这四格是全工程通用的形状，流程内部
@@ -43,8 +48,8 @@ class Result:
 
     @classmethod
     def fail(cls, error: str, valuetype: str = "object",
-             code: str | None = None) -> "Result":
-        return cls(ok=False, valuetype=valuetype, data=None, error=error, code=code)
+             code: str | None = None, data: Any = None) -> "Result":
+        return cls(ok=False, valuetype=valuetype, data=data, error=error, code=code)
 
     def to_dict(self) -> dict:
         d = {
@@ -71,10 +76,20 @@ class Result:
 
 # ---- API 层便捷函数：直接返回信封 dict ----
 
+def billed(usage: dict | None) -> dict:
+    """失败信封里那格记账：``{"usage": …}``，给 :meth:`Result.fail` 的 ``data`` 用。
+
+    单独一个函数是因为这一步在两条值守流程里出现六次，六处都手写 ``{"usage": usage}``
+    的话，「失败也要带账」这条约定就散成了六个可能写歪的地方。空桶照原样出去（``{}``
+    = 打出去了但网关没回 usage），不给 0：0 次是「确实没打模型」，那是另一件事。
+    """
+    return {"usage": usage or {}}
+
+
 def ok_envelope(data: Any = None, valuetype: str = "object") -> dict:
     return Result.success(data, valuetype).to_dict()
 
 
 def fail_envelope(error: str, valuetype: str = "object",
-                  code: str | None = None) -> dict:
-    return Result.fail(error, valuetype, code).to_dict()
+                  code: str | None = None, data: Any = None) -> dict:
+    return Result.fail(error, valuetype, code, data).to_dict()

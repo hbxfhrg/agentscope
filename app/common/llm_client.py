@@ -10,6 +10,7 @@
 → api 包 → api/__init__ → api.flow → flows，半初始化）。这里只是基础设施，不属于路由。
 """
 import asyncio
+import contextvars
 import json
 import os
 import time
@@ -107,8 +108,60 @@ def _request_timeout(override: float | None = None,
     return secs
 
 
+def _delta(data: dict) -> dict:
+    """这一次响应的增量账（只算数字；``model`` 以最后一次为准，见 :func:`merge_usage`）。
+
+    单独一格是因为同一份账要同时写两处：调用方自备的那只桶（进步骤正文的 ``quality``）
+    和任务级总账（进 ``flow_tasks`` 那几列）。判据写两遍迟早漂，所以这里只产一份。
+    """
+    out: dict[str, Any] = {}
+    usage = data.get("usage") or {}
+    for src, dst in (("prompt_tokens", "prompt"), ("completion_tokens", "completion"),
+                     ("total_tokens", "total")):
+        if isinstance(usage.get(src), (int, float)):
+            out[dst] = int(usage[src])
+    details = usage.get("prompt_tokens_details") or {}
+    if isinstance(details.get("cached_tokens"), (int, float)):
+        out["cached"] = int(details["cached_tokens"])
+    out_details = usage.get("completion_tokens_details") or {}
+    if isinstance(out_details.get("reasoning_tokens"), (int, float)):
+        out["reasoning"] = int(out_details["reasoning_tokens"])
+    if data.get("model"):
+        # 服务端回的名字为准：别名（qwen-max 这种）展开成哪一代，账上要说实话
+        out["model"] = data["model"]
+    out["calls"] = 1
+    return out
+
+
+#: 任务级总账本：这一次执行（含并行子步、后台步骤）里所有真打上来的调用。
+#: 由 worker 在跑流程前绑好（:func:`open_task_usage`），收尾时写进任务行。
+_task_usage: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "llm_task_usage", default=None)
+
+
+def open_task_usage() -> dict:
+    """给当前执行开一本任务级总账，返回那只桶给调用方收尾时读。
+
+    为什么用 ContextVar 而不是把这只桶一路传下去：调用点在几十处（流程步骤、提示词
+    解析、区域识别的直连接口），传参要么改一遍签名，要么每处记得传 —— 漏一处就是漏记。
+    ``asyncio.create_task`` 复制的是**同一个 dict 的引用**，所以并行子步和后台步骤写的
+    是同一本；就地累加、绝不重新绑定，「一本账」全靠这一点。
+
+    没绑过的地方（直连接口、单测、接口示例）读到 ``None``，:func:`add_usage` 那一头
+    就跳过 —— 少记一处好过错记到别的任务头上。
+    """
+    bucket: dict[str, Any] = {}
+    _task_usage.set(bucket)
+    return bucket
+
+
+def task_usage() -> dict | None:
+    """当前这本任务总账；没绑过给 ``None``。"""
+    return _task_usage.get()
+
+
 def add_usage(bucket: dict | None, data: dict) -> None:
-    """把一次响应的 token 账记进 bucket（就地累加）。
+    """把一次响应的 token 账记进 bucket（就地累加），顺带记进任务级总账。
 
     为什么要有这个：整条链路的成本估算之前全靠「字数 × 系数」倒推，缓存到底命中没有
     只能信文档。OpenAI 兼容模式把真实数字放在 ``usage.prompt_tokens_details`` 里，
@@ -116,24 +169,18 @@ def add_usage(bucket: dict | None, data: dict) -> None:
 
     累加而不是覆盖：一次 ``chat_with_retry`` 可能真打了 2~3 遍，重试那几遍的钱
     也得算在这次调用头上，不然「重试很便宜」这个错觉会一直留在报表里。
+
+    这是**全工程唯一的计费点**（两个调用点都在 ``resp.raise_for_status()`` 之后，
+    所以打不通的那些遍记 0），任务级汇总只从这里读，别再第二处 ``+=``。
     """
-    if bucket is None:
+    ambient = _task_usage.get()
+    if bucket is None and ambient is None:
         return
-    usage = data.get("usage") or {}
-    for src, dst in (("prompt_tokens", "prompt"), ("completion_tokens", "completion"),
-                     ("total_tokens", "total")):
-        if isinstance(usage.get(src), (int, float)):
-            bucket[dst] = bucket.get(dst, 0) + int(usage[src])
-    details = usage.get("prompt_tokens_details") or {}
-    if isinstance(details.get("cached_tokens"), (int, float)):
-        bucket["cached"] = bucket.get("cached", 0) + int(details["cached_tokens"])
-    out_details = usage.get("completion_tokens_details") or {}
-    if isinstance(out_details.get("reasoning_tokens"), (int, float)):
-        bucket["reasoning"] = bucket.get("reasoning", 0) + int(out_details["reasoning_tokens"])
-    if data.get("model"):
-        # 服务端回的名字为准：别名（qwen-max 这种）展开成哪一代，账上要说实话
-        bucket["model"] = data["model"]
-    bucket["calls"] = bucket.get("calls", 0) + 1
+    delta = _delta(data)
+    if bucket is not None:
+        merge_usage(bucket, delta)
+    if ambient is not None:
+        merge_usage(ambient, delta)
 
 
 def merge_usage(dst: dict | None, src: dict | None) -> dict:

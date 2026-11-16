@@ -23,6 +23,7 @@ import {
   ago,
   stepColor,
   stepMeta,
+  tokensText,
   when,
 } from "./ui.jsx";
 
@@ -212,6 +213,7 @@ export default function TaskRunLayer({ detail, err, onClose, who }) {
   const result = detail.result || {};
   const cb = CALLBACK_META[detail.callback_status] || detail.callback_status || "-";
   const cbLine = detail.callback_code ? `${cb} · HTTP ${detail.callback_code}` : cb;
+  const tk = tokensText(detail.usage);
   // 归属：详情接口只有 tenant_id，名字由列表那一行带进来（名字整批从租户缓存取，
   // 这里不为一屏档案再打一次租户接口）。没带进来就退成把 ID 摊开，至少能拿去筛。
   const whoLine = detail.tenant_id ? who || detail.tenant_id : "后台/未登记";
@@ -246,6 +248,9 @@ export default function TaskRunLayer({ detail, err, onClose, who }) {
           <KV k="开始" v={detail.started_at ? `${ago(detail.started_at)} · ${when(detail.started_at)}` : "还没开始"} />
           <KV k="结束" v={detail.finished_at ? `${ago(detail.finished_at)} · ${when(detail.finished_at)}` : "进行中"} />
           <KV k="耗时" v={detail.elapsed_ms != null ? `${detail.elapsed_ms} ms` : "-"} />
+          {/* 这一条任务真打上来的模型账（flow_tasks 上那四列）。上面租户账的每一格就是
+              这些单行数字按家加出来的，所以两边能一条条对回去。 */}
+          <KV k="模型用量" v={tk.empty ? tk.head : `${tk.head} · ${tk.detail}`} />
           <KV k="会话" v={detail.session_id || "-"} mono />
         </div>
       </div>

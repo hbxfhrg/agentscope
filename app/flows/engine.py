@@ -7,15 +7,17 @@
 统一返回结构 StepResult：
     ok    执行结果（True/False）
     valuetype  结果类型（text / json / object / list ...，方便下游按类型处理）
-    data  返回值（业务数据，失败时为 None）
+    data  返回值（业务数据，失败时默认 None；带记账时是一小份 dict，见 common/result.py）
     error 出错信息（成功时为 None）
 步骤可以直接 return StepResult，也可以 return 裸值（引擎自动包装，兼容旧写法）。
+失败步骤的 data 走 trace 的 ``failed_data`` 出去：串行步骤失败不落步骤行，trace 是唯一出口。
 """
 import asyncio
 import inspect
 import time
 from typing import Any, Awaitable, Callable
 
+from common import error_codes as ec  # 失败原因里的码：判「这句重投一遍有没有可能变好」
 from common.result import Result as StepResult  # 统一返回结构（全工程共用，见 common/result.py）
 from common.flow_store import MemoryStore  # 状态存储实现（内存版；DB 版见 DbStore）
 
@@ -45,6 +47,10 @@ class FlowFailure(RuntimeError):
       * False —— 步骤自己 return StepResult.fail，那是业务判定「这事做不成」
         （如需求超出能力范围）。重跑只会再烧一次模型调用，还会把同步接口
         按退避表（30s/120s/…）卡住好几分钟，调用方拿到的是「还在跑」这种误导。
+
+    并行组是这两类的叠加，判据是「这一组有没有可能变成全绿」：组里既有抛异常的
+    子步、又躺着一句确定性业务结论时，重投只会把没命中的子步再喂一遍模型，而那
+    句结论照样不过 —— 所以按 False 收（见下面并行分支的注释）。
     """
 
     def __init__(self, message: str, *, retryable: bool = True) -> None:
@@ -72,14 +78,44 @@ def _wrap(res: Any) -> StepResult:
     return StepResult.success(res)
 
 
+def _is_envelope(val: Any) -> bool:
+    """这份 store 值是不是一份「步骤结果信封」，而不是步骤自己产的正文。"""
+    if not isinstance(val, dict):
+        return False
+    keys = set(val.keys())
+    return keys == _STEPRESULT_KEYS or (_STEPRESULT_KEYS < keys <=
+                                        _STEPRESULT_KEYS | _STEPRESULT_EXTRA)
+
+
 def _unwrap(val: Any) -> Any:
-    """从 store 读回时还原：统一结构 dict → 取 data；裸值 → 原样。"""
-    if isinstance(val, dict):
-        keys = set(val.keys())
-        if keys == _STEPRESULT_KEYS or (_STEPRESULT_KEYS < keys <=
-                                        _STEPRESULT_KEYS | _STEPRESULT_EXTRA):
-            return val["data"]
+    """从 store 读回时还原：统一结构 dict → 取 data；裸值 → 原样。
+
+    ``ok=False`` 的信封给 None，即使它带了 ``data``：失败步骤带的那一格是记账（见
+    common/result.py），不是这一步的产出。并行组的失败信封今天也会落进步骤行，断点
+    续跑时若把 ``{"usage": …}`` 当感知结果喂给规则匹配，出来的是一条**看着正常**的
+    报警判定 —— 拿不到结果应当响亮地坏，不许悄悄地错。
+    """
+    if _is_envelope(val):
+        return None if val.get("ok") is False else val["data"]
     return val
+
+
+async def _cached_row(store: "MockStore", fid: str, name: str) -> Any:
+    """取这一步的缓存；**只有成功的步骤行才算命中**，没命中给 None。
+
+    ``store.has`` 只问名字在不在，而失败子步的整份信封也落行（见下面并行分支的
+    ``store.put``）。拿「行存在」当命中，重跑时失败那一步就被当缓存跳过去，下游读到的
+    是上一遍失败信封里的 ``data``（记账那格，不是结论），任务却报成功 —— 钱没再花，
+    结论也没再出。所以这里按信封的 ``ok`` 判，不看行存不存在。
+
+    命中时返回的一定是那份行（成功信封是 dict），因此 None 只表示「没命中」。
+    """
+    if not await store.has(fid, name):
+        return None
+    row = await store.get(fid, name)
+    if _is_envelope(row) and row.get("ok") is False:
+        return None
+    return row
 
 
 class MockStore(MemoryStore):
@@ -408,8 +444,8 @@ class Flow:
         for i, spec in enumerate(self._steps):
             if i < start:                      # 断点续跑：恢复前序步骤结果到 ctx 与 trace
                 if spec["kind"] == "serial":
-                    if await store.has(fid, spec["name"]):
-                        sd = await store.get(fid, spec["name"])
+                    sd = await _cached_row(store, fid, spec["name"])
+                    if sd is not None:
                         ctx[spec["name"]] = _unwrap(sd)
                         trace.append({"step": spec["name"], "status": "cached",
                                       "valuetype": sd.get("valuetype", "object"),
@@ -418,16 +454,16 @@ class Flow:
                     group_trace = []
                     for f in spec["steps"]:
                         sn = _step_meta(f)["name"]
-                        if await store.has(fid, sn):
-                            sd = await store.get(fid, sn)
+                        sd = await _cached_row(store, fid, sn)
+                        if sd is not None:
                             ctx[sn] = _unwrap(sd)
                             group_trace.append({"step": sn, "status": "cached",
                                                 "valuetype": sd.get("valuetype", "object")})
                     trace.append({"step": spec["name"], "status": "cached",
                                   "group": group_trace, "duration_ms": 0})
                 else:  # background
-                    if await store.has(fid, spec["name"]):
-                        sd = await store.get(fid, spec["name"])
+                    sd = await _cached_row(store, fid, spec["name"])
+                    if sd is not None:
                         ctx[spec["name"]] = _unwrap(sd)
                         trace.append({"step": spec["name"], "status": "background_started"})
                 continue
@@ -436,8 +472,8 @@ class Flow:
                 name, fn = spec["name"], spec["fn"]
                 max_a = spec.get("max_attempts", 1)
                 validate = spec.get("validate")
-                if await store.has(fid, name):  # 已完成则取缓存
-                    sd = await store.get(fid, name)
+                sd = await _cached_row(store, fid, name)   # 成功过才取缓存
+                if sd is not None:
                     ctx[name] = _unwrap(sd)
                     trace.append({"step": name, "status": "cached", "duration_ms": 0})
                     _emit(name, "done")
@@ -496,9 +532,15 @@ class Flow:
                         continue
                     # 重试次数用尽
                     await store.mark_failed(fid, name, last_err)
-                    trace.append({"step": name, "status": "failed",
-                                  "valuetype": sr.valuetype, "duration_ms": dur,
-                                  "attempts": attempt, "error": last_err})
+                    item = {"step": name, "status": "failed",
+                            "valuetype": sr.valuetype, "duration_ms": dur,
+                            "attempts": attempt, "error": last_err}
+                    # 失败信封也可以带正文（见 common/result.py）：串行步骤失败不落步骤行，
+                    # trace 是这一步唯一的出口，而「三次都没出合规结果」那几遍是真花了钱的。
+                    # 引擎不认识里面的键名，只搬运 —— 今天全工程只有值守那几步用它记账。
+                    if sr.data:
+                        item["failed_data"] = sr.data
+                    trace.append(item)
                     _emit(name, "done")
                     # 步骤自己返回的失败 = 业务结论，不值得队列重跑；抛出来的异常
                     # 才可能是抖动/超时，交给任务层按退避表重试。
@@ -512,14 +554,14 @@ class Flow:
                 gname = spec["name"]
                 steps = spec["steps"]
                 names = [_step_meta(f)["name"] for f in steps]
-                cached = True
+                cached_rows: dict[str, Any] = {}
                 for sn in names:            # 缓存检查（逐个 await，避免生成器里 await 的坑）
-                    if not await store.has(fid, sn):
-                        cached = False
-                        break
-                if cached:
+                    sd = await _cached_row(store, fid, sn)
+                    if sd is not None:
+                        cached_rows[sn] = sd
+                if len(cached_rows) == len(names):   # 空组同样算命中：没东西要跑
                     for sn in names:
-                        sd = await store.get(fid, sn)
+                        sd = cached_rows[sn]
                         ctx[sn] = _unwrap(sd)
                         trace.append({"step": sn, "status": "cached",
                                       "valuetype": sd.get("valuetype", "object"),
@@ -527,19 +569,31 @@ class Flow:
                     trace.append({"step": gname, "status": "cached", "duration_ms": 0})
                     _emit(gname, "done")
                     continue
+                # 只重跑没成功的那几个。组里一个子步失败就把整组再喂一遍模型，等于让
+                # 已经出过结果的兄弟白再花一次钱 —— 结论不会变，账却多了一笔。
+                pending = [f for f in steps
+                           if _step_meta(f)["name"] not in cached_rows]
+                for sn in names:
+                    if sn in cached_rows:
+                        ctx[sn] = _unwrap(cached_rows[sn])
                 try:
                     ts = time.monotonic()
                     if names:               # 并行组整体开始（current=组名，子步只 emit done）
                         _emit(gname, "start")
                     results = await asyncio.gather(
-                        *(f(ctx) for f in steps), return_exceptions=True
+                        *(f(ctx) for f in pending), return_exceptions=True
                     )
                     dur = int((time.monotonic() - ts) * 1000)
-                    group_trace: list[dict] = []
+                    group_trace: list[dict] = [
+                        {"step": sn, "status": "cached",
+                         "valuetype": cached_rows[sn].get("valuetype", "object"),
+                         "duration_ms": 0}
+                        for sn in names if sn in cached_rows]
                     ok = True
                     group_from_exc = False  # 组里有子步是「抛异常失败」还是「自己返回失败」
                     failures: list[tuple[str, str]] = []  # (子步名, 失败原因)，给上面的消息用
-                    for f, res in zip(steps, results):
+                    business_errors: list[str] = []  # 「自己返回失败」那几条原因，判重投值不值
+                    for f, res in zip(pending, results):
                         sn = _step_meta(f)["name"]
                         if isinstance(res, Exception):
                             ok = False
@@ -557,10 +611,14 @@ class Flow:
                                     "valuetype": sr.valuetype}
                             if sr.error:
                                 item["error"] = sr.error
+                            # 失败子步的 data 不在这里另抄一份：上面那句 store.put 已经把
+                            # 整份信封落进步骤行，读侧（decorate_trace）从行里补 data。串行
+                            # 才需要 failed_data —— 串行失败不落步骤行，trace 是唯一出口。
                             group_trace.append(item)
                             if not sr.ok:
                                 ok = False
                                 failures.append((sn, sr.error or "unknown"))
+                                business_errors.append(sr.error or "unknown")
                                 await store.mark_failed(fid, sn, sr.error or "unknown")
                         _emit(sn, "done")
                     if not ok:
@@ -570,9 +628,16 @@ class Flow:
                             {"step": gname, "status": "failed",
                              "group": group_trace, "duration_ms": dur}
                         )
+                        # 整组重投的前提：这一组**有可能**变成全绿。抛异常那一路（连不上、
+                        # 超时）换个时间再试有意义，但组里只要躺着一句确定性结论（超边界、
+                        # 字段缺、值不合规，以及没码的业务判定），重跑多少遍都是这句失败 ——
+                        # 而每次重投都会把没命中的子步再喂一遍模型。一个打不通 + 一个答不上
+                        # 那种混着failed 的组，钱全花在「答不上」那步的三遍重试上。
+                        # 判据只在 :func:`common.error_codes.is_transient` 那一格。
                         raise FlowFailure(
                             _group_failure_msg(failures),
-                            retryable=group_from_exc,
+                            retryable=group_from_exc
+                            and all(ec.is_transient(e) for e in business_errors),
                         )
                     for gtr in group_trace:
                         trace.append(dict(gtr))

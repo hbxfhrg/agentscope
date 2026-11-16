@@ -29,7 +29,7 @@ import socket
 import uuid
 from typing import Any
 
-from common import result_refs, task_db, task_repo
+from common import llm_client, result_refs, task_db, task_repo
 from common.flow_store import get_store, store_kind
 
 
@@ -198,6 +198,10 @@ class FlowWorkerPool:
 
         flow = get_flow(task.flow_type)()
         progress.start()
+        # 任务级 token 总账：必须在 create_task 之前绑好 —— 子协程复制的是这本账的
+        # 引用，并行子步与后台步骤写的都是同一本。收尾那几条 UPDATE 读它落列。
+        # 每遍执行一本新的：重投的每一遍真花了钱，列是按遍累加的（见 task_repo）。
+        usage = llm_client.open_task_usage()
         # 心跳协程发现「租约丢了 / 用户取消 / 正在停机」时要能立刻打断执行协程：
         # 模型调用可能几十秒，只靠步骤边界协作退出等于没退出。
         state: dict[str, Any] = {"reason": None}
@@ -223,9 +227,9 @@ class FlowWorkerPool:
                 return
             if reason == "shutdown":
                 # 停机退场：退回 pending，别的节点/下次启动马上接手（已完成步骤有缓存）
-                await self._safe_release(fid)
+                await self._safe_release(fid, usage)
                 return
-            await self._safe_cancel(fid)
+            await self._safe_cancel(fid, usage)
             return
         except task_repo.LeaseLost as e:
             print(f"[worker] {e}；放弃任务 {fid}", flush=True)
@@ -242,7 +246,7 @@ class FlowWorkerPool:
             await asyncio.gather(hb, return_exceptions=True)
             self.failed += 1
             await store.release(fid)
-            await self._safe_fail(fid, str(e), permanent=not e.retryable)
+            await self._safe_fail(fid, str(e), permanent=not e.retryable, usage=usage)
             return
         except Exception as e:
             await progress.stop()
@@ -250,7 +254,7 @@ class FlowWorkerPool:
             await asyncio.gather(hb, return_exceptions=True)
             self.failed += 1
             await store.release(fid)
-            await self._safe_fail(fid, str(e))
+            await self._safe_fail(fid, str(e), usage=usage)
             return
 
         hb.cancel()
@@ -274,6 +278,7 @@ class FlowWorkerPool:
                 self.node_id,
                 step=str(result_ctx.get("_suspend_step") or ""),
                 index=index,
+                usage=usage,
             )
             await store.release(fid)
             return
@@ -281,7 +286,8 @@ class FlowWorkerPool:
         await progress.stop()
         await store.release(fid)
         self.completed += 1
-        await task_repo.finish_succeeded(fid, self.node_id, _pick_result(result_ctx))
+        await task_repo.finish_succeeded(
+            fid, self.node_id, _pick_result(result_ctx), usage=usage)
 
     async def _heartbeat_loop(
         self, fid: str, progress: "_ProgressSink", state: dict
@@ -318,23 +324,25 @@ class FlowWorkerPool:
                 runner.cancel()
             return
 
-    async def _safe_release(self, fid: str) -> None:
+    async def _safe_release(self, fid: str, usage: dict | None = None) -> None:
         try:
-            await task_repo.release_to_pending(fid, self.node_id)
+            await task_repo.release_to_pending(fid, self.node_id, usage=usage)
         except Exception as e:  # pragma: no cover
             print(f"[worker] 退回 pending 出错 {fid}: {e}", flush=True)
 
-    async def _safe_fail(self, fid: str, err: str, *, permanent: bool = False) -> None:
+    async def _safe_fail(self, fid: str, err: str, *, permanent: bool = False,
+                         usage: dict | None = None) -> None:
         try:
-            await task_repo.finish_failed(fid, self.node_id, err, permanent=permanent)
+            await task_repo.finish_failed(fid, self.node_id, err,
+                                          permanent=permanent, usage=usage)
         except task_repo.LeaseLost:
             pass
         except Exception as e:  # pragma: no cover
             print(f"[worker] 写失败状态出错 {fid}: {e}", flush=True)
 
-    async def _safe_cancel(self, fid: str) -> None:
+    async def _safe_cancel(self, fid: str, usage: dict | None = None) -> None:
         try:
-            await task_repo.finish_canceled(fid, self.node_id)
+            await task_repo.finish_canceled(fid, self.node_id, usage=usage)
         except task_repo.LeaseLost:
             pass
         except Exception as e:  # pragma: no cover

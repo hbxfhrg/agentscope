@@ -6,6 +6,14 @@
                 "time_range": {"start","end"}, "region": "..."}}
 只给 URL 时使用内置演示配置。
 
+``image_width`` / ``image_height`` 是宏视带过来的抓图像素尺寸，AI 侧不下载图片、也不
+参与任何判断，只在三个出口原样回显（非正数按没传处理）：前端要把 0~1 的 ``bbox`` 换算
+成像素框时拿它当尺子。
+
+本地上传件（模拟页选的本地图）：JSON 里给 ``image_file_id``（POST /api/upload 的返回值）
+代替 ``image_url``，二者只给一个。任务入参里只存这个 id，不存 base64 —— 图在 perceive
+那一步才读盘内联，否则一张抓图就把任务行撑大十几万字节。
+
 内部通道（只从 /api/ai/tasks 的 input 进来，/api/ai/recognize 不透出）：
     ctx["perception_stand_in"] = 一份感知结果形状的 JSON。给了它就跳过视觉模型，
     直接用同一把尺子（core.validate_perception）清洗后进规则匹配 —— 页面「模拟
@@ -17,6 +25,8 @@ from flows.engine import Flow, StepResult, step
 
 from common import alarm_core as core
 from common import error_codes as ec
+from common import uploads
+from common.result import billed
 
 from flows.alarm_recognize import prompt_parts as pp
 
@@ -37,7 +47,16 @@ def _tz() -> str | None:
     return settings.get_str("ALARM_TIMEZONE").strip() or None
 
 
-@step(desc="接收报警事件：解析图片URL / 拍摄时间 / 用户配置")
+def _dim(v) -> int | None:
+    """抓图尺寸：非正数按没传处理（回 null），识别照跑。
+
+    这两格是纯回显 —— 我们不解码图片，尺寸只是给前端把 0~1 的 ``bbox`` 换算成像素框
+    当尺子用。为一个不参与判断的展示值报错或丢事件，代价和收益完全不成比例。
+    """
+    return v if isinstance(v, int) and v > 0 else None
+
+
+@step(desc="接收报警事件：解析图片URL / 本地上传件 / 拍摄时间 / 用户配置")
 async def receive_alarm(ctx: dict) -> StepResult:
     raw = (ctx.get("text") or "").strip()
     if not raw:
@@ -51,14 +70,22 @@ async def receive_alarm(ctx: dict) -> StepResult:
                                    f"字段取不出来（{e}）")
     stand_in = ctx.get("perception_stand_in")
     image_url = payload.get("image_url") or (raw if raw.startswith("http") else "")
-    # 替身自带场景，没有真图也能跑；实图路径仍然必须有 URL
-    if not image_url and not stand_in:
-        return StepResult.fail(f"{ec.FIELD_MISSING}: 缺少必要字段 image_url（报警抓图地址）")
+    image_file_id = (payload.get("image_file_id") or "").strip()
+    if image_url and image_file_id:
+        return StepResult.fail("image_url 和 image_file_id 只能给一个：一个说的是公网抓图、"
+                               "一个说的是本地上传件，同时给就不知道喂哪张图")
+    # 替身自带场景，没有真图也能跑；实图路径仍然必须有 URL 或上传件
+    if not image_url and not image_file_id and not stand_in:
+        return StepResult.fail(f"{ec.FIELD_MISSING}: 缺少必要字段 image_url（报警抓图地址）"
+                               f"或 image_file_id（本地上传件）")
     return StepResult.success({
         "image_url": image_url,
+        "image_file_id": image_file_id,
         "captured_at": payload.get("captured_at"),
         "event_id": payload.get("event_id"),
         "device_id": payload.get("device_id"),
+        "image_width": _dim(payload.get("image_width")),
+        "image_height": _dim(payload.get("image_height")),
         "config": payload.get("config") or dict(_DEMO_CONFIG),
         "perception_stand_in": stand_in,
     }, valuetype="json")
@@ -75,16 +102,32 @@ async def perceive_image(ctx: dict) -> StepResult:
         except ec.AlarmError as e:
             return StepResult.fail(e.as_text())
         p["stand_in"] = True
+        # 替身没惊动模型，账上就写 0 次：缺格和零是两件事 —— 报表读「calls: 0」知道这一条
+        # 确实没花钱，读到没有 usage 只能当「没记」。
+        p["usage"] = {"calls": 0}
         return StepResult.success(p, valuetype="json")
+    image_url = a["image_url"]
+    if a.get("image_file_id"):
+        # 上传件没有公网地址，读字节内联送模型；取件尺子与 /api/ai/regions 同一份
+        try:
+            image_url = await uploads.image_data_url(a["image_file_id"])
+        except ec.AlarmError as e:
+            return StepResult.fail(e.as_text())
+        if image_url is None:
+            return StepResult.fail(f"{ec.IMAGE_UNAVAILABLE}: uploads/ 里没有这个 file_id 的"
+                                   f"图片件（{a['image_file_id']}），重传一次再推")
+    usage: dict = {}
     try:
-        p = await core.perceive(a["image_url"], region=(a["config"] or {}).get("region"),
-                                **pp.llm_args("perceive_image"))
+        p = await core.perceive(image_url, region=(a["config"] or {}).get("region"),
+                                usage_out=usage, **pp.llm_args("perceive_image"))
     except ec.AlarmError as e:
-        return StepResult.fail(e.as_text())
+        # 三次都没出合规结果 = 三次真打了模型。桶在调用方手里，异常照样把钱留在原地。
+        return StepResult.fail(e.as_text(), valuetype="json", data=billed(usage))
     except Exception as e:
         # 没预料到的一律归进码表再出去：这一路以前会把「DASHSCOPE_API_KEY 未设置」这种
         # 重跑多少次都不会好的异常交给引擎重试三遍，钱花了、错误码反而丢了。
-        return StepResult.fail(ec.classify_exc(e).as_text())
+        return StepResult.fail(ec.classify_exc(e).as_text(),
+                               valuetype="json", data=billed(usage))
     return StepResult.success(p, valuetype="json")
 
 
@@ -105,6 +148,8 @@ async def match_rules(ctx: dict) -> StepResult:
     data = core.match(p, a["config"] or {}, a.get("captured_at"), tz=_tz())
     data["event_id"] = a.get("event_id")
     data["device_id"] = a.get("device_id")
+    data["image_width"] = a.get("image_width")
+    data["image_height"] = a.get("image_height")
     return StepResult.success(data, valuetype="json")
 
 

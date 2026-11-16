@@ -422,12 +422,44 @@ class LeaseLost(RuntimeError):
     """租约被 sweeper 抢走（本 worker 已不是权威写入方），应立即放弃本次执行。"""
 
 
-async def finish_succeeded(task_id: str, node_id: str, result: Any) -> None:
-    await _finish(task_id, node_id, SUCCEEDED, result=result, error=None)
+async def finish_succeeded(task_id: str, node_id: str, result: Any,
+                           *, usage: dict | None = None) -> None:
+    await _finish(task_id, node_id, SUCCEEDED, result=result, error=None, usage=usage)
+
+
+def _usage_updates(usage: dict | None) -> dict[str, Any]:
+    """把这一次执行烧掉的 token 写成「列 = 列 + 增量」。
+
+    累加而不是覆盖：一条任务可能被跑好几遍（退避重投、停机退回 pending、租约易主后
+    别的节点接手），每一遍的钱都是真花的。覆盖会把上一遍的账抹掉，那笔钱就从报表里
+    消失了 —— 汇总口径宁可偏大，不可漏记。
+
+    租约易主那一路**不写终态**（本 worker 已不是权威写入方，写了会踩别人的数据），
+    所以那一遍花掉的 token 进不了账。少记的只有这一种情况，且下一次接手那遍重新打的
+    调用会照常记上（成功过的步骤命中缓存，不重烧）。
+
+    数字来自 :func:`common.llm_client.open_task_usage` 那本总账；判据只在计费那一个
+    点，这里只做搬运。
+    """
+    if not usage:
+        return {}
+
+    def col(name: str, key: str) -> dict[str, Any]:
+        n = int(usage.get(key) or 0)
+        return {} if n <= 0 else {name: getattr(FlowTaskRow, name) + n}
+
+    out: dict[str, Any] = {}
+    for name, key in (("usage_prompt_tokens", "prompt"),
+                      ("usage_completion_tokens", "completion"),
+                      ("usage_cached_tokens", "cached"),
+                      ("usage_calls", "calls")):
+        out.update(col(name, key))
+    return out
 
 
 async def finish_awaiting(
-    task_id: str, node_id: str, *, step: str, index: int
+    task_id: str, node_id: str, *, step: str, index: int,
+    usage: dict | None = None,
 ) -> None:
     """挂起：释放租约、状态置 awaiting、断点留下标。不占 worker，可以等几天。
 
@@ -452,6 +484,7 @@ async def finish_awaiting(
                 lease_expires_at=None,
                 processing_node=None,
                 updated_at=now,
+                **_usage_updates(usage),
             )
         )
         await s.commit()
@@ -460,7 +493,8 @@ async def finish_awaiting(
 
 
 async def finish_failed(task_id: str, node_id: str, error: str, *,
-                        permanent: bool = False) -> str:
+                        permanent: bool = False,
+                        usage: dict | None = None) -> str:
     """失败收尾：还能重试就退回 pending + 退避，否则终态 failed。返回最终状态。
 
     任务正处于 canceling（用户已请求取消）时不退回重跑，直接落 canceled ——
@@ -468,6 +502,9 @@ async def finish_failed(task_id: str, node_id: str, error: str, *,
 
     ``permanent=True`` 用于业务判定失败（见 flows.engine.FlowFailure.retryable）：
     这类结果重跑一次还是同样答复，退避重试只是白烧模型调用 + 把接口卡住几分钟。
+
+    ``usage`` 是这一次执行烧掉的 token 总账（见 :func:`_usage_updates`）。退回 pending
+    的那一遍也照样记 —— 钱已经花出去了，只是任务还没结束。
     """
     now = utcnow()
     async with session() as s:
@@ -491,6 +528,7 @@ async def finish_failed(task_id: str, node_id: str, error: str, *,
                         CALLBACK_PENDING if row.callback_url else CALLBACK_SKIPPED
                     ),
                     callback_next_at=now,
+                    **_usage_updates(usage),
                 )
             )
             await s.commit()
@@ -501,6 +539,8 @@ async def finish_failed(task_id: str, node_id: str, error: str, *,
             "updated_at": now,
             "lease_expires_at": None,
             "processing_node": None,
+            # 退回 pending 的那一遍也要记账：这一遍的模型调用真打出去了，不是「还没花」
+            **_usage_updates(usage),
         }
         if can_retry:
             values.update(
@@ -524,7 +564,8 @@ async def finish_failed(task_id: str, node_id: str, error: str, *,
 
 
 async def _finish(
-    task_id: str, node_id: str, status: str, *, result: Any, error: str | None
+    task_id: str, node_id: str, status: str, *, result: Any, error: str | None,
+    usage: dict | None = None,
 ) -> None:
     """落终态。
 
@@ -556,13 +597,18 @@ async def _finish(
                     CALLBACK_PENDING if row.callback_url else CALLBACK_SKIPPED
                 ),
                 callback_next_at=now,
+                **_usage_updates(usage),
             )
         )
         await s.commit()
 
 
-async def release_to_pending(task_id: str, node_id: str) -> None:
-    """优雅停机：把自己正在跑的任务退回 pending，让别的节点立刻接手。"""
+async def release_to_pending(task_id: str, node_id: str,
+                             *, usage: dict | None = None) -> None:
+    """优雅停机：把自己正在跑的任务退回 pending，让别的节点立刻接手。
+
+    ``usage`` 同 :func:`finish_failed`：停机前那一遍的模型调用已经打出去了，不记就没人记。
+    """
     now = utcnow()
     async with session() as s:
         await s.execute(
@@ -580,6 +626,7 @@ async def release_to_pending(task_id: str, node_id: str) -> None:
                 lease_expires_at=None,
                 processing_node=None,
                 updated_at=now,
+                **_usage_updates(usage),
             )
         )
         await s.commit()
@@ -669,8 +716,9 @@ async def request_cancel(task_id: str) -> str | None:
         return CANCELED
 
 
-async def finish_canceled(task_id: str, node_id: str) -> None:
-    await _finish(task_id, node_id, CANCELED, result=None, error="已取消")
+async def finish_canceled(task_id: str, node_id: str,
+                          *, usage: dict | None = None) -> None:
+    await _finish(task_id, node_id, CANCELED, result=None, error="已取消", usage=usage)
 
 
 # ---------------------------------------------------------------------------

@@ -78,6 +78,10 @@ def _usage_view(usage: dict) -> dict:
         "step_rows": usage["step_rows"],
         "step_raw_bytes": usage["step_raw_bytes"],
         "step_stored_bytes": usage["step_stored_bytes"],
+        "tokens_prompt": usage["tokens_prompt"],
+        "tokens_completion": usage["tokens_completion"],
+        "tokens_cached": usage["tokens_cached"],
+        "llm_calls": usage["llm_calls"],
         "flows": flows,
         "last_created_at": _iso(usage["last_created_at"]),
     }
@@ -114,9 +118,9 @@ async def tenant_me(request: Request) -> dict:
         "created_at": _iso(rec["created_at"]),
         "last_used_at": _iso(rec["last_used_at"]),
         "usage": _usage_view(usage),
-        "usage_means": ("「消耗」目前只有条数、成功率、执行耗时合计、步骤正文的字节数这四项："
-                        "真实 token 和钱还没进这一屏 —— flow_tasks 上没有可用量列，"
-                        "也没有价目表"),
+        "usage_means": ("「消耗」给的是条数、成功率、执行耗时合计、模型调用次数与输入/输出"
+                        "token（含缓存命中的那部分）、步骤正文的字节数。钱还没进这一屏："
+                        "token 换成本要一张价目表，今天没有，就不在这里编一个数"),
     }, valuetype="json")
 
 

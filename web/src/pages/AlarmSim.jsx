@@ -8,7 +8,8 @@
 // 感知由 common/alarm_sim.py 的替身顶上，清洗、时间窗、关注/勿扰命中判定全是真规则。
 //
 // 为什么感知默认走替身：公网真图还没给（宏视的预签名 URL 我们这边要能下载），而每次真打
-// 视觉模型都是真花钱。勾上「用真图」才会打模型，勾与不勾在结果区写得明明白白。
+// 视觉模型都是真花钱。勾上「用真图」才会打模型：给公网 URL，或选一张本地抓图传进服务
+// 内联送模型（不需要公网地址）。勾与不勾、图从哪来，在结果区写得明明白白。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import * as api from "../api.js";
 import { alarmConfigPayload, configSummary } from "../alarmPush.js";
@@ -311,10 +312,15 @@ function ConfigPane({ catalog, config, setConfig, saved }) {
 // ---------------------------------------------------------------------------
 function PushPane({
   catalog, config, times, form, setForm, onPush, onPickTime, busy,
+  localImg, onPickLocal, onUploadLocal,
 }) {
   const scripts = catalog?.scripts || [];
   const picked = scripts.find((s) => s.key === form.scriptKey) || scripts[0];
   const real = form.mode === "real";
+  const local = real && form.imageSource === "local";
+  // 尺寸闸的数只有一处权威（common/uploads.MAX_IMAGE_BYTES），随剧本清单现读带过来；
+  // 清单还没读回来时不写数字，免得前端自己演一个「8MB」。
+  const maxImgMb = Math.round((catalog?.max_image_bytes || 0) / 1024 / 1024) || null;
   // 把「按哪个窗算的」写在时间戳旁边：界面显示 22:00~08:00 而算的却是全天，
   // 是这一屏最容易骗人的一处，所以由后端把两件事分开回（time_range / displayed_as）。
   const windowText = !times
@@ -336,13 +342,59 @@ function PushPane({
       </Field>
 
       {real ? (
-        <Field label="报警抓图 URL（公网可下载）">
-          <input value={form.imageUrl} onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
-            placeholder="https://…/snapshot.jpg" style={{ ...inputStyle, width: "100%" }} />
-          <div style={{ ...hint, color: C.amber, marginTop: 4 }}>
+        <>
+          <Field label="抓图从哪来">
+            <div style={{ display: "flex", gap: 6 }}>
+              <Chip text="公网 URL" on={!local} tone={C.blue}
+                title="宏视报警服务器给的预签名地址：模型侧要能自己下载得到"
+                onClick={() => setForm({ ...form, imageSource: "url" })} />
+              <Chip text="本地图片" on={local} tone={C.blue}
+                title="选一张本机抓图传进服务，按上传件内联送模型 —— 不需要公网地址"
+                onClick={() => setForm({ ...form, imageSource: "local" })} />
+            </div>
+          </Field>
+          {local ? (
+            <Field label="本地抓图（传进服务后内联送模型）">
+              <input type="file" accept="image/*"
+                onChange={(e) => onPickLocal(e.target.files && e.target.files[0])}
+                style={{ ...inputStyle, width: "100%" }} />
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 6 }}>
+                <Btn onClick={onUploadLocal} disabled={!localImg.file || localImg.uploading}>
+                  {localImg.uploading ? "上传中…" : "传到服务器"}
+                </Btn>
+                <span style={sub}>
+                  {maxImgMb
+                    ? `超过 ${maxImgMb}MB 的图模型那一路不收，先压到 1~2MB 再选。`
+                    : "模型那一路有尺寸闸，过大的图先压到 1~2MB 再选。"}
+                </span>
+              </div>
+              {localImg.err && (
+                <div style={{ ...hint, color: C.red, marginTop: 4 }}>{localImg.err}</div>
+              )}
+              {localImg.uploaded && (
+                <div style={{ display: "flex", gap: 10, alignItems: "flex-start", marginTop: 8 }}>
+                  <img src={`/api/upload/${localImg.uploaded.file_id}`} alt="已上传的抓图"
+                    style={{ width: 132, borderRadius: 6, border: `1px solid ${C.line}` }} />
+                  <div style={{ flex: 1 }}>
+                    <KV k="文件名" v={localImg.uploaded.filename} />
+                    <KV k="大小" v={`${Math.round(localImg.uploaded.size / 1024)} KB`} />
+                    <div style={{ ...hint, marginTop: 2 }}>
+                      已落进服务 uploads/，推报警时按这个件内联送模型；换一张图要重新传。
+                    </div>
+                  </div>
+                </div>
+              )}
+            </Field>
+          ) : (
+            <Field label="报警抓图 URL（公网可下载）">
+              <input value={form.imageUrl} onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
+                placeholder="https://…/snapshot.jpg" style={{ ...inputStyle, width: "100%" }} />
+            </Field>
+          )}
+          <div style={{ ...hint, color: C.amber }}>
             这会把图交给视觉模型，一条要等十几秒、并产生一次真实调用费用。
           </div>
-        </Field>
+        </>
       ) : (
         <Field label={`挑一个剧本（共 ${scripts.length} 个，全部由后端清单现算）`}>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 6 }}>
@@ -409,6 +461,17 @@ function PushPane({
 // ---------------------------------------------------------------------------
 // 结果：这一条报警判成了什么
 // ---------------------------------------------------------------------------
+// 这一条报警的 token 账，从感知那一步的正文读（和「用的模型」同一性质：记账不进契约）。
+// 三种形态必须分得开：没这格 = 这一条压根没走到模型；0 遍 = 替身跑的、确实没花钱；
+// 有数 = 真打了这么多遍。把它们混成「-」，这一屏就没法回答「这条报警值多少钱」。
+function tokenText(usage) {
+  if (!usage) return null;
+  if (usage.calls === 0) return "0 遍（模型没参与）";
+  if (!usage.prompt && !usage.calls) return "打了模型，网关没回 token 数";
+  const hit = usage.cached ? ` · 缓存命中 ${usage.cached}` : "";
+  return `${usage.prompt || 0} 入 / ${usage.completion || 0} 出${hit}（打了 ${usage.calls || 1} 遍）`;
+}
+
 function ResultPane({ push, detail, err, onOpenRun }) {
   if (!push) {
     return (
@@ -427,6 +490,9 @@ function ResultPane({ push, detail, err, onOpenRun }) {
           {push.error}
         </div>
         <KV k="状态" v={STATUS_META[push.status] || push.status || "-"} />
+        {/* 红的这一条也要看得见钱：三次都没出合规结果是三遍真打出去的调用，
+            那笔账写在失败信封里，这一屏不读就永远只有「失败」两个字。 */}
+        {tokenText(push.usage) && <KV k="token 账" v={tokenText(push.usage)} />}
         <KV k="task_id" v={push.task_id || "-"} mono />
         <Btn onClick={onOpenRun} disabled={!push.task_id}>看运算过程</Btn>
       </div>
@@ -456,7 +522,7 @@ function ResultPane({ push, detail, err, onOpenRun }) {
           {yes ? "建议推送告警" : "不建议告警"}
         </span>
         <Badge color={push.stand_in ? C.blue : C.amber}>
-          {push.stand_in ? "感知：替身剧本" : "感知：真图 + 模型"}
+          {push.stand_in ? "感知：替身剧本" : push.local ? "感知：本地上传图 + 模型" : "感知：公网真图 + 模型"}
         </Badge>
         <span style={sub}>{`${push.ms != null ? `${push.ms} ms` : ""}`}</span>
       </div>
@@ -482,9 +548,10 @@ function ResultPane({ push, detail, err, onOpenRun }) {
       <KV k="画面摘要" v={m.summary} />
       <KV k="目标框" v={`${(m.targets || []).length} 个${
         (m.targets || []).length ? ` · ${JSON.stringify(m.targets[0].bbox)}` : ""}`} mono />
-      {/* 模型名不在对外契约里（那是记账），从感知那一步的全文读；替身这一条要照实说
-          「没打过」，否则这屏会把没花的那次调用记成花了。 */}
+      {/* 模型名与 token 账都不在对外契约里（那是记账），从感知那一步的全文读；替身这一条要
+          照实说「没打过」，否则这屏会把没花的那次调用记成花了。 */}
       <KV k="用的模型" v={push.stand_in ? "（替身：视觉模型没参与）" : (push.model || "-")} mono={!push.stand_in} />
+      {!push.stand_in && tokenText(push.usage) && <KV k="token 账" v={tokenText(push.usage)} />}
       <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 2, flexWrap: "wrap" }}>
         <Btn onClick={onOpenRun}>看运算过程</Btn>
         <span style={sub}>{`task_id ${push.task_id || "-"}`}</span>
@@ -511,9 +578,11 @@ export default function AlarmSim() {
   const [layerErr, setLayerErr] = useState("");
   const [h5Open, setH5Open] = useState(false);
   const [form, setForm] = useState({
-    mode: "stand", scriptKey: "", imageUrl: "", capturedAt: "",
+    mode: "stand", scriptKey: "", imageUrl: "", imageSource: "url", capturedAt: "",
     eventId: `sim-${shortId()}`, async: false,
   });
+  // 本地抓图这一路：选中的 File 与上传回执单独放，切回公网 URL 再切回来不用重传。
+  const [localImg, setLocalImg] = useState({ file: null, uploaded: null, uploading: false, err: "" });
 
   // 剧本清单：场景跟着配置走，这样替身里的 scene 就是用户口里那个场景
   useEffect(() => {
@@ -578,11 +647,45 @@ export default function AlarmSim() {
     else setLayerErr(r.error || "详情没读回来");
   }, []);
 
+  const pickLocal = useCallback((file) => {
+    setLocalImg({ file: file || null, uploaded: null, uploading: false, err: "" });
+  }, []);
+
+  const uploadLocal = useCallback(async () => {
+    const f = localImg.file;
+    if (!f) return;
+    // 尺寸闸只有一个数：common/uploads.MAX_IMAGE_BYTES，随剧本清单现读带过来。
+    // 先在这里说清，别让用户等一次 50MB 的上传再吃一句网关错误；清单还没读回来
+    // 时不拦，后端那道闸照样在 —— 前端不自己演一个数字。
+    const limit = catalog?.max_image_bytes || 0;
+    if (limit && f.size > limit) {
+      setLocalImg((s) => ({
+        ...s,
+        err: `这张图 ${Math.round(f.size / 1024 / 1024)}MB，超过 ${Math.round(limit / 1024 / 1024)}MB：先压到 1~2MB 再选。`,
+      }));
+      return;
+    }
+    setLocalImg((s) => ({ ...s, uploading: true, err: "" }));
+    try {
+      const d = await api.uploadFile(f);
+      if (!d || !d.file_id) throw new Error("上传接口没回 file_id");
+      setLocalImg((s) => ({ ...s, uploading: false, uploaded: d }));
+    } catch (e) {
+      const msg = e?.response?.data?.error || e?.message || "上传没成";
+      setLocalImg((s) => ({ ...s, uploading: false, err: `上传没成：${msg}` }));
+    }
+  }, [localImg.file, catalog]);
+
   const pushAlarm = useCallback(async () => {
     const scripts = catalog?.scripts || [];
     const script = scripts.find((s) => s.key === form.scriptKey) || scripts[0];
-    if (form.mode === "real" && !form.imageUrl.trim()) {
-      setPush({ error: "真图模式要给图片 URL；没有公网图就切回替身剧本。" });
+    const local = form.mode === "real" && form.imageSource === "local";
+    if (form.mode === "real" && local && !localImg.uploaded) {
+      setPush({ error: "本地图片还没传进服务：选完图点「传到服务器」，再推这条报警。" });
+      return;
+    }
+    if (form.mode === "real" && !local && !form.imageUrl.trim()) {
+      setPush({ error: "真图模式要给图片 URL，或切到「本地图片」选一张传进来；都没有就切回替身剧本。" });
       return;
     }
     if (form.mode === "stand" && !script) {
@@ -590,11 +693,12 @@ export default function AlarmSim() {
       return;
     }
     const payload = {
-      image_url: form.mode === "real" ? form.imageUrl.trim() : "",
+      image_url: form.mode === "real" && !local ? form.imageUrl.trim() : "",
       captured_at: form.capturedAt || null,
       event_id: form.eventId || null,
       config: alarmConfigPayload(config),
     };
+    if (local) payload.image_file_id = localImg.uploaded.file_id;
     const input = { text: JSON.stringify(payload) };
     if (form.mode === "stand") input.perception_stand_in = script.perception;
 
@@ -622,10 +726,14 @@ export default function AlarmSim() {
       }
       const res = await api.taskResult(d.task_id);
       // 这一屏给的就是宏视会拿到的那几格（流程声明的 output），中间步骤与记账不在里面。
-      // 替身标记和「实际用的哪一档」属于排障信息，另从感知那一步的全文取。
+      // 替身标记、「实际用的哪一档」和这一条的 token 账属于排障信息，另从感知那一步的全文取。
+      // 失败的那条也要取：三次都没出合规结果是三遍真花出去的调用，那笔账就写在这一步的
+      // 失败信封里（见 common/result.py 的 data 那格），不读就等于没有。
       const view = res.ok ? res.data.result : null;
       const m = view && Object.keys(view).length ? view : null;
-      const perc = m ? await api.taskStepFull(d.task_id, "perceive_image").catch(() => null) : null;
+      const perc = ["succeeded", "failed"].includes(d.status)
+        ? await api.taskStepFull(d.task_id, "perceive_image").catch(() => null)
+        : null;
       const p = perc?.ok ? perc.data.data : null;
       const why = d.error || (res.ok ? "" : (res.error || "结果没读回来"));
       setPush({
@@ -634,12 +742,14 @@ export default function AlarmSim() {
         captured_at: payload.captured_at,
         match_rules: m,
         stand_in: p?.stand_in === true,
+        local,
         model: p?.model || null,
+        usage: p?.usage || null,
       });
     } finally {
       setPushBusy(false);
     }
-  }, [catalog, config, form, sessionId]);
+  }, [catalog, config, form, sessionId, localImg]);
 
   return (
     <div style={{ height: "100%", display: "flex", flexDirection: "column", background: C.bg }}>
@@ -684,6 +794,7 @@ export default function AlarmSim() {
               busy={pushBusy} onPush={pushAlarm}
               setForm={setForm}
               onPickTime={(v) => setForm({ ...form, capturedAt: v })}
+              localImg={localImg} onPickLocal={pickLocal} onUploadLocal={uploadLocal}
             />
           </Col>
           <Col title="④ 这条报警判成什么" flex="1 1 auto" style={{ minHeight: 240 }}

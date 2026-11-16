@@ -9,13 +9,13 @@
 // 对方正在用的那把立刻打失效。钥匙区块因此一直摊在页面上，必须自己点「我已保存」。
 import { Fragment, useCallback, useEffect, useState } from "react";
 import * as api from "./api.js";
-import { Badge, Btn, C, Field, KB, Panel, inputStyle, when } from "./ui.jsx";
+import { Badge, Btn, C, Field, KB, Panel, inputStyle, tokensText, when } from "./ui.jsx";
 
 const STATUS_TINT = { enabled: C.green, disabled: C.red };
 const STATUS_LABEL = { enabled: "启用中", disabled: "已停用" };
 
-// 一次任务 9~19 步，一屏表格塞不下这么多列；这三格是「谁调的、调的哪个方法、量多大」
-// 的直接回答，剩下的账（步骤字节、耗时合计）挂在鼠标提示和详情行里。
+// 一次任务 9~19 步，一屏表格塞不下这么多列；这几格是「谁调的、调的哪个方法、量多大、
+// 花了多少模型」的直接回答，剩下的账（步骤字节）挂在鼠标提示里。
 function rateText(rate) {
   // null = 一条都没跑到终态。印成 0% 会被读成「全失败」
   if (rate == null) return "尚无终态";
@@ -166,6 +166,7 @@ export default function TenantsPanel() {
 
   const items = (snapshot && snapshot.items) || [];
   const un = snapshot && snapshot.unassigned;
+  const unTk = tokensText(un);
   const enabledCount = items.filter((r) => r.status === "enabled").length;
 
   return (
@@ -315,7 +316,7 @@ export default function TenantsPanel() {
           <tr style={{ textAlign: "left", color: C.dim, fontSize: 12 }}>
             {[
               "租户", "状态", "钥匙", "调用条数", "成功/失败", "成功率",
-              "执行耗时", "步骤正文", "调的哪个方法", "最后使用", "操作",
+              "执行耗时", "模型用量", "步骤正文", "调的哪个方法", "最后使用", "操作",
             ].map((h) => (
               <th key={h} style={{ padding: "5px 4px", borderBottom: `1px solid ${C.line}`, whiteSpace: "nowrap" }}>
                 {h}
@@ -326,6 +327,7 @@ export default function TenantsPanel() {
         <tbody>
           {items.map((r) => {
             const u = r.usage || {};
+            const tk = tokensText(u);
             const flows = u.flows || [];
             const isEditing = editing === r.tenant_id;
             return (
@@ -357,6 +359,11 @@ export default function TenantsPanel() {
                   <td>{rateText(u.success_rate)}</td>
                   <td title="这条流程从开始到结束的耗时合计">
                     {u.duration_ms ? `${(u.duration_ms / 1000).toFixed(1)} 秒` : "-"}
+                  </td>
+                  {/* 调用次数 + 输入/输出 token：flow_tasks 那四列按家 SUM 出来的。
+                      这一列「—」= 这一家的任务里一条都没记过账，不代表没花钱。 */}
+                  <td style={{ fontVariantNumeric: "tabular-nums" }} title={tk.detail}>
+                    {tk.head}
                   </td>
                   <td title="步骤表里这一家存下的正文：原始 / 压缩后">
                     {u.step_rows ? `${KB(u.step_raw_bytes)} / ${KB(u.step_stored_bytes)}` : "-"}
@@ -410,7 +417,7 @@ export default function TenantsPanel() {
                 </tr>
                 {isEditing && (
                   <tr style={{ background: "#f6f8fa" }}>
-                    <td colSpan={11} style={{ padding: "8px 6px" }}>
+                    <td colSpan={12} style={{ padding: "8px 6px" }}>
                       <div style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
                         <Field label="名称">
                           <input
@@ -460,7 +467,7 @@ export default function TenantsPanel() {
                 )}
                 {confirmRotate === r.tenant_id && (
                   <tr style={{ background: "#fff8e6" }}>
-                    <td colSpan={11} style={{ padding: "8px 6px", fontSize: 12 }}>
+                    <td colSpan={12} style={{ padding: "8px 6px", fontSize: 12 }}>
                       <b style={{ color: C.red }}>轮换会把这把钥匙立刻打失效。</b>
                       {" 对方还在用旧钥匙的那段请求会全 401；新明文只在点完之后显示一次。"}
                       <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
@@ -477,7 +484,7 @@ export default function TenantsPanel() {
           })}
           {!items.length && (
             <tr>
-              <td colSpan={11} style={{ padding: 14, color: C.mute, textAlign: "center" }}>
+              <td colSpan={12} style={{ padding: 14, color: C.mute, textAlign: "center" }}>
                 还没有登记任何租户。现在所有任务都在下面那一档「后台/未登记」里。
               </td>
             </tr>
@@ -488,7 +495,7 @@ export default function TenantsPanel() {
       {un && (
         <div style={{ marginTop: 10, fontSize: 12, color: C.dim, lineHeight: 1.8 }}>
           <Badge color={C.mute}>{un.label}</Badge>{" "}
-          {`${un.tasks} 条 · 成功 ${un.succeeded} / 失败 ${un.failed} · 成功率 ${rateText(un.success_rate)}`}
+          {`${un.tasks} 条 · 成功 ${un.succeeded} / 失败 ${un.failed} · 成功率 ${rateText(un.success_rate)} · 模型 ${unTk.head}（${unTk.detail}）`}
           <div style={{ fontSize: 11, color: C.mute }}>{un.note}</div>
         </div>
       )}

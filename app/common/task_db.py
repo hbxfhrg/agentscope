@@ -187,6 +187,20 @@ class FlowTaskRow(Base):
     result: Mapped[dict[str, Any] | None] = mapped_column(JSON, comment="结果")
     error: Mapped[str | None] = mapped_column(Text, comment="错误信息")
 
+    # token 总账：这一次任务真打上来的模型调用量，由 worker 在收尾那几条 UPDATE 里
+    # **累加**进来（不是覆盖）。为什么要落成列而不是让人去读步骤正文：明细在
+    # flow_task_steps 的 gzip 块里（quality.tokens），SQL 一句 SUM 都动不了它 ——
+    # 记了账却看不见总数，「这一家这个月烧了多少」就只能靠人翻任务详情。
+    # 只存能相加的四格；换算成钱还差一张价目表，今天没有，就不在这里编一个数。
+    usage_prompt_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, comment="输入token")
+    usage_completion_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, comment="输出token")
+    usage_cached_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, comment="缓存命中token")
+    usage_calls: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, comment="模型调用次数")
+
     suspend_step: Mapped[str | None] = mapped_column(String(64), comment="挂起步骤")
     suspend_index: Mapped[int | None] = mapped_column(Integer, comment="断点下标")
     # 人工决策（确认/驳回等）：worker 一次性取走并清空，注入 ctx["__decision__"]，

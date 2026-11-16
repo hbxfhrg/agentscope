@@ -173,3 +173,6 @@ tmp/
 app/tmp/
 # 服务的运行日志统一在根目录 logs/（scripts/restart.ps1 重定向到这里），整目录不进仓库
 logs/
+# 上传件落地目录：POST /api/upload 按 uuid 写文件到这里，H5 模拟页、ASR、PIA 每试跑一次
+# 就多几个文件，全是运行产物、没有任何一个被源码引用，整目录不进仓库
+app/uploads/

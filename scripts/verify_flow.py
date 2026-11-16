@@ -147,6 +147,8 @@ def layer_contract(rep: Report) -> bool:
     rep.note("解释器", sys.executable)
     ok = True
     for mod, expect in (("tests.flow_runtime_test", 24), ("tests.flow_api_test", 17),
+                        ("tests.engine_cache_test", 15),
+                        ("tests.engine_retry_test", 10),
                         ("tests.admin_api_test", 23), ("tests.flow_symbols_test", 18),
                         ("tests.tag_extract_test", 60), ("tests.flow_discovery_test", 10),
                         ("tests.prompt_config_test", 81), ("tests.runtime_nodes_test", 39),
@@ -158,8 +160,10 @@ def layer_contract(rep: Report) -> bool:
                         ("tests.flow_api_doc_test", 6),
                         ("tests.outward_test", 10),
                         ("tests.asr_test", 47),
-                        ("tests.alarm_api_test", 54),
-                        ("tests.tenant_test", 11),
+                        ("tests.alarm_api_test", 99),
+                        ("tests.alarm_usage_account_test", 21),
+                        ("tests.upload_test", 14),
+                        ("tests.tenant_test", 12),
                         ("tests.tenant_api_test", 15),
                         ("tests.models_test", 29),
                         ("tests.model_api_test", 13)):

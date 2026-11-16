@@ -80,6 +80,17 @@ def _brief(row) -> dict:
         "error": row.error,
         "callback_status": row.callback_status,
         "callback_code": row.callback_code,
+        # 这一次任务真打上来的模型账（四格，见 task_repo._usage_updates）。
+        # 汇总口（门户/后台租户列表的「消耗」）是这四列的 SUM，这里给单行是为了让那个
+        # 总数能被一条条对回去 —— 所以键名和 ``tenant._usage_view`` 用同一套，前端一个
+        # 格式化函数吃两边，不出现「同一个数两种拼法」。
+        # 全 0 有两种意思：这一条没打模型，或它是记账列落地之前的历史行。
+        "usage": {
+            "tokens_prompt": row.usage_prompt_tokens or 0,
+            "tokens_completion": row.usage_completion_tokens or 0,
+            "tokens_cached": row.usage_cached_tokens or 0,
+            "llm_calls": row.usage_calls or 0,
+        },
         "created_at": _iso(row.created_at),
         "started_at": _iso(row.started_at),
         "finished_at": _iso(row.finished_at),

@@ -32,11 +32,13 @@
 7. **两处清单不许各说各话**：推荐表的场景集合必须与能力边界的场景集合同源。
 """
 import asyncio
+import base64
 import json
 import os
 import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -116,6 +118,39 @@ class _VlPlan:
         if isinstance(self.reply, Exception):
             raise self.reply
         return self.reply
+
+
+class _BillingVl:
+    """会记账的视觉替身：像真 ``vl_completion`` 那样把 token 账写进 ``usage_out``。
+
+    记账口在 ``alarm_core.perceive`` 那侧（它传桶进去），所以替身必须照做「被调用就往
+    桶里记」这一件事；入账走真的 :func:`common.llm_client.add_usage`，测的是接线而不是
+    我对桶键的抄写。**每回的数都随次数变**（第 N 回记 N×prompt）：回灌重试的几遍该并进
+    同一份账，两次都记同样的数就分不出「打了两遍」和「打了一遍记了两遍」。
+    """
+
+    def __init__(self, *replies, prompt: int = 1000, completion: int = 200):
+        self.replies = list(replies) or [_perception_json()]
+        self.prompt, self.completion = prompt, completion
+        self.calls: list = []
+
+    async def __call__(self, system, user, image_url, *, model=None,
+                       enable_thinking=None, usage_out=None):  # noqa: ARG001
+        self.calls.append(model)
+        n = len(self.calls)
+        llm_client.add_usage(usage_out, {
+            "model": model or "stub-vl",
+            "usage": {"prompt_tokens": self.prompt * n,
+                      "completion_tokens": self.completion * n,
+                      "total_tokens": (self.prompt + self.completion) * n}})
+        reply = self.replies[min(n - 1, len(self.replies) - 1)]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    @property
+    def n(self) -> int:
+        return len(self.calls)
 
 
 def _http_status(code: int, text: str) -> httpx.HTTPStatusError:
@@ -199,6 +234,13 @@ class _AlarmBase(IsolatedAsyncioTestCase):
         self._patches.append(mock.patch("common.alarm_core.vl_completion", new=plan))
         self._patches[-1].start()
         return plan
+
+    def script_vl_billing(self, *replies, **kw) -> _BillingVl:
+        """会往 ``usage_out`` 记账的视觉替身：测 token 账只能用它，``_Scripted`` 不接桶。"""
+        fake = _BillingVl(*replies, **kw)
+        self._patches.append(mock.patch("common.alarm_core.vl_completion", new=fake))
+        self._patches[-1].start()
+        return fake
 
     # ------------------------------------------------------------------ 工具
     async def wait_status(self, task_id: str, *want: str, timeout: float = 15.0):
@@ -458,6 +500,45 @@ class RecognizeContractTest(_AlarmBase):
         self.assertNotIn("model", data)
         full = await task_repo.step_full(data["task_id"], "match_rules")
         self.assertEqual(full["data"]["model"], llm_client.default_vl_model())
+
+    async def test_image_size_echoes_and_never_breaks_recognition(self) -> None:
+        """尺寸由宏视带、我们原样回显：三个出口同一份值，垃圾值不拖累识别。
+
+        AI 侧不下载图片也不读宽高，所以这两格既没校验也没换算 —— 它坏了必须只是
+        前端少了一把尺子，不能变成「这一帧没认出来」。非正数按没传处理，没传时键
+        恒在、值为 null（与「空值写法统一」那条口径一致）。
+        """
+        self.script_vl(_perception_json(detected_events=["人员进入"]))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/size.jpg", "event_id": "ev-size",
+            "image_width": 1920, "image_height": 1080,
+            "config": {"focus_events": ["人员进入"]}}))
+        self.assertEqual((data["image_width"], data["image_height"]), (1920, 1080))
+
+        got = self.data(await self.client.get("/api/ai/recognize/ev-size"))
+        self.assertEqual((got["match_rules"]["image_width"],
+                          got["match_rules"]["image_height"]), (1920, 1080))
+
+        row = await task_repo.get(data["task_id"])
+        payload = callback.build_payload(row, result=await outward.public_result(row))
+        self.assertEqual((payload["result"]["image_width"],
+                          payload["result"]["image_height"]), (1920, 1080))
+
+        plain = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/size-none.jpg", "event_id": "ev-size-none",
+            "config": {"focus_events": ["人员进入"]}}))
+        self.assertIn("image_height", plain)
+        self.assertIsNone(plain["image_width"])
+        self.assertIsNone(plain["image_height"])
+
+        bad = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/size-bad.jpg", "event_id": "ev-size-bad",
+            "image_width": 0, "image_height": -400,
+            "config": {"focus_events": ["人员进入"]}}))
+        self.assertIsNone(bad["image_width"])
+        self.assertIsNone(bad["image_height"])
+        self.assertTrue(bad["suggest_alarm"])
+        self.assertEqual(bad["focus_hit"], ["人员进入"])
 
     async def test_node_tier_from_orchestrator_reaches_the_vl_call(self) -> None:
         """编排台上给 ``perceive_image`` 换档，识别那一次调用真发这个模型名。
@@ -952,7 +1033,21 @@ class AlarmSimCatalogTest(_AlarmBase):
         body = self.body_of(await self.client.get("/api/ai/sim/scripts"))
         self.assertEqual(set(body), {"ok", "valuetype", "data", "error"})
         self.assertEqual(set(body["data"]), {"scenes", "scene", "events",
-                                            "abstract_mute_keywords", "scripts"})
+                                            "abstract_mute_keywords",
+                                            "max_image_bytes", "scripts"})
+
+    async def test_image_size_limit_comes_from_the_upload_ruler(self) -> None:
+        """尺寸闸只有一个数：common/uploads.MAX_IMAGE_BYTES。
+
+        前端「本地图片」的提示与上传前的拦截都读这份清单，不再自己抄一个 8MB ——
+        抄过的那份漂过一次（前端说超限、后端放行），所以这里当场比对引用值，改一处
+        另一处立刻红。
+        """
+        from common import uploads
+
+        with mock.patch.object(uploads, "MAX_IMAGE_BYTES", 1234567):
+            data = self.data(await self.client.get("/api/ai/sim/scripts"))
+        self.assertEqual(data["max_image_bytes"], 1234567)
 
     async def test_one_script_per_supported_event_plus_edges(self) -> None:
         """事件剧本与支持事件一一对应；边界/组合剧本按 kind 数，不写死条数。"""
@@ -1283,7 +1378,7 @@ class FallbackWiringTest(_AlarmBase):
         self.assertEqual(vl.n, 1)
 
     async def test_content_retry_does_not_multiply_with_switching(self) -> None:
-        """答得不对走回灌（三遍、都在主档），打不通才换档：两根轴不许叠成六次。"""
+        """答得不对走回灌（三遍、都在主档），打不通才换档：主档答得上时不叠。"""
         await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-vl-backup"})
         vl = self.script_vl("非 JSON", "还是非 JSON", "仍然非 JSON")
         body = self.body_of(await self.client.post("/api/ai/recognize", json={
@@ -1292,6 +1387,32 @@ class FallbackWiringTest(_AlarmBase):
         self.assertEqual(vl.n, 3)
         self.assertEqual({c[1]["model"] for c in vl.calls},
                          {llm_client.default_vl_model()})
+
+    async def test_a_dead_primary_plus_a_junk_backup_is_six_attempts(self) -> None:
+        """主档每轮都打不通、备用档每轮都答不对：两根轴会叠，最坏 6 次尝试。
+
+        上一条量的是「主档答得上」那一半，这一条量另一半：回灌的每一轮都先撞一次主档、
+        再换备用档，三轮就是 6 次。账上记的是 3 次而不是 6 次 —— ``add_usage`` 在
+        ``raise_for_status()`` 之后才调，打不通那三次网关没回 usage，一个 token 也没花。
+        尝试次数和花钱次数不是一回事，报成本时别把 6 当成 6 笔钱。
+        """
+        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-vl-backup"})
+        primary = llm_client.default_vl_model()
+        seen: list[str] = []
+
+        async def vl(system, user, image_url, **kw):
+            seen.append(kw.get("model"))
+            if kw.get("model") != "qwen-vl-backup":
+                raise _http_status(429, "Requests are throttled")
+            return "非 JSON"
+
+        self._patches.append(mock.patch("common.alarm_core.vl_completion", new=vl))
+        self._patches[-1].start()
+        body = self.body_of(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/fb5.jpg", "event_id": "ev-fallback-mixed"}))
+        self.assertEqual(body["code"], ec.AI_PARSE_FAILED)
+        self.assertEqual(len(seen), 6, seen)
+        self.assertEqual((seen.count(primary), seen.count("qwen-vl-backup")), (3, 3))
 
     async def test_blank_backup_keeps_today_behaviour(self) -> None:
         """没配备用档：限流直接按 PROVIDER_ERROR 出去，不偷偷多打一次。"""
@@ -1317,6 +1438,139 @@ class FallbackWiringTest(_AlarmBase):
         from flows.text_qc import prompt_parts as tqc
         for pp in (badge, tqc):
             self.assertNotIn("fallback", pp.llm_args(pp.nodes()[1]["node"]))
+
+
+# ===========================================================================
+# 本地上传件 —— 模拟页③「本地图片」推报警走的那条路
+# ===========================================================================
+class LocalImageRecognizeTest(_AlarmBase):
+    """``image_file_id`` 与 ``image_url`` 二选一：上传件读字节内联送模型。
+
+    任务入参里只许有 id 不许有 base64 —— 一张抓图内联后是十几万字节，存进任务行就是
+    把之前压掉的写放大又请回来。所以这一份既断言模型吃到的是 data: 内联，也断言任务行
+    里躺着的还是那个 32 位 id；取件尺子与 /api/ai/regions 共用 common/uploads 那一份。
+    """
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        from common import uploads
+
+        self.uploads = uploads
+        self.updir = Path(self.tmpdir) / "uploads"
+        self.updir.mkdir(parents=True, exist_ok=True)
+        patch = mock.patch.object(uploads, "UPLOAD_DIR", self.updir)
+        patch.start()
+        self._patches.append(patch)
+        # 1x1 PNG：够类型判断认成图片，不必往仓库里塞二进制素材
+        self.png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+        self.fid = uuid.uuid4().hex
+        (self.updir / f"{self.fid}.png").write_bytes(self.png)
+
+    async def _submit(self, payload: dict) -> dict:
+        return self.data(await self.client.post("/api/ai/tasks", json={
+            "type": "alarm_recognize", "wait_secs": 20, "max_attempts": 1,
+            "input": {"text": json.dumps(payload, ensure_ascii=False)},
+        }))
+
+    async def test_local_image_goes_inline_and_task_row_keeps_only_the_id(self) -> None:
+        vl = self.script_vl(_perception_json())
+        task = await self._submit({"image_file_id": self.fid, "event_id": "ev-local",
+                                   "config": {"focus_events": ["人员进入"]}})
+        self.assertEqual(task["status"], task_db.SUCCEEDED, task.get("error"))
+        self.assertEqual(vl.n, 1)
+        sent = vl.calls[-1][0][2]
+        self.assertTrue(sent.startswith("data:image/png;base64,"), sent[:40])
+        self.assertIn(base64.b64encode(self.png).decode(), sent)
+        self.assertNotIn("127.0.0.1", sent)
+        row = await task_repo.get(task["task_id"])
+        stored = row.input["text"]
+        self.assertIn(self.fid, stored)
+        self.assertNotIn("base64", stored)
+        self.assertLess(len(stored), 500, len(stored))
+
+    async def test_missing_upload_fails_before_any_model_call(self) -> None:
+        vl = self.script_vl(_perception_json())
+        task = await self._submit({"image_file_id": "0" * 32, "event_id": "ev-local-gone"})
+        self.assertEqual(task["status"], task_db.FAILED)
+        self.assertIn(ec.IMAGE_UNAVAILABLE, task["error"])
+        self.assertEqual(vl.n, 0)
+
+    async def test_url_and_file_id_together_are_refused(self) -> None:
+        vl = self.script_vl(_perception_json())
+        task = await self._submit({"image_file_id": self.fid,
+                                   "image_url": "http://img/1.jpg",
+                                   "event_id": "ev-local-both"})
+        self.assertEqual(task["status"], task_db.FAILED)
+        self.assertIn("只能给一个", task["error"])
+        self.assertEqual(vl.n, 0)
+
+    async def test_oversized_upload_is_refused_before_the_call(self) -> None:
+        vl = self.script_vl(_perception_json())
+        with mock.patch.object(self.uploads, "MAX_IMAGE_BYTES", len(self.png) - 1):
+            task = await self._submit({"image_file_id": self.fid, "event_id": "ev-local-big"})
+        self.assertEqual(task["status"], task_db.FAILED)
+        self.assertIn(ec.IMAGE_UNAVAILABLE, task["error"])
+        self.assertEqual(vl.n, 0)
+
+
+# ===========================================================================
+# 感知那一次调用的 token 账 —— 「这一条报警花了多少」要实测，不能靠基线估
+# ===========================================================================
+class PerceptionUsageTest(_AlarmBase):
+    """``perceive_image`` 步骤正文里的 ``usage``：这一条报警打了几遍、各遍多少 token。
+
+    记账口开在 ``alarm_core.perceive`` → ``vl_completion(usage_out=…)`` 那一格。它落在步骤表
+    而不是对外返回：``FLOW_META.output`` 的白名单里没有 ``usage``，跟 ``model`` 同一类 ——
+    记账与排障，编排台「步骤全文」和运维中心照样读得到，但不跟着发给宏视。
+
+    三次都没拿到合规结果时走的是失败信封，那格 ``data`` 过去天生是 ``None``，花掉的钱留在
+    异常里而不是账上。现在 :meth:`common.result.Result.fail` 允许带一份小记账，这一路的失败
+    正文里同样有 ``usage`` —— 形状、断言与「为什么并行不另抄进 trace」见
+    :mod:`tests.alarm_usage_account_test`。
+    """
+
+    async def _recognize(self, event_id: str) -> dict:
+        return self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/usage.jpg", "event_id": event_id,
+            "config": {"focus_events": ["人员进入"]}}))
+
+    async def test_one_alarm_bills_its_own_call(self) -> None:
+        vl = self.script_vl_billing(_perception_json())
+        data = await self._recognize("ev-usage-one")
+        self.assertEqual(vl.n, 1)
+        full = await task_repo.step_full(data["task_id"], "perceive_image")
+        u = full["data"]["usage"]
+        self.assertEqual((u["prompt"], u["completion"], u["total"], u["calls"]),
+                         (1000, 200, 1200, 1))
+        # 记账不外发：对外回执里没有 usage，也没有 model
+        self.assertNotIn("usage", data)
+        self.assertNotIn("model", data)
+
+    async def test_schema_retries_all_land_on_this_one_alarm(self) -> None:
+        """回灌重试的那几遍钱也算在这一条报警头上，不是只记最后成功的那遍。
+
+        替身每回报的数随次数变（第 N 回记 N 倍），所以「打了两遍」和「打了一遍记两遍」
+        在这条用例里分得开。
+        """
+        vl = self.script_vl_billing(_perception_json(summary=""), _perception_json())
+        data = await self._recognize("ev-usage-retry")
+        self.assertEqual(vl.n, 2)
+        u = (await task_repo.step_full(data["task_id"], "perceive_image"))["data"]["usage"]
+        self.assertEqual((u["prompt"], u["completion"], u["total"], u["calls"]),
+                         (3000, 600, 3600, 2))
+
+    async def test_stand_in_bills_zero_calls_instead_of_nothing(self) -> None:
+        """替身路径写「0 次」而不是留空：报表分得清「确实没花钱」和「没记账」。"""
+        vl = self.script_vl_billing(_perception_json())
+        task = self.data(await self.client.post("/api/ai/tasks", json={
+            "type": "alarm_recognize", "wait_secs": 20, "max_attempts": 1,
+            "input": {"text": json.dumps({"event_id": "ev-usage-stand"}, ensure_ascii=False),
+                      "perception_stand_in": sim.perception_for("event:人员进入", "商铺/门店")}}))
+        self.assertEqual(task["status"], task_db.SUCCEEDED, task.get("error"))
+        self.assertEqual(vl.n, 0, "替身不该惊动视觉模型")
+        full = await task_repo.step_full(task["task_id"], "perceive_image")
+        self.assertEqual(full["data"]["usage"], {"calls": 0})
 
 
 if __name__ == "__main__":

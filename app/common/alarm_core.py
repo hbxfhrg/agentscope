@@ -161,7 +161,8 @@ def norm_tr(tr) -> dict | None:
 async def extract_intent(message: str, draft=None, pending=None, *,
                          model: str | None = None,
                          enable_thinking: bool | None = None,
-                         fallback: str | None = None) -> dict:
+                         fallback: str | None = None,
+                         usage_out: dict | None = None) -> dict:
     """LLM 意图理解（含能力边界判断）。输出非法时回灌重试，最终失败抛
     :class:`common.error_codes.AlarmError`（码见 §5.4.4.5：不是 JSON 归「AI结果无法解析」，
     缺 understood 字段归「必要字段缺失」）。
@@ -173,8 +174,13 @@ async def extract_intent(message: str, draft=None, pending=None, *,
     就是两条路一起改，而这两条路的成本和延迟要求并不一样。
 
     ``fallback`` 是备用档（同样由流程传，见 ``ALARM_FALLBACK_MODEL``）：主档**调用失败**
-    时换它再打一次，不重试原档。回灌那三遍管的是「答得不对」，换档管的是「打不通」，
-    两件事各走各的，不会叠成六次调用。
+    时换它再打一次，不重试原档。回灌那三遍管的是「答得不对」，换档管的是「打不通」：
+    主档答得上时两根轴不叠，三遍都在主档；主档每轮都打不通、备用档每轮又答不对时会叠成
+    6 次尝试，其中真花钱的是备用档那 3 次 —— 打不通的那几次网关没回 usage，账上是 0。
+
+    ``usage_out`` 让**调用方**持有 token 账的桶：主档不认这个参数，回灌的这几遍和换档那
+    一遍就各记各的、当场散掉。判定 dict 里不掺记账键 —— 那份 dict 的键集是抽取规则约定的，
+    账由流程写进步骤正文（``flows/alarm_config/steps.py``），同步接口不传就不记账。
     """
     scenes = supported_scenes()
     system = _INTENT_SYSTEM.format(
@@ -187,7 +193,8 @@ async def extract_intent(message: str, draft=None, pending=None, *,
     for _ in range(3):
         raw, _used = await with_fallback(
             lambda model: chat_completion(system, f"用户输入：{msg}", temperature=0.1,
-                                          model=model, enable_thinking=enable_thinking),
+                                          model=model, enable_thinking=enable_thinking,
+                                          usage_out=usage_out),
             model=model, backup=fallback)
         try:
             cand = _safe_json(raw)
@@ -237,16 +244,22 @@ def confirm_text(draft: dict) -> str:
 
 async def extract_time(text: str, *, model: str | None = None,
                        enable_thinking: bool | None = None,
-                       fallback: str | None = None) -> dict | None:
+                       fallback: str | None = None,
+                       usage_out: dict | None = None) -> dict | None:
     """从一句话中抽取时间段（澄清回答用）；无法解析返回 None。
 
     ``model`` / ``enable_thinking`` / ``fallback`` 与 :func:`extract_intent` 同一个意思：
     流程按节点传档，不传就照旧。
+
+    ``usage_out`` 同 :func:`extract_intent`。这一路连「解析不出来」都是正常返回（None →
+    流程按全天兜底并写一句提示），所以账更要放在调用方手里：抽中没抽中都花的是同一笔钱，
+    只看返回值永远读不到「这句没认出来的回答也要钱」。
     """
     try:
         raw, _used = await with_fallback(
             lambda model: chat_completion(_TIME_SYSTEM, text, temperature=0.0,
-                                          model=model, enable_thinking=enable_thinking),
+                                          model=model, enable_thinking=enable_thinking,
+                                          usage_out=usage_out),
             model=model, backup=fallback)
         d = _safe_json(raw)
     except Exception:
@@ -284,6 +297,25 @@ _PERCEPTION_SYSTEM = """你是安防摄像头的报警图像分析引擎。请�
 5. summary / rationale：中文，简明扼要。"""
 
 
+def bbox_to_unit(bbox) -> list[float] | None:
+    """一个框 → 0~1 归一化的 ``[x1, y1, x2, y2]``；形状或取值不对回 ``None``。
+
+    感知里的目标框和配置页里的候选区域框吃同一把尺子：模型给 0~1 小数照收，给 Qwen-VL
+    原生的 0~1000 相对坐标除以 1000，其余（负数、x1≥x2、超出 1000、不是四个数）一律丢弃。
+    两处各写一份的话，「区域框」这条新链很容易只认 0~1，撞上原生坐标就整批被剔空。
+    """
+    if not (isinstance(bbox, list) and len(bbox) == 4
+            and all(isinstance(v, (int, float)) and v >= 0 for v in bbox)
+            and bbox[0] < bbox[2] and bbox[1] < bbox[3]):
+        return None
+    vals = [float(v) for v in bbox]
+    if any(v > 1 for v in vals):
+        if not all(v <= 1000 for v in vals):
+            return None
+        vals = [v / 1000 for v in vals]
+    return [round(v, 4) for v in vals]
+
+
 def validate_perception(d) -> dict:
     """校验并清洗感知输出（含 0~1000 相对坐标自动归一化）。
 
@@ -307,22 +339,14 @@ def validate_perception(d) -> dict:
     for t in d.get("targets") or []:
         if not isinstance(t, dict):
             continue
-        bbox = t.get("bbox")
-        if not (isinstance(bbox, list) and len(bbox) == 4
-                and all(isinstance(v, (int, float)) and v >= 0 for v in bbox)
-                and bbox[0] < bbox[2] and bbox[1] < bbox[3]):
+        vals = bbox_to_unit(t.get("bbox"))
+        if vals is None:
             continue
-        vals = [float(v) for v in bbox]
-        if any(v > 1 for v in vals):
-            if all(v <= 1000 for v in vals):  # Qwen-VL 原生 0~1000 相对坐标
-                vals = [v / 1000 for v in vals]
-            else:
-                continue
         conf = t.get("confidence", 0.5)
         if isinstance(conf, (int, float)) and conf > 1:
             conf = conf / 1000 if conf <= 1000 else 0.5
         targets.append({"label": str(t.get("label", "")),
-                        "bbox": [round(v, 4) for v in vals],
+                        "bbox": vals,
                         "confidence": round(float(conf), 4) if 0 <= conf <= 1 else 0.5})
     d["targets"] = targets
     d["has_valuable_target"] = bool(d.get("has_valuable_target"))
@@ -336,7 +360,8 @@ def validate_perception(d) -> dict:
 async def perceive(image_url: str, region: str | None = None,
                    model: str | None = None,
                    enable_thinking: bool | None = None,
-                   fallback: str | None = None) -> dict:
+                   fallback: str | None = None,
+                   usage_out: dict | None = None) -> dict:
     """视觉感知：报警抓图 → 场景/事件/目标归一化坐标。非法输出回灌重试 3 次。
 
     抛 :class:`common.error_codes.AlarmError`：调用方的异常一类归一类（超时、下载不到图、
@@ -350,6 +375,14 @@ async def perceive(image_url: str, region: str | None = None,
     ``fallback`` 是视觉备用档（``ALARM_VL_FALLBACK_MODEL``）：主档打不通就换它再打一次，
     不重试原档。返回体里的 ``model`` 记的是**实际出结果的那一档** —— 换过档还报主档名字，
     等于让报表和「这一条是谁认出来的」一起说谎。
+
+    返回体里还带 ``usage``：这一条报警真花掉的 token 账（含 Schema 回灌的这几遍、含换档
+    那一遍），来自 ``vl_completion`` 的 ``usage_out``。``usage`` 与 ``model`` 一样属于记账
+    与排障，不进对外契约。
+
+    ``usage_out`` 让**调用方**持有这个桶：三次都没拿到合规结果时这里抛异常，返回体就没了，
+    但钱是三遍真花出去的。桶在调用方手里，异常照样把账留在原地，步骤的失败信封得以带上它。
+    不传就是自己记一笔、只随成功返回体出去（同步接口那条路今天就这样）。
     """
     system = _PERCEPTION_SYSTEM.format(
         labels="、".join(supported_events()), schema=_PERCEPTION_SCHEMA,
@@ -358,12 +391,14 @@ async def perceive(image_url: str, region: str | None = None,
     user = "请分析这张报警抓图。"
     if region:
         user += f"\n值守区域：{region}（优先关注该区域，但不局限于该区域）"
+    usage: dict = usage_out if usage_out is not None else {}
     last: ec.AlarmError | None = None
     for _ in range(3):
         try:
             raw, used = await with_fallback(
                 lambda model: vl_completion(system, user, image_url, model=model,
-                                            enable_thinking=enable_thinking),
+                                            enable_thinking=enable_thinking,
+                                            usage_out=usage),
                 model=model, backup=fallback)
         except Exception as e:
             raise ec.classify_exc(e) from e
@@ -378,10 +413,115 @@ async def perceive(image_url: str, region: str | None = None,
                 last = e
             else:
                 p["model"] = used or default_vl_model()
+                p["usage"] = usage
                 return p
         user += (f"\n\n上次输出不符合约定 Schema（{last.detail}）。"
                  "请严格按 JSON Schema 重新输出，不要输出任何解释文字。")
     raise last or ec.AlarmError(ec.RESULT_INVALID, "连续 3 次没有得到合规的感知结果")
+
+
+# ---------------------------------------------------------------------------
+# 候选区域识别（配置链路：一张抓图 → 用户可勾选的值守区域框，文档 §5.2.4）
+# ---------------------------------------------------------------------------
+#: 一次最多给用户勾几个区域。这个数同时出现在提示词和清洗闸里：只写一处，要么
+# 模型给了 8 个页面画不下，要么闸放宽到 8 个而提示词还在喊 6 个。
+REGION_LIMIT = 6
+
+_REGION_SCHEMA = """{
+  "regions": [{"name": "区域名称", "bbox": [x1, y1, x2, y2]}]
+}"""
+
+_REGION_SYSTEM = """你是安防摄像头的画面分区引擎。请把这张监控画面切成用户可以直接勾选的值守区域，严格按 JSON Schema 输出，不要任何解释文字。
+
+【输出 JSON Schema】
+{schema}
+
+【字段要求】
+1. 最多 {limit} 个区域，按重要程度从前往后排；
+2. name：不超过 8 个汉字的中文功能区名称，写画面里那块地方是干什么的（如「店门口」「人行通道」「电动车停放区」），不要写「区域1」这种没有信息量的名字；
+3. bbox=[x1,y1,x2,y2]，**用 0~1 的小数表示**（例如 0.23 而不是 224），x1<x2，y1<y2；
+4. 区域之间不要大面积重叠，画面里覆盖不到的空白不用硬补；
+5. 整幅糊成一片、认不出功能区时 regions 输出空数组，不要凑数。"""
+
+
+def validate_regions(d) -> list[dict]:
+    """候选区域清洗：只要 name + 归一化框，同名去重，条数截到 :data:`REGION_LIMIT`。
+
+    名字**不截断**：模型给一个 12 个字的区域名，截成 8 个字可能把「东侧」截没，用户在
+    页面上看到的就不是那块地方了。超长只算难看，不算错，交给界面换行。
+
+    失败抛 :class:`common.error_codes.AlarmError`，与感知同一分法：整体不是对象 /
+    regions 不是数组 → 「模型返回结果不符合标准」；一条都没留下不算失败，空数组是模型
+    对「这张图认不出功能区」的合法回答。
+    """
+    if not isinstance(d, dict):
+        raise ec.AlarmError(ec.RESULT_INVALID,
+                            f"区域结果不是 JSON 对象，而是 {type(d).__name__}")
+    items = d.get("regions")
+    if not isinstance(items, list):
+        raise ec.AlarmError(ec.RESULT_INVALID,
+                            f"regions 必须是数组，现在是 {type(items).__name__}")
+    out: list[dict] = []
+    seen: set[str] = set()
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        name = str(it.get("name", "")).strip()
+        box = bbox_to_unit(it.get("bbox"))
+        if not name or box is None or name in seen:
+            continue
+        seen.add(name)
+        out.append({"name": name, "bbox": box})
+    return out[:REGION_LIMIT]
+
+
+async def suggest_regions(image_src: str, *,
+                          model: str | None = None,
+                          enable_thinking: bool | None = None,
+                          fallback: str | None = None,
+                          usage_out: dict | None = None) -> dict:
+    """视觉分区：一张抓图 → 候选区域清单。输出非法时回灌重试，最多三遍。
+
+    ``image_src`` 直接进视觉接口的 ``image_url``：可下载的 HTTPS 地址和
+    ``data:image/jpeg;base64,…`` 都行（模拟页选的本地图没有公网地址，走 base64）。
+
+    档位与 :func:`perceive` 同一层（设置中心「视觉理解模型」+「值守视觉备用档」），
+    但调用点自己传：这一条是**配置时**用一次，不是每条报警都跑，成本口径和识别不同，
+    将来要在编排台上单开一档改这里，不必动识别流程那两格。
+
+    返回 ``{"regions": [{"name", "bbox"}], "model": 实际出结果的那一档}``；抛
+    :class:`common.error_codes.AlarmError`，分类同 :func:`perceive`。
+
+    ``usage_out`` 与 :func:`perceive` 同义：调用方持有这个桶，这一条真花掉的 token 账
+    （含回灌的这几遍、含换档那一遍）才留在调用方手里 —— 这一路没有任务行也没有步骤正文，
+    账只能由 ``/api/ai/regions`` 带在自己的响应里。
+    """
+    system = _REGION_SYSTEM.format(schema=_REGION_SCHEMA, limit=REGION_LIMIT)
+    user = "请给出这张画面的值守候选区域。"
+    last: ec.AlarmError | None = None
+    for _ in range(3):
+        try:
+            raw, used = await with_fallback(
+                lambda model: vl_completion(system, user, image_src, model=model,
+                                            enable_thinking=enable_thinking,
+                                            usage_out=usage_out),
+                model=model, backup=fallback)
+        except Exception as e:
+            raise ec.classify_exc(e) from e
+        try:
+            data = _safe_json(raw)
+        except Exception as e:
+            last = ec.AlarmError(ec.AI_PARSE_FAILED, f"模型返回的不是 JSON（{e}）")
+        else:
+            try:
+                regions = validate_regions(data)
+            except ec.AlarmError as e:
+                last = e
+            else:
+                return {"regions": regions, "model": used or default_vl_model()}
+        user += (f"\n\n上次输出不符合约定 Schema（{last.detail}）。"
+                 "请严格按 JSON Schema 重新输出，不要输出任何解释文字。")
+    raise last or ec.AlarmError(ec.RESULT_INVALID, "连续 3 次没有得到合规的区域结果")
 
 
 # ---------------------------------------------------------------------------

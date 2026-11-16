@@ -3,7 +3,7 @@
   "info": {
     "title": "AgentScope",
     "version": "2.0.11dev",
-    "x-generated-at": "2026-11-12 16:12:06",
+    "x-generated-at": "2026-11-16 11:28:36",
     "x-generated-by": "scripts/export_openapi.py（从磁盘代码现算，非运行中服务）"
   },
   "paths": {
@@ -8052,7 +8052,7 @@
     "/api/ai/sim/scripts": {
       "get": {
         "summary": "Sim Scripts",
-        "description": "剧本清单 + 可选场景。给了不支持的 scene 就退回默认场景，不报错。",
+        "description": "剧本清单 + 可选场景。给了不支持的 scene 就退回默认场景，不报错。\n\n``max_image_bytes`` 是「本地图片」那一路的尺寸闸，现读 :mod:`common.uploads`\n那一处权威：前端拿它写提示、也在上传前拦一道，自己不再抄一遍数字。抄过一次就\n出现过「前端说 8MB、后端放行 12MB」这种两边各自演的情形。",
         "operationId": "sim_scripts_api_ai_sim_scripts_get",
         "parameters": [
           {
@@ -10907,6 +10907,81 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Recommend Api Ai Recommend Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ai/regions": {
+      "post": {
+        "summary": "Ai Regions",
+        "description": "一张上传的抓图 → 候选区域清单（``name`` + 0~1 归一化 ``bbox``）。\n\n坐标单位和识别接口的目标框同一把尺子（``common.alarm_core.bbox_to_unit``），\n换成画面百分比是前端的事：这样区域结果和报警识别结果放在一起才可比。",
+        "operationId": "ai_regions_api_ai_regions_post",
+        "parameters": [
+          {
+            "name": "api_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Api Key"
+            }
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegionsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Ai Regions Api Ai Regions Post"
                 }
               }
             }
@@ -17054,6 +17129,30 @@
             "title": "Captured At",
             "description": "拍摄时间（含时区），由宏视随告警事件携带"
           },
+          "image_width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Width",
+            "description": "抓图像素宽，由宏视携带；AI 侧不下载图片、原样回显"
+          },
+          "image_height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Height",
+            "description": "抓图像素高，由宏视携带；AI 侧不下载图片、原样回显"
+          },
           "config": {
             "$ref": "#/components/schemas/AlarmConfig"
           },
@@ -17084,6 +17183,20 @@
         ],
         "title": "RecognizeRequest",
         "description": "宏视报警服务器 -> AI 识别服务的入参。"
+      },
+      "RegionsRequest": {
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "title": "File Id",
+            "description": "POST /api/upload 返回的 file_id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file_id"
+        ],
+        "title": "RegionsRequest"
       },
       "ReplyContext": {
         "properties": {

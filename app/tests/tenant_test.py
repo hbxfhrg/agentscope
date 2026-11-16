@@ -220,7 +220,7 @@ class TenantIdentityTest(IsolatedAsyncioTestCase):
 
 
 class TenantUsageTest(IsolatedAsyncioTestCase):
-    """按家数账：条数 / 成功率 / 耗时 / 步骤字节。"""
+    """按家数账：条数 / 成功率 / 耗时 / 模型 token / 步骤字节。"""
 
     async def asyncSetUp(self) -> None:
         self.tmp = tempfile.mkdtemp(prefix="tenant_usage_")
@@ -236,8 +236,9 @@ class TenantUsageTest(IsolatedAsyncioTestCase):
 
     async def _task(self, tenant_id: str | None, *, flow: str = "tag_extract",
                     status: str = SUCCEEDED, secs: float | None = 12.5,
-                    step_bytes: int = 0) -> str:
-        """落一条任务，并把状态/耗时/步骤字节按用例需要摆好。"""
+                    step_bytes: int = 0, usage: tuple[int, int, int, int] | None = None,
+                    ) -> str:
+        """落一条任务，并把状态/耗时/步骤字节/模型账按用例需要摆好。"""
         row, _ = await task_repo.submit(flow, tenant_id=tenant_id)
         now = utcnow()
         values: dict[str, Any] = {"status": status}
@@ -245,6 +246,11 @@ class TenantUsageTest(IsolatedAsyncioTestCase):
             # started_at 只记首次抢到租约的时间，终态才有 finished_at
             values["started_at"] = now
             values["finished_at"] = now + timedelta(seconds=secs)
+        if usage:
+            # 走 worker 收尾时那四列是被 SQL 侧「列 = 列 + 增量」加出来的；这里直接摆值，
+            # 测的是汇总口（SUM），加不加得对由 alarm_usage_account_test 那组盯。
+            values.update(usage_prompt_tokens=usage[0], usage_completion_tokens=usage[1],
+                          usage_cached_tokens=usage[2], usage_calls=usage[3])
         async with task_db.session() as s:
             await s.execute(
                 update(FlowTaskRow)
@@ -282,6 +288,35 @@ class TenantUsageTest(IsolatedAsyncioTestCase):
 
         self.assertEqual(out[""]["tasks"], 1)                 # 后台/未登记那一桶
         self.assertEqual(sum(c["tasks"] for c in out.values()), 4)
+
+    async def test_token_book_sums_per_tenant_and_total(self):
+        """四格 token 按家 SUM、跨家相加不重不漏。
+
+        汇总口存在的全部意义是这一句能回答「这一家这个月烧了多少 token」。四格在收尾
+        那边是「列 = 列 + 增量」加出来的（``task_repo._usage_updates``），这里只验加总：
+        记账本身对不对由 ``alarm_usage_account_test`` 那组盯。
+        """
+        await self._task(self.a, usage=(1000, 100, 900, 2))
+        await self._task(self.a, usage=(500, 50, 0, 1))
+        await self._task(self.b, usage=(700, 70, 700, 1))
+        await self._task(None)      # 记账列落地之前的历史行：四格都是 0
+
+        cell_a = await tenants.usage_for(self.a)
+        self.assertEqual(
+            (cell_a["tokens_prompt"], cell_a["tokens_completion"],
+             cell_a["tokens_cached"], cell_a["llm_calls"]),
+            (1500, 150, 900, 3), cell_a)
+        self.assertEqual((await tenants.usage_for(self.b))["tokens_prompt"], 700)
+
+        total = await tenants.usage_for(None)
+        self.assertEqual(
+            (total["tokens_prompt"], total["tokens_completion"],
+             total["tokens_cached"], total["llm_calls"]),
+            (2200, 220, 1600, 4), total)
+        # 没这一家也得给得出四格：出 None 会让门户那一格读成第三种意思
+        nowhere = await tenants.usage_for("tn_没这家")
+        self.assertEqual(nowhere["llm_calls"], 0)
+        self.assertEqual(nowhere["tokens_prompt"], 0)
 
     async def test_single_tenant_and_total(self):
         await self._task(self.a, flow="asr_transcribe")

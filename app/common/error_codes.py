@@ -60,6 +60,28 @@ FALLBACK_HINT: Mapping[str, str] = {
     PROVIDER_ERROR: "看网关状态/配额，恢复后重推",
 }
 
+#: 重投一次**可能**变好的那几类：抖动、超时、网关配额、下载不到图、模型这次答得不对。
+#: 表里没有的（``FIELD_MISSING`` / ``RESULT_INVALID``，以及压根没码的业务结论）按
+#: 「确定性失败」处理 —— 同一份输入再撞一遍还是同一句话，而每撞一遍模型都是真收费的。
+#:
+#: 为什么不写成「哪些码不重推」而要写成白名单：判据一旦是黑名单，新加的码默认就落进
+#: 「值得重投」，而新码多半是些没琢磨过的业务结论，默认值应当反过来 —— 不确定就当
+#: 别重投，最坏是少试一次，不是白烧三遍。判据只在这一格，:func:`is_transient` 与
+#: 引擎的 ``retryable`` 都从这里读，别再第二处写 ``if code == ...``。
+RETRY_MAY_HELP: frozenset[str] = frozenset({
+    MODEL_CALL_FAILED, MODEL_TIMEOUT, IMAGE_UNAVAILABLE, AI_PARSE_FAILED, PROVIDER_ERROR,
+})
+
+
+def is_transient(text: str | None) -> bool:
+    """这条失败原因重投一遍有没有可能变好。带引擎前缀的原样也认（见 :func:`split`）。
+
+    没码的按确定性算：业务结论（需求超出能力边界、基线不属于本租户那类）本来就是
+    「这句输入就是这么个答案」，重投改不了；``RETRY_MAY_HELP`` 里那五类才会。
+    """
+    code, _ = split(text)
+    return code in RETRY_MAY_HELP
+
 
 class AlarmError(RuntimeError):
     """带码的业务异常。字符串形态就是「``CODE: 原因``」，喂给步骤失败与任务表那个字符串列。"""
@@ -139,13 +161,16 @@ def split(text: str | None) -> tuple[str | None, str]:
     return None, s
 
 
-def fail_envelope(text: str | None, valuetype: str = "object") -> dict:
+def fail_envelope(text: str | None, valuetype: str = "object", data=None) -> dict:
     """异常/失败文本 → 对外失败信封：码摘进 ``code``，``error`` 只留可读原因。
 
     放这一层是因为三个对外出口（识别、意图、推荐）都要做同一个「拆码」动作，而拆的方式
     以后会变（比如任务表真加一列 code）。出口只调用，不各写一遍 ``partition``。
+
+    ``data`` 透传给 :meth:`common.result.Result.fail`：失败也可以带一小份记账（这一趟
+    真花掉的 token），只在确实打了模型又没出合规结果的那几条路上用。
     """
     from common.result import fail_envelope as _fail
 
     code, detail = split(text)
-    return _fail(detail, valuetype, code=code)
+    return _fail(detail, valuetype, code=code, data=data)

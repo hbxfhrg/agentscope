@@ -337,27 +337,32 @@ def _range_cond(created_from: datetime | None,
     return cond
 
 
-#: 一格里放什么：条数、终态数、成功率、执行耗时合计、步骤字节合计、按流程拆分
+#: 一格里放什么：条数、终态数、成功率、执行耗时合计、token 合计、步骤字节合计、按流程拆分
 async def usage_by_tenant(*, created_from: datetime | None = None,
                           created_to: datetime | None = None,
                           ) -> dict[str, dict[str, Any]]:
     """按租户汇总一段时间的调用情况；``key`` 为空串代表「后台 / 未登记」。
 
-    今天答得出来的「消耗」只有这几项：条数、成功率、执行耗时合计、步骤正文的字节数。
-    token 与钱还进不了这一屏 —— 真实用量目前埋在步骤正文的 ``quality.tokens`` 和
-    ``flow_prompt_docs.usage`` 里，``flow_tasks`` 上没有可用量列，也没有价目表。
+    「消耗」有两类：跑量（条数、成功率、执行耗时合计、步骤正文的字节数）和钱的前半
+    段（模型调用次数 + 四格 token，来自 ``flow_tasks.usage_*``）。后者只到 token 为止：
+    换算成钱还差一张价目表，今天没有，就不在这里编一个数。
     """
     cond = _range_cond(created_from, created_to)
     where = and_(*cond) if cond else True
     out: dict[str, dict[str, Any]] = {}
 
     async with task_db.session() as s:
-        for tid, n, ok, bad, ms, last in (await s.execute(
+        for (tid, n, ok, bad, ms, last,
+             tok_in, tok_out, tok_cached, calls) in (await s.execute(
             select(FlowTaskRow.tenant_id, func.count(),
                    func.sum(case((FlowTaskRow.status == SUCCEEDED, 1), else_=0)),
                    func.sum(case((FlowTaskRow.status == FAILED, 1), else_=0)),
                    func.sum(_duration_ms()),
-                   func.max(FlowTaskRow.created_at))
+                   func.max(FlowTaskRow.created_at),
+                   func.sum(FlowTaskRow.usage_prompt_tokens),
+                   func.sum(FlowTaskRow.usage_completion_tokens),
+                   func.sum(FlowTaskRow.usage_cached_tokens),
+                   func.sum(FlowTaskRow.usage_calls))
             .where(where).group_by(FlowTaskRow.tenant_id)
         )).all():
             key = tid or ""
@@ -365,6 +370,10 @@ async def usage_by_tenant(*, created_from: datetime | None = None,
             out[key] = {**empty_usage(), "tasks": int(n or 0), "succeeded": int(ok or 0),
                         "failed": int(bad or 0), "duration_ms": round(float(ms or 0)),
                         "last_created_at": last,
+                        "tokens_prompt": int(tok_in or 0),
+                        "tokens_completion": int(tok_out or 0),
+                        "tokens_cached": int(tok_cached or 0),
+                        "llm_calls": int(calls or 0),
                         # 成功率只在「有终态任务」时给数，一条没跑完时是 None 而不是
                         # 0% —— 把「还没结果」显示成「全失败」是最容易误判的一格。
                         "success_rate": (round(int(ok or 0) / done, 4)
@@ -403,7 +412,8 @@ async def usage_for(tenant_id: str | None, *, created_from: datetime | None = No
     merged = empty_usage()
     for cell in all_of.values():
         for k in ("tasks", "succeeded", "failed", "duration_ms", "step_rows",
-                  "step_raw_bytes", "step_stored_bytes"):
+                  "step_raw_bytes", "step_stored_bytes", "tokens_prompt",
+                  "tokens_completion", "tokens_cached", "llm_calls"):
             merged[k] += cell[k]
         for flow, n in cell["flows"].items():
             merged["flows"][flow] = merged["flows"].get(flow, 0) + n
@@ -418,4 +428,6 @@ async def usage_for(tenant_id: str | None, *, created_from: datetime | None = No
 def empty_usage() -> dict[str, Any]:
     return {"tasks": 0, "succeeded": 0, "failed": 0, "success_rate": None,
             "duration_ms": 0, "step_rows": 0, "step_raw_bytes": 0,
-            "step_stored_bytes": 0, "flows": {}, "last_created_at": None}
+            "step_stored_bytes": 0, "tokens_prompt": 0, "tokens_completion": 0,
+            "tokens_cached": 0, "llm_calls": 0,
+            "flows": {}, "last_created_at": None}

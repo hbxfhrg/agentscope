@@ -69,7 +69,7 @@
   .chip[aria-pressed="true"]{background:var(--teal); border-color:var(--teal); color:#fff; font-weight:600;}
   .chip.small{padding:3px 10px; font-size:11.5px;}
   /* 设备预览 */
-  .devbar{display:flex; align-items:center; gap:7px; margin-bottom:8px;}
+  .devbar{display:flex; flex-wrap:wrap; align-items:center; gap:7px; margin-bottom:8px;}
   .devbar .grow{flex:1;}
   .shot{position:relative; border-radius:10px; overflow:hidden; background:#000; line-height:0;}
   .shot img{width:100%; display:block; user-select:none; -webkit-user-drag:none;}
@@ -245,6 +245,8 @@
         <div class="devbar">
           <button class="chip small" id="devA" aria-pressed="true">双目 · 门店广场</button>
           <button class="chip small" id="devB" aria-pressed="false">三目 · 路口</button>
+          <button class="chip small" id="devLocal" aria-pressed="false" title="选一张本机图片来测试画框：传得进本机服务就落到 uploads/ 目录（刷新不丢、可拿去推报警），传不进只在浏览器内存显示">本地图片</button>
+          <input type="file" id="fileImg" accept="image/*" hidden>
           <span class="grow"></span>
           <button class="chip small" id="btnAdjust" aria-pressed="false">调整区域</button>
           <button class="chip small" id="btnDraw" aria-pressed="false">手动框选</button>
@@ -257,7 +259,7 @@
           <span id="shotCap">真实抓图 · 2025-06-06 12:12:55 · 宏视提供</span>
           <span id="shotMode">点框 = 选中 / 取消</span>
         </div>
-        <p class="hint">候选区域由 AI 识别给出（演示），需你确认或调整后才生效；「调整区域」可拖动框，「手动框选」可在画面上拉一个新框。</p>
+        <p class="hint" id="regionHint">候选区域需你确认或调整后才生效；「调整区域」可拖动框，「手动框选」可在画面上拉一个新框。</p>
         <div class="chips" id="regionChips" style="margin-top:8px"></div>
         <div style="margin-top:8px; display:flex; gap:8px;">
           <button class="btn gray sm" id="btnRegionReset">重置候选区域</button>
@@ -383,6 +385,9 @@
     <div class="layer" id="layerAbout" role="dialog" aria-modal="true" aria-label="说明">
       <div class="sheet full">
         <header><b>这个模拟页是什么</b><button class="iconbtn" data-close="layerAbout">关闭</button></header>
+        <div class="kv"><b>界面版本</b></div>
+        <p class="kv" id="aboutBuild"></p>
+        <div class="divider"></div>
         <div class="kv"><b>覆盖的需求</b></div>
         <p class="kv">§3.3.1 场景化：选场景 → 看推荐 → 调推荐结果 / 检测时间 / 检测范围 → 确认保存。</p>
         <p class="kv">§3.3.2 自然语言：A 支持且明确 → 结构化 + 复述 + 确认；B 超出边界 → 提示修改并给原因，不强行转换；C 有歧义 → 追问补全。</p>
@@ -392,13 +397,15 @@
         <p class="kv">设备画面：宏视提供的真实抓图（双目 2025-06-06、三目 2025-06-07）。</p>
         <p class="kv">值域 / 推荐 / 复述口径：与后端 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">common/alarm_core.py</code> 同一份数据；同源打开时直接读接口。</p>
         <p class="kv">自然语言「真实接口」模式：真的调 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">POST /api/ai/intent</code>，会跑模型、产生任务行。</p>
+        <p class="kv">「本地图片」：选中的图真的走 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">POST /api/upload</code> 落进服务的 uploads/ 目录，画面再从 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">GET /api/upload/&lt;file_id&gt;</code> 取回来，所以刷新和重开都还是那张。传不进服务（离线打开且服务没起）时退回浏览器内存显示，画面那行会写明是哪种，内存那种刷新会丢。</p>
+        <p class="kv">「识别候选区域」：真的调 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">POST /api/ai/regions</code>，把 uploads/ 里那张图内联送给视觉模型，回来的框由模型给位置、给名字。一次调用实测约 7 秒（一张 81KB 抓图：输入 701 / 输出 256 token ≈ 0.003 元）；刷新页面重开同一张图，上一轮框好的候选区域跟着图一起回来，不会再调一次 —— 要重新认就再点那颗按钮。</p>
         <div class="divider"></div>
         <div class="kv"><b>哪些是模拟</b></div>
-        <p class="kv">候选区域框的位置与名称是演示值（真实区域识别结果待宏视接口对接）。</p>
+        <p class="kv">两个预置机位（双目 · 门店广场 / 三目 · 路口）上的候选区域是手工标的演示值 —— 图是真的宏视抓图，框不是模型认的。要试真实识别，选「本地图片」。</p>
         <p class="kv">场景化页签的「保存」只展示契约字段，不写库：场景化保存接口在文档 §7.1 的嵌入表格里，尚未拿到。</p>
         <p class="kv">「演示脚本」模式的对话是写好的样例，不调模型。</p>
         <div class="divider"></div>
-        <p class="footnote">离线打开（file://）时只有演示模式。把本目录放到本机服务下（如 http://127.0.0.1:8000/web/h5/）即可读真实值域并切换真实接口。配套文档：《AI值守-待宏视确认清单.docx》16 条。</p>
+        <p class="footnote">离线打开（file://）时只有演示模式，值域取代码默认；选「本地图片」仍会试一次本机服务（http://127.0.0.1:8000），传得进就落 uploads/、传不进只在浏览器内存显示。把本目录放到本机服务下（如 http://127.0.0.1:8000/h5/）即可读真实值域并切换真实接口。配套文档：《AI值守-待宏视确认清单.docx》16 条。</p>
         <div style="margin-top:12px"><button class="btn block" data-close="layerAbout">知道了</button></div>
       </div>
     </div>
@@ -453,6 +460,7 @@ const S = {
   valueSrc: "演示值域（代码默认）", live: false, mode: "demo",
   device: "a", regions: JSON.parse(JSON.stringify(DEVICES.a.regions)),
   adjust: false, draw: false, customSeq: 0, renaming: null,
+  local: {img: "", name: ""}, aiNote: "", aiBusy: false,
   scene: "商铺/门店",
   ev: {}, abstract: false, allDay: true, tStart: "22:00", tEnd: "08:00",
   tab: "scene",
@@ -461,6 +469,13 @@ const S = {
 DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
+/* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
+const BUILD = "2026-11-13 R6";
+$("aboutBuild").textContent = BUILD + " —— 本条把 §5.2.4 那一格补上：选完本地图片后真的调一次视觉模型"
+  + "（POST /api/ai/regions，图从 uploads/ 取出来内联送给模型），回来的候选区域画成可点选、可拖动、可改名、可删除的框，"
+  + "确认后才写进配置。刷新页面重开同一张图不会自动再认一次 —— 那要重新点「识别候选区域」，因为一次识别是真花钱的调用。"
+  + "如果这里的版本不是 R4，说明这个标签页还在跑旧脚本：关掉它、重新打开 index.html（file:// 打开的页面不会自己更新）。";
+document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
 /* ---------- 契约：与 core.confirm_text / draft_default 同口径 ---------- */
@@ -510,17 +525,34 @@ const HANDLES = [
   {k: "w", cx: 0, cy: .5, mx: -1, my: 0, cur: "ew-resize"},
 ];
 const MIN_REGION = 4; // 百分比下限：再小就点不中了
-function renderShot() {
+/* 画面描述：双目/三目取预置；local 取用户选的图 —— 上传模式给服务里的地址，内存模式给 data URL */
+function deviceInfo() {
+  if (S.device === "local") {
+    const L = S.local;
+    const where = L.uploaded
+      ? "已传进本机服务 uploads/ · 刷新不丢"
+      : "只在浏览器内存 · 刷新会丢" + (L.why ? "（传不进服务：" + L.why + "）" : "");
+    return {name: "本地图片", img: L.img,
+      cap: "本地测试图 · " + L.name + (L.size ? " · " + L.size + " KB" : "") + " · " + where
+        + (L.uploaded ? " · 可让大模型认一次候选区域" : " · 用「手动框选」在图上拉框")};
+  }
   const d = DEVICES[S.device];
+  return {name: d.name, img: d.img, cap: d.cap};
+}
+function renderShot() {
+  const d = deviceInfo();
   $("shotImg").src = d.img;
   $("devName").textContent = d.name;
   $("shotCap").textContent = d.cap;
+  $("shotCap").style.color = "";      // 上一次选图失败的红字，回到正常渲染就清掉
   $("devA").setAttribute("aria-pressed", String(S.device === "a"));
   $("devB").setAttribute("aria-pressed", String(S.device === "b"));
+  $("devLocal").setAttribute("aria-pressed", String(S.device === "local"));
   $("btnAdjust").setAttribute("aria-pressed", String(S.adjust));
   $("btnDraw").setAttribute("aria-pressed", String(S.draw));
   $("shot").classList.toggle("draw", S.draw);
   $("shotMode").textContent = S.draw ? "在画面上按住拖动 = 新框" : (S.adjust ? "拖框 = 移动 · 拖白点 = 改大小" : "点框 = 选中 / 取消");
+  renderRegionHint();
   const box = $("boxes");
   box.innerHTML = "";
   S.regions.forEach(r => {
@@ -544,7 +576,26 @@ function renderShot() {
     box.appendChild(el);
   });
   renderRegionChips();
+  rememberRegions();
   renderSaveBar();
+}
+/* 候选区域这一栏的口径跟着图走：预置机位上那 5 个框是手工标的演示值，本地图片那一格
+   才是真调视觉模型的结果。两件事混在一句「候选区域由 AI 识别给出」里，用户就没法知道
+   自己现在看到的是哪一种，所以这段文案现拼、不写死在正文里。 */
+function renderRegionHint() {
+  const btn = $("btnRegionReset");
+  const local = S.device === "local";
+  btn.textContent = local
+    ? (S.regions.some(r => r.ai) ? "重新识别候选区域" : "识别候选区域")
+    : "重置候选区域";
+  if (local) {
+    $("regionHint").textContent = S.aiNote
+      || "这张图还没有候选区域：按下面「识别候选区域」让大模型看一次（真的打一次视觉调用，实测约 7 秒），"
+         + "或用「手动框选」自己在图上拉框。";
+    return;
+  }
+  $("regionHint").textContent = "预置机位的候选区域是演示值（宏视抓图上手工标的框）。要试真实识别：按「本地图片」"
+    + "选一张图，页面会调一次视觉模型给出候选区域。两种框都可以点选、拖动、改名、删除，确认后才写进配置。";
 }
 function renderRegionChips() {
   const wrap = $("regionChips");
@@ -554,7 +605,7 @@ function renderRegionChips() {
     const b = document.createElement("button");
     b.className = "chip small rchip";
     b.setAttribute("aria-pressed", String(r.on));
-    b.innerHTML = esc(r.name) + (r.custom
+    b.innerHTML = esc(r.name) + ((r.custom || r.ai)
       ? ' <span class="x" data-ren="' + r.id + '" title="改名">✎</span>'
         + ' <span class="x" data-del="' + r.id + '" title="删除">×</span>'
       : "");
@@ -603,14 +654,185 @@ function switchDevice(k) {
   if (S.device === k) return;
   S.device = k; S.customSeq = 0; S.renaming = null;
   S.regions = JSON.parse(JSON.stringify(DEVICES[k].regions));
-  S.adjust = false; S.draw = false;
+  S.adjust = false; S.draw = false; S.aiNote = ""; S.aiBusy = false;
+  if (k !== "local") { lsDel(LS_IMG); lsDel(LS_REG); }   // 他后来选了预置机位，重开就该停在预置机位上
   renderShot();
 }
 $("devA").addEventListener("click", () => switchDevice("a"));
 $("devB").addEventListener("click", () => switchDevice("b"));
 $("btnAdjust").addEventListener("click", () => { S.adjust = !S.adjust; if (S.adjust) S.draw = false; renderShot(); });
 $("btnDraw").addEventListener("click", () => { S.draw = !S.draw; if (S.draw) S.adjust = false; renderShot(); });
+/* 选本地图片测试，两条路，差别只在传不传得进本机服务：
+   - 传得进：POST /api/upload 落到服务的 uploads/ 目录，画面走 GET /api/upload/<id>。
+     file_id 记在 localStorage 里，所以刷新、重开、标签页被浏览器丢掉再捡回来还是那张图；
+   - 传不进（双击打开且服务没起、或接口要钥匙而这台浏览器没存过）：退回 FileReader
+     读进浏览器内存。画面照样能看，但那份只活在页面这一次存活期间，一重载必然回默认图 ——
+     所以标题行写清走的哪条路，重载后画面下面再标一次。 */
+const IMG_EXT = /\.(jpe?g|png|webp|gif|bmp|avif|svg)$/i;
+const LS_IMG = "h5localImg";
+const LOCAL_SVC = "http://127.0.0.1:8000";   // file:// 打开时唯一值得一试的本机服务
+const lsRaw = k => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } };
+const lsJson = k => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } };
+const lsPut = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* 隐私模式写不了 */ } };
+const lsDel = k => { try { localStorage.removeItem(k); } catch (e) {} };
+/* 候选区域跟着图一起记住：一次视觉调用实测约 7 秒、真花钱，刷新一次就把确认到一半的框
+   清空，等于逼用户再花一次钱。存的是「这张 file_id 对应的框」，重新选同一张原图会拿到
+   新的 file_id，所以旧框不会串到新的一趟上。 */
+const LS_REG = "h5localRegions";
+function rememberRegions() {
+  if (S.device !== "local" || !S.local.uploaded || !S.local.id) return;
+  lsPut(LS_REG, {img: S.local.id, seq: S.customSeq, regions: S.regions});
+}
+function readRegions(fileId) {
+  const v = lsJson(LS_REG);
+  return v && v.img === fileId && Array.isArray(v.regions) && v.regions.length ? v : null;
+}
+const svcRoot = () => (location.protocol === "file:" ? LOCAL_SVC : "");
+/* 本机接口全在鉴权壳里：后台同浏览器存过钥匙就顺手带上（本页嵌在模拟页弹层里时同源），
+   没带只会白跑一趟，退回内存那条路。 */
+const authHdr = () => { const k = lsRaw("qc.api_key"); return k ? {"X-API-Key": k} : {}; };
+
+/* 诊断用：只有走内存那条路才需要 —— 上传模式的图本来就留得住，标它反而是噪声 */
+function markPick(rec) {
+  try {
+    sessionStorage.setItem("h5pick", JSON.stringify({...rec, at: Date.now()}));
+  } catch (e) { /* 写不了就算了，这条只是解释 */ }
+}
+function readMark() {
+  try {
+    const m = JSON.parse(sessionStorage.getItem("h5pick") || "null");
+    if (m) sessionStorage.removeItem("h5pick");
+    return m;
+  } catch (e) { return null; }
+}
+function setShotBusy(msg) {
+  const cap = $("shotCap");
+  cap.textContent = msg;
+  cap.style.color = "";
+}
+function shotFail(msg) {
+  const cap = $("shotCap");
+  cap.textContent = msg;
+  cap.style.color = "#c0392b";
+}
+function useLocalImg(rec, wantAi) {
+  S.local = {img: (rec.base || "") + "/api/upload/" + rec.id, name: rec.name,
+    size: rec.kb, id: rec.id, uploaded: true, why: ""};
+  S.device = "local"; S.customSeq = 0; S.renaming = null;
+  // 新画面没有预置候选区；同一张图（同一个 file_id）重开则把上次那批框捡回来
+  const kept = readRegions(rec.id);
+  S.regions = kept ? kept.regions : [];
+  if (kept) S.customSeq = kept.seq || 0;
+  S.adjust = false; S.draw = false; S.aiBusy = false;
+  S.aiNote = kept ? ("这些是这张图上一次框好的候选区域（图没变，没有再调一次大模型）。"
+      + "确认到想要的为止：点框选中/取消、拖框挪位置、✎ 改名、× 删除。") : "";
+  renderShot();
+  // 只在「刚选完图」这一趟认一次：刷新页面 restores 同一张图时不能再默默烧一次视觉调用
+  if (wantAi) recognizeRegions(rec);
+}
+function useMemoryImg(dataUrl, name, kb, why) {
+  S.local = {img: dataUrl, name, size: kb, uploaded: false, why: why || ""};
+  S.device = "local"; S.customSeq = 0; S.renaming = null;
+  S.regions = [];
+  S.adjust = false; S.draw = false; S.aiBusy = false;
+  S.aiNote = "这张只在浏览器内存里、没进服务的 uploads/，送不去识别区域（"
+    + (why ? "传不进服务：" + why : "离线打开且本机服务没起") + "）；可以用「手动框选」自己在图上拉框。";
+  renderShot();
+  markPick({name, kb, type: "只在浏览器内存"});
+}
+/* §5.2.4 那一格：选完图 → 一次视觉模型调用 → 候选区域 → 用户确认/调整后才写进配置。
+   模型给的是 0~1 归一化坐标（和识别接口的目标框同一把尺子），这里换成画面百分比；
+   结果打上 ai 标记，chip 上给改名和删除，点框就是确认/取消。
+   一次调用实测约 7 秒、真花钱，所以只在这一趟明确要认的时候打，回来的路上用户换了图就丢掉。 */
+let aiRun = 0;
+async function recognizeRegions(rec) {
+  const run = ++aiRun;
+  if (!rec || !rec.id) {
+    S.aiNote = "";
+    shotFail("这张没传进服务的 uploads/，没法送去识别区域：用「手动框选」自己在图上拉框。");
+    return;
+  }
+  S.aiBusy = true;
+  setShotBusy("正在让大模型看这张图找候选区域（一次视觉调用，实测约 7 秒）…");
+  let data = null, why = "";
+  try {
+    const r = await fetch(svcRoot() + "/api/ai/regions", {
+      method: "POST",
+      headers: Object.assign({"Content-Type": "application/json"}, authHdr()),
+      body: JSON.stringify({file_id: rec.id}),
+    });
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j || j.ok !== true) throw new Error((j && (j.error || j.code)) || ("HTTP " + r.status));
+    data = j.data;
+  } catch (err) { why = (err && err.message) || String(err); }
+  S.aiBusy = false;
+  if (run !== aiRun) return;        // 这一趟等的时候又换了一张图：旧结果不许盖上去
+  if (!data) {
+    S.aiNote = "";
+    shotFail("区域识别没成：" + why + "；框可以用「手动框选」自己在图上拉，或者再点一次「识别候选区域」。");
+    return;
+  }
+  const secs = (data.elapsed_ms / 1000).toFixed(1);
+  S.regions = (data.regions || []).map((x, i) => ({
+    id: "ai" + (i + 1), name: x.name,
+    x: +(x.bbox[0] * 100).toFixed(1), y: +(x.bbox[1] * 100).toFixed(1),
+    w: +((x.bbox[2] - x.bbox[0]) * 100).toFixed(1), h: +((x.bbox[3] - x.bbox[1]) * 100).toFixed(1),
+    on: true, ai: true,
+  }));
+  S.aiNote = S.regions.length
+    ? "大模型看这张图给出 " + S.regions.length + " 个候选区域（真实调用，用时 " + secs
+      + " 秒）。这是 AI 认的，不是你画的 —— 确认到想要的为止：点框选中/取消、拖框挪位置、✎ 改名、× 删除。"
+    : "大模型说这张图切不出可勾选的功能区（用时 " + secs + " 秒）：画面太平整或认不出来。用「手动框选」自己拉框。";
+  renderShot();
+}
+async function uploadImg(f) {
+  const fd = new FormData();
+  fd.append("file", f, f.name);
+  const r = await fetch(svcRoot() + "/api/upload", {method: "POST", body: fd, headers: authHdr()});
+  const j = await r.json().catch(() => null);
+  if (!r.ok || !j || j.ok !== true) throw new Error((j && (j.error || j.code)) || ("HTTP " + r.status));
+  return {id: j.data.file_id, name: j.data.filename || f.name,
+    kb: Math.max(1, Math.round(j.data.size / 1024)), base: svcRoot()};
+}
+$("devLocal").addEventListener("click", () => {
+  const inp = $("fileImg");
+  inp.value = "";        // 先清，允许连续选同一张
+  inp.click();
+});
+$("fileImg").addEventListener("change", async e => {
+  const f = e.currentTarget.files && e.currentTarget.files[0];
+  if (!f) return;
+  if (!/^image\//.test(f.type) && !IMG_EXT.test(f.name)) {
+    shotFail("读不了 " + f.name + "：浏览器只认 jpg / png / webp…，iPhone 的 heic 请先另存为 jpg");
+    return;
+  }
+  const kb = Math.max(1, Math.round(f.size / 1024));
+  setShotBusy("正在把 " + f.name + "（" + kb + " KB）传进本机服务…");
+  let rec = null, why = "";
+  try { rec = await uploadImg(f); } catch (err) { why = (err && err.message) || String(err); }
+  if (rec) { lsPut(LS_IMG, rec); useLocalImg(rec, true); return; }
+  // 传不进不等于选失败：图还是要给用户看，只是这条留不住
+  const fr = new FileReader();
+  fr.onload = () => useMemoryImg(fr.result, f.name, kb, why);
+  fr.onerror = () => shotFail("传不进服务（" + why + "），读进浏览器也失败了（"
+    + ((fr.error && fr.error.name) || "未知原因") + "）：图在网盘/手机里可能还没落地，换本机磁盘上的图再选一次");
+  fr.readAsDataURL(f);
+});
+/* 图取不回来 / 解码不了都得给原因：src 换了但画面上是空的，用户只会认为「又是默认图」 */
+$("shotImg").addEventListener("error", () => {
+  if (S.device !== "local") return;
+  if (S.local.uploaded) shotFail("这张在服务的 uploads/ 里取不回来（" + S.local.name
+    + "）：本机服务没起，或上传目录被清过 —— 重新选一次就好");
+  else shotFail("这张浏览器显示不出来：" + S.local.name + "，另存为 JPG 或 PNG 再选");
+});
 $("btnRegionReset").addEventListener("click", () => {
+  if (S.device === "local") {
+    // 本地图片这一格：这颗按钮是「识别 / 重新识别」，重置成空框反而是倒退
+    if (S.aiBusy) return;
+    S.aiNote = "";
+    recognizeRegions(S.local.uploaded ? S.local : null);
+    return;
+  }
   S.regions = JSON.parse(JSON.stringify(DEVICES[S.device].regions)); S.customSeq = 0; S.renaming = null; renderShot();
 });
 $("btnRegionNone").addEventListener("click", () => { S.regions.forEach(r => r.on = false); renderShot(); });
@@ -1058,6 +1280,8 @@ $("btnMode").addEventListener("click", () => {
 
 /* ---------- 启动：同源读值域，读不到用默认 ---------- */
 async function boot() {
+  const last = lsJson(LS_IMG);        // 上传模式选过的图：重开页面还该是它
+  if (last && last.id && last.name) useLocalImg(last);
   renderShot(); renderScenes(); renderRecommend(); renderEvents(); renderTime(); renderSaveBar();
   renderExamples(); renderChat(); renderMode();
   if (location.protocol === "http:" || location.protocol === "https:") {
@@ -1085,6 +1309,13 @@ async function boot() {
     }
   }
   renderScenes(); renderRecommend(); renderEvents(); renderSaveBar(); renderMode();
+  const mk = readMark();          // 上一次选过图、这次却是重开出来的画面 —— 说明整页重载过
+  if (mk && Date.now() - mk.at < 10 * 60 * 1000) {
+    const cap = $("shotCap");
+    cap.textContent = cap.textContent + " ｜上次选过：" + mk.name + " · " + mk.kb + " KB"
+      + "（这一张只在浏览器内存里，页面重载过就留不住；本机服务起来后从 http://127.0.0.1:8000/h5/ 打开本页，选图会传进 uploads/ 不再丢）";
+    cap.style.color = "#c0392b";
+  }
 }
 boot();
 </script>

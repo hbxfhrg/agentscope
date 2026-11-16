@@ -335,6 +335,10 @@ def validate_perception(d) -> dict:
                             f"detected_events 必须是数组，现在是 {type(ev).__name__}")
     events = supported_events()
     d["detected_events"] = [e for e in ev if e in events]
+    # 被剔掉的那几个原样回显。不记就只剩「什么都没看到」：模型认出了「快递送达」这种
+    # 我们值域里没有的标签，和它压根什么都没认出来，对外是同一份空数组，口径漂移看不出来，
+    # 也不敢扩标签。这一格不参与任何判定，只是把那把尺子削下来的东西摆出来。
+    d["dropped_events"] = [e for e in ev if e not in events]
     targets = []
     for t in d.get("targets") or []:
         if not isinstance(t, dict):
@@ -632,6 +636,9 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
         "scene": perception.get("scene"),
         "has_valuable_target": perception.get("has_valuable_target"),
         "detected_events": detected,
+        # 值域外、被这把尺子削掉的那几个标签（见 validate_perception）：不进任何判定，
+        # 只让调用方看见「模型认出来了，但那不是我们的值域」，而不是以为画面是空的。
+        "dropped_events": perception.get("dropped_events") or [],
         "focus_hit": focus_hit,
         "mute_hit": mute_hit,
         "targets": perception.get("targets") or [],

@@ -39,10 +39,12 @@ def _build_app():
     from fastapi import FastAPI
 
     from api import routers
+    from api._errors import install as install_error_shape
 
     app = FastAPI()
     for r in routers:
         app.include_router(r)
+    install_error_shape(app)
     return app
 
 
@@ -159,10 +161,12 @@ class ModelApiTest(IsolatedAsyncioTestCase):
             self.assertEqual(resp.status_code, 200, resp.text)
             self.assertFalse(resp.json()["ok"], body)
             self.assertTrue(resp.json()["error"], body)
-        # 空名字连业务层都到不了：和租户接口同一条规矩，由 schema 挡成 422
+        # 空名字连业务层都到不了：和租户接口同一条规矩，由 schema 挡下来
+        # （11-16 起这一挡不再吐框架那份 422，而是同一套四键信封 + 400，见 api/_errors.py）
         resp = await self.client.post("/api/admin/models", json={"name": ""},
                                       headers=self.write)
-        self.assertEqual(resp.status_code, 422, resp.text)
+        self.assertEqual(resp.status_code, 400, resp.text)
+        self.assertFalse(resp.json()["ok"])
         self.assertEqual(len(await models.list_models()), 1)
 
     async def test_patch_changes_the_capability_in_this_process(self) -> None:

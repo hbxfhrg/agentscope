@@ -3,7 +3,7 @@
   "info": {
     "title": "AgentScope",
     "version": "2.0.11dev",
-    "x-generated-at": "2026-11-16 11:28:36",
+    "x-generated-at": "2026-11-16 12:02:33",
     "x-generated-by": "scripts/export_openapi.py（从磁盘代码现算，非运行中服务）"
   },
   "paths": {
@@ -93,12 +93,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -149,12 +153,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -216,12 +224,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -264,12 +276,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -322,12 +338,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -395,12 +415,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -451,12 +475,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -518,12 +546,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -566,12 +598,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -611,12 +647,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -735,12 +775,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -798,12 +842,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -871,12 +919,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -995,12 +1047,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -1074,12 +1130,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -1137,12 +1197,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -1185,12 +1249,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -1233,12 +1301,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -1281,12 +1353,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -1329,12 +1405,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -1387,12 +1467,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -1517,12 +1601,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -1586,12 +1674,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -1636,12 +1728,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -1798,12 +1894,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -1865,12 +1965,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -1935,12 +2039,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -1998,12 +2106,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -2099,12 +2211,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -2168,12 +2284,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -2263,12 +2383,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -2333,12 +2457,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -2382,12 +2510,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -2446,12 +2578,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -2491,12 +2627,16 @@
           "204": {
             "description": "Successful Response"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -2539,12 +2679,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -2595,12 +2739,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -2662,12 +2810,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -2710,12 +2862,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -2767,12 +2923,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -2826,12 +2986,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -2882,12 +3046,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -2943,12 +3111,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -3019,12 +3191,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -3087,12 +3263,16 @@
           "404": {
             "description": "Session not found."
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -3207,12 +3387,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -3275,12 +3459,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -3359,12 +3547,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -3408,12 +3600,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -3462,12 +3658,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -3507,12 +3707,16 @@
           "204": {
             "description": "Successful Response"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -3580,12 +3784,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -3636,12 +3844,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -3720,12 +3932,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -3777,12 +3993,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -3825,12 +4045,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -3892,12 +4116,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -3949,12 +4177,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -4014,12 +4246,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -4062,12 +4298,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -4129,12 +4369,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -4196,12 +4440,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -4265,12 +4513,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -4338,12 +4590,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -4403,12 +4659,16 @@
           "204": {
             "description": "Successful Response"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -4470,12 +4730,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -4540,12 +4804,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -4611,12 +4879,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -4684,12 +4956,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -4749,12 +5025,16 @@
           "204": {
             "description": "Successful Response"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -4824,12 +5104,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -4887,12 +5171,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -4961,12 +5249,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5068,12 +5360,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5114,12 +5410,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5160,12 +5460,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5208,12 +5512,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5275,12 +5583,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5321,12 +5633,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5367,12 +5683,16 @@
           "404": {
             "description": "Not found"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5442,12 +5762,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5495,12 +5819,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5550,12 +5878,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5604,12 +5936,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5658,12 +5994,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5712,12 +6052,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5774,12 +6118,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5819,12 +6167,16 @@
           "204": {
             "description": "Successful Response"
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5873,12 +6225,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5927,12 +6283,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -5981,12 +6341,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -6035,12 +6399,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -6089,12 +6457,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -6164,12 +6536,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -6229,12 +6605,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -6320,12 +6700,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -6385,12 +6769,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -6490,12 +6878,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -6597,12 +6989,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -6662,12 +7058,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -6865,12 +7265,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -6971,12 +7375,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -7072,12 +7480,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -7177,12 +7589,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -7293,12 +7709,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -7399,12 +7819,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -7464,12 +7888,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -7569,12 +7997,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -7685,12 +8117,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -7799,12 +8235,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -7906,12 +8346,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -7971,12 +8415,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -8036,12 +8484,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -8117,12 +8569,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -8214,12 +8670,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -8278,12 +8738,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -8343,12 +8807,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -8418,12 +8886,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -8483,12 +8955,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -8568,12 +9044,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -8659,12 +9139,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -8824,12 +9308,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -8901,12 +9389,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -8966,12 +9458,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -9031,12 +9527,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -9096,12 +9596,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -9171,12 +9675,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -9263,12 +9771,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -9326,12 +9838,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -9433,12 +9949,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -9549,12 +10069,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -9614,12 +10138,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -9701,12 +10229,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -9785,12 +10317,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -9866,12 +10402,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -9951,12 +10491,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -10016,12 +10560,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -10081,12 +10629,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -10146,12 +10698,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -10239,12 +10795,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -10314,12 +10874,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -10377,12 +10941,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -10458,12 +11026,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -10533,12 +11105,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -10607,12 +11183,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -10681,12 +11261,85 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "content": {
+              "application/json": {
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ai/queue": {
+      "get": {
+        "summary": "Ai Queue",
+        "description": "队列信号单列一口：异步模式下推送方在两次推之间没有别的途径看到忙不忙。\n\n走回调的调用方拿不到 POST 回执里那三格（回执只在登记那一刻给一次），要么盲推、\n要么自己数时间 —— 而这一口的数就是 ``POST`` 回执里那同一份 ``_congestion()``，\n两个出口不可能对不上。多加的一格 ``worker_slots`` 是**能同时在跑几条**：\n积压多少是「已经排了多久」，槽位数才是「现在压下去要不要等」，两个数一起才决定得出发多少。\n\n不给 ``suggested_qps`` 这类换算出来的建议值：单条耗时随模型档位波动，用一个瞬时数\n推出来的每秒条数会把人锚死；槽位数和积压摆在眼前，宏视按自己的推送节奏算得更准。",
+        "operationId": "ai_queue_api_ai_queue_get",
+        "parameters": [
+          {
+            "name": "api_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Api Key"
+            }
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Ai Queue Api Ai Queue Get"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "content": {
+              "application/json": {
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -10756,12 +11409,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -10830,12 +11487,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -10911,12 +11572,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -10986,12 +11651,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -11060,12 +11729,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -11134,12 +11807,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -11209,12 +11886,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -11323,12 +12004,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -11396,12 +12081,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -11470,12 +12159,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -11544,12 +12237,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -11627,12 +12324,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -11721,12 +12422,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -11805,12 +12510,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -11878,12 +12587,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -11959,12 +12672,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -12024,12 +12741,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -12089,12 +12810,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -12190,12 +12915,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -12345,12 +13074,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -12419,12 +13152,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -12493,12 +13230,16 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
                 }
               }
             }
@@ -14611,19 +15352,6 @@
         "type": "object",
         "title": "GitStatus",
         "description": "Git state of one directory, as shown next to the composer."
-      },
-      "HTTPValidationError": {
-        "properties": {
-          "detail": {
-            "items": {
-              "$ref": "#/components/schemas/ValidationError"
-            },
-            "type": "array",
-            "title": "Detail"
-          }
-        },
-        "type": "object",
-        "title": "HTTPValidationError"
       },
       "HealthResponse": {
         "properties": {

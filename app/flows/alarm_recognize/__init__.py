@@ -20,7 +20,7 @@ FLOW_META = {
         "node": "match_rules",
         "fields": [
             "event_id", "device_id", "captured_at",
-            "scene", "has_valuable_target", "detected_events",
+            "scene", "has_valuable_target", "detected_events", "dropped_events",
             "focus_hit", "mute_hit", "targets",
             "summary", "rationale", "business_reason",
             "time_in_range", "suggest_alarm",

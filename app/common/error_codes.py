@@ -161,16 +161,34 @@ def split(text: str | None) -> tuple[str | None, str]:
     return None, s
 
 
+def split_for_outward(text: str | None) -> tuple[str | None, str | None]:
+    """对外那两格的取值口径：没错误就是 ``(None, None)``，不是 ``(None, "")``。
+
+    :func:`split` 回的是字符串（内部要用它拼句子），空原因落到它是 ``""``；直接把
+    ``""`` 发给调用方就多出一条「这个键到底算不算有错」的分支判断。三个对外出口
+    （识别直调、按 event_id 查询、出站回调）都从这一处取值，写法才不会各留一份。
+    """
+    code, detail = split(text)
+    return code, (detail or None)
+
+
 def fail_envelope(text: str | None, valuetype: str = "object", data=None) -> dict:
     """异常/失败文本 → 对外失败信封：码摘进 ``code``，``error`` 只留可读原因。
 
     放这一层是因为三个对外出口（识别、意图、推荐）都要做同一个「拆码」动作，而拆的方式
     以后会变（比如任务表真加一列 code）。出口只调用，不各写一遍 ``partition``。
 
+    ``code`` 这一格**恒在**：业务性失败（需求超出能力边界）没有码，出去是 ``null``
+    而不是干脆没这一格。调用方于是只需要判值，不需要先问「这个键在不在」——
+    :meth:`common.result.Result.to_dict` 里那个「没码就不出键」是为了不让步骤结果
+    多出键、把 :meth:`flows.engine._unwrap` 的识别搞坏，那一条内部约定不该渗到对外面。
+
     ``data`` 透传给 :meth:`common.result.Result.fail`：失败也可以带一小份记账（这一趟
     真花掉的 token），只在确实打了模型又没出合规结果的那几条路上用。
     """
     from common.result import fail_envelope as _fail
 
-    code, detail = split(text)
-    return _fail(detail, valuetype, code=code, data=data)
+    code, detail = split_for_outward(text)
+    env = _fail(detail, valuetype, code=code, data=data)
+    env.setdefault("code", None)
+    return env

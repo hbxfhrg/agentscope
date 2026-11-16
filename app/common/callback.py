@@ -14,9 +14,22 @@
 关键取舍：**投递失败绝不回滚任务状态**。业务结果已经落库了，回调只是通知通道；
 两者耦合会让一次网络抖动毁掉一个跑了几分钟的流程。
 
-签名：``X-Task-Signature = hex(hmac_sha256(secret, f"{timestamp}.{body}"))``，
-配合 ``X-Task-Timestamp`` 让接收方能验签 + 防重放。未配 secret 时不签名（开发态），
-只警告一次。
+签名：``X-Task-Signature = hex(hmac_sha256(secret, f"{timestamp}.{body}"))``，时间戳走
+``X-Task-Timestamp``（Unix 秒）。未配 secret 时不签名（开发态），只警告一次。
+
+接收侧按这三条核一条回调（口径由我方定，写在这里和对外文档各一份，改的时候两处一起改）：
+
+- **时间戳容差 ±300 秒**：超过就拒。签名里带着时间戳，不给容差等于不防重放 ——
+  一条旧回调可以被无限次重发，而幂等在识别侧是永久命中的，重发不会多烧一次模型，
+  只会让宏视自己把同一条结果弹第二遍。300 秒的余量是按最坏投递算的：单次超时 10 秒
+  + 退避表里 60 秒那一档，加时钟漂移仍宽裕；再短就会在正常重试下误杀。
+- **验签原文是「``{timestamp}.{body}``」**：body 用收到字节原样参与计算，不要先解析
+  JSON 再重新序列化（键序、空格、非 ASCII 转义一变，签名就对不上）。
+- **换密钥不用停机**：把新密钥给我们，你们在窗口期内两个密钥都试一遍验签，任一命中即
+  通过；我们这边一次性切到新密钥。
+
+其余四个键（``flow_type`` / ``biz_key`` / ``session_id`` / ``attempt``）11-16 起不再随回调
+发出：它们是内部诊断，落在任务行里，编排台和 ``GET /api/ai/tasks/{task_id}`` 照样能看。
 """
 import asyncio
 import hashlib
@@ -66,6 +79,12 @@ def build_payload(task, result: Any = None) -> dict[str, Any]:
     声明了 ``FLOW_META["output"]`` 的流程只给业务要的字段（``tag_extract`` 就是
     ``detailed_extraction`` + ``summary_tags``），没声明的照旧给全部步骤全文。
     不传则退回 ``result`` 列里存的原样，方便单测直接构造行。
+
+    外层只有这五组：任务号、状态、结果、失败原因（``error`` + ``code``）、起止时间。
+    对账靠 ``task_id``（同时也在 ``X-Task-Id`` 头里）；``biz_key`` 就是调用方自己给的那个
+    业务键、``session_id`` 是我们内部的会话列、``attempt`` 是第几次投递尝试，三样都在任务行
+    里查得到，发出去只让每一家接收方多解析三格它本来不需要读的东西 —— 而 ``attempt`` 一旦
+    被当成业务语义，重投一次就变成「两条不同的结果」。
     """
 
     def _iso(v: datetime | None) -> str | None:
@@ -73,20 +92,17 @@ def build_payload(task, result: Any = None) -> dict[str, Any]:
             return None
         return v.isoformat(timespec="seconds") + "Z"
 
-    code, detail = error_codes.split(task.error)
+    code, detail = error_codes.split_for_outward(task.error)
     return {
         "task_id": task.task_id,
-        "flow_type": task.flow_type,
-        "biz_key": task.biz_key,
-        "session_id": task.session_id,
         "status": task.status,
         "result": task.result if result is None else result,
-        # error 只留可读原因，CODE 前缀搬到下面这一格：任务表里只有 error 一个字符串列，
-        # 所以内部仍写「CODE: 原因」，到这里才拆。摘不出码就是 null —— 业务性失败
-        # （需求超出能力边界）本就没有码，宏视按 null 走业务兜底、按码走 §5.4.4.5 的异常兜底。
+        # error 只留可读原因，CODE 前缀搬到下面这一格：任务表里只有 error 一列，
+        # 所以内部仍写「CODE: 原因」，到这里才拆。两格恒在：跑成功时是 null，
+        # 业务性失败（需求超出能力边界）没码，也是 null —— 接收方按值分支，
+        # 不用先问「这个键有没有」，也不会把「没码」和「没出错」看成同一件事。
         "error": detail,
         "code": code,
-        "attempt": task.attempt,
         "created_at": _iso(task.created_at),
         "finished_at": _iso(task.finished_at),
     }

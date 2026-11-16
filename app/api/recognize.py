@@ -114,6 +114,24 @@ async def _congestion() -> dict:
             "throttle": pending + running >= settings.get_int("ALARM_QUEUE_WARN")}
 
 
+@router.get("/api/ai/queue")
+async def ai_queue(request: Request) -> dict:
+    """队列信号单列一口：异步模式下推送方在两次推之间没有别的途径看到忙不忙。
+
+    走回调的调用方拿不到 POST 回执里那三格（回执只在登记那一刻给一次），要么盲推、
+    要么自己数时间 —— 而这一口的数就是 ``POST`` 回执里那同一份 ``_congestion()``，
+    两个出口不可能对不上。多加的一格 ``worker_slots`` 是**能同时在跑几条**：
+    积压多少是「已经排了多久」，槽位数才是「现在压下去要不要等」，两个数一起才决定得出发多少。
+
+    不给 ``suggested_qps`` 这类换算出来的建议值：单条耗时随模型档位波动，用一个瞬时数
+    推出来的每秒条数会把人锚死；槽位数和积压摆在眼前，宏视按自己的推送节奏算得更准。
+    """
+    cong = await _congestion()
+    rt = runtime.get_runtime()
+    slots = rt.pool.concurrency if rt is not None else settings.get_int("FLOW_WORKER_CONCURRENCY")
+    return ok_envelope({**cong, "worker_slots": slots}, valuetype="json")
+
+
 async def _receipt(row) -> dict:
     """异步回执：只告诉调用方任务已登记（结果走回调或查询）。"""
     return ok_envelope({
@@ -140,9 +158,12 @@ async def ai_recognize(request: Request, req: RecognizeRequest) -> dict:
 
     # 显式异步：给了回调地址（或 wait_secs=0）就只登记，不在本请求里等
     if req.callback_url or req.wait_secs <= 0:
+        # session_id 这一列留给「一轮对话」（配置链路靠它查上一轮挂起的任务），告警不填：
+        # 以前这里塞的是设备号，一个列名两个意思，对账时按 session_id 捞会同时捞出对话轮次
+        # 和设备。设备号在 input 里、也在结果的 device_id 那一格，两处都查得到。
         row, _ = await task_repo.submit(
             _RECOGNIZE_FLOW, input=ctx, biz_key=key, dedupe_key=dedupe,
-            session_id=req.device_id, callback_url=req.callback_url, tenant_id=who,
+            callback_url=req.callback_url, tenant_id=who,
         )
         return await _receipt(row)
 
@@ -182,11 +203,11 @@ async def recognize_result(request: Request, event_id: str) -> dict:
         return fail_envelope(f"未找到 event_id 对应的任务: {event_id}")
     # 只取声明的那几格（引用会按步回表换全文）；诊断与中间步骤留在任务表里
     data = await outward.public_result(row)
-    # 任务行只有 error 一个字符串列（里面是「CODE: 原因」），对外拆成两格
-    code, detail = ec.split(row.error)
+    # 任务行只有 error 一个字符串列（里面是「CODE: 原因」），对外拆成两格，两格恒在
+    code, detail = ec.split_for_outward(row.error)
     return ok_envelope({
         "task_id": row.task_id, "status": row.status, "error": detail, "code": code,
-        "match_rules": data,
+        "result": data,
         "elapsed_ms": (row.result or {}).get("elapsed_ms"),
         "callback_status": row.callback_status,
     }, valuetype="json")

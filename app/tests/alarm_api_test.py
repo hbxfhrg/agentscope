@@ -181,10 +181,13 @@ def _build_app():
     from fastapi import FastAPI
 
     from api import routers
+    from api._errors import install as install_error_shape
 
     app = FastAPI()
     for r in routers:
         app.include_router(r)
+    # 和服务同款：入参没写对回四键信封 + 400，不是框架那份 422
+    install_error_shape(app)
     return app
 
 
@@ -491,7 +494,7 @@ class RecognizeContractTest(_AlarmBase):
         self.assertEqual(data["captured_at"], "2026-11-05T23:00:00+08:00")
 
         got = self.data(await self.client.get("/api/ai/recognize/ev-contract"))
-        self.assertEqual(set(got["match_rules"]), declared)
+        self.assertEqual(set(got["result"]), declared)
 
         row = await task_repo.get(data["task_id"])
         payload = callback.build_payload(row, result=await outward.public_result(row))
@@ -516,8 +519,8 @@ class RecognizeContractTest(_AlarmBase):
         self.assertEqual((data["image_width"], data["image_height"]), (1920, 1080))
 
         got = self.data(await self.client.get("/api/ai/recognize/ev-size"))
-        self.assertEqual((got["match_rules"]["image_width"],
-                          got["match_rules"]["image_height"]), (1920, 1080))
+        self.assertEqual((got["result"]["image_width"],
+                          got["result"]["image_height"]), (1920, 1080))
 
         row = await task_repo.get(data["task_id"])
         payload = callback.build_payload(row, result=await outward.public_result(row))
@@ -672,7 +675,7 @@ class RecognizeContractTest(_AlarmBase):
         row = await self.wait_status(receipt["task_id"], *list(task_db.TERMINAL))
         self.assertEqual(row.status, task_db.SUCCEEDED)
         body = self.data(await self.client.get("/api/ai/recognize/ev-async"))
-        self.assertTrue(body["match_rules"]["suggest_alarm"])
+        self.assertTrue(body["result"]["suggest_alarm"])
         self.assertEqual(vl.n, 1)
 
     async def test_wait_secs_zero_is_also_async(self) -> None:
@@ -788,7 +791,7 @@ class RecognizeContractTest(_AlarmBase):
         self.assertEqual(got["code"], ec.IMAGE_UNAVAILABLE)
         self.assertNotIn(ec.IMAGE_UNAVAILABLE, got["error"])
         # 失败任务没有 match_rules 那一步：对外是一份空结果，不是凭空造字段
-        self.assertEqual(got["match_rules"], {})
+        self.assertEqual(got["result"], {})
 
     async def test_callback_body_carries_the_same_code(self) -> None:
         """回调体的 code 与查询出口同源：两处都从 task.error 现拆，不能一个有一个没有。"""
@@ -805,6 +808,120 @@ class RecognizeContractTest(_AlarmBase):
         business = callback.build_payload(row("当前暂不支持该需求"))
         self.assertIsNone(business["code"])
         self.assertEqual(business["error"], "当前暂不支持该需求")
+
+    async def test_callback_outer_body_is_only_the_contract_keys(self) -> None:
+        """回调体外层只留对账用得上的五组：内部诊断那四格不发出去，也不许有 "" 这种写法。
+
+        ``flow_type`` / ``biz_key`` / ``session_id`` / ``attempt`` 改造前都在外层。前三样
+        是服务端内部的列名（对账靠 ``task_id``，它同时在 ``X-Task-Id`` 头里），
+        ``attempt`` 更危险：那是第几次**投递尝试**，不是第几次识别，调用方要是拿它当业务
+        序号，一次网络抖动重投就变成「两条不同的结果」。
+
+        成功那条单独断一次 ``error``/``code`` 是 ``null``：任务跑成功时 ``task.error``
+        是空串，不摘这一刀就发出去 ``"error": ""``，而失败信封发的是 ``null`` ——
+        同一个键两种空值写法，接收方要多写一个判空分支。
+        """
+        declared_outer = {"task_id", "status", "result", "error", "code",
+                          "created_at", "finished_at"}
+        row = SimpleNamespace(task_id="cb-2", flow_type="alarm_recognize",
+                              biz_key="ev-2", session_id="s-2", status=task_db.SUCCEEDED,
+                              attempt=3, created_at=None, finished_at=None,
+                              result={"steps": {}}, error="")
+        payload = callback.build_payload(row, result={"suggest_alarm": True})
+        self.assertEqual(set(payload), declared_outer)
+        self.assertIsNone(payload["error"])
+        self.assertIsNone(payload["code"])
+        for leaked in ("flow_type", "biz_key", "session_id", "attempt"):
+            self.assertNotIn(leaked, payload)
+
+    async def test_validation_failure_uses_the_same_envelope(self) -> None:
+        """入参没写对不再吐框架那份 422：同一套四键信封 + FIELD_MISSING + HTTP 400。
+
+        缺字段是「这次请求没写对」，改对了重推就好，和 §5.4.4.5 那七类走的是同一条兜底
+        分支；原来那条路上客户端要额外写一份解析 ``detail`` 数组的代码，而 ``detail`` 里
+        的 ``loc`` / ``ctx`` 是给人排错看的，不是给机器分支用的。
+        """
+        resp = await self.client.post("/api/ai/recognize", json={"event_id": "ev-x"})
+        self.assertEqual(resp.status_code, 400, resp.text)
+        body = resp.json()
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["code"], ec.FIELD_MISSING)
+        self.assertIn("image_url", body["error"])
+        self.assertNotIn("detail", body)
+
+        # 类型不对走同一条路，句子要说清是哪一格、怎么不合约定
+        bad = await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/t.jpg", "wait_secs": "九十"})
+        self.assertEqual(bad.status_code, 400, bad.text)
+        self.assertEqual(bad.json()["code"], ec.FIELD_MISSING)
+        self.assertIn("wait_secs", bad.json()["error"])
+
+    async def test_queue_endpoint_matches_post_receipt(self) -> None:
+        """队列信号单列一口，数要和 POST 回执里那三格同源 —— 两处不一致就没人敢信。
+
+        走回调的调用方只在登记那一刻拿到一次拥塞标记，之后想知道忙不忙只能问这一口；
+        ``worker_slots`` 给的是「能同时在跑几条」，配合积压数才决定得出发多少条。
+        """
+        self.script_vl(_perception_json())
+        counts = await task_repo.count_by_status()
+        q = self.data(await self.client.get("/api/ai/queue"))
+        self.assertEqual(set(q), {"queue_pending", "queue_running",
+                                  "throttle", "worker_slots"})
+        self.assertEqual(q["worker_slots"], 2)  # 用例里 FLOW_WORKER_CONCURRENCY=2
+        self.assertEqual(q["queue_pending"], counts.get(task_db.PENDING, 0))
+        self.assertEqual(q["queue_running"], counts.get(task_db.RUNNING, 0))
+        self.assertFalse(q["throttle"])
+
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/queue.jpg", "event_id": "ev-queue",
+            "config": {"focus_events": ["人员进入"]}}))
+        again = self.data(await self.client.get("/api/ai/queue"))
+        self.assertEqual(
+            (data["queue_pending"], data["queue_running"], data["throttle"]),
+            (again["queue_pending"], again["queue_running"], again["throttle"]))
+
+    async def test_dropped_events_shows_what_the_domain_cut(self) -> None:
+        """值域外的事件不再静默消失：模型认出来了、但不是我们的标签，回显出来才敢扩标签。
+
+        改造前「什么都没认出来」和「认出了 ``快递送达`` 这种值域外的标签」对外是同一份空
+        ``detected_events``，口径漂移看不出来。这一格不参与判定，只是把那把尺子削下来的
+        东西摆出来；空数组就是说「这次真没削掉什么」。
+        """
+        self.script_vl(_perception_json(detected_events=["人员进入", "快递送达"]))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/dropped.jpg", "event_id": "ev-dropped",
+            "config": {"focus_events": ["人员进入"]}}))
+        self.assertEqual(data["detected_events"], ["人员进入"])
+        self.assertEqual(data["dropped_events"], ["快递送达"])
+        self.assertTrue(data["suggest_alarm"], "削掉一个不该改判定")
+
+        got = self.data(await self.client.get("/api/ai/recognize/ev-dropped"))
+        self.assertEqual(got["result"]["dropped_events"], ["快递送达"])
+
+        # 替身耗尽后重复最后一条剧本，所以「什么都没削掉」那条要先把尺子摆回干净的那份
+        self.script_vl(_perception_json(detected_events=["人员进入"]))
+        clean = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/clean.jpg", "event_id": "ev-clean",
+            "config": {"focus_events": ["人员进入"]}}))
+        self.assertEqual(clean["dropped_events"], [])
+
+    async def test_alarm_task_row_leaves_session_id_for_dialogue(self) -> None:
+        """``session_id`` 这一列只装「一轮对话」：告警不再把设备号塞进去。
+
+        配置链路靠这一列查上一轮挂起的任务，告警链路以前把设备号写进同一列，一个名字两个
+        意思 —— 按 session_id 捞会同时捞出对话轮次和设备，对账时一定踩。设备号本来就在
+        ``input`` 里、也在结果的 ``device_id`` 那一格，两处都查得到，不缺这一列。
+        """
+        self.script_vl(_perception_json(detected_events=["人员进入"]))
+        receipt = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/sess.jpg", "event_id": "ev-sess", "wait_secs": 0,
+            "device_id": "80210000001320000001",
+            "config": {"focus_events": ["人员进入"]}}))
+        row = await self.wait_status(receipt["task_id"], *list(task_db.TERMINAL))
+        self.assertIsNone(row.session_id)
+        self.assertEqual(row.biz_key, "ev-sess")
+        body = self.data(await self.client.get("/api/ai/recognize/ev-sess"))
+        self.assertEqual(body["result"]["device_id"], "80210000001320000001")
 
     async def test_unknown_event_id_returns_not_found(self) -> None:
         body = self.body_of(await self.client.get("/api/ai/recognize/no-such-event"))
@@ -1063,10 +1180,17 @@ class AlarmSimCatalogTest(_AlarmBase):
         self.assertEqual(data["events"], events)
 
     async def test_every_script_body_is_already_valid(self) -> None:
-        """页面拿到的剧本必须逐字节过得了清洗尺子，否则展示的和推出来的不是一回事。"""
+        """页面拿到的剧本必须过得了清洗尺子：清洗只许补「削掉了什么」这一格记账。
+
+        ``dropped_events`` 是清洗这一层加的（值域外的标签回显），不是模型该输出的东西，
+        所以剧本里没有它。除了这一格，其余每格都必须逐字节相同 —— 否则页面展示的和
+        真推出来的不是同一份判定。顺带这一断也证明了：现有剧本没有一个越界的标签。
+        """
         for item in sim.scripts("商铺/门店"):
             body = item["perception"]
-            self.assertEqual(core.validate_perception(dict(body)), body, item["key"])
+            cleaned = core.validate_perception(dict(body))
+            self.assertEqual(cleaned.pop("dropped_events"), [], item["key"])
+            self.assertEqual(cleaned, body, item["key"])
 
     async def test_unsupported_scene_falls_back_to_the_default_one(self) -> None:
         data = self.data(await self.client.get("/api/ai/sim/scripts?scene=机房"))

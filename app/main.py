@@ -179,9 +179,13 @@ so anything you want them to see MUST be sent through `TeamSay`.""",
 # 以后加功能 = 在 apis/ 下新建一个模块（暴露 router），并在 apis/__init__.py 注册。
 # ---------------------------------------------------------------------------
 from api import routers
+from api._errors import install as install_error_shape
 
 for _router in routers:
     app.include_router(_router)
+
+# 入参没写对时给四键信封 + 400，而不是框架那份 422 的 detail 数组（见 api/_errors.py）
+install_error_shape(app)
 
 
 # ---------------------------------------------------------------------------

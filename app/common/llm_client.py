@@ -13,6 +13,7 @@ import asyncio
 import contextvars
 import json
 import os
+import re
 import time
 from typing import Any, Callable, Optional
 
@@ -29,8 +30,11 @@ DASHSCOPE_BASE_URL = os.getenv(
 
 # 代码兜底那一层的两个名字。单列成常量是因为「谁正在用这个模型名」要把这一层也算进去
 # （common/models.references_all）：删掉 qwen-max 的登记行，不带模型名的调用照样发它。
+# 视觉这一档兜 qwen3.8-flash，选它的条件只有三条「在架 + 能吃图 + 最便宜」：上一代视觉
+# 模型实测已经被网关回 404（下架），钉在那里等于三处配置全留空的环境跑不通报警链路。
+# 它不代表「低档」—— 客户传 model_tier 时走的是设置中心那张三档对照表。
 FALLBACK_MODEL = "qwen-max"
-FALLBACK_VL_MODEL = "qwen-vl-max"
+FALLBACK_VL_MODEL = "qwen3.8-flash"
 
 # 传输层重试的退避基数（第 n 次重试等 n×基数，封顶 5 秒）。单列成常量是为了让单测能
 # 把它设成 0，不然测一条「超时后原样重发」的用例要真等六秒。
@@ -60,26 +64,40 @@ def default_model() -> str:
 
 
 def default_vl_model() -> str:
-    """视觉理解模型名：设置中心 > ``.env`` 的 DASHSCOPE_VL_MODEL > qwen-vl-max。"""
+    """视觉理解模型名：设置中心 > ``.env`` 的 DASHSCOPE_VL_MODEL > 代码兜底。
+
+    这是**没带档位时**的那条底。报警链路带 model_tier 时先查设置中心的三档对照表
+    （``common/node_runtime.tier_model``），这一档只在请求没点名时才吃到。
+    """
     return settings.get_str("DASHSCOPE_VL_MODEL") or FALLBACK_VL_MODEL
 
 
+# 认 ``enable_thinking`` 的模型族：qwen 后面跟 3~9 的数字代。为什么放宽到 4，见下面那个函数。
+_THINKING_FAMILY = re.compile(r"^qwen[3-9]")
+
+
 def accepts_thinking_switch(model: str) -> bool:
-    """这个模型认不认 ``enable_thinking``：**清单声明 > 模型族前缀判**。
+    """这个模型认不认 ``enable_thinking``：**清单声明 > 模型族判**。
 
-    qwen3.x 这一代（qwen3.8-flash / qwen3.7-plus / qwen3-max…）**默认开思考**，
-    想让它是关的必须显式发 ``enable_thinking=false``；上一代（qwen-max、qwen-plus、
-    qwen-turbo）不认这个参数，实测硬塞给它会把单次调用拖到 210 秒、输出 8,192 个
-    token 还不合法 JSON。所以这个开关只能按模型族下发，不能全局设。
+    qwen 的数字代（qwen3.x / qwen4.x…）**默认开思考**，想让它是关的必须显式发
+    ``enable_thinking=false``；上一代（qwen-max、qwen-plus、qwen-turbo）不认这个参数，
+    实测硬塞给它会把单次调用拖到 210 秒、输出 8,192 个 token 还不合法 JSON。所以这个
+    开关只能按模型族下发，不能全局设。
 
-    前缀判只覆盖 qwen 这一家：登记一个别家的模型时，前缀会把它判成「不认」，于是
+    族判只覆盖 qwen 这一家：登记一个别家的模型时，族判会把它判成「不认」，于是
     业务在页面上开了思考、程序静默不发这个参数。清单那一行把能力写成事实就不必猜；
-    没登记（或登记成 auto）的名字仍走前缀，与清单上线之前逐字节相同。
+    没登记（或登记成 auto）的名字仍走族判，与清单上线之前逐字节相同。
+
+    族判在 11-16 从「只认 ``qwen3`` 开头」放宽成「``qwen`` 后面跟 3~9」，因为三档对照表
+    把高档指到了 ``qwen4-max``：一个没登记过任何模型的新库（交付环境第一天就是这样）点
+    high，「关思考」会**静默发不出去**，而它默认是开的（实测同一句先想 17 个 token）——
+    回执上看不出区别，账上看得出来（同任务实测贵 3.5 倍、慢 7~11 倍）。数字排到 qwen10
+    以后族判不再匹配，那时以清单登记为准，别改这条正则。
     """
     declared = models.thinking_of(model)
     if declared is not None:
         return declared
-    return (model or "").lower().startswith("qwen3")
+    return bool(_THINKING_FAMILY.match((model or "").lower()))
 
 
 # 开思考时的超时下限。实测同一个 1.7 万字分组 prompt，qwen3.8-flash 关思考 12 秒、
@@ -439,14 +457,15 @@ async def vl_completion(
 ) -> str:
     """调用 DashScope 视觉理解模型（图片 URL + 文本 → 文本）。
 
-    与 chat_completion 同一兼容模式端点，模型侧用 qwen-vl 系列。
+    与 chat_completion 同一兼容模式端点，区别只是消息里多带一张图；模型名一律来自档位
+    解析（宏视带 model_tier 先查三档对照表，没带才吃「视觉理解模型」那一格）。
 
-    ``usage_out`` 与其它调用点同义：这一路今天只服务 PIA 的扫描件兜底，转一张图
-    几分钱，不记账就没人知道「一个附件三张截图」比读 docx 贵在哪里。
+    ``usage_out`` 与其它调用点同义：报警抓图一次一张、PIA 扫描件一个附件三张，
+    不记账就没人知道这些路各花在哪里。
 
     ``enable_thinking`` 与 :func:`chat_completion` 同规则：只有 ``accepts_thinking_switch``
-    认的模型族才下发。qwen-vl-max 这一代塞进去会把调用拖长还回不合法的 JSON，
-    qwen3-vl 那一代反过来默认开思考 —— 所以判据只能按模型名，不能全局发或不全局发。
+    认的模型族才下发。上一代视觉模型塞进去会把调用拖长还回不合法的 JSON，
+    现在这三档反过来默认开思考 —— 所以判据只能按模型名，不能全局发或不全局发。
     """
     api_key = get_api_key()
     if not api_key:

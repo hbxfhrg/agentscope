@@ -33,6 +33,7 @@ if _APP_ROOT not in sys.path:
 from common import prompt_overrides as po  # noqa: E402
 from common import prompt_template as pt  # noqa: E402
 from common import settings as st  # noqa: E402
+from common.llm_client import FALLBACK_VL_MODEL  # noqa: E402
 from flows.tag_extract import prompt_parts as pp  # noqa: E402
 from flows.tag_extract import rules  # noqa: E402
 
@@ -1130,16 +1131,21 @@ class ApiTest(IsolatedAsyncioTestCase):
         self.assertIn("未开放提示词配置", out["error"])
 
     async def test_runtime_only_flows_are_now_configurable(self):
-        """档位解析升成公共能力以后，各条流程都有自己的节点清单，且只有运行参数两段。
+        """档位解析升成公共能力以后，各条流程都有自己的节点清单。
 
-        这条用例盯的是「别把正文分段也一起漏声明」：清单里如果冒出一段 scope 不是
-        runtime 的，页面就会让人改一段程序根本不读的正文。
+        2026-11-17 之前这条用例是「每条流程都只有运行参数两段」，盯的是别把正文分段
+        漏声明。AI 值守两条链路把正文搬进编排台（D3）之后，这句话对它们不再成立，
+        于是拆成两边各钉一边：
+
+        * 文本质检、工牌质检 —— 正文仍写在流程代码里，清单里**不许**冒出非运行参数段
+          （冒出来就是页面在让人改一段程序根本不读的正文）；
+        * AI 值守两条 —— 结点名不变（改结点名会让页面上已经配好的档位找不到家），
+          正文段一格不多一格不少，且程序真的读每一格：那件事由
+          ``app/tests/alarm_prompts_test.py`` 用替掉的 ``vl_completion`` /
+          ``chat_completion`` 逐格证，这里不重复。
         """
         for type_, expect_nodes in (("text_qc", {"llm.*", "extract", "sensitive_check"}),
-                                    ("badge_qc", {"llm.*", "extract"}),
-                                    ("alarm_config", {"llm.*", "understand",
-                                                      "clarify_time"}),
-                                    ("alarm_recognize", {"vl.*", "perceive_image"})):
+                                    ("badge_qc", {"llm.*", "extract"})):
             out = await self.get(f"/api/flow/config/nodes?type={type_}")
             self.assertTrue(out["ok"], type_ + ": " + str(out.get("error")))
             got = out["data"]["nodes"]
@@ -1149,6 +1155,27 @@ class ApiTest(IsolatedAsyncioTestCase):
                                  {"model", "thinking"}, f"{type_}/{n['node']}")
                 self.assertTrue(all(p["runtime"] for p in n["parts"]),
                                 f"{type_}/{n['node']} 出现非运行参数段")
+
+        from common import alarm_prompts as ap
+
+        flows = (await self.get("/api/flow/config/flows"))["data"]["flows"]
+        for type_, expect_nodes in (
+                ("alarm_config", {"llm.*", "understand", "clarify_time"}),
+                ("alarm_recognize", {"vl.*", "perceive_image"})):
+            out = await self.get(f"/api/flow/config/nodes?type={type_}")
+            self.assertTrue(out["ok"], type_ + ": " + str(out.get("error")))
+            self.assertTrue([f for f in flows if f["key"] == type_][0]["editable_text"],
+                            type_)
+            got = out["data"]["nodes"]
+            self.assertEqual({n["node"] for n in got}, expect_nodes, type_)
+            for n in got:
+                body = [p for p in n["parts"] if not p["runtime"]]
+                self.assertEqual({p["key"] for p in body},
+                                 {s["key"] for s in ap.parts_for(type_, n["node"])},
+                                 f"{type_}/{n['node']}")
+                for p in body:
+                    self.assertIn(p["scope"], ("system", "user"), p["key"])
+                    self.assertTrue(p["hint"], f"{type_}/{n['node']}/{p['key']} 没说这格是干什么的")
 
     async def test_the_panel_reads_the_chain_from_the_flow(self):
         """页签上那行回落链、那句「留空跟随到哪」都由接口给，前端不再写死标签提取的说法。
@@ -1181,26 +1208,36 @@ class ApiTest(IsolatedAsyncioTestCase):
                                "?type=tag_extract&node=extract_need&part=model"))["data"]
         self.assertIn("TAG_LLM_MODEL", trow["follow_label"])
 
-        # 识别流程那一条链必须是视觉档：文本的「默认大模型」存的是 qwen3.8-flash 这类
-        # 名字，发给视觉接口只会回「模型不存在」。链上少一层或多一层，页面就会把人往
-        # 一个不存在的设置项上引。
+        # 识别流程那一条链必须是视觉档：文本的「默认大模型」存的是对话模型名，
+        # 发给视觉接口只会回「模型不存在」。链上少一层或多一层，页面就会把人往
+        # 一个不存在的设置项上引。请求级档位那一层只有声明了它的流程（识别）会出现，
+        # 上面 text_qc 那条链里没有它 —— 这两份清单各说各的才对。
         rec = (await self.get("/api/flow/config/nodes?type=alarm_recognize"))["data"]
         self.assertEqual(rec["runtime_chain"],
-                         ["本节点", "公共段", "设置中心 DASHSCOPE_VL_MODEL",
-                          ".env DASHSCOPE_VL_MODEL", "代码兜底 qwen-vl-max"])
+                         ["本节点", "公共段",
+                          "本次请求的 model_tier（high/mid/low → 设置中心三档对照表）",
+                          "设置中心 DASHSCOPE_VL_MODEL",
+                          ".env DASHSCOPE_VL_MODEL", f"代码兜底 {FALLBACK_VL_MODEL}"])
         self.assertEqual(rec["runtime_note"], "")
         rrow = (await self.get("/api/flow/config/prompt"
                                "?type=alarm_recognize&node=perceive_image&part=model"))["data"]
-        self.assertIn("DASHSCOPE_VL_MODEL", rrow["follow_label"])
+        # 留空的第一落点是请求里那个词，不是钉死档：页面说错一层，运维就会拿着
+        # DASHSCOPE_VL_MODEL 去解释一条明明带了 model_tier 的调用。
+        self.assertIn("model_tier", rrow["follow_label"])
         pv = (await self.get("/api/flow/config/prompt/preview"
                              "?type=alarm_recognize&node=perceive_image"))["data"]
         rt = pv["runtime"]
-        # 视觉档不许在任何一层冒充文本档：报「默认大模型」就是把 qwen3.8-flash 这类
-        # 名字发给了视觉接口，网关只会回「模型不存在」。
+        # 视觉档不许在任何一层冒充文本档：报「默认大模型」就是把对话模型名发给了视觉接口。
         self.assertNotEqual(rt["model_from"], "global", rt)
         self.assertNotEqual(rt["model_from_key"], "DASHSCOPE_MODEL", rt)
-        self.assertTrue(rt["model"].startswith("qwen-vl") or rt["model"].startswith("qwen3-vl"),
-                        rt["model"])
+        self.assertEqual(rt["model"], FALLBACK_VL_MODEL, rt)
+        # 这一档必须是「明确关思考」，不能是不发这个键：三档默认开思考，
+        # 不表态等于把每次调用从 5~9 秒换成几十秒，钱也多花一倍以上。
+        self.assertIs(rt["thinking"], False, rt)
+        throw = (await self.get("/api/flow/config/prompt"
+                                "?type=alarm_recognize&node=perceive_image&part=thinking")
+                 )["data"]
+        self.assertIn("ALARM_VL_THINKING", throw["follow_label"])
 
     async def test_the_data_self_check_travels_with_the_node_list(self):
         """清单接口顺带回一份「这份数据现在讲不讲得圆」，页面不用另开接口。

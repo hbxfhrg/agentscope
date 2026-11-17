@@ -1,7 +1,9 @@
 """AI值守 —— 自然语言配置告警流程步骤（与 /api/ai/intent 共用 alarm_core）。
 
-时间缺失时 FlowSuspend 挂起；看板「确认」(approve) 视为回答"全天"，
-API 调用可传任意回答文本（decision 参数）。
+四步：意图理解 → 歧义澄清（事件/场景/区域，文档 3.3.2.2 C 类）→ 时间澄清 → 确认保存。
+两处澄清都是 FlowSuspend 挂起等回答：看板「确认」(approve) 对时间那一问答"全天"，
+API 调用可传任意回答文本（decision 参数）。歧义那一问的候选直接来自设置中心的清单和
+场景推荐表，点选不花模型钱。
 """
 from flows.engine import Flow, FlowSuspend, StepResult, step
 
@@ -35,19 +37,78 @@ async def understand(ctx: dict) -> StepResult:
     if not ext.get("understood") or not ext.get("supported"):
         # 「这句不支持」是模型答完才判的，那一次调用的钱照样花出去了 —— 语料里三成输入
         # 走的就是这条出口，不带上账就成了「越多人问不支持，越说不清烧了多少」。
-        return StepResult.fail(ext.get("unsupported_reason") or "当前暂不支持该需求",
+        return StepResult.fail(core.unsupported_text(ext),
                                valuetype="json", data=billed(usage))
     draft = core.merge_draft(core.draft_default(), ext)
-    if not draft["focus_events"] and not draft["mute_events"] and not draft["mute_abstract"]:
-        return StepResult.fail("未识别到需要关注或勿扰的事件，请重新描述",
-                               valuetype="json", data=billed(usage))
     return StepResult.success({"draft": draft, "summary": ext.get("summary", ""),
                                "usage": usage}, valuetype="json")
 
 
-@step(desc="时间条件澄清：缺失时挂起等待用户回答（看板确认=全天）", requires=["understand"])
-async def clarify_time(ctx: dict) -> StepResult:
+@step(desc="歧义澄清：事件/场景/区域说不准时追问，点选不花钱（文档 3.3.2.2 C 类）",
+      requires=["understand"])
+async def clarify_scope(ctx: dict) -> StepResult:
+    """一次运行最多问一个歧义，答完就不再问第二个。
+
+    为什么不做多轮：挂起回来的只有一个答案字符串，步骤重入时没有任何地方记「刚问过哪类」，
+    挨个问下去会出现「答完 A 又把 A 问一遍」。这里也不需要那个记录 —— 草稿来自
+    ``understand`` 的缓存、一个字没变，把判据重算一遍得到的就是刚才那一类，于是
+    「答完这一问还剩别的歧义」这件事交给用户下一句自然语言，比再造一层状态便宜。
+
+    点选路径一次模型都不打：候选本来就是清单/推荐表里的原词，程序照同名落草稿；
+    只有用户改成自由文本时才回到 ``understand`` 那套抽取（带着刚才那句问话进
+    ``{pending}``，模型才知道这句是在回答什么）。
+    """
     draft = ctx["understand"]["draft"]
+    kind = core.ambiguity_kind(draft)
+    decision = ctx.get("__decision__")
+    if decision is None:
+        if not kind:
+            # 三个条件用户第一句就说清了：这一步没惊动模型，记账要写 0 次而不是不给这格
+            return StepResult.success({"draft": draft, "asked": "", "via": "",
+                                        "note": "", "usage": {"calls": 0}},
+                                       valuetype="json")
+        question = core.ask_question(kind)
+        if not question:
+            # 业务把这一格清空白（合法写法）：不追问，按用户原话往下走
+            return StepResult.success({"draft": draft, "asked": kind, "via": "",
+                                       "note": "", "usage": {"calls": 0}},
+                                      valuetype="json")
+        raise FlowSuspend(question, options=core.ask_options(kind, draft))
+    ctx.pop("__decision__", None)  # 已消费，防同次续跑里后面的步骤误读为已确认
+    answer = str(decision)
+    usage: dict = {}
+    picked = core.apply_choice(kind, answer, draft) if kind else None
+    if picked is not None:
+        return StepResult.success({"draft": picked, "asked": kind, "via": "choice",
+                                   "answer": answer, "note": "",
+                                   "usage": {"calls": 0}}, valuetype="json")
+    question = core.ask_question(kind)
+    try:
+        ext = await core.extract_intent(answer, draft=draft, pending=question,
+                                        usage_out=usage, **pp.llm_args("understand"))
+    except ec.AlarmError as e:
+        return StepResult.fail(e.as_text(), valuetype="json", data=billed(usage))
+    except Exception as e:
+        return StepResult.fail(ec.classify_exc(e).as_text(),
+                               valuetype="json", data=billed(usage))
+    if not ext.get("understood") or not ext.get("supported"):
+        return StepResult.fail(core.unsupported_text(ext),
+                               valuetype="json", data=billed(usage))
+    merged = core.merge_draft(draft, ext)
+    if kind == core.ASK_EVENTS and not merged["focus_events"] \
+            and not merged["mute_events"] and not merged["mute_abstract"]:
+        # 追问都答了还是落不到任何事件上 —— 这才回那句「挑一个再说一句」（带上事件清单），
+        # 不再一上来就判不支持
+        return StepResult.fail(core.no_event_text(),
+                               valuetype="json", data=billed(usage))
+    return StepResult.success({"draft": merged, "asked": kind, "via": "model",
+                               "answer": answer, "note": "", "usage": usage},
+                              valuetype="json")
+
+
+@step(desc="时间条件澄清：缺失时挂起等待用户回答（看板确认=全天）", requires=["clarify_scope"])
+async def clarify_time(ctx: dict) -> StepResult:
+    draft = ctx["clarify_scope"]["draft"]
     if draft.get("time_range"):
         # 用户第一句就把时间说了，这一步没惊动模型：写 0 次而不是不给这格，
         # 「确实没花钱」和「这一路没记账」在报表上得是两个值。
@@ -86,4 +147,5 @@ async def confirm_save(ctx: dict) -> StepResult:
 
 
 def build_flow() -> Flow:
-    return Flow("自然语言配置告警").add(understand).add(clarify_time).add(confirm_save)
+    return Flow("自然语言配置告警").add(understand).add(clarify_scope) \
+        .add(clarify_time).add(confirm_save)

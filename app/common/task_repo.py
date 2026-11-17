@@ -507,6 +507,13 @@ async def finish_failed(task_id: str, node_id: str, error: str, *,
     的那一遍也照样记 —— 钱已经花出去了，只是任务还没结束。
     """
     now = utcnow()
+    from common import sanitize
+
+    # 进 ``error`` 列之前再遮一遍。构造器那道闸管的是「别把凭证回灌给模型」，这一道管的是
+    # 「别把明文留在库里」—— 这一列的文本不全来自 AlarmError：步骤里 ``StepResult.fail``
+    # 给的是裸字符串，引擎那句「重试 n 次仍失败」也是现拼的，而这一列接下来被查询响应、
+    # 回调体和后台列表三处原样读走。判据不同，所以两道都得在。
+    error = sanitize.text(error) if error else error
     async with session() as s:
         row = await s.get(FlowTaskRow, task_id)
         if row is None or row.status not in (RUNNING, CANCELING):
@@ -1040,6 +1047,51 @@ async def purge_terminal_tasks(seconds: int, *, dry_run: bool = False,
         out["tasks"] = int(r.rowcount or 0)
         await s.commit()
     return out
+
+
+async def purge_task(task_id: str) -> dict[str, Any] | None:
+    """删掉**一条**任务，连带它的步骤行与事件行。行不存在回 ``None``。
+
+    判据和 :func:`purge_terminal_tasks` 同一把尺子（只碰终态），差的只是「按时间扫一批」
+    和「按 task_id 点一条」。这条必须写死在同源，否则会出现窗口清理认为还不能删的行、
+    后台手一下就没了 —— 两个入口对同一条任务给出不同的「能不能删」，页面和运维就再也
+    对不上账了。
+
+    非终态要挡在库里而不是页面上：``pending``/``running`` 的行是「这条报警还没出结论」
+    的唯一凭据，删掉等于让它无声消失 —— 宏视按「没回调就是还在跑」等着，而我方再没
+    这一条可查；``awaiting`` 更是在等人确认的中间态，删了连确认的地方都没了。所以这里
+    回一句先取消：取消是协作式的（worker 在检查点收手、落成 ``canceled``），那之后就是
+    终态，能删。
+
+    三张表之间没有外键（建表时就没写），所以顺序照 ``purge_terminal_tasks``：子表在前、
+    同一个 session 一次提交。``usage_*`` 和 ``callback_*`` 都是主表列，跟着这一行一起
+    消失 —— 也就是说「这一条花过多少钱」的账一起没了，这是删除权的代价，不是这一刀的
+    缺陷，接口层要把这句话带给操作的人。
+    """
+    async with session() as s:
+        row = (await s.execute(
+            select(FlowTaskRow).where(FlowTaskRow.task_id == task_id)
+        )).scalar_one_or_none()
+        if row is None:
+            return None
+        if row.status not in TERMINAL:
+            return {"ok": False,
+                    "reason": f"任务还在 {row.status}，只有终态能删；"
+                              "要先中止请走取消接口，等它落成 canceled 之后再删"}
+        r = await s.execute(delete(FlowTaskStepRow).where(
+            FlowTaskStepRow.task_id == task_id))
+        steps = int(r.rowcount or 0)
+        r = await s.execute(delete(FlowTaskEventRow).where(
+            FlowTaskEventRow.task_id == task_id))
+        events = int(r.rowcount or 0)
+        r = await s.execute(delete(FlowTaskRow).where(
+            FlowTaskRow.task_id == task_id))
+        task_rows = int(r.rowcount or 0)
+        status, finished = row.status, row.finished_at
+        await s.commit()
+    return {"ok": True, "task_id": task_id, "status": status,
+            "finished_at": finished, "steps": steps, "events": events,
+            "task": task_rows}
 
 
 async def search_tasks(

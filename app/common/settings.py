@@ -28,7 +28,8 @@ from typing import Any
 # kind: int / float / bool / text / ints（逗号分隔的退避表）/ secret
 # hot:  True=读侧每次取值都走这里；False=只在启动时读一次，改了要重启
 
-#: 模型名的形态规则，六个「值是模型名」的配置项共用这一条。带锚点是为了让
+#: 模型名的形态规则，所有「值是模型名」的配置项共用这一条（有几个从 SPEC 现读，
+#: 见 ``common/models.py`` 的 ``model_setting_keys``）。带锚点是为了让
 #: ``common/models.py`` 直接 ``re.compile`` 它当清单那一侧的校验（那边用 match），
 #: 两处收得下的名字必须是同一批 —— 以前这串字符在 SPEC 里抄了四份，另两项压根没校验。
 MODEL_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$"
@@ -185,11 +186,42 @@ SPEC: dict[str, dict[str, Any]] = {
     "DASHSCOPE_VL_MODEL": {
         "label": "视觉理解模型", "group": "模型调用", "kind": "text", "default": "",
         "hot": True, "pattern": MODEL_NAME_PATTERN,
-        "pattern_hint": "只能是字母、数字和 . _ : / -，比如 qwen3-vl-plus",
+        "pattern_hint": "只能是字母、数字和 . _ : / -，比如 qwen3.8-flash",
         "desc": "图片 + 文本那条调用（vl_completion）吃哪一档，和上面「默认大模型」分开："
                 "那一档吃对话文本，这一档要能看图，填错了网关只回「模型不存在」。"
-                "留空 = 用启动环境的 DASHSCOPE_VL_MODEL，再留空才落到代码兜底 "
-                "qwen-vl-max。以前这一项只读 .env，换一次要重启整个服务。",
+                "报警链路把它当**钉死档**：宏视在请求里带了 model_tier 时先查下面那张"
+                "三档对照表，没带才落到这儿。留空 = 用启动环境的 DASHSCOPE_VL_MODEL，"
+                "再留空才落到代码兜底 qwen3.8-flash。以前这一项只读 .env，换一次要重启整个服务。",
+    },
+    # 三档对照表：宏视在报警请求里写 model_tier=high/mid/low，程序按这三格换模型名。
+    # 谁跑实时链路是客户的选择，不是这里能定的事 —— 三行都只是「这个词对应哪个名字」，
+    # 没有任何一处代码读高档/中档/低档来做判断或降级，改成一档同名也照跑。
+    # 默认值写成非空是刻意的：客户点了高档、这一格却被清空，掉回代码默认的那个名字
+    # 比往下落到「视觉理解模型」好 —— 后者等于把客户点名的档静默换掉了。
+    "TIER_HIGH_MODEL": {
+        "label": "高档模型名（model_tier=high）", "group": "模型调用", "kind": "text",
+        "default": "qwen4-max", "hot": True, "pattern": MODEL_NAME_PATTERN,
+        "pattern_hint": MODEL_NAME_HINT,
+        "desc": "宏视在识别请求里带 model_tier=high 时，视觉感知这一步打给哪个模型。"
+                "默认值是 11-16 会议定的那一档，换成别的名字不用重启（最迟 5 秒生效）；"
+                "清空这一格 = 回到这里写的默认名，不会往下掉档 —— 客户点了高档却跑成钉死档，"
+                "是最难查的那种静默降级。"
+                "实测（同一张双目抓图、同一份生产提示词、都关思考）：26.4 秒、9 千多 token "
+                "输入、约 0.047 元一条，认回 9 个目标。",
+    },
+    "TIER_MID_MODEL": {
+        "label": "中档模型名（model_tier=mid）", "group": "模型调用", "kind": "text",
+        "default": "qwen3.7-plus", "hot": True, "pattern": MODEL_NAME_PATTERN,
+        "pattern_hint": MODEL_NAME_HINT,
+        "desc": "同上，对应 model_tier=mid。实测：8.9 秒、约 0.0054 元一条，认回 5 个目标。",
+    },
+    "TIER_LOW_MODEL": {
+        "label": "低档模型名（model_tier=low）", "group": "模型调用", "kind": "text",
+        "default": "qwen3.8-flash", "hot": True, "pattern": MODEL_NAME_PATTERN,
+        "pattern_hint": MODEL_NAME_HINT,
+        "desc": "同上，对应 model_tier=low。实测：5.7 秒、约 0.0018 元一条，认回 5 个目标。"
+                "三档都实测能吃图、坐标都回 0~1 归一值，所以「低档」只是便宜和快，"
+                "不是能力降级到另一套输出格式。",
     },
     "DASHSCOPE_API_KEY": {
         "label": "模型侧 API Key", "group": "模型调用", "kind": "secret", "hot": True,
@@ -329,7 +361,7 @@ SPEC: dict[str, dict[str, Any]] = {
         "hot": True,
         "desc": "和上面那把配对使用，缺一把都不算配齐。",
     },
-    # --- AI 值守：报警链路自己的三件事（时区口径、拥塞信号、备用档） -------------
+    # --- AI 值守：报警链路自己的四件事（时区口径、拥塞信号、思考开关、备用档） -----
     "ALARM_TIMEZONE": {
         "label": "值守时段按哪个时区判", "group": "AI值守", "kind": "text", "default": "",
         "hot": True,
@@ -358,13 +390,27 @@ SPEC: dict[str, dict[str, Any]] = {
                 "失败直接按七类异常码出去。纪要技术接口段：「模型调用异常或限额时自动切换"
                 "备用模型，不触发重试」。图片下载不到、鉴权失败不换档 —— 换模型治不了这两种。",
     },
+    "ALARM_VL_THINKING": {
+        "label": "值守视觉调用开思考", "group": "AI值守", "kind": "bool", "default": False,
+        "hot": True,
+        "desc": "报警抓图那一次调用要不要把 enable_thinking 发给模型。默认关，而且必须"
+                "由程序明确说关：三档（qwen4-max / qwen3.7-plus / qwen3.8-flash）**默认是开"
+                "思考的**，实测同一句任务不传这个参数时它先想 17~28 个 token 才答题；原来"
+                "钉死的那一档默认不开，所以以前「不发这个键」和「关」是同一件事，换到三档"
+                "之后就不是了 —— 靠默认值等于悄悄把耗时和费用换了一档。"
+                "开思考对这件事的实际代价：同一条报警实测 5.7 秒（关）→ 92~137 秒"
+                "（开，标签提取那条链路的数），贵 3.5 倍，维度只多回 1 个。"
+                "这一格要真的发到网关，模型名还得先在「设置 → 大模型」登记成「认这个参数」："
+                "qwen4-max 不以 qwen3 开头，没登记时这个键会被静默丢掉。",
+    },
     "ALARM_VL_FALLBACK_MODEL": {
         "label": "值守视觉备用档", "group": "AI值守", "kind": "text", "default": "",
         "hot": True, "pattern": MODEL_NAME_PATTERN, "pattern_hint": MODEL_NAME_HINT,
-        "desc": "报警抓图那一路的备用档，判据与上面那条完全一样，只是分开配：视觉主档"
-                "（qwen-vl 系列）和文本主档不是同一族，限流和可用性也不同步。实际出结果的"
-                "是哪一档记在感知那一步的正文里（排障用，不在对外契约那几格中），"
-                "不会拿主档的名字冒领。",
+        "desc": "报警抓图那一路的备用档，判据与上面那条完全一样，只是分开配：主档和文本"
+                "主档不是同一个模型，限流和可用性也不同步。它不参与选档 —— 宏视传哪档就用"
+                "哪档，这一档只在**那次调用打不通**时才顶上，留空就是没有备用、失败直接按"
+                "七类异常码出去。实际出结果的是哪一档记在感知那一步的正文里（排障用，"
+                "不在对外契约那几格中），不会拿主档的名字冒领。",
     },
     # --- AI 值守：能力边界值域（宏视定义，改这里不用改代码） -------------------
     "ALARM_SCENES": {

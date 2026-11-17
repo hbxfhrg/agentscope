@@ -29,8 +29,20 @@ import socket
 import uuid
 from typing import Any
 
-from common import llm_client, result_refs, task_db, task_repo
+from common import llm_client, result_refs, sanitize, task_db, task_repo
 from common.flow_store import get_store, store_kind
+
+
+def _log(msg: str) -> None:
+    """worker/sweeper 的一行日志：先过 P1「日志脱敏」那道清洗再进 stdout。
+
+    这里的文本全是异常 ``str``，看着人畜无害，实际形态是「``OperationalError: (1045,
+    "Access denied for user 'dl'@'10.20.30.40' ...")``」和「``步骤[x]重试 1 次仍失败:
+    PROVIDER_ERROR: …响应体…``」—— 数据库凭证、宏视的预签名抓图地址、网关回显的请求片段
+    都在这条径上。库里那份有 :func:`common.task_repo.finish_failed` 把关，stdout 这一份
+    只有这里：这是执行期唯一会把原文直接吐到控制台的地方。
+    """
+    print(sanitize.text(msg), flush=True)
 
 
 def _int_env(name: str, default: int) -> int:
@@ -128,7 +140,7 @@ class FlowWorkerPool:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                print(f"[worker-{idx}] 抢活失败（DB 异常？）: {e}", flush=True)
+                _log(f"[worker-{idx}] 抢活失败（DB 异常？）: {e}")
                 task = None
                 await asyncio.sleep(min(5.0, self.poll_secs * 10))
             if task is None:
@@ -147,7 +159,7 @@ class FlowWorkerPool:
         except asyncio.CancelledError:
             raise
         except Exception as e:  # pragma: no cover - _execute 内部已兜大部分异常
-            print(f"[worker] 任务 {task.task_id} 执行器异常: {e}", flush=True)
+            _log(f"[worker] 任务 {task.task_id} 执行器异常: {e}")
         finally:
             self._live.pop(task.task_id, None)
 
@@ -192,7 +204,7 @@ class FlowWorkerPool:
         try:
             await store.open(fid, node_id=self.node_id)
         except Exception as e:
-            print(f"[worker] 打开 store 失败 {fid}: {e}", flush=True)
+            _log(f"[worker] 打开 store 失败 {fid}: {e}")
             await self._safe_fail(fid, f"store 初始化失败: {e}")
             return
 
@@ -232,7 +244,7 @@ class FlowWorkerPool:
             await self._safe_cancel(fid, usage)
             return
         except task_repo.LeaseLost as e:
-            print(f"[worker] {e}；放弃任务 {fid}", flush=True)
+            _log(f"[worker] {e}；放弃任务 {fid}")
             hb.cancel()
             await asyncio.gather(hb, return_exceptions=True)
             await store.release(fid)
@@ -308,7 +320,7 @@ class FlowWorkerPool:
                 try:
                     ok = await task_repo.heartbeat(fid, self.node_id, self.lease_secs)
                 except Exception as e:
-                    print(f"[worker] 心跳写库失败 {fid}: {e}", flush=True)
+                    _log(f"[worker] 心跳写库失败 {fid}: {e}")
                     continue
                 if not ok:
                     reason = "lease_lost"
@@ -328,7 +340,7 @@ class FlowWorkerPool:
         try:
             await task_repo.release_to_pending(fid, self.node_id, usage=usage)
         except Exception as e:  # pragma: no cover
-            print(f"[worker] 退回 pending 出错 {fid}: {e}", flush=True)
+            _log(f"[worker] 退回 pending 出错 {fid}: {e}")
 
     async def _safe_fail(self, fid: str, err: str, *, permanent: bool = False,
                          usage: dict | None = None) -> None:
@@ -338,7 +350,7 @@ class FlowWorkerPool:
         except task_repo.LeaseLost:
             pass
         except Exception as e:  # pragma: no cover
-            print(f"[worker] 写失败状态出错 {fid}: {e}", flush=True)
+            _log(f"[worker] 写失败状态出错 {fid}: {e}")
 
     async def _safe_cancel(self, fid: str, usage: dict | None = None) -> None:
         try:
@@ -346,7 +358,7 @@ class FlowWorkerPool:
         except task_repo.LeaseLost:
             pass
         except Exception as e:  # pragma: no cover
-            print(f"[worker] 写取消状态出错 {fid}: {e}", flush=True)
+            _log(f"[worker] 写取消状态出错 {fid}: {e}")
 
     async def _emit_event(self, fid: str, step: str | None, status: str, data: dict) -> None:
         try:
@@ -446,7 +458,7 @@ class _ProgressSink:
             # 租约已易主，快照交给下一个持有者写，这里收工（不回灌，否则事件重复）。
             self._stopping = True
         except Exception as e:  # pragma: no cover
-            print(f"[worker] 进度落库失败 {self.fid}: {e}", flush=True)
+            _log(f"[worker] 进度落库失败 {self.fid}: {e}")
             self._events = events + self._events  # 回灌，下轮再试
 
     async def stop(self) -> None:
@@ -516,4 +528,4 @@ class Sweeper:
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # pragma: no cover
-                print(f"[sweeper] 异常: {e}", flush=True)
+                _log(f"[sweeper] 异常: {e}")

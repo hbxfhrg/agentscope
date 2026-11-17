@@ -3,7 +3,7 @@
   "info": {
     "title": "AgentScope",
     "version": "2.0.11dev",
-    "x-generated-at": "2026-11-16 12:02:33",
+    "x-generated-at": "2026-11-17 14:30:39",
     "x-generated-by": "scripts/export_openapi.py（从磁盘代码现算，非运行中服务）"
   },
   "paths": {
@@ -7392,6 +7392,116 @@
         }
       }
     },
+    "/api/admin/tasks/{task_id}": {
+      "delete": {
+        "summary": "Delete Task",
+        "description": "单条删除：把这一条任务连步骤正文和事件行一起抹掉（P1「数据可删除」的单条入口）。\n\n为什么窗口清理不够用：``POST /api/admin/cleanup`` 只有「按时间扫一批」这一个形状，\n判据是 ``finished_at`` 在保留窗之外。而合规请求是点状的 —— 个人行使删除权、宏视误推\n了一条测试设备号、某条抓图后来证明是内部演练，三种要的都是「就这一条没有」。拿窗口\n清理去答这种问题，要么等满 30 天，要么为了删一条把窗口调短、连带删掉别人要的 500 条。\n\n只碰终态，判据在 ``task_repo.purge_task`` 里和窗口清理同源；非终态回一句「先取消」，\n不在这里另写一套状态判断。``usage_*``/``callback_*`` 是主表列，跟着这一行走 ——\n这一条花过的钱也从用量账上消失，所以返回体把三类行数如实给出，不写「删除成功」这种\n看不出删了什么的句子。",
+        "operationId": "delete_task_api_admin_tasks__task_id__delete",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "api_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Api Key"
+            }
+          },
+          {
+            "name": "admin_token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Admin Token"
+            }
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "name": "X-Admin-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Admin-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Task Api Admin Tasks  Task Id  Delete"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "content": {
+              "application/json": {
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/tenants": {
       "get": {
         "summary": "List Tenants",
@@ -8017,7 +8127,7 @@
     "/api/admin/models/{name}": {
       "patch": {
         "summary": "Patch Model",
-        "description": "改中文名 / 用途 / 思考能力声明 / 备注 / 启停用。\n\n能力声明那一格是真会改行为的：写成 off，这个模型的调用就不再下发\n``enable_thinking``；写回 auto 则退回模型族前缀判。本进程当场生效，跨进程最迟 5 秒。",
+        "description": "改中文名 / 用途 / 思考能力声明 / 备注 / 启停用。\n\n能力声明那一格是真会改行为的：写成 off，这个模型的调用就不再下发\n``enable_thinking``；写回 auto 则退回模型族判（``qwen[3-9]``）。本进程当场生效，跨进程最迟 5 秒。",
         "operationId": "patch_model_api_admin_models__name__patch",
         "parameters": [
           {
@@ -15262,6 +15372,27 @@
         "title": "ExternalExecutionResultEvent",
         "description": "External execution result event."
       },
+      "FrameLayout": {
+        "properties": {
+          "rows": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Rows",
+            "description": "竖向几等分（上下叠加的双目=2）",
+            "default": 1
+          },
+          "cols": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Cols",
+            "description": "横向几等分（左右并排的双目=2）",
+            "default": 1
+          }
+        },
+        "type": "object",
+        "title": "FrameLayout",
+        "description": "双目/多目拼接图的画面布局：整图按等分切成 rows×cols 片。"
+      },
       "GitStatus": {
         "properties": {
           "branch": {
@@ -17867,7 +17998,7 @@
               }
             ],
             "title": "Image Width",
-            "description": "抓图像素宽，由宏视携带；AI 侧不下载图片、原样回显"
+            "description": "抓图像素宽，由宏视携带；单画面路径 AI 侧不下载图片、原样回显"
           },
           "image_height": {
             "anyOf": [
@@ -17879,10 +18010,34 @@
               }
             ],
             "title": "Image Height",
-            "description": "抓图像素高，由宏视携带；AI 侧不下载图片、原样回显"
+            "description": "抓图像素高，由宏视携带；单画面路径 AI 侧不下载图片、原样回显"
+          },
+          "model_tier": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:high|mid|low)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Tier",
+            "description": "这一次识别用哪一档，由宏视按自己的业务定：high/mid/low 换成设置中心三档对照表里的模型名。不传 = 用「视觉理解模型」那一格钉死的档。三档谁跑实时链路我们不做判断，也不会按档位改任何判定口径。"
           },
           "config": {
             "$ref": "#/components/schemas/AlarmConfig"
+          },
+          "frame_layout": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FrameLayout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "双目/多目拼接图的画面布局，如 {\"rows\": 2, \"cols\": 1} = 上下叠加的两个画面。给了就按等分切成 rows×cols 片（合计最多 4 片）、每片各认一次，targets 里的 bbox 仍是**整图**归一化坐标，乘 image_width/image_height 就是像素框；不传 = 单画面，整图认一次。切片的代价是一片一次视觉调用，四目就是四次；且这一条要求我方出口能直接下载 image_url（单画面那一趟是模型网关去下载）。"
           },
           "callback_url": {
             "anyOf": [

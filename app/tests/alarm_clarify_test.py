@@ -1,0 +1,332 @@
+# -*- coding: utf-8 -*-
+"""配置侧歧义追问（WBS B11/B3）：三类判据、候选来源、点选与自由回答两条路。
+
+跑法::
+
+    python app/tests/alarm_clarify_test.py
+
+改造前只有时间一处会挂起追问，事件一个都没落到就直接判「不支持 + 请重新描述」，场景和
+区域则完全没人管（文档 3.3.2.2 C 类要求的是追问或推荐修改）。这里盯四件事：
+
+1. **判据**：三类歧义各自的触发/不触发边界，尤其是「没提区域」和「区域对不上」是两件事，
+   ``mute_abstract`` 那种「勿扰是环境类」不算没配好。
+2. **候选来自清单**：问话里的取值范围和候选按钮都是设置中心那几份清单现出的，宏视改了
+   清单，这两处同一步跟着变 —— 这是「文案走提示词/清单而不是散文」的可验部分。
+3. **点选不花钱**：候选是清单原词，程序照同名落草稿；只有自由文本才回模型那一条路。
+   命中判据是**一模一样**，不做包含匹配（猜错的代价是配成另一个事件，而确认文案看着合理）。
+4. **一轮封顶**：一次运行最多问一个问题，答完不再问第二个 —— 挂起回来的只有一个字符串，
+   没有地方记「刚问过哪类」，重算判据得到的是同一类，所以也不存在问回同一条的死循环。
+"""
+import asyncio
+import os
+import sys
+import unittest
+from unittest import mock
+
+_APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _APP_ROOT not in sys.path:
+    sys.path.insert(0, _APP_ROOT)
+
+from common import alarm_core as ac            # noqa: E402
+from common import alarm_prompts as ap         # noqa: E402
+from common import flow_params as fpr          # noqa: E402
+from common import prompt_overrides as po      # noqa: E402
+from flows.alarm_config import prompt_parts as cmod   # noqa: E402
+from flows.alarm_config import steps as st           # noqa: E402
+
+EVENTS, SCENE, REGION = ac.ASK_EVENTS, ac.ASK_SCENE, ac.ASK_REGION
+
+
+def draft(**over) -> dict:
+    base = {"scene": "商铺/门店", "focus_events": ["人员进入"], "mute_events": [],
+            "mute_abstract": False, "time_range": {"start": "22:00", "end": "08:00"},
+            "region": None}
+    base.update(over)
+    return base
+
+
+class _Clean(unittest.TestCase):
+    """覆盖表和参数表都清空：这三格的话术只该由代码默认 + 当次写进去的那几行决定。"""
+
+    def setUp(self):
+        self._po = dict(po._vals)
+        self._fpr = dict(fpr._rows)
+        po._vals.clear()
+        fpr._rows.clear()
+
+        def restore():
+            po._vals.clear()
+            po._vals.update(self._po)
+            fpr._rows.clear()
+            fpr._rows.update(self._fpr)
+            fpr._bump()
+
+        self.addCleanup(restore)
+
+
+# ---------------------------------------------------------------------------
+# 1. 判据
+# ---------------------------------------------------------------------------
+
+class KindTest(_Clean):
+    def test_empty_events_is_the_first_question(self):
+        """三个清单都没落上：这既是歧义，也是原来的死路，所以排第一。"""
+        self.assertEqual(ac.ambiguity_kind(draft(focus_events=[], mute_events=[])), EVENTS)
+
+    def test_abstract_mute_alone_is_not_an_ambiguity(self):
+        """「起雾之类的环境干扰不提醒」是完整需求，不是「没选事件」。"""
+        self.assertEqual(ac.ambiguity_kind(
+            draft(focus_events=[], mute_events=[], mute_abstract=True)), "")
+
+    def test_mute_only_is_a_complete_requirement(self):
+        self.assertEqual(ac.ambiguity_kind(draft(focus_events=[], mute_events=["宠物出现"])), "")
+
+    def test_missing_scene_is_asked_after_events(self):
+        self.assertEqual(ac.ambiguity_kind(draft(scene="未提及")), SCENE)
+        # 事件也没落 + 没说场景：一次只问一个，先问能救活配置的那一个
+        self.assertEqual(ac.ambiguity_kind(draft(scene="未提及", focus_events=[])), EVENTS)
+
+    def test_no_region_is_fine_but_an_unmatched_one_is_not(self):
+        """没提区域是合法选择（整个画面都管）；提了但对不上位置词才该问。"""
+        self.assertEqual(ac.ambiguity_kind(draft(region=None)), "")
+        self.assertEqual(ac.ambiguity_kind(draft(region="院子东侧")), "")
+        self.assertEqual(ac.ambiguity_kind(draft(region="那块地方")), REGION)
+
+    def test_a_finished_draft_asks_nothing(self):
+        self.assertEqual(ac.ambiguity_kind(draft()), "")
+
+
+# ---------------------------------------------------------------------------
+# 2. 候选与问话都来自清单
+# ---------------------------------------------------------------------------
+
+class CandidatesTest(_Clean):
+    def test_event_options_are_the_list_plus_a_recommendation_head(self):
+        opts = ac.ask_options(EVENTS, draft(focus_events=[]))
+        self.assertEqual(opts[0], ac._recommend_option("商铺/门店"))
+        self.assertEqual(opts[1:], ac.supported_events())
+        # 场景没有推荐模板时不该硬编一条推荐出来
+        self.assertEqual(ac.ask_options(EVENTS, draft(focus_events=[], scene="鱼塘")),
+                         ac.supported_events())
+
+    def test_scene_options_put_templated_scenes_first(self):
+        opts = ac.ask_options(SCENE, draft(scene="未提及"))
+        heads = [s for s in ac.supported_scenes() if s in ac.RECOMMEND_TABLE]
+        self.assertEqual(opts[:len(heads)], heads)
+        self.assertEqual(opts[-1], ac.NO_SCENE)
+        self.assertEqual(len(opts), len(ac.supported_scenes()) + 1)
+
+    def test_region_options_are_place_words_without_non_places(self):
+        opts = ac.ask_options(REGION, draft(region="那块地方"))
+        self.assertIn("门口", opts)
+        self.assertNotIn("家庭", opts)      # 「家庭」是谁的家，不是画面里哪一块
+        self.assertEqual(opts[-1], ac.NO_REGION)
+
+    def test_questions_carry_the_list_in_their_own_text(self):
+        """问话里就写着可选值：APP 只渲染文本、不给按钮时，用户也看得见能答什么。"""
+        for kind, word in ((EVENTS, "人员进入"), (SCENE, "商铺/门店"), (REGION, "门口")):
+            self.assertIn(word, ac.ask_question(kind), kind)
+            self.assertNotIn("{", ac.ask_question(kind), kind)
+
+    def test_a_changed_list_moves_both_question_and_options(self):
+        """宏视改清单（设置中心那格）之后，问话和按钮同一步变，没有第二份写死的清单。"""
+        with mock.patch.object(ac, "supported_events",
+                               lambda: ["人员进入", "快递送达"]), \
+                mock.patch.object(ac, "supported_scenes",
+                                  lambda: ["商铺/门店"], create=True):
+            self.assertIn("快递送达", ac.ask_question(EVENTS))
+            self.assertEqual(ac.ask_options(EVENTS, draft(focus_events=[]))[-1], "快递送达")
+            self.assertIn("快递送达", ac.ask_options(EVENTS, draft(focus_events=[])))
+
+
+# ---------------------------------------------------------------------------
+# 3. 点选：照同名落草稿，不打模型
+# ---------------------------------------------------------------------------
+
+class ChoiceTest(_Clean):
+    def test_an_event_choice_appends_only_that_field(self):
+        got = ac.apply_choice(EVENTS, "宠物出现", draft(focus_events=[]))
+        self.assertEqual(got["focus_events"], ["宠物出现"])
+        self.assertEqual(got["scene"], "商铺/门店")            # 别的键一个没动
+        self.assertEqual(got["time_range"], {"start": "22:00", "end": "08:00"})
+
+    def test_the_recommendation_choice_fills_scene_and_both_lists(self):
+        rec = ac.RECOMMEND_TABLE["家庭"]
+        got = ac.apply_choice(EVENTS, ac._recommend_option("家庭"),
+                              draft(focus_events=[], scene="未提及"))
+        self.assertEqual(got["scene"], "家庭")
+        self.assertEqual(got["focus_events"], rec["focus_events"])
+        self.assertEqual(got["mute_events"], rec["mute_events"])
+
+    def test_a_near_miss_is_not_a_choice(self):
+        """只做全等匹配：「宠物」像「宠物出现」，但猜错就是配成另一件事。"""
+        for answer in ("宠物", "人员进入、宠物出现", "  ", "商铺/门店"):
+            self.assertIsNone(ac.apply_choice(EVENTS, answer, draft(focus_events=[])),
+                              answer)
+
+    def test_declining_is_a_legal_answer(self):
+        got = ac.apply_choice(SCENE, ac.NO_SCENE, draft(scene="未提及"))
+        self.assertEqual(got["scene"], "未提及")               # 原样，不硬填一个
+        got = ac.apply_choice(REGION, ac.NO_REGION, draft(region="那块地方"))
+        self.assertIsNone(got["region"])
+
+    def test_choices_never_mutate_the_incoming_draft(self):
+        """草稿来自 understand 的步骤缓存，改它就是改缓存 —— 下一次重跑会看到脏值。"""
+        original = draft(focus_events=[])
+        ac.apply_choice(EVENTS, "宠物出现", original)
+        self.assertEqual(original["focus_events"], [])
+
+    def test_an_unknown_kind_is_a_programmer_error(self):
+        with self.assertRaises(KeyError):
+            ac.ask_options("ask_whatever", draft())
+
+
+# ---------------------------------------------------------------------------
+# 4. 那三句话本身在编排台上，不在代码散文里
+# ---------------------------------------------------------------------------
+
+class WordingOnTheConsoleTest(_Clean):
+    def test_the_three_questions_are_parts_of_the_understand_node(self):
+        rows = {r["key"]: r for r in cmod.parts_of("understand") if not r["runtime"]}
+        for kind in (EVENTS, SCENE, REGION):
+            self.assertIn(kind, rows, kind)
+            sp = ap.spec_of(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, kind)
+            self.assertIs(rows[kind]["default"], sp["default"], kind)
+            self.assertEqual(rows[kind]["effective"], sp["default"], kind)
+            self.assertEqual(rows[kind]["slots"], list(sp["placeholders"]), kind)
+
+    def test_an_override_is_read_next_time_without_a_restart(self):
+        ac.ask_question(EVENTS)                     # 先把 5 秒缓存坐实成默认
+        po._vals[(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, EVENTS)] = "要盯哪一类？可选：{events}"
+        self.assertEqual(ac.ask_question(EVENTS), "要盯哪一类？可选：" + "、".join(
+            ac.supported_events()))
+
+    def test_dropping_the_slot_is_refused(self):
+        """删掉 {events} 等于这句从此不再跟着清单走 —— 和正文其余槽位同一口径。"""
+        with self.assertRaises(po.PromptConfigError) as ctx:
+            cmod.validate("understand", EVENTS, "要盯哪一类？可选：人员进入、车辆出现")
+        self.assertIn("events", str(ctx.exception))
+
+    def test_an_empty_question_means_no_asking(self):
+        """业务把这一格清空白是一次合法表态：这一类歧义不再追问，按原话往下走。"""
+        po._vals[(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, SCENE)] = ""
+        self.assertEqual(ac.ask_question(SCENE), "")
+
+
+class DeadEndSentencesTest(_Clean):
+    """两条兜底话术：模型没给理由时说什么、追问完还是空时说什么 —— 都得带清单。"""
+
+    def test_unsupported_fallback_names_the_unsupported_list(self):
+        got = ac.unsupported_text({"unsupported_reason": ""})
+        self.assertIn("当前暂不支持该需求", got)
+        for note in ac.unsupported_notes()[:2]:
+            self.assertIn(note, got)
+
+    def test_a_model_given_reason_is_passed_through_untouched(self):
+        """模型给的那句才是针对这句需求的解释，程序不该拿清单覆盖它。"""
+        self.assertEqual(
+            ac.unsupported_text({"unsupported_reason": "徘徊是连续行为，暂不支持"}),
+            "徘徊是连续行为，暂不支持")
+
+    def test_the_no_event_dead_end_lists_what_can_be_picked(self):
+        got = ac.no_event_text()
+        self.assertIn("未识别到需要关注或勿扰的事件", got)
+        self.assertIn("、".join(ac.supported_events()), got)
+
+
+# ---------------------------------------------------------------------------
+# 5. 步骤：挂起 / 点选 / 自由回答 / 一轮封顶
+# ---------------------------------------------------------------------------
+
+class StepTest(_Clean):
+    def _run(self, ctx):
+        return asyncio.run(st.clarify_scope(ctx))
+
+    def test_no_ambiguity_passes_through_without_a_call(self):
+        got = self._run({"understand": {"draft": draft()}})
+        self.assertTrue(got.ok)
+        self.assertEqual(got.data["usage"], {"calls": 0})
+        self.assertEqual(got.data["asked"], "")
+        self.assertEqual(got.data["draft"], draft())
+
+    def test_an_ambiguity_suspends_with_question_and_options(self):
+        with self.assertRaises(st.FlowSuspend) as ctx:
+            self._run({"understand": {"draft": draft(focus_events=[], mute_events=[])}})
+        self.assertEqual(ctx.exception.options[1:], ac.supported_events())
+        self.assertIn("还没听出你要盯哪一类事件", ctx.exception.reason)
+
+    def test_a_choice_shortcuts_the_model(self):
+        """点选那一问：抽取函数被叫到就是测试失败，钱一次都不该花。"""
+        boom = mock.AsyncMock(side=AssertionError("点选不该打模型"))
+        ctx = {"understand": {"draft": draft(focus_events=[], mute_events=[])},
+               "__decision__": "宠物出现"}
+        with mock.patch.object(ac, "extract_intent", boom):
+            got = self._run(ctx)
+        self.assertEqual(boom.call_count, 0)
+        self.assertEqual(got.data["via"], "choice")
+        self.assertEqual(got.data["draft"]["focus_events"], ["宠物出现"])
+        self.assertNotIn("__decision__", ctx, "决策要消费掉，后面的步骤不能重复读")
+
+    def test_free_text_goes_back_through_the_model_with_the_question(self):
+        seen: list = []
+
+        async def fake(message, draft=None, pending=None, **kw):
+            seen.append({"message": message, "draft": draft, "pending": pending})
+            return {"understood": True, "supported": True, "scene": "商铺/门店",
+                    "focus_events": ["人员出现"], "mute_events": [],
+                    "mute_abstract": False, "time_range": None, "region": None}
+
+        ctx = {"understand": {"draft": draft(focus_events=[], mute_events=[])},
+               "__decision__": "有陌生人来回走动算一下"}
+        with mock.patch.object(ac, "extract_intent", fake):
+            got = self._run(ctx)
+        self.assertEqual(got.data["via"], "model")
+        self.assertEqual(got.data["draft"]["focus_events"], ["人员出现"])
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0]["pending"], ac.ask_question(EVENTS))
+        self.assertEqual(seen[0]["draft"], ctx["understand"]["draft"])
+
+    def test_the_second_ambiguity_is_left_for_the_next_utterance(self):
+        """答完事件还有场景没说：不再追第二个问题，一轮封顶。"""
+        async def fake(message, draft=None, pending=None, **kw):
+            return {"understood": True, "supported": True, "scene": "未提及",
+                    "focus_events": ["人员出现"], "mute_events": [],
+                    "mute_abstract": False, "time_range": None, "region": None}
+
+        ctx = {"understand": {"draft": draft(focus_events=[], scene="未提及")},
+               "__decision__": "有人就来提醒我"}
+        with mock.patch.object(ac, "extract_intent", fake):
+            got = self._run(ctx)
+        self.assertTrue(got.ok)
+        self.assertEqual(got.data["asked"], EVENTS)
+
+    def test_still_no_event_after_asking_is_the_old_dead_end(self):
+        async def fake(message, draft=None, pending=None, **kw):
+            return {"understood": True, "supported": True, "scene": "商铺/门店",
+                    "focus_events": [], "mute_events": [], "mute_abstract": False,
+                    "time_range": None, "region": None}
+
+        ctx = {"understand": {"draft": draft(focus_events=[], mute_events=[])},
+               "__decision__": "看着点就行"}
+        with mock.patch.object(ac, "extract_intent", fake):
+            got = self._run(ctx)
+        self.assertFalse(got.ok)
+        self.assertIn("未识别到需要关注或勿扰的事件", got.error)
+
+    def test_an_unsupported_answer_is_passed_through_with_the_bill(self):
+        async def fake(message, draft=None, pending=None, **kw):
+            return {"understood": True, "supported": False,
+                    "unsupported_reason": "徘徊这类连续行为暂不支持",
+                    "scene": "未提及", "focus_events": [], "mute_events": [],
+                    "mute_abstract": False, "time_range": None, "region": None}
+
+        ctx = {"understand": {"draft": draft(focus_events=[], mute_events=[])},
+               "__decision__": "有人徘徊就提醒"}
+        with mock.patch.object(ac, "extract_intent", fake):
+            got = self._run(ctx)
+        self.assertFalse(got.ok)
+        self.assertIn("暂不支持", got.error)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

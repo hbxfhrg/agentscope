@@ -511,6 +511,114 @@ class AdminApiTest(IsolatedAsyncioTestCase):
         resp = await self.api("POST", "/api/admin/cleanup", json_body={"dry_run": True})
         self.assertEqual(resp.status_code, 401)
 
+    # ================================================================== 单条删除
+    async def test_delete_a_terminal_task_takes_its_body_and_events(self) -> None:
+        """点名删一条：主表、步骤正文、事件行一起走，返回体把删了几行说清楚。
+
+        「数据可删除」在 P1 里是一条权利（个人行使删除权、宏视误推了一条测试设备号、
+        某条抓图后来证明是内部演练），三种要的都是「就这一条没有」。所以断言不止
+        ``get() is None``：孤儿步骤行和孤儿事件行都算没删干净 —— 三张表之间没有外键，
+        漏一张就是库里永远留着的一份正文，而下一次窗口清理按 ``task_id`` 已经找不到它了。
+        """
+        fid = await self.drive("del-1")
+        await self.seed_step(fid)
+        events = await task_repo.max_event_id(fid)
+        self.assertGreater(events, 0, "跑过的任务要有事件，不然这测的是空表")
+
+        token = await self.bootstrapped()
+        resp = await self.api("DELETE", f"/api/admin/tasks/{fid}", token=token)
+        self.assertEqual(resp.status_code, 200, resp.text)
+        data = resp.json()["data"]
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["task"], 1)
+        self.assertEqual(data["steps"], 1)
+        self.assertEqual(data["events"], events)
+        self.assertIn("token 记账", data["note"], "账跟着行一起消失，这件事要在返回体里说明白")
+
+        self.assertIsNone(await task_repo.get(fid))
+        self.assertEqual(await task_repo.step_summaries(fid), [], "正文不能留成孤儿行")
+        self.assertEqual(await task_repo.max_event_id(fid), 0, "事件行也不能留")
+        self.assertEqual((await self.api("GET", f"/api/admin/tasks?keyword={fid}"))
+                         .json()["data"]["total"], 0, "后台列表里不该再看得见")
+        self.assertEqual((await self.api("GET", f"/api/ai/tasks/{fid}")).status_code, 404,
+                         "门户侧查询同样 404，和「这个 ID 不存在」同一个答案")
+
+    async def test_delete_refuses_every_state_that_is_still_alive(self) -> None:
+        """pending/running/awaiting 都不删：删掉等于让这条报警无声消失。
+
+        宏视按「没回调就是还在跑」等着，而我方连「跑过」的凭据都没了 —— 比留一条失败记录
+        更糟。所以这一句要指的是出路（先取消，落成 canceled 之后就是终态、能删），
+        不是干巴巴一句「不允许」。
+        """
+        token = await self.bootstrapped()
+        # 两条各停在一种活动态：priority 默认 100 的那条不会被认领，抢活只认领 1 的那条
+        # （``claim_next`` 按 (priority, created_at) 升序），所以两条能同时留着。
+        pending, _ = await task_repo.submit("badge_qc", biz_key="del-pending")
+        live, _ = await task_repo.submit("badge_qc", biz_key="del-running", priority=1)
+        claimed = await task_repo.claim_next("node-a", 60)
+        self.assertIsNotNone(claimed, "抢不到活就测不到 running")
+        self.assertEqual(claimed.task_id, live.task_id)
+        await task_repo.finish_awaiting(claimed.task_id, "node-a", step="step-2", index=1)
+
+        for fid, want in ((pending.task_id, "pending"), (claimed.task_id, "awaiting")):
+            with self.subTest(state=want):
+                body = (await self.api("DELETE", f"/api/admin/tasks/{fid}",
+                                       token=token)).json()
+                self.assertFalse(body["ok"])
+                self.assertIn(want, body["error"], "要说清是哪一种活动状态")
+                self.assertIn("取消", body["error"])
+                self.assertIsNotNone(await task_repo.get(fid), f"{want} 的行不该被删掉")
+
+    async def test_both_entries_use_the_same_terminal_rule(self) -> None:
+        """两个入口对同一条任务必须给同一个答案，否则页面和运维对不上账。"""
+        fid = await self.drive("del-await", outcome="awaiting")
+        self.assertEqual((await retention.plan())["tasks"], 0, "窗口清理不碰 awaiting")
+        token = await self.bootstrapped()
+        self.assertFalse((await self.api("DELETE", f"/api/admin/tasks/{fid}",
+                                         token=token)).json()["ok"],
+                         "单条删除也不能碰 awaiting")
+
+    async def test_delete_needs_the_admin_token(self) -> None:
+        fid = await self.drive("del-noauth")
+        for kw in ({}, {"token": "forged"}):
+            resp = await self.api("DELETE", f"/api/admin/tasks/{fid}", **kw)
+            self.assertEqual(resp.status_code, 401,
+                             "没登录也能删，等于把删除权挂在 API Key 上 —— 那把钥匙在前端产物里翻得到")
+        self.assertIsNotNone(await task_repo.get(fid))
+
+    async def test_delete_an_unknown_task_is_404(self) -> None:
+        token = await self.bootstrapped()
+        resp = await self.api("DELETE", "/api/admin/tasks/00000000deadbeef", token=token)
+        self.assertEqual(resp.status_code, 404)
+
+    async def test_deleting_a_task_takes_its_usage_row_with_it(self) -> None:
+        """账是主表列：删一条就是这一条的钱从 SUM 里消失，别人一分不少。
+
+        这一条不是「顺手加的」：``usage_*`` 四格和 ``callback_*`` 六格都挂在主表行上，
+        没有单独的账本表可留着 —— 所以删除权落到库里必然删掉一段账。页面上要能看见这个
+        后果，不然「用量怎么少了 3 次调用」只能靠猜。
+        """
+        from sqlalchemy import func, select
+
+        from common.task_db import FlowTaskRow
+
+        keep = await self.drive("del-keep")
+        gone = await self.drive("del-gone")
+        async with task_db.session() as s:
+            for tid in (keep, gone):
+                row = await s.get(FlowTaskRow, tid)
+                row.usage_prompt_tokens, row.usage_completion_tokens = 1000, 200
+                row.usage_calls = 3
+            await s.commit()
+
+        token = await self.bootstrapped()
+        await self.api("DELETE", f"/api/admin/tasks/{gone}", token=token)
+        async with task_db.session() as s:
+            sums = (await s.execute(select(func.sum(FlowTaskRow.usage_prompt_tokens),
+                                            func.sum(FlowTaskRow.usage_calls)))).one()
+        self.assertEqual((sums[0], sums[1]), (1000, 3), "只剩 keep 那一条的账")
+        self.assertIsNotNone(await task_repo.get(keep))
+
     async def test_overview_reports_without_starting_runtime(self) -> None:
         await self.drive("ov-1", outcome="awaiting")
         data = (await self.api("GET", "/api/admin/overview")).json()["data"]

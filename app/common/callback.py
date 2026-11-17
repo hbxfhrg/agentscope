@@ -42,7 +42,7 @@ from typing import Any
 
 import httpx
 
-from common import error_codes, outward, task_repo
+from common import error_codes, outward, sanitize, task_repo
 
 _warned_no_secret = False
 
@@ -141,9 +141,14 @@ async def deliver(task, *, client: httpx.AsyncClient | None = None) -> tuple[boo
         resp = await cli.post(task.callback_url, content=body.encode("utf-8"), headers=headers)
         code = resp.status_code
         ok = 200 <= code < 300
-        return ok, code, None if ok else f"HTTP {code}: {resp.text[:200]}"
+        # 对方回的那 200 字要遮再过手：宏视接收端的报错常常把收到的 body 原样吐回来，
+        # 而那个 body 里就是我们这条报警的 summary / rationale —— 它接下来既进 stdout，
+        # 也进 callback_last_error 那一列（P1「日志脱敏」要挡的就是这一条径）。
+        return ok, code, None if ok else sanitize.text(f"HTTP {code}: {resp.text[:200]}")
     except Exception as e:
-        return False, None, f"{type(e).__name__}: {e}"
+        # httpx 的异常 str 里带着完整的请求地址：回调地址是宏视给的，上面可能挂着他们
+        # 自己的鉴权参数。
+        return False, None, sanitize.text(f"{type(e).__name__}: {e}")
     finally:
         if own_client:
             await cli.aclose()
@@ -196,7 +201,7 @@ class CallbackDispatcher:
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # pragma: no cover
-                print(f"[callback] 投递轮异常: {e}", flush=True)
+                print(sanitize.text(f"[callback] 投递轮异常: {e}"), flush=True)
             await asyncio.sleep(self.interval)
 
     async def tick(self) -> int:

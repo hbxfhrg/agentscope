@@ -30,6 +30,8 @@ dependencies = [
     "httpx",
     "httpx2>=2.5.0",
     "numpy",
+    # 双目/多目拼接图要先解像素才能等分切片（common/alarm_tiles.py）；单画面识别不碰它
+    "pillow",
     "openai",
     "python-datauri",
     "opentelemetry-api>=1.39.0",

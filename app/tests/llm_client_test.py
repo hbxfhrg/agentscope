@@ -81,12 +81,34 @@ class ThinkingSwitchTest(unittest.TestCase):
     """``enable_thinking`` 只对认这个参数的模型族下发。"""
 
     def test_new_generation_models_accept_the_switch(self):
-        for name in ("qwen3.8-flash", "qwen3.7-plus", "qwen3-max", "QWEN3.6-TURBO"):
+        for name in ("qwen3.8-flash", "qwen3.7-plus", "qwen3-max", "QWEN3.6-TURBO",
+                     "qwen4-max"):
             self.assertTrue(ll.accepts_thinking_switch(name), name)
 
     def test_legacy_models_do_not_accept_the_switch(self):
         for name in ("qwen-max", "qwen-plus", "qwen-turbo", "qwen-vl-max", "", None):
             self.assertFalse(ll.accepts_thinking_switch(name), name)
+
+    def test_two_digit_numbers_are_left_to_the_registry(self):
+        """族判只到个位数：qwen10 那一代认不认，得由清单那一行说话。"""
+        for name in ("qwen10-max", "qwen2.5-plus", "deepseek-v3"):
+            self.assertFalse(ll.accepts_thinking_switch(name), name)
+
+    def test_qwen4_gets_the_switch_with_an_empty_registry(self):
+        """交付环境第一天清单里一行都没有，点高档也必须把「关思考」发出去。
+
+        族判只认 ``qwen3`` 开头的时候，``qwen4-max`` 这一路实跑出去的是
+        ``enable_thinking=null``（原文 ``logs/e2e_tier_capture.out`` 第 250 行），而它默认
+        开思考 —— 回执上看不出区别，账上多花 3.5 倍。所以这条钉的是**没有清单参与**时
+        的 payload，用 vl 那一路打：报警链路的档位就落在这里。
+        """
+        sink = {}
+        with mock.patch.object(ll.models, "thinking_of", return_value=None), \
+                _patch_client(sink), mock.patch.dict(os.environ,
+                                                     {"DASHSCOPE_API_KEY": "k"}):
+            asyncio.run(ll.vl_completion("s", "u", "https://oss.example.com/a.jpg",
+                                         model="qwen4-max", enable_thinking=False))
+        self.assertIs(sink["payload"]["enable_thinking"], False)
 
     def test_switch_not_sent_to_legacy_model_even_when_asked(self):
         sink = {}

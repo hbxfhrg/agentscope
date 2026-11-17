@@ -1,0 +1,452 @@
+# -*- coding: utf-8 -*-
+"""AI 值守两条链路的正文段：搬进来前后逐字节相同，改一格当场进请求。
+
+跑法::
+
+    python app/tests/alarm_prompts_test.py
+
+这一层做的是 D3 那件事：识别侧和配置侧的提示词正文，从 ``common/alarm_core.py`` 旁边
+那几个模块常量换成编排台上的格子。用例盯四件事，顺序和改造时的担心一一对应：
+
+1. **零覆盖 = 改造前那一版**：九个拼装点各钉一个 sha1 + 字数。这些数字是改造当次拿
+   ``git show HEAD`` 那份字面量现算出来对照过的（``logs/alarm_prompt_diff.py``），
+   所以钉子钉的是「搬的过程没顺手改字」，不是「新代码和自己一致」这种自证。
+2. **清单契约**：页面显示的那一格和运行时读的那一格是同一份段规格，程序往槽位里填的
+   东西在页面上数得出来（``slots``），不然业务改完看不见自己动过哪一处。
+3. **写入校验**：拦得住三类「存进去要等跑一次真调用才发现」的错 —— 删掉程序槽位、
+   写一个参数页上没有的变量、花括号漏转义。这三条在标签提取那边各红过一次。
+4. **覆盖真的进请求**：把 ``vl_completion`` / ``chat_completion`` 替掉看传进去的
+   system/user，而不是只看拼装函数自己算得对不对；删掉那行覆盖要能回到代码默认。
+"""
+import os
+import sys
+import unittest
+from unittest import mock
+
+_APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _APP_ROOT not in sys.path:
+    sys.path.insert(0, _APP_ROOT)
+
+from common import alarm_core as ac            # noqa: E402
+from common import alarm_prompts as ap         # noqa: E402
+from common import flow_params as fpr          # noqa: E402
+from common import prompt_overrides as po      # noqa: E402
+
+R, C = ap.FLOW_RECOGNIZE, ap.FLOW_CONFIG
+P_NODE, U_NODE, T_NODE = ap.NODE_PERCEIVE, ap.NODE_UNDERSTAND, ap.NODE_CLARIFY_TIME
+
+MSG = "有人进院子就提醒我"
+DETAIL = "感知结果缺必要字段 summary"
+REGION = "院子"
+
+
+def _vl_json(**over) -> str:
+    """一份能过合规校验的感知结果（字段口径照 ``alarm_api_test._perception_json``）。
+
+    替身回的内容不合规时 ``perceive`` 会连打三次然后抛错，用例就看不了「这一格真的进
+    了那次请求」—— 所以这里给的是合规答案，只在需要演练回灌那一次才故意给坏文本。
+    """
+    import json
+
+    base = {"scene": "院子/庭院", "has_valuable_target": True,
+            "detected_events": ["人员出现"],
+            "targets": [{"label": "人", "bbox": [0.1, 0.2, 0.3, 0.6],
+                         "confidence": 0.9}],
+            "summary": "有人在院子里走动", "rationale": "画面中部一名人员跨入院门"}
+    base.update(over)
+    return json.dumps(base, ensure_ascii=False)
+
+
+class _Clean(unittest.TestCase):
+    """覆盖表和参数表都清空再用：正文只该由这一条用例写进去的那几行决定。"""
+
+    def setUp(self):
+        self._po = dict(po._vals)
+        self._fpr = dict(fpr._rows)
+        po._vals.clear()
+        fpr._rows.clear()
+
+        def restore():
+            po._vals.clear()
+            po._vals.update(self._po)
+            fpr._rows.clear()
+            fpr._rows.update(self._fpr)
+            fpr._bump()
+
+        self.addCleanup(restore)
+
+    def put(self, flow_type: str, node: str, part: str, content: str) -> None:
+        po._vals[(flow_type, node, part)] = content
+
+    def param(self, flow_type: str, name: str, value: str) -> None:
+        fpr._rows[(flow_type, name)] = {"kind": "prompt", "value": value,
+                                        "label": "", "note": "", "binds_to": ""}
+        fpr._bump()
+
+
+# ---------------------------------------------------------------------------
+# 1. 零覆盖正文的冻结基线
+# ---------------------------------------------------------------------------
+
+class PromptBaselineTest(_Clean):
+    """九处在「一条覆盖都没存」时的正文，逐字节钉死在这一版。
+
+    每一项都是**模型实际收到的那一条消息**，不是段默认值：区域附加句和回灌追加句要按
+    程序拼接的顺序接在用户消息后面才算数。数字来自 2026-11-17 那次改造当次的对照 ——
+    当时是拿 ``HEAD`` 那份字面量 ``.format`` 出来和工作区新代码现算的九对一对比。
+    """
+
+    FROZEN = {
+        "intent.system": ("77ce2094b6f3", 1787),
+        "intent.user.1": ("7bf6671c2f20", 14),
+        "intent.user.2": ("f8dd31c17566", 52),
+        "time.system": ("20ce388b723b", 205),
+        "perceive.system": ("f76073ae2162", 772),
+        "perceive.schema": ("ff99c784e8d1", 231),
+        "perceive.user.0": ("79d984b147a2", 10),
+        "perceive.user.1": ("df62649d11e1", 36),
+        "perceive.user.2": ("88526d637996", 107),
+    }
+
+    def sites(self) -> dict:
+        b = ap.body
+        return {
+            "intent.system": ac._intent_system(None, None),
+            "intent.user.1": b(C, U_NODE, "user", message=MSG),
+            "intent.user.2": b(C, U_NODE, "user",
+                               message=MSG + "\n\n" + b(C, U_NODE, "retry")),
+            "time.system": b(C, T_NODE, "system"),
+            "perceive.system": ac._perceive_system(),
+            "perceive.schema": b(R, P_NODE, "schema"),
+            "perceive.user.0": b(R, P_NODE, "user"),
+            # 带值守区域：程序空一行把附加句接在后面
+            "perceive.user.1": (b(R, P_NODE, "user") + "\n"
+                                + b(R, P_NODE, "region_note", region=REGION)),
+            # 再叠一遍 Schema 回灌：附加句在前、回灌句在后，和 perceive() 循环里一致
+            "perceive.user.2": (b(R, P_NODE, "user") + "\n"
+                                + b(R, P_NODE, "region_note", region=REGION)
+                                + "\n\n" + b(R, P_NODE, "retry", detail=DETAIL)),
+        }
+
+    def test_zero_coverage_matches_the_frozen_bytes(self):
+        got = self.sites()
+        self.assertEqual(sorted(got), sorted(self.FROZEN))
+        drifted = []
+        for name, (sha, chars) in self.FROZEN.items():
+            text_ = got[name]
+            real = _sha1(text_)
+            if (real, len(text_)) != (sha, chars):
+                drifted.append(f"{name}: {real}/{len(text_)} ≠ {sha}/{chars}")
+        self.assertEqual(drifted, [], "零覆盖正文漂了：\n  " + "\n  ".join(drifted))
+
+    def test_the_slots_are_still_filled_from_settings(self):
+        """值域三张清单仍然是程序现填的，不是抄进正文的第二份事实。"""
+        b = ap.body
+        system = ac._intent_system(None, None)
+        for word in ac.supported_scenes()[:2] + ac.supported_events()[:2]:
+            self.assertIn(word, system)
+        self.assertIn("|".join(ac.supported_scenes()), system)   # scene_enum
+        per = ac._perceive_system()
+        self.assertIn(b(R, P_NODE, "schema"), per)
+        self.assertIn("、".join(ac.supported_scenes() + ["其他"]), per)
+
+
+def _sha1(text_: str) -> str:
+    import hashlib
+
+    return hashlib.sha1(text_.encode("utf-8")).hexdigest()[:12]
+
+
+# ---------------------------------------------------------------------------
+# 2. 清单契约：页面上那一格和运行时读的那一格是同一份
+# ---------------------------------------------------------------------------
+
+class PartsContractTest(_Clean):
+    def test_both_flows_now_offer_editable_text(self):
+        """编排台的「可改正文」这一栏按这条判；改造前这两条流程在这里是 False。"""
+        from api import flow_config as fc
+        from flows.alarm_config import prompt_parts as cmod
+        from flows.alarm_recognize import prompt_parts as rmod
+
+        for mod in (cmod, rmod):
+            self.assertTrue(fc._has_editable_text(mod), mod.FLOW_TYPE)
+            rows = [r for n in mod.nodes() for r in mod.parts_of(n["node"])
+                    if not r["runtime"]]
+            self.assertTrue(rows, mod.FLOW_TYPE)
+            for r in rows:
+                self.assertTrue(r["label"] and r["hint"], r["key"])
+                self.assertIn(r["scope"], ("system", "user"), r["key"])
+                self.assertGreater(r["max_chars"], 0, r["key"])
+                # 没存覆盖时「生效」就等于代码默认，页面上 diff 左边那一份
+                self.assertEqual(r["effective"], r["default"], r["key"])
+                self.assertEqual(r["source"], "default", r["key"])
+                self.assertEqual(r["detached"], [], r["key"])
+
+    def test_every_body_part_is_read_through_the_same_spec(self):
+        """``parts_of`` 给页面的默认值 == 运行时 ``body()`` 没覆盖时吃的那一份。
+
+        两处各存一份默认文字的话，页面上写着「原文是 A」而程序发出去的是 B —— 这种
+        分叉只能靠「本来就是同一个 spec 对象」来断，不能靠人记得同步改。
+        """
+        from flows.alarm_config import prompt_parts as cmod
+        from flows.alarm_recognize import prompt_parts as rmod
+
+        mods = {C: cmod, R: rmod}
+        for flow_type, nodes in ((C, (U_NODE, T_NODE)), (R, (P_NODE,))):
+            for node in nodes:
+                rows = {r["key"]: r for r in mods[flow_type].parts_of(node)
+                        if not r["runtime"]}
+                for sp in ap.parts_for(flow_type, node):
+                    self.assertIs(ap.spec_of(flow_type, node, sp["key"]), sp)
+                    self.assertEqual(ap.default_body(flow_type, node, sp["key"]),
+                                     sp["default"])
+                    row = rows[sp["key"]]
+                    self.assertIs(row["default"], sp["default"], sp["key"])
+                    self.assertEqual(row["effective"], sp["default"], sp["key"])
+                    self.assertEqual(row["slots"],
+                                     list(sp["placeholders"]) +
+                                     list(sp.get("optional", ())), sp["key"])
+
+    def test_parse_layer_sees_the_new_refs_and_still_refuses_tiers(self):
+        """提示词解析（贴整份提示词那一层）的目标清单里得有正文格、不能得有档位格。"""
+        from common import prompt_parser as pparse
+        from flows.alarm_recognize import prompt_parts as rmod
+
+        t = pparse.targets(rmod._cfg)
+        self.assertIn(f"{P_NODE}::system", t)
+        self.assertIn(f"{P_NODE}::region_note", t)
+        self.assertFalse(t[f"{P_NODE}::system"]["runtime"])
+        self.assertTrue(t[f"{P_NODE}::model"]["runtime"])
+        self.assertEqual(pparse.precheck("有人进店就提醒我" * 3, rmod), "")
+
+    def test_placeholder_names_are_reserved_on_the_params_page(self):
+        """程序槽位名在参数页是占用名：业务建了同名变量，清单就被变量吃掉、且每遍都跑得通。"""
+        from flows.alarm_config import prompt_parts as cmod
+        from flows.alarm_recognize import prompt_parts as rmod
+
+        self.assertTrue({"scenes", "events", "message", "draft", "pending"}
+                        <= set(cmod.reserved_placeholder_names()))
+        self.assertTrue({"labels", "schema", "scenes", "region", "detail"}
+                        <= set(rmod.reserved_placeholder_names()))
+
+
+# ---------------------------------------------------------------------------
+# 3. 写入校验
+# ---------------------------------------------------------------------------
+
+class ValidateTest(_Clean):
+    from flows.alarm_config import prompt_parts as cmod
+    from flows.alarm_recognize import prompt_parts as rmod
+
+    def _reject(self, mod, node: str, part: str, content: str, *needles: str,
+                **kw) -> None:
+        with self.assertRaises(po.PromptConfigError) as ctx:
+            mod.validate(node, part, content, **kw)
+        msg = str(ctx.exception)
+        for needle in needles:
+            self.assertIn(needle, msg, msg)
+
+    def test_default_text_saves_back_unchanged(self):
+        """原样保存必须过，而且回回来的文字和传进去的一字不差（不许被顺手 strip 掉字）。"""
+        sp = ap.spec_of(C, U_NODE, "system")
+        self.assertEqual(self.cmod.validate(U_NODE, "system", sp["default"]),
+                         sp["default"])
+
+    def test_removing_a_slot_is_refused_even_with_materialize(self):
+        sp = dict(ap.spec_of(C, U_NODE, "system"))
+        cut = sp["default"].replace("支持的场景：{scenes}", "支持的场景：家庭、商铺")
+        self._reject(self.cmod, U_NODE, "system", cut, "必须保留", "scenes")
+        # 和标签提取那边不一样：这里没有「勾一下字面化」的出口，勾了也一样拒。
+        self._reject(self.cmod, U_NODE, "system", cut, "必须保留", materialize=True)
+
+    def test_a_reference_to_an_undefined_variable_is_refused(self):
+        # 文本段不过 format：花括号只是形状，替换是空操作，报「参数页上没有这个变量」
+        self._reject(self.rmod, P_NODE, "user", "请分析这张报警抓图。{点位名}",
+                     "参数页上没有这个变量")
+        # 模板段走 format：{message} 还在，多出来的那个连名字都不认识
+        self._reject(self.cmod, U_NODE, "user", "用户输入：{message}（{门店原话}）",
+                     "不认识占位符", "门店原话")
+        # 建了变量就是另一回事：这是合法写法，不该拦
+        self.param(C, "门店原话", "南门店")
+        self.assertEqual(
+            self.cmod.validate(U_NODE, "user", "用户输入：{message}（{门店原话}）"),
+            "用户输入：{message}（{门店原话}）")
+
+    def test_a_stray_brace_in_a_template_is_refused_now(self):
+        """落单花括号要当场说，不能等跑任务时 format 炸在半路（那次钱已经付了）。
+
+        槽位照写，只加一个没转义的花括号 —— 否则先撞上「必须保留 xxx」那条，测不到这里。
+        """
+        slots = "{labels}{schema}{scenes}"
+        self._reject(self.rmod, P_NODE, "system", f"看这张图 {slots} 之外的别管 }}",
+                     "落单的花括号")
+        self._reject(self.rmod, P_NODE, "system", f"看这张图 {slots} 还有 {{scene}}",
+                     "不认识占位符", "scene")
+
+    def test_escaping_is_required_only_for_templates_not_for_text_parts(self):
+        """时间澄清那格是文本段：里面那个 ``{"start": "HH:MM"}`` 是给模型看的字面例子。
+
+        把它当模板处理，保存当场就会被「落单花括号」拦掉，而改造前它就是原样发出去的。
+        """
+        sp = ap.spec_of(C, T_NODE, "system")
+        self.assertEqual(sp["kind"], "text")
+        self.assertIn('{"start"', sp["default"])
+        self.assertEqual(self.cmod.validate(T_NODE, "system", sp["default"]),
+                         sp["default"])
+
+    def test_over_long_and_whole_empty(self):
+        long_ = "要" * 12001
+        self._reject(self.cmod, U_NODE, "system", long_, "超过上限")
+        self._reject(self.cmod, U_NODE, "system", "", "不能清空")
+        # 追加句清空是一次合法表态：意思是「回灌时别再补这句话」
+        self.assertEqual(self.cmod.validate(U_NODE, "retry", ""), "")
+
+    def test_part_unknown_names_the_editable_ones(self):
+        with self.assertRaises(po.PromptConfigError) as ctx:
+            self.cmod.validate(U_NODE, "body", "随便写点什么")
+        self.assertIn("system", str(ctx.exception))
+        self.assertIn("model", str(ctx.exception))
+
+
+# ---------------------------------------------------------------------------
+# 4. 覆盖真的进请求
+# ---------------------------------------------------------------------------
+
+class ReachesTheRequestTest(_Clean):
+    def _vl(self, replies):
+        """替掉视觉接口：像真 ``vl_completion`` 一样只回文本，逐次记录 (system, user)。"""
+        seen: list = []
+        box = {"n": 0}
+
+        async def fake(system, user, image_url, **kw):
+            seen.append((system, user))
+            reply = replies[min(box["n"], len(replies) - 1)]
+            box["n"] += 1
+            return reply
+        return fake, seen
+
+    def _perceive(self, fake, **kw):
+        import asyncio
+
+        with mock.patch.object(ac, "vl_completion", fake), \
+                mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": "k"}):
+            return asyncio.run(ac.perceive("https://x/y.jpg", **kw))
+
+    def test_system_override_reaches_the_next_call(self):
+        fake, seen = self._vl([_vl_json()])
+        self.put(R, P_NODE, "system", "只看这张图。标签：{labels}｜场景：{scenes}｜"
+                                      "约定：{schema}")
+        self._perceive(fake)
+        self.assertTrue(seen[0][0].startswith("只看这张图。"))
+        self.assertIn("人员出现", seen[0][0])          # {labels} 还是程序填的
+        self.assertIn(ap.body(R, P_NODE, "schema"), seen[0][0])
+
+    def test_region_and_retry_overrides_reach_the_user_message(self):
+        fake, seen = self._vl(["不是 JSON", _vl_json()])
+        self.put(R, P_NODE, "region_note", "重点看这块：{region}，别的不判。")
+        self.put(R, P_NODE, "retry", "重来，只给 JSON：{detail}")
+        self._perceive(fake, region=REGION)
+        self.assertIn("请分析这张报警抓图", seen[0][1])
+        self.assertEqual(seen[0][1],
+                         "请分析这张报警抓图。\n重点看这块：院子，别的不判。")
+        # 回灌那一次：基底 + 空两行 + 覆盖过的追加句，{detail} 填的是上一次的失败原因
+        again = seen[1][1]
+        self.assertTrue(again.startswith(seen[0][1] + "\n\n"), again)
+        self.assertIn("重来，只给 JSON：", again)
+        self.assertIn("模型返回的不是 JSON", again)
+        self.assertNotIn("{detail}", again)
+
+    def test_dropping_the_override_returns_to_code_default(self):
+        """页面上改的是带槽位的那一份原文，删掉覆盖行运行时立刻回到代码默认。
+
+        这里写的不是 ``_perceive_system()`` 的输出：那一版里 ``{schema}`` 已经展开，展开
+        出来的 JSON 例子带字面花括号，直接存回去等于给 format 埋雷（要存得先翻倍转义）。
+        """
+        fake, seen = self._vl([_vl_json(has_valuable_target=False,
+                                        detected_events=[], targets=[])])
+        before = ac._perceive_system()
+        extra = "\n\n再补一句：夜里加倍小心。"
+        self.put(R, P_NODE, "system",
+                 ap.spec_of(R, P_NODE, "system")["default"] + extra)
+        self._perceive(fake)
+        self.assertEqual(seen[0][0], before + extra)
+        po._vals.pop((R, P_NODE, "system"), None)
+        self.assertEqual(ac._perceive_system(), before)
+
+    def test_intent_override_and_variable_both_reach_the_call(self):
+        import asyncio
+
+        seen: list = []
+
+        async def fake(system, user, **kw):
+            seen.append((system, user))
+            return '{"understood": true, "supported": true, "summary": "s"}'
+
+        with mock.patch.object(ac, "chat_completion", fake), \
+                mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": "k"}):
+            self.put(C, U_NODE, "system", "帮 {门店名} 判一句话：{scenes} 是场景。")
+            self.param(C, "门店名", "南门店")
+            asyncio.run(ac.extract_intent(MSG))
+        self.assertEqual(seen[0][0], "帮 南门店 判一句话：家庭、商铺/门店、门口/入口、"
+                                    "院子/庭院、道路、办公室、停车场、仓库、农场/牧区、鱼塘 是场景。")
+        self.assertEqual(seen[0][1], "用户输入：" + MSG)
+
+    def test_time_clarification_reads_its_own_box(self):
+        import asyncio
+
+        seen: list = []
+
+        async def fake(system, user, **kw):
+            seen.append((system, user))
+            return '{"start": "22:00", "end": "08:00"}'
+
+        with mock.patch.object(ac, "chat_completion", fake), \
+                mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": "k"}):
+            default_sys = ap.body(C, T_NODE, "system")
+            asyncio.run(ac.extract_time("晚上10点到早上8点"))
+            self.assertEqual(seen[0][0], default_sys)
+            self.put(C, T_NODE, "system", "只抽时间段，抽不到回 null。")
+            asyncio.run(ac.extract_time("晚上10点到早上8点"))
+        self.assertEqual(seen[1][0], "只抽时间段，抽不到回 null。")
+
+
+# ---------------------------------------------------------------------------
+# 5. 预览与运行时同源
+# ---------------------------------------------------------------------------
+
+class PreviewTest(_Clean):
+    def test_preview_shows_the_same_bytes_the_request_will_carry(self):
+        """预览说「这就是下一次发出去的消息」，它就得真的调用运行时那两条拼装路。"""
+        import asyncio
+
+        seen: list = []
+
+        async def fake(system, user, **kw):
+            seen.append((system, user))
+            return '{"understood": true, "supported": true, "summary": "s"}'
+
+        pv = ac.preview_body(C, U_NODE)
+        with mock.patch.object(ac, "chat_completion", fake), \
+                mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": "k"}):
+            asyncio.run(ac.extract_intent(ac.preview_body(C, U_NODE)[1]
+                                          .split("用户输入：", 1)[1]))
+        self.assertEqual(seen[0], pv)
+
+    def test_module_preview_envelope_carries_bodies_and_fingerprint(self):
+        from flows.alarm_recognize import prompt_parts as rmod
+
+        d = rmod.preview(P_NODE, "")
+        self.assertTrue(d["system"] and d["user"])
+        self.assertEqual(len(d["sha1"]), 12)
+        self.assertEqual(d["system_chars"], len(d["system"]))
+        self.assertEqual(d["overridden"], [])
+        self.assertTrue(d["runtime"]["model"])
+        self.put(R, P_NODE, "user", "看看这张报警图里有没有人。")
+        d2 = rmod.preview(P_NODE, "")
+        self.assertEqual(d2["user"], "看看这张报警图里有没有人。")
+        self.assertEqual([o["part"] for o in d2["overridden"]], ["user"])
+        self.assertNotEqual(d["sha1"], d2["sha1"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

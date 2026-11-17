@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""AI 值守配置流程的模型档位清单（只有运行参数，正文不分段）。
+"""AI 值守配置流程的段落清单：两步调用的正文 + 模型档位。
 
 两个节点各自对一次模型：``understand`` 走 ``alarm_core.extract_intent``（能力边界
 判断 + 结构化抽取，最多回灌重试三遍），``clarify_time`` 走 ``alarm_core.extract_time``
@@ -9,6 +9,8 @@
 
 ``save`` / ``confirm_save`` 不对模型，不在清单里。
 """
+from common import alarm_core
+from common import alarm_prompts as ap
 from common.node_runtime import RuntimeNodes
 
 FLOW_TYPE = "alarm_config"
@@ -17,7 +19,9 @@ _cfg = RuntimeNodes(
     FLOW_TYPE,
     [{"node": "understand", "label": "意图理解",
       "desc": "判这句话在不在能力边界内，并抽出场景/关注事件/勿扰事件/时间段；"
-              "输出非法时程序会回灌提示重试，最多三遍。"},
+              "输出非法时程序会回灌提示重试，最多三遍。"
+              "下面三个「追问」格是事件/场景/区域说不准时问用户的那句：它既发给用户，"
+              "也原样进 {pending} 给模型，所以归在这个节点，不另开一个不对模型说话的节点。"},
      {"node": "clarify_time", "label": "时间条件澄清",
       "desc": "只在缺时间段时跑：把「晚上10点到早上8点」这种回答抽成 start / end。"
               "一句话的活儿，一般不值得走强一档。"}],
@@ -26,6 +30,12 @@ _cfg = RuntimeNodes(
     flow_desc="改这里一次管到 understand 与 clarify_time；节点自己写过覆盖以节点为准。"
               "同步接口 /api/ai/intent 跑的也是这条流程，所以这一档对它同样生效。",
     fallback_key="ALARM_FALLBACK_MODEL",
+    # 正文按结点分格（意图理解三格、时间澄清一格），没有公共档：这两句话本来就说的是
+    # 两件事，做成「改一处管两步」只会让业务以为它们联动。
+    # 同步接口 /api/ai/intent 跑的也是这条流程，所以台上改的这句话，宏视的看板对话
+    # 和流程任务一起吃到。
+    text_parts=ap.TEXT_PARTS[FLOW_TYPE],
+    body_preview=lambda node, sample: alarm_core.preview_body(FLOW_TYPE, node, sample),
 )
 
 FLOW_LABEL = "AI 值守配置"
@@ -44,3 +54,6 @@ resolved_runtime = _cfg.resolved_runtime
 runtime_chain = _cfg.runtime_chain
 runtime_note = _cfg.runtime_note
 llm_args = _cfg.llm_args
+body_specs = _cfg.body_specs
+param_references = _cfg.param_references
+reserved_placeholder_names = _cfg.reserved_placeholder_names

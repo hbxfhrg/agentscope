@@ -20,7 +20,7 @@
 变成一堆匿名 ID。
 
 **没登记就退回今天的判断**：:func:`thinking_of` 对没登记的名字、以及登记成 ``auto``
-的行都回 ``None``，调用方继续用模型族前缀判 —— 清单上线这一步不改任何一次调用的行为。
+的行都回 ``None``，调用方继续用模型族判（``qwen[3-9]``）—— 清单上线这一步不改任何一次调用的行为。
 
 读侧为什么整表进内存
 --------------------
@@ -62,8 +62,9 @@ MAX_NAME_CHARS = 64
 MAX_LABEL_CHARS = 64
 MAX_NOTE_CHARS = 255
 
-#: 模型名的形态规则。设置中心 SPEC 里那条 pattern 是同一规则的字符串写法（六个模型项
-#: 共用），这里编译它；``node_runtime.check_model_name`` 再借这个对象，全仓只有一份。
+#: 模型名的形态规则。设置中心 SPEC 里那条 pattern 是同一规则的字符串写法（所有模型项
+#: 共用，个数见 :func:`model_setting_keys`），这里编译它；``node_runtime.check_model_name``
+#: 再借这个对象，全仓只有一份。
 NAME_RE = re.compile(settings.MODEL_NAME_PATTERN)
 
 _TTL = 5.0
@@ -145,8 +146,9 @@ async def list_models() -> list[dict[str, Any]]:
 def model_setting_keys() -> list[str]:
     """设置中心里「值是模型名」的那些键，按 SPEC 现挑，不写死一份清单。
 
-    判据是 ``kind == "text"`` 且键名以 ``MODEL`` 结尾（默认大模型、视觉、提示词解析、
-    标签提取、ASR 两档、值守两个备用档），以后加一项不用回来改这里。
+    判据是 ``kind == "text"`` 且键名以 ``MODEL`` 结尾（默认大模型、视觉钉死档、
+    三档对照表那三格、提示词解析、标签提取、ASR 两档、值守备用档），
+    以后加一项不用回来改这里。
     """
     return [k for k, spec in settings.SPEC.items()
             if spec.get("kind") == "text" and k.endswith("MODEL")]
@@ -203,9 +205,10 @@ def _flow_labels() -> dict[str, str]:
 async def board() -> list[dict[str, Any]]:
     """清单那一屏的行：登记过的 + 现在在用但还没登记的，合成一张表。
 
-    为什么要合：只列登记过的行，第一次打开就是一屏空白，而库里其实已经有六个名字
-    在跑（.env 两个、代码兜底两个、ASR 两个）。把「在用未登记」也摆出来，登记这件事
-    才有起点；不自动写库，是因为往共享开发库里塞种子行属于替人做决定。
+    为什么要合：只列登记过的行，新环境第一次打开就是一屏空白，而库里其实已经有一串
+    名字在跑（``.env``、设置中心、代码兜底、ASR 各带几个，从 :func:`references_all` 现算）。
+    把「在用未登记」也摆出来，登记这件事才有起点；不自动写库，是因为往共享开发库里
+    塞种子行属于替人做决定。
     """
     rows = await list_models()
     refs = await references_all()

@@ -5,7 +5,8 @@
 所以「API 里挂起的配置」和「看板上待确认的流程」是同一份状态。
 
 status 映射（文档 3.3.2.2 A/B/C + 保存）：
-    clarify          任务挂起于 clarify_time（缺时间等）  -> 返回问题等回答
+    clarify          任务挂起于 clarify_scope / clarify_time（事件、场景、区域、时间没说清）
+                                          -> 返回问题 + 候选等回答
     pending_confirm  任务挂起于 confirm_save（配置完整）  -> 返回复述文案等确认
     saved            任务完成                            -> 返回最终配置
     unsupported      任务失败                            -> 返回引导文案
@@ -93,12 +94,19 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
     if result.get("_suspended"):
         step_name = result.get("_suspend_step")
         reason = result.get("_suspend_reason") or ""
-        if step_name == "clarify_time":
+        if step_name != "confirm_save":
+            # 两处澄清（歧义、时间）都是「问一句、等一句回答」，报文形状同一份：
+            # 按步骤名挑的话，加一类追问就要在这里多补一个 elif，前端也得多认一个名字。
+            # 草稿取最后一步算出来的那份 —— 歧义那一问的点选/回答已经改过它了。
+            draft = ((result.get("clarify_time") or {}).get("draft")
+                     or (result.get("clarify_scope") or {}).get("draft")
+                     or (result.get("understand") or {}).get("draft")
+                     or core.draft_default())
             payload = {
                 "status": "clarify", "reply": reason,
-                "config": (result.get("understand") or {}).get("draft")
-                          or core.draft_default(),
-                "clarify": {"question": reason, "options": result.get("_suspend_options") or []},
+                "config": draft,
+                "clarify": {"question": reason,
+                            "options": result.get("_suspend_options") or []},
                 "confirm_text": None,
             }
         else:  # confirm_save

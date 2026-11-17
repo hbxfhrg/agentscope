@@ -11,6 +11,7 @@
   * 接口往返（``/api/flow/symbols`` + ``/api/flow/save_code``）—— 用临时流程包
     ``flows/_fs_probe_tmp/``，改的是这个临时文件，仓库里真实的 steps.py 一个字节都不动。
 """
+import ast
 import os
 import shutil
 import sys
@@ -125,15 +126,16 @@ class SymbolsParseTest(unittest.TestCase):
                 if it["kind"] == "const":
                     self.assertTrue(head and not head.startswith(("@", "def ")), it["key"])
                 else:
-                    # 首行是装饰器（则第二行必须是 def/class）或者就是 def/class 本身
-                    if head.startswith("@"):
-                        self.assertTrue(
-                            lines[1].strip().startswith(("def ", "async def ", "class ")),
-                            f'{it["name"]} 装饰器和定义之间被切开: {lines[:2]}',
-                        )
-                    else:
-                        self.assertTrue(
-                            head.startswith(("def ", "async def ", "class ")), it["key"])
+                    # 取回的那一段必须真的含定义那一行。判据不写「装饰器的下一行就是 def」：
+                    # desc 一长就得换行，装饰器本来可以写好几行，那条判据会把合法写法当成损坏。
+                    node = next(n for n in ast.parse(it["code"]).body
+                            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))
+                    self.assertTrue(
+                        lines[node.lineno - 1].strip().startswith(
+                            ("def ", "async def ", "class ")),
+                        f'{it["name"]} 范围内没取到定义那一行: {lines[:3]}')
+                    self.assertTrue(head.startswith(("@", "def ", "async def ", "class ")),
+                                    f'{it["name"]} 范围起点不是装饰器也不是定义: {head}')
                 with open(os.path.join(_APP_ROOT, it["file"]), encoding="utf-8-sig") as fp:
                     disk = fp.read().split("\n")
                 self.assertEqual(disk[it["lineno"] - 1: it["end"]], lines, it["key"])

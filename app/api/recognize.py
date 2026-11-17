@@ -16,9 +16,12 @@ import time
 from typing import Optional
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from pydantic_core import PydanticCustomError
 
+from common import alarm_tiles as tiles
 from common import error_codes as ec
+from common import node_runtime as nr
 from common import outward, runtime, settings, task_db, task_repo
 from common.flow_runner import FlowTimeout, run_flow
 from common.result import fail_envelope, ok_envelope
@@ -34,6 +37,12 @@ class TimeRange(BaseModel):
     """标准时间结构（start > end 表示跨天，如 22:00~08:00）。"""
     start: str = "00:00"
     end: str = "23:59"
+
+
+class FrameLayout(BaseModel):
+    """双目/多目拼接图的画面布局：整图按等分切成 rows×cols 片。"""
+    rows: int = Field(default=1, ge=1, description="竖向几等分（上下叠加的双目=2）")
+    cols: int = Field(default=1, ge=1, description="横向几等分（左右并排的双目=2）")
 
 
 class AlarmConfig(BaseModel):
@@ -58,14 +67,53 @@ class RecognizeRequest(BaseModel):
     captured_at: Optional[str] = Field(default=None,
                                        description="拍摄时间（含时区），由宏视随告警事件携带")
     image_width: Optional[int] = Field(
-        default=None, description="抓图像素宽，由宏视携带；AI 侧不下载图片、原样回显")
+        default=None, description="抓图像素宽，由宏视携带；单画面路径 AI 侧不下载图片、原样回显")
     image_height: Optional[int] = Field(
-        default=None, description="抓图像素高，由宏视携带；AI 侧不下载图片、原样回显")
+        default=None, description="抓图像素高，由宏视携带；单画面路径 AI 侧不下载图片、原样回显")
+    model_tier: Optional[str] = Field(
+        default=None, pattern=r"^(?:" + "|".join(nr.TIER_CHOICES) + r")$",
+        description="这一次识别用哪一档，由宏视按自己的业务定："
+                    "high/mid/low 换成设置中心三档对照表里的模型名。"
+                    "不传 = 用「视觉理解模型」那一格钉死的档。"
+                    "三档谁跑实时链路我们不做判断，也不会按档位改任何判定口径。")
     config: AlarmConfig = Field(default_factory=AlarmConfig)
+    frame_layout: Optional[FrameLayout] = Field(
+        default=None,
+        description="双目/多目拼接图的画面布局，如 {\"rows\": 2, \"cols\": 1} = 上下叠加的两个画面。"
+                    "给了就按等分切成 rows×cols 片（合计最多 4 片）、每片各认一次，"
+                    "targets 里的 bbox 仍是**整图**归一化坐标，乘 image_width/image_height 就是像素框；"
+                    "不传 = 单画面，整图认一次。切片的代价是一片一次视觉调用，四目就是四次；"
+                    "且这一条要求我方出口能直接下载 image_url（单画面那一趟是模型网关去下载）。")
     callback_url: Optional[str] = Field(
         default=None, description="给了就走异步：立即 202 回执，终态时回调此地址")
     wait_secs: float = Field(default=90, ge=0, le=300,
                              description="同步模式的最长等待；callback_url 存在时忽略")
+
+    @field_validator("model_tier", mode="before")
+    @classmethod
+    def _blank_tier_as_absent(cls, v):
+        """空串/纯空格 = 没传档位，不是「传了一个不合约定的值」。
+
+        大小写和首尾空白顺手抹平：这一格是客户手填的词，"HIGH" 和 "high" 是同一个意思，
+        为这种写法回一条 400 只会让对接会多一轮无意义的往返。真拼错的词（ultra）仍然拒。
+        """
+        if v is None or not str(v).strip():
+            return None
+        return str(v).strip().lower()
+
+    @field_validator("frame_layout")
+    @classmethod
+    def _within_tile_limit(cls, v: Optional[FrameLayout]):
+        """片数上限在登记之前挡：``3×3`` 这种写法放进队列，回执是「已受理」，
+        实际是一条要烧 9 次视觉调用的任务 —— 那笔钱是在宏视以为没这件事的时候花掉的。
+        上限只有一个来源（``alarm_tiles.TILE_LIMIT``），看板直投那条路在流程第一步拒同一件事。
+        """
+        if v is not None and v.rows * v.cols > tiles.TILE_LIMIT:
+            raise PydanticCustomError(
+                "tile_limit",
+                "画面切成 {r}×{c} = {n} 片，合计上限 {lim} 片（一条报警要打 {n} 次视觉调用）",
+                {"r": v.rows, "c": v.cols, "n": v.rows * v.cols, "lim": tiles.TILE_LIMIT})
+        return v
 
 
 def _strip_engine_prefix(msg: str) -> str:
@@ -76,6 +124,8 @@ def _payload(req: RecognizeRequest) -> dict:
     return {"image_url": req.image_url, "captured_at": req.captured_at,
             "event_id": req.event_id, "device_id": req.device_id,
             "image_width": req.image_width, "image_height": req.image_height,
+            "model_tier": req.model_tier,
+            "frame_layout": (req.frame_layout.model_dump() if req.frame_layout else None),
             "config": req.config.model_dump()}
 
 

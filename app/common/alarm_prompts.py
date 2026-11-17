@@ -1,0 +1,309 @@
+# -*- coding: utf-8 -*-
+"""AI 值守两条链路的提示词正文：段清单、代码默认值、生效取值。
+
+为什么要有这一层。改造前这四段正文是 ``common/alarm_core.py`` 里的模块常量
+（``_INTENT_SYSTEM`` 那种），编排台上这两条流程只有「模型 / 思考」两格 —— 业务想把
+「不支持」那一句改个说法，得改 ``.py`` 重启；而文档 §7.5 的验收口径是「在台上改提示词，
+下一次调用就吃到」。搬进段落清单之后运行时读的还是同一份文字：**代码默认值就是改造前
+那个常量**，一条覆盖都没存时拼出来的 prompt 和改造前逐字节相同
+（``app/tests/alarm_prompts_test.py`` 拿改造前实测出来的指纹钉住）。
+
+和标签提取那套的分工差在哪：标签提取的正文本来就是「整份模板 + 块槽位」，一个结点
+两三个框；这里的正文原先是一次 ``.format()`` 打完的整段，所以切法按**程序要往里填的
+东西**切 —— 一个槽位一个框。``{scenes}`` 这类槽位留着不展开，是因为它填的是设置中心
+那三份值域清单（场景、事件、不支持类别），展开成固定文字就等于这条流程从此不再跟着
+清单走，而清单是宏视定的、随时会改（文档 3.3.2.1）。
+
+切到这一层的还有两处容易被漏掉的追加句：值守区域那句和 Schema 回灌那句。它们今天
+写在 ``perceive()`` 的函数体里，是「模型实际收到的文字」的一部分 —— 只把 system 段
+搬上来、追加句留在代码里，业务改区域话术照样得改代码，等于搬了一半。
+
+**候选区域那一路（``suggest_regions`` / ``/api/ai/regions``）不在这份清单里**：它不是
+编排台上的模型结点（没有节点档位），挂在任何一条流程下面都会让「这一流程有几个模型
+节点」这件事说谎。它今天仍走 ``alarm_core`` 里那份正文。
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from common import flow_params as fpr
+from common import prompt_overrides as po
+from common import prompt_template as pt
+
+FLOW_RECOGNIZE = "alarm_recognize"
+FLOW_CONFIG = "alarm_config"
+NODE_PERCEIVE = "perceive_image"
+NODE_UNDERSTAND = "understand"
+NODE_CLARIFY_TIME = "clarify_time"
+
+# ---------------------------------------------------------------------------
+# 一、代码默认正文：逐字照搬改造前 alarm_core 里的那几个常量
+# ---------------------------------------------------------------------------
+
+#: 感知 system（原 ``_PERCEPTION_SYSTEM``）。槽位由 ``perceive()`` 现填。
+PERCEIVE_SYSTEM = """你是安防摄像头的报警图像分析引擎。请分析这张报警抓图，严格按 JSON Schema 输出，不要任何解释文字。
+
+【能力边界】只能输出以下事件标签，画面中超出该范围的行为不要强行映射：
+{labels}
+
+【输出 JSON Schema】
+{schema}
+
+【字段要求】
+1. scene：根据画面判断使用场景（{scenes}）；
+2. has_valuable_target：画面是否存在有价值目标或有效事件。起雾、反光、纯环境、空场景、无法辨识的画面一律为 false；
+3. detected_events：画面中实际发生的事件（从支持标签中选，可为空数组）；
+4. targets：**必须**为画面中每个可辨识目标（人/车/宠物/包裹等）输出条目及归一化坐标
+   bbox=[x1,y1,x2,y2]，**用 0~1 的小数表示**（例如 0.23 而不是 224），x1<x2，y1<y2；
+   没有任何可辨识目标时 targets 为空数组；confidence 为 0~1 置信度；
+5. summary / rationale：中文，简明扼要。"""
+
+#: 感知输出 Schema（原 ``_PERCEPTION_SCHEMA``）。文本段：里面的花括号就是模型看到的字面 JSON。
+PERCEIVE_SCHEMA = """{
+  "scene": "从下方场景清单里选一个，认不出填其他",
+  "has_valuable_target": true,
+  "detected_events": ["只允许从支持标签中选择"],
+  "targets": [{"label": "目标名称", "bbox": [x1, y1, x2, y2], "confidence": 0.95}],
+  "summary": "一句话中文摘要",
+  "rationale": "判定依据"
+}"""
+
+#: 感知 user 基底（改造前写在 ``perceive()`` 函数体里的那句）。
+PERCEIVE_USER = "请分析这张报警抓图。"
+
+#: 带值守区域时追加的那一句（不含前面的换行 —— 换行由程序拼，见 ``perceive()``）。
+PERCEIVE_REGION_NOTE = "值守区域：{region}（优先关注该区域，但不局限于该区域）"
+
+#: 输出不合约定时回灌的那一句（不含前面的空行）。
+PERCEIVE_RETRY = ("上次输出不符合约定 Schema（{detail}）。"
+                  "请严格按 JSON Schema 重新输出，不要输出任何解释文字。")
+
+#: 意图理解 system（原 ``_INTENT_SYSTEM``）。
+INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把用户的自然语言告警需求转换为结构化配置。
+
+【能力边界】
+支持的场景：{scenes}
+支持的事件标签：{events}
+不支持（判为超出边界）：{unsupported}。
+画面质量类表达（起雾、反光）按勿扰兜底处理，不作为关注事件。
+
+【你的任务】
+1. supported：判断需求是否属于能力边界。不属于时 supported=false，unsupported_reason
+   用一句中文解释原因，并给出一句修改建议（参考支持的事件标签）；
+2. 抽取：场景、关注事件(focus_events)、勿扰事件(mute_events)、时间条件(time_range)、区域(region)；
+3. 时间标准化为 24 小时制 "HH:MM"，**两端都由用户说明了才输出**；跨天用 start>end
+   表达（"晚上10点到早上8点"→22:00~08:00）；
+   只说了起点（"晚上8点以后"）或只说了终点（"早上7点前"）时，另一端用户没说明，
+   不许自己补一个钟点，time_range 输出 null 交澄清；
+   一句话里有多个不连续时段（"早上7点前和晚上10点后"）也输出 null；
+   无法确定的时间表达（如下班以后、一会儿）输出 null；
+4. mute_abstract：勿扰表达属于环境/画面质量类（镜头起雾、光线反射、风吹草动等）时为 true，此时 mute_events 可为空；
+5. 输入语种：需求要用中文说。句子里用外文单词或拼音**替代了本该用中文说的词**
+   （"有人 enter 我的 shop"、"you ren jin ru dian pu"、"有人进店就 notify me"）时，
+   不要猜译，supported=false，unsupported_reason 提示用户改用中文重新描述；
+   输出的事件标签一律用上方中文标签；
+6. focus_events / mute_events 只能从支持标签中选择，无法对应的目标不要强行映射；
+   一次可以给多个标签。「同时、并且、一起、都」这类组合关系由下游规则引擎判定，
+   本身不是拒绝理由：目标认得出来就照常给出这几个标签（"院子里同时有人和狗"→
+   focus_events=["人员出现","宠物出现"]）；上面不支持清单里的那几类仍然判不支持；
+7. summary：用一句中文复述用户需求。
+
+【当前会话状态】
+已确认草稿配置：{draft}
+当前待澄清问题：{pending}
+若存在待澄清问题，用户输入通常是其回答，请据此抽取更新；若同时包含新需求，一并抽取。
+
+【输出 JSON Schema】只输出 JSON：
+{{"understood": true, "supported": true, "unsupported_reason": "",
+  "scene": "{scene_enum}|未提及", "focus_events": [], "mute_events": [],
+  "mute_abstract": false, "time_range": null, "region": null, "summary": ""}}
+time_range 结构：{{"start": "HH:MM", "end": "HH:MM"}} 或 null。
+"""
+
+#: 意图理解 user 基底。
+INTENT_USER = "用户输入：{message}"
+
+#: 输出不是 JSON / 缺字段时回灌的那一句（不含前面的空行）。
+INTENT_RETRY = "（系统提示：请严格按 JSON Schema 输出，不要任何解释文字。）"
+
+#: 时间澄清 system（原 ``_TIME_SYSTEM``）。文本段：这段从来没走过 ``format``，
+#: 里面那个 ``{"start": ...}`` 是给模型看的字面例子，别转成槽位。
+TIME_SYSTEM = """从用户输入中抽取告警检测时间段。24 小时制，跨天如 22:00~08:00，全天为 00:00~23:59。
+两端都由用户说明了才输出：只说起点（"晚上8点以后"）或只说终点（"早上7点前"）时不许自己补另一端，
+多个不连续时段（"早上7点前和晚上10点后"）同样输出 null。
+无法确定时输出 null。只输出 JSON：{"start": "HH:MM", "end": "HH:MM"} 或 null"""
+
+# 歧义追问的三句问话（文档 3.3.2.2 C 类：属于支持范围但信息不完整或有歧义时追问或推荐修改）。
+# 它们一句都不发往模型 —— 但**不因此就该写成 steps.py 里的字符串**：同一句会原样填进
+# ``INTENT_SYSTEM`` 的 ``{pending}``，用户自由回答时模型就是靠这句知道自己刚问了什么。
+# 也就是说这既是给用户看的文案，也是给模型看的上下文，两处同源才不会出现「用户选完，
+# 模型答非所问」。清单（事件、场景、位置）留在槽位里由程序现填，宏视改口径时改设置中心。
+
+#: 标签歧义：需求听得懂，但没落到任何一个支持的事件上。
+ASK_EVENTS = "还没听出你要盯哪一类事件。支持这些：{events}；挑一个，或者把需求再说具体一句。"
+
+#: 场景歧义：没说这是家里、店里还是院子里。选了场景才谈得上照推荐把关注/勿扰配齐。
+ASK_SCENE = ("这条需求没说是哪种场景。场景挑一个：{scenes}；"
+             "选定后我按这个场景的常用配置把关注/勿扰一并给你，也可以回「不指定场景」。")
+
+#: 区域歧义：说了「那块」「那边」这类画面里对不上的位置。
+ASK_REGION = ("你说的这块区域，暂时对不上画面里认得出的位置。认得出的位置有：{places}；"
+              "也可以回「不区分区域」（整个画面都管），或到设备预览图上框选候选区域。")
+
+# ---------------------------------------------------------------------------
+# 二、段清单：一个结点有哪些框、各自填什么槽位
+# ---------------------------------------------------------------------------
+#
+# 形状和标签提取的段规格表一致（``common/node_runtime`` 里 ``validate_body`` 吃的就是
+# 这几键），差别只在这里每一段都是**结点私有**：``understand`` 和 ``clarify_time`` 的
+# 正文是两句话，没有「改一处管两步」的公共档可言，所以一段都不 ``shared``。
+# 档位两格（模型 / 思考）仍然有公共档，那是 ``RuntimeNodes`` 自己声明的，不在这里。
+
+def _part(key: str, label: str, kind: str, scope: str, default: str, *,
+          whole: bool = False, placeholders: tuple[str, ...] = (),
+          optional: tuple[str, ...] = (), max_chars: int = 4000,
+          hint: str = "") -> dict[str, Any]:
+    return {"key": key, "label": label, "kind": kind, "scope": scope,
+            "default": default, "whole": whole, "shared": False,
+            "placeholders": placeholders, "optional": optional,
+            "max_chars": max_chars, "hint": hint}
+
+
+_TEXT = "text"        # 不做花括号展开：里面的花括号就是模型看到的字面
+_TEMPLATE = "template"  # 先填流程变量，再按花括号填程序槽位
+
+TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
+    FLOW_CONFIG: {
+        NODE_UNDERSTAND: [
+            _part("system", "意图理解正文（整份 system）", _TEMPLATE, "system",
+                  INTENT_SYSTEM, whole=True, max_chars=12000,
+                  placeholders=("scenes", "events", "unsupported",
+                                "scene_enum", "draft", "pending"),
+                  hint="这段就是配置助手收到的那条 system 消息。{scenes} {events} "
+                       "{unsupported} 三处填设置中心里的场景 / 事件 / 不支持清单，"
+                       "{scene_enum} 是同一份场景清单的竖线写法（模型拿来当取值范围），"
+                       "{draft} {pending} 填当前会话状态 —— 把这四个花括号展开成固定文字，"
+                       "这一节点从此不再跟着清单走。要输出字面花括号写两个。"),
+            _part("user", "用户消息（整份）", _TEMPLATE, "user",
+                  INTENT_USER, whole=True, max_chars=2000,
+                  placeholders=("message",),
+                  hint="{message} 由程序填进用户这句话的原话。回灌提示不写在这里，"
+                       "它在「回灌追加句」那一格，改这句不影响第一轮。"),
+            _part("retry", "回灌追加句", _TEXT, "user", INTENT_RETRY,
+                  max_chars=500,
+                  hint="上一轮答的不是合规 JSON 时，程序把这句话空两行追加到用户消息后面"
+                       "再问一次（最多三遍）。这里只写要追加的那一句，分隔用的空行由程序加。"),
+            _part("ask_events", "追问：没落到事件", _TEMPLATE, "system",
+                  ASK_EVENTS, max_chars=500, placeholders=("events",),
+                  hint="用户这句话落不到任何支持事件时问他的那句（文档 3.3.2.2 C 类）。"
+                       "{events} 填设置中心的事件清单，问完这句和候选一起下发给前端。"
+                       "同一句还会填进上面正文那格的 {pending}，模型靠它知道刚问过什么。"),
+            _part("ask_scene", "追问：没说场景", _TEMPLATE, "system",
+                  ASK_SCENE, max_chars=500, placeholders=("scenes",),
+                  hint="场景为空时问的那句。{scenes} 填设置中心的场景清单；"
+                       "用户点选后程序顺手把该场景的推荐关注/勿扰填进草稿，"
+                       "所以这句话一改就等于把推荐入口的引导语一起改了。"),
+            _part("ask_region", "追问：区域对不上", _TEMPLATE, "system",
+                  ASK_REGION, max_chars=500, placeholders=("places",),
+                  hint="用户说的区域和画面里认得出的位置对不上时问的那句。{places} 是场景"
+                       "清单拆出来的位置词，和「值守区域附加句」用的是同一份口径；"
+                       "框选候选区域是 /api/ai/regions 的事，这里只负责怎么说。"),
+        ],
+        NODE_CLARIFY_TIME: [
+            _part("system", "时间澄清正文（整份 system）", _TEXT, "system",
+                  TIME_SYSTEM, whole=True, max_chars=2000,
+                  hint="这段从没走过花括号展开，里面那个 {\"start\": \"HH:MM\"} 就是"
+                       "给模型看的例子，照原样留着。用户消息直接是用户的回答，没有脚手架。"),
+        ],
+    },
+    FLOW_RECOGNIZE: {
+        NODE_PERCEIVE: [
+            _part("system", "感知正文（整份 system）", _TEMPLATE, "system",
+                  PERCEIVE_SYSTEM, whole=True, max_chars=8000,
+                  placeholders=("labels", "schema", "scenes"),
+                  hint="{labels} {scenes} 填设置中心的事件与场景清单（场景末尾多一个"
+                       "「其他」），{schema} 填下面「输出 JSON Schema」那一格。"),
+            _part("schema", "输出 JSON Schema", _TEXT, "system",
+                  PERCEIVE_SCHEMA, max_chars=2000,
+                  hint="这一格整份填进正文里的 {schema}。里面写什么模型就看到什么，"
+                       "不改这里就只是「换一种说法」；改了字段名，程序那边的清洗闸"
+                       "（scene / detected_events / targets / summary / rationale）"
+                       "并不跟着改，判定会当场失效 —— 要动字段请先和开发确认。"),
+            _part("user", "用户消息（整份）", _TEXT, "user",
+                  PERCEIVE_USER, whole=True, max_chars=2000,
+                  hint="抓图本身由程序随这条消息一起发给模型，不在文字里。区域附加句和"
+                       "回灌追加句各在自己那一格。"),
+            _part("region_note", "值守区域附加句", _TEMPLATE, "user",
+                  PERCEIVE_REGION_NOTE, max_chars=500,
+                  placeholders=("region",),
+                  hint="只在报警请求带了值守区域时才追加，程序空一行把这句接在用户消息后面；"
+                       "{region} 填请求里的那个区域名。这一句只管「模型先看哪儿」，"
+                       "真正的区域裁剪不在这里。"),
+            _part("retry", "Schema 回灌追加句", _TEMPLATE, "user",
+                  PERCEIVE_RETRY, max_chars=500, placeholders=("detail",),
+                  hint="上一轮输出不合约定时，程序把这句空两行追加到用户消息后面再问一次"
+                       "（最多三遍）。{detail} 填程序说出的那一条不对（缺字段、不是数组……）。"),
+        ],
+    },
+}
+
+
+# ---------------------------------------------------------------------------
+# 三、读：段规格、代码默认值、生效正文
+# ---------------------------------------------------------------------------
+
+def parts_for(flow_type: str, node: str) -> list[dict[str, Any]]:
+    """这个结点的正文段清单（给 ``RuntimeNodes(text_parts=…)`` 和页面用）。"""
+    return TEXT_PARTS.get(flow_type, {}).get(node) or []
+
+
+def spec_of(flow_type: str, node: str, part: str) -> dict[str, Any] | None:
+    for sp in parts_for(flow_type, node):
+        if sp["key"] == part:
+            return sp
+    return None
+
+
+def default_body(flow_type: str, node: str, part: str) -> str:
+    """代码默认正文（不查覆盖）—— 页面上的「原文」和 diff 左边用它。"""
+    sp = spec_of(flow_type, node, part)
+    if sp is None:
+        raise KeyError(f"{flow_type}:{node}/{part}")
+    return sp["default"]
+
+
+def raw_body(flow_type: str, node: str, part: str) -> str:
+    """生效**原文**：节点 > 代码默认；变量和槽位都还没填。
+
+    页面上的「当前生效」要看得见 ``{region}`` 本身，不然配了变量以后每格都显示成
+    已填充，谁也不知道正文里到底引用了什么 —— 和标签提取同一口径。
+    """
+    sp = spec_of(flow_type, node, part)
+    if sp is None:
+        raise KeyError(f"{flow_type}:{node}/{part}")
+    got, _ = po.resolve(flow_type, node, part, sp["default"])
+    return got
+
+
+def body(flow_type: str, node: str, part: str, **values: Any) -> str:
+    """这一格现在生效的正文，流程变量与程序槽位都已填好 —— 运行时读的就是这个。
+
+    填的顺序和标签提取一致：先 ``{变量名}``（业务在参数页定义的那些），剩下的花括号才
+    轮到 ``format_map``。模板段引用了没在 ``values`` 里的键时原样留回花括号
+    （见 ``prompt_template._KeepLiteral``）：那一次调用已经付过钱了，宁可让模型看见
+    一串花括号，也不把跑到一半的报警识别炸掉。
+    """
+    got = _substitute(flow_type, raw_body(flow_type, node, part))
+    sp = spec_of(flow_type, node, part)
+    if not got or not sp or sp["kind"] != _TEMPLATE:
+        return got
+    return pt.render(got, {k: ("" if v is None else str(v)) for k, v in values.items()})
+
+
+def _substitute(flow_type: str, text_: str) -> str:
+    """把 ``{变量名}`` 换成预设值；只碰这条流程定义过的名字，其余花括号原样留着。"""
+    if not text_:
+        return text_
+    for name, value in fpr.effective_prompt_values(flow_type).items():
+        text_ = text_.replace("{" + name + "}", "" if value is None else str(value))
+    return text_

@@ -360,6 +360,30 @@ async def replay_callback(task_id: str) -> dict:
     return ok_envelope(out, valuetype="json")
 
 
+@router.delete("/api/admin/tasks/{task_id}", dependencies=[Depends(require_admin)])
+async def delete_task(task_id: str) -> dict:
+    """单条删除：把这一条任务连步骤正文和事件行一起抹掉（P1「数据可删除」的单条入口）。
+
+    为什么窗口清理不够用：``POST /api/admin/cleanup`` 只有「按时间扫一批」这一个形状，
+    判据是 ``finished_at`` 在保留窗之外。而合规请求是点状的 —— 个人行使删除权、宏视误推
+    了一条测试设备号、某条抓图后来证明是内部演练，三种要的都是「就这一条没有」。拿窗口
+    清理去答这种问题，要么等满 30 天，要么为了删一条把窗口调短、连带删掉别人要的 500 条。
+
+    只碰终态，判据在 ``task_repo.purge_task`` 里和窗口清理同源；非终态回一句「先取消」，
+    不在这里另写一套状态判断。``usage_*``/``callback_*`` 是主表列，跟着这一行走 ——
+    这一条花过的钱也从用量账上消失，所以返回体把三类行数如实给出，不写「删除成功」这种
+    看不出删了什么的句子。
+    """
+    out = await task_repo.purge_task(task_id)
+    if out is None:
+        raise HTTPException(status_code=404, detail=f"任务不存在: {task_id}")
+    if not out.get("ok"):
+        return fail_envelope(out.get("reason") or "不可删除")
+    return ok_envelope({**out, "note":
+                        "步骤正文与事件行一并删除；这一条的 token 记账随主表行一起消失，"
+                        "用量报表里那一格会跟着变小"}, valuetype="json")
+
+
 # ---------------------------------------------------------------------------
 # 租户与密钥
 # ---------------------------------------------------------------------------
@@ -541,7 +565,7 @@ async def patch_model(name: str, body: ModelPatchBody) -> dict:
     """改中文名 / 用途 / 思考能力声明 / 备注 / 启停用。
 
     能力声明那一格是真会改行为的：写成 off，这个模型的调用就不再下发
-    ``enable_thinking``；写回 auto 则退回模型族前缀判。本进程当场生效，跨进程最迟 5 秒。
+    ``enable_thinking``；写回 auto 则退回模型族判（``qwen[3-9]``）。本进程当场生效，跨进程最迟 5 秒。
     """
     changed = body.model_dump(exclude_unset=True)
     if not changed:

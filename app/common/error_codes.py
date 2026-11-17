@@ -28,6 +28,8 @@ from typing import Mapping
 
 import httpx
 
+from common import sanitize
+
 MODEL_CALL_FAILED = "MODEL_CALL_FAILED"
 MODEL_TIMEOUT = "MODEL_TIMEOUT"
 IMAGE_UNAVAILABLE = "IMAGE_UNAVAILABLE"
@@ -89,6 +91,12 @@ class AlarmError(RuntimeError):
     def __init__(self, code: str, detail: str) -> None:
         if code not in CODES:
             raise ValueError(f"未在 §5.4.4.5 码表里的错误码: {code}")
+        # 外来原文拼进句子的那一刻就遮。这一句接下来去四个地方：stdout（worker 那几行
+        # 日志）、任务表的 error 列、宏视的查询响应与回调体，还有 common/alarm_core.py
+        # 的回灌重试 —— 它把 detail 拼回 user 消息再问模型一遍，那条路根本不落库，遮在
+        # 落库那一层挡不住它（今天拼进去的只有类型名和 JSON 出错的位置，没有原文，
+        # 但判据要按「这条句子会去哪儿」定，不能按「这会儿还漏不漏」定）。
+        detail = sanitize.text(detail)
         super().__init__(f"{code}: {detail}")
         self.code = code
         self.detail = detail

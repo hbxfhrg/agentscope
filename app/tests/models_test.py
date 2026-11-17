@@ -60,7 +60,7 @@ class _DbCase(IsolatedAsyncioTestCase):
 
 class NameRuleTest(unittest.TestCase):
     def test_accepts_the_shapes_the_gateway_uses(self):
-        for name in ("qwen3.8-flash", "qwen-max", "qwen3-vl-plus", "QWEN3.6-TURBO",
+        for name in ("qwen3.8-flash", "qwen-max", "qwen4-max", "QWEN3.6-TURBO",
                      "deepseek-v3", "vendor/model:1", " qwen-plus "):
             self.assertEqual(models.check_name(name), name.strip(), name)
 
@@ -84,14 +84,14 @@ class NameRuleTest(unittest.TestCase):
     def test_the_settings_spec_pattern_says_the_same_thing(self):
         """设置中心那格走 SPEC 的 pattern（字符串写法），两边收得下的名字必须一致。"""
         for key in ("DASHSCOPE_MODEL", "DASHSCOPE_VL_MODEL", "TAG_LLM_MODEL"):
-            for name in ("qwen3.8-flash", "qwen3-vl-plus", "vendor/model:1"):
+            for name in ("qwen3.8-flash", "qwen3.7-plus", "vendor/model:1"):
                 self.assertEqual(settings.validate(key, name), name, f"{key} / {name}")
             for bad in ("通义千问", "qwen max"):
                 with self.assertRaises(settings.SpecError):
                     settings.validate(key, bad)
 
     def test_every_model_name_key_uses_the_one_pattern(self):
-        """六个「值是模型名」的键共用同一条规则对象，不是六份长得一样的字符串。"""
+        """所有「值是模型名」的键共用同一条规则对象，不是几份长得一样的字符串。"""
         for key in models.model_setting_keys():
             self.assertIs(settings.SPEC[key].get("pattern"),
                           settings.MODEL_NAME_PATTERN, key)
@@ -287,7 +287,7 @@ class CacheTest(_DbCase):
 class ReferencesTest(_DbCase):
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
-        # 把六个模型键的环境值和 DB 覆盖都摘掉，引用扫描才只看本用例摆的那几处
+        # 把清单里所有模型键的环境值和 DB 覆盖都摘掉（数量由 SPEC 现算），引用扫描才只看本用例摆的那几处
         self._keys = models.model_setting_keys()
         self._saved = {k: settings._vals.get(k) for k in self._keys}
         for k in self._keys:
@@ -322,9 +322,12 @@ class ReferencesTest(_DbCase):
         with mock.patch.dict(os.environ, {"TAG_LLM_MODEL": "qwen-max"}):
             refs = await models.references_all()
         kinds = {r["kind"] for r in refs["qwen3.8-flash"]}
-        self.assertEqual(kinds, {"node"})
-        self.assertEqual(len(refs["qwen3.8-flash"]), 2)
-        self.assertTrue(any("公共段" in r["where"] for r in refs["qwen3.8-flash"]))
+        # 覆盖表那两层之外还有「代码兜底 · 视觉调用」：视觉那一档的兜底名现在就是它，
+        # 所以删掉它的登记行，不带档位的视觉调用照样发这个名字。
+        self.assertEqual(kinds, {"node", "code"})
+        used = [r for r in refs["qwen3.8-flash"] if r["kind"] == "node"]
+        self.assertEqual(len(used), 2)
+        self.assertTrue(any("公共段" in r["where"] for r in used))
         self.assertEqual(refs["qwen3.7-plus"][0]["kind"], "settings")
         self.assertEqual(refs["qwen-max"][0]["kind"], "env")
         self.assertIn(".env", refs["qwen-max"][0]["where"])
@@ -342,7 +345,10 @@ class ReferencesTest(_DbCase):
     async def test_model_setting_keys_are_derived_from_the_spec(self):
         keys = models.model_setting_keys()
         for want in ("DASHSCOPE_MODEL", "DASHSCOPE_VL_MODEL", "PROMPT_PARSE_MODEL",
-                     "TAG_LLM_MODEL", "ASR_MODEL", "ASR_PARAFORMER_MODEL"):
+                     "TAG_LLM_MODEL", "ASR_MODEL", "ASR_PARAFORMER_MODEL",
+                     # 三档对照表也在里面：宏视点了档、名字却被删掉登记行，
+                     # 「谁正在用它」必须报得出来
+                     "TIER_HIGH_MODEL", "TIER_MID_MODEL", "TIER_LOW_MODEL"):
             self.assertIn(want, keys)
         for nope in ("LLM_TIMEOUT_SECS", "DASHSCOPE_API_KEY", "TAG_LLM_THINKING"):
             self.assertNotIn(nope, keys)

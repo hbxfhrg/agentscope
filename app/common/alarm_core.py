@@ -6,8 +6,10 @@ flows 层流程（alarm_config、alarm_recognize）共用本模块，
 """
 import re
 from datetime import datetime
+from typing import Any
 from zoneinfo import ZoneInfo
 
+from common import alarm_prompts as ap
 from common import error_codes as ec
 from common import settings
 from common.llm_client import (
@@ -93,51 +95,32 @@ RECOMMEND_TABLE = {
 # ---------------------------------------------------------------------------
 # 意图理解（自然语言 → 结构化配置，含能力边界前置判断）
 # ---------------------------------------------------------------------------
-_INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把用户的自然语言告警需求转换为结构化配置。
+# 四段正文搬到了 ``common/alarm_prompts``（那是编排台上能改的格子），这里只算程序要往
+# 槽位里填的内容：值域清单来自设置中心，草稿与待澄清问题来自会话状态。
+# 抽成两个私有函数是因为**预览和真跑必须走同一条拼装路**——页面在预览里说「这就是下一次
+# 调用发出去的文字」，它就得真的调用这同一个函数，而不是自己再拼一遍近似版。
 
-【能力边界】
-支持的场景：{scenes}
-支持的事件标签：{events}
-不支持（判为超出边界）：{unsupported}。
-画面质量类表达（起雾、反光）按勿扰兜底处理，不作为关注事件。
+def _intent_system(draft: dict | None, pending: Any) -> str:
+    """把设置中心那三份清单和会话状态填进「意图理解正文」。
 
-【你的任务】
-1. supported：判断需求是否属于能力边界。不属于时 supported=false，unsupported_reason
-   用一句中文解释原因，并给出一句修改建议（参考支持的事件标签）；
-2. 抽取：场景、关注事件(focus_events)、勿扰事件(mute_events)、时间条件(time_range)、区域(region)；
-3. 时间标准化为 24 小时制 "HH:MM"，**两端都由用户说明了才输出**；跨天用 start>end
-   表达（"晚上10点到早上8点"→22:00~08:00）；
-   只说了起点（"晚上8点以后"）或只说了终点（"早上7点前"）时，另一端用户没说明，
-   不许自己补一个钟点，time_range 输出 null 交澄清；
-   一句话里有多个不连续时段（"早上7点前和晚上10点后"）也输出 null；
-   无法确定的时间表达（如下班以后、一会儿）输出 null；
-4. mute_abstract：勿扰表达属于环境/画面质量类（镜头起雾、光线反射、风吹草动等）时为 true，此时 mute_events 可为空；
-5. 输入语种：需求要用中文说。句子里用外文单词或拼音**替代了本该用中文说的词**
-   （"有人 enter 我的 shop"、"you ren jin ru dian pu"、"有人进店就 notify me"）时，
-   不要猜译，supported=false，unsupported_reason 提示用户改用中文重新描述；
-   输出的事件标签一律用上方中文标签；
-6. focus_events / mute_events 只能从支持标签中选择，无法对应的目标不要强行映射；
-   一次可以给多个标签。「同时、并且、一起、都」这类组合关系由下游规则引擎判定，
-   本身不是拒绝理由：目标认得出来就照常给出这几个标签（"院子里同时有人和狗"→
-   focus_events=["人员出现","宠物出现"]）；上面不支持清单里的那几类仍然判不支持；
-7. summary：用一句中文复述用户需求。
+    ``pending`` 没内容时传的是 ``None``，模型看到的就是字面的 ``None`` —— 那是改造前
+    那一版的原话。把它改成「无」或空串都属于**换正文**，不属于搬正文，要改请在编排台
+    上改那一格（改了以后有历史账可查），代码这里保持逐字节不动。
+    """
+    return ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "system",
+                   scenes="、".join(supported_scenes()),
+                   events="、".join(supported_events()),
+                   unsupported="；".join(unsupported_notes()),
+                   scene_enum="|".join(supported_scenes()),
+                   draft=draft or draft_default(),
+                   pending="None" if pending is None else pending)
 
-【当前会话状态】
-已确认草稿配置：{draft}
-当前待澄清问题：{pending}
-若存在待澄清问题，用户输入通常是其回答，请据此抽取更新；若同时包含新需求，一并抽取。
 
-【输出 JSON Schema】只输出 JSON：
-{{"understood": true, "supported": true, "unsupported_reason": "",
-  "scene": "{scene_enum}|未提及", "focus_events": [], "mute_events": [],
-  "mute_abstract": false, "time_range": null, "region": null, "summary": ""}}
-time_range 结构：{{"start": "HH:MM", "end": "HH:MM"}} 或 null。
-"""
-
-_TIME_SYSTEM = """从用户输入中抽取告警检测时间段。24 小时制，跨天如 22:00~08:00，全天为 00:00~23:59。
-两端都由用户说明了才输出：只说起点（"晚上8点以后"）或只说终点（"早上7点前"）时不许自己补另一端，
-多个不连续时段（"早上7点前和晚上10点后"）同样输出 null。
-无法确定时输出 null。只输出 JSON：{"start": "HH:MM", "end": "HH:MM"} 或 null"""
+def _perceive_system() -> str:
+    return ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "system",
+                   labels="、".join(supported_events()),
+                   schema=ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "schema"),
+                   scenes="、".join(supported_scenes() + ["其他"]))
 
 
 def draft_default() -> dict:
@@ -182,17 +165,15 @@ async def extract_intent(message: str, draft=None, pending=None, *,
     一遍就各记各的、当场散掉。判定 dict 里不掺记账键 —— 那份 dict 的键集是抽取规则约定的，
     账由流程写进步骤正文（``flows/alarm_config/steps.py``），同步接口不传就不记账。
     """
-    scenes = supported_scenes()
-    system = _INTENT_SYSTEM.format(
-        scenes="、".join(scenes), events="、".join(supported_events()),
-        unsupported="；".join(unsupported_notes()), scene_enum="|".join(scenes),
-        draft=draft or draft_default(), pending=pending,
-    )
+    system = _intent_system(draft, pending)
     msg = message
     last: ec.AlarmError | None = None
     for _ in range(3):
+        # 每一遍现拼：回灌那句要追加在**用户原话后面**，再由「用户消息」那一格整体包壳，
+        # 顺序反了模型看到的就是「用户输入：\n\n（系统提示…）」这种半截话。
+        user = ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "user", message=msg)
         raw, _used = await with_fallback(
-            lambda model: chat_completion(system, f"用户输入：{msg}", temperature=0.1,
+            lambda model: chat_completion(system, user, temperature=0.1,
                                           model=model, enable_thinking=enable_thinking,
                                           usage_out=usage_out),
             model=model, backup=fallback)
@@ -205,7 +186,9 @@ async def extract_intent(message: str, draft=None, pending=None, *,
                 last = ec.AlarmError(ec.FIELD_MISSING, "意图理解结果缺必要字段 understood")
             else:
                 return cand
-        msg += "\n\n（系统提示：请严格按 JSON Schema 输出，不要任何解释文字。）"
+        hint = ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "retry")
+        if hint:
+            msg += "\n\n" + hint
     raise last or ec.AlarmError(ec.RESULT_INVALID, "连续 3 次没有得到合规的意图理解结果")
 
 
@@ -242,6 +225,158 @@ def confirm_text(draft: dict) -> str:
     return f"你希望设置为：{t}，" + "；".join(parts) + region + "。"
 
 
+# ---------------------------------------------------------------------------
+# 歧义追问（文档 3.3.2.2 C 类：属于支持范围，但信息不完整或有歧义 —— 追问或推荐修改）
+# ---------------------------------------------------------------------------
+#
+# 判据只看草稿，不看模型自报「这句有歧义」：意图抽取那份 Schema 是配置与识别两条路
+# 共同的约定，宏视也照它对字段，加一个布尔位等于动契约；而「事件一个都没落到」这类
+# 歧义在现有 Schema 里已经看得出来（focus/mute 都空），不必再要模型自己说。
+#
+# 三类的优先级不是并列的：事件空的这条是**死路**（改造前这里直接判不支持、回一句「请重新
+# 描述」，用户照着改还是可能空），所以它排第一，并把「按这个场景的推荐配」放在候选第一条 ——
+# 一次点选同时把事件和勿扰补齐，这才是文档说的「推荐修改」。场景/区域两问是补全，
+# 不补也能跑（区域只做提示、场景不参与判定），所以排在后面。
+
+ASK_EVENTS = "ask_events"
+ASK_SCENE = "ask_scene"
+ASK_REGION = "ask_region"
+#: 点选里的「就这样、不用管」两条：它们是一次合法表态，不是「用户没答」
+NO_SCENE = "不指定场景"
+NO_REGION = "不区分区域（整个画面都管）"
+
+
+#: 场景清单里不当区域候选的那几个：「家庭」说的是这摄像头在谁家里，不是画面里哪一块。
+#: 留着它，用户会以为自己能把「家庭」框出来。
+_NOT_A_PLACE = {"家庭"}
+
+
+def place_words() -> list[str]:
+    """场景清单拆出来的位置词。区域那一问的候选、以及「这句区域认不认得」都吃这一份。"""
+    out: list[str] = []
+    for scene in supported_scenes():
+        for w in str(scene).split("/"):
+            if w and w not in _NOT_A_PLACE and w not in out:
+                out.append(w)
+    return out
+
+
+def ambiguity_kind(draft: dict) -> str:
+    """下一个该追问的歧义类；空串表示没有歧义（或该问的已经问完）。"""
+    if (not draft.get("focus_events") and not draft.get("mute_events")
+            and not draft.get("mute_abstract")):
+        return ASK_EVENTS
+    if draft.get("scene") in (None, "", "未提及"):
+        return ASK_SCENE
+    region = str(draft.get("region") or "").strip()
+    # 没提区域是合法选择（整个画面都管），只有「提了但对不上画面里认得出的位置」才问
+    if region and not any(w in region for w in place_words()):
+        return ASK_REGION
+    return ""
+
+
+def ask_question(kind: str) -> str:
+    """追问那句话：正文在编排台上（``understand`` 结点的三个追问格），清单由程序现填。"""
+    return ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, kind,
+                   events="、".join(supported_events()),
+                   scenes="、".join(supported_scenes()),
+                   places="、".join(place_words()))
+
+
+def _recommend_option(scene: str) -> str:
+    """事件那一问的第一条候选：选中它等于照该场景的推荐表把关注/勿扰一次配齐。
+
+    这串字既是给人看的候选，也是 :func:`apply_choice` 精确比对的键，所以只在一处生成。
+    """
+    rec = RECOMMEND_TABLE[scene]
+    return (f"按「{scene}」的推荐配：关注 {'、'.join(rec['focus_events'])}"
+            f"／勿扰 {'、'.join(rec['mute_events'])}")
+
+
+def ask_options(kind: str, draft: dict) -> list[str]:
+    """候选答案，全是从清单/推荐表现出的原词 —— 下面的点选路径按同名精确落草稿。"""
+    if kind == ASK_EVENTS:
+        heads = ([_recommend_option(draft["scene"])]
+                 if draft.get("scene") in RECOMMEND_TABLE else [])
+        return heads + supported_events()
+    if kind == ASK_SCENE:
+        # 有推荐模板的场景排前面：选它等于把关注/勿扰一次配好
+        heads = [s for s in supported_scenes() if s in RECOMMEND_TABLE]
+        return heads + [s for s in supported_scenes() if s not in heads] + [NO_SCENE]
+    if kind == ASK_REGION:
+        return place_words() + [NO_REGION]
+    raise KeyError(f"没有这一类歧义：{kind}")
+
+
+def apply_choice(kind: str, answer: str, draft: dict) -> dict | None:
+    """点选命中就落草稿并回新草稿；没命中回 ``None``，交自由文本那条路（要打模型）。
+
+    「命中」的判据是**和候选里的某个词一模一样**，不做包含/相似度匹配：这里落的是要存进
+    规则的取值，猜错一次就是「用户说要盯宠物、系统配成了盯人」，而这种错在下一屏的
+    确认文案里看着完全合理。用户打的是自然语言，那本来就交给意图理解。
+    """
+    answer = (answer or "").strip()
+    d = dict(draft, focus_events=list(draft.get("focus_events") or []),
+             mute_events=list(draft.get("mute_events") or []))
+    if kind == ASK_EVENTS:
+        if answer in supported_events():
+            if answer not in d["focus_events"]:
+                d["focus_events"].append(answer)
+            return d
+        hit = next((s for s in RECOMMEND_TABLE
+                    if answer == _recommend_option(s)), None)
+        if hit and not d["focus_events"] and not d["mute_events"]:
+            rec = RECOMMEND_TABLE[hit]
+            d["scene"] = hit
+            d["focus_events"] = [e for e in rec["focus_events"]
+                                 if e in supported_events()]
+            d["mute_events"] = [e for e in rec["mute_events"]
+                                if e in supported_events()]
+            return d
+        return None
+    if kind == ASK_SCENE:
+        if answer == NO_SCENE:
+            return d
+        if answer in supported_scenes():
+            d["scene"] = answer
+            if not d["focus_events"] and not d["mute_events"]:
+                rec = RECOMMEND_TABLE.get(answer)
+                if rec:
+                    d["focus_events"] = [e for e in rec["focus_events"]
+                                         if e in supported_events()]
+                    d["mute_events"] = [e for e in rec["mute_events"]
+                                        if e in supported_events()]
+            return d
+        return None
+    if kind == ASK_REGION:
+        if answer == NO_REGION:
+            d["region"] = None
+            return d
+        if answer in place_words():
+            d["region"] = answer
+            return d
+    return None
+
+
+def unsupported_text(ext: dict) -> str:
+    """「这句不支持」要回的那句话：模型给的理由优先，模型没给就把不支持清单念出来。
+
+    兜底那句以前是光秃秃的「当前暂不支持该需求」，用户听完只知道不行、不知道改成什么算行。
+    带上 ``ALARM_UNSUPPORTED`` 那份清单之后，宏视删一条不支持类别，这句话跟着变。
+    """
+    reason = str(ext.get("unsupported_reason") or "").strip()
+    if reason:
+        return reason
+    return ("当前暂不支持该需求。做不到的主要是：" + "；".join(unsupported_notes())
+            + "。请换成支持范围内的说法再说一句。")
+
+
+def no_event_text() -> str:
+    """追问都答了还是落不到任何事件上：这句既要说清没认出来，也要把可挑的列出来。"""
+    return ("未识别到需要关注或勿扰的事件，请从这些里挑一个再说一句："
+            + "、".join(supported_events()))
+
+
 async def extract_time(text: str, *, model: str | None = None,
                        enable_thinking: bool | None = None,
                        fallback: str | None = None,
@@ -257,7 +392,9 @@ async def extract_time(text: str, *, model: str | None = None,
     """
     try:
         raw, _used = await with_fallback(
-            lambda model: chat_completion(_TIME_SYSTEM, text, temperature=0.0,
+            lambda model: chat_completion(
+                ap.body(ap.FLOW_CONFIG, ap.NODE_CLARIFY_TIME, "system"),
+                text, temperature=0.0,
                                           model=model, enable_thinking=enable_thinking,
                                           usage_out=usage_out),
             model=model, backup=fallback)
@@ -270,33 +407,6 @@ async def extract_time(text: str, *, model: str | None = None,
 # ---------------------------------------------------------------------------
 # 图片感知（报警抓图 → 场景/事件/归一化目标坐标）
 # ---------------------------------------------------------------------------
-_PERCEPTION_SCHEMA = """{
-  "scene": "从下方场景清单里选一个，认不出填其他",
-  "has_valuable_target": true,
-  "detected_events": ["只允许从支持标签中选择"],
-  "targets": [{"label": "目标名称", "bbox": [x1, y1, x2, y2], "confidence": 0.95}],
-  "summary": "一句话中文摘要",
-  "rationale": "判定依据"
-}"""
-
-_PERCEPTION_SYSTEM = """你是安防摄像头的报警图像分析引擎。请分析这张报警抓图，严格按 JSON Schema 输出，不要任何解释文字。
-
-【能力边界】只能输出以下事件标签，画面中超出该范围的行为不要强行映射：
-{labels}
-
-【输出 JSON Schema】
-{schema}
-
-【字段要求】
-1. scene：根据画面判断使用场景（{scenes}）；
-2. has_valuable_target：画面是否存在有价值目标或有效事件。起雾、反光、纯环境、空场景、无法辨识的画面一律为 false；
-3. detected_events：画面中实际发生的事件（从支持标签中选，可为空数组）；
-4. targets：**必须**为画面中每个可辨识目标（人/车/宠物/包裹等）输出条目及归一化坐标
-   bbox=[x1,y1,x2,y2]，**用 0~1 的小数表示**（例如 0.23 而不是 224），x1<x2，y1<y2；
-   没有任何可辨识目标时 targets 为空数组；confidence 为 0~1 置信度；
-5. summary / rationale：中文，简明扼要。"""
-
-
 def bbox_to_unit(bbox) -> list[float] | None:
     """一个框 → 0~1 归一化的 ``[x1, y1, x2, y2]``；形状或取值不对回 ``None``。
 
@@ -388,13 +498,12 @@ async def perceive(image_url: str, region: str | None = None,
     但钱是三遍真花出去的。桶在调用方手里，异常照样把账留在原地，步骤的失败信封得以带上它。
     不传就是自己记一笔、只随成功返回体出去（同步接口那条路今天就这样）。
     """
-    system = _PERCEPTION_SYSTEM.format(
-        labels="、".join(supported_events()), schema=_PERCEPTION_SCHEMA,
-        scenes="、".join(supported_scenes() + ["其他"]),
-    )
-    user = "请分析这张报警抓图。"
+    system = _perceive_system()
+    user = ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "user")
     if region:
-        user += f"\n值守区域：{region}（优先关注该区域，但不局限于该区域）"
+        note = ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "region_note", region=region)
+        if note:
+            user += "\n" + note
     usage: dict = usage_out if usage_out is not None else {}
     last: ec.AlarmError | None = None
     for _ in range(3):
@@ -419,8 +528,10 @@ async def perceive(image_url: str, region: str | None = None,
                 p["model"] = used or default_vl_model()
                 p["usage"] = usage
                 return p
-        user += (f"\n\n上次输出不符合约定 Schema（{last.detail}）。"
-                 "请严格按 JSON Schema 重新输出，不要输出任何解释文字。")
+        hint = ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "retry",
+                       detail=last.detail)
+        if hint:
+            user += "\n\n" + hint
     raise last or ec.AlarmError(ec.RESULT_INVALID, "连续 3 次没有得到合规的感知结果")
 
 
@@ -652,3 +763,30 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
         # 退回设置中心的视觉模型（「按默认档记账」）。
         "model": perception.get("model") or default_vl_model(),
     }
+
+
+# ---------------------------------------------------------------------------
+# 编排台预览：把「现在这几格拼出来是什么」说清楚，不花模型钱
+# ---------------------------------------------------------------------------
+#
+# 这一节存在的唯一理由是**预览和真跑走同一条拼装路**。``_intent_system`` /
+# ``_perceive_system`` 是运行时那两次调用真正用到的函数，预览直接调它们，页面上那句
+# 「这就是下一次发出去的消息」才不是照着正文重写一遍的近似版；样例文本只填进
+# 「用户消息」那一格的槽位，正文本身一个字不为预览特判。
+
+SAMPLE_INTENT = "院子里有陌生人进来就提醒我，晚上10点到早上8点别吵"
+SAMPLE_TIME_ANSWER = "晚上10点到早上8点"
+
+
+def preview_body(flow_type: str, node: str, sample: str = "") -> tuple[str, str]:
+    """这个结点下一次调用会发出去的两条消息，按当前生效正文拼出来。"""
+    if flow_type == ap.FLOW_RECOGNIZE and node == ap.NODE_PERCEIVE:
+        # 抓图不是文字，样例给不了；按「本次没带值守区域」拼，区域那句在页面上单独一格。
+        return _perceive_system(), ap.body(flow_type, node, "user")
+    if flow_type == ap.FLOW_CONFIG and node == ap.NODE_UNDERSTAND:
+        return (_intent_system(draft_default(), None),
+                ap.body(flow_type, node, "user", message=sample or SAMPLE_INTENT))
+    if flow_type == ap.FLOW_CONFIG and node == ap.NODE_CLARIFY_TIME:
+        # 这一结点没有脚手架：用户的回答原样发过去，所以样例就是用户消息本身。
+        return (ap.body(flow_type, node, "system"), sample or SAMPLE_TIME_ANSWER)
+    raise KeyError(f"{flow_type}/{node}")

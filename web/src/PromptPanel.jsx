@@ -41,6 +41,7 @@ const btn = (primary, disabled) => ({
 const FROM_LABEL = {
   node: "本节点",
   flow: "公共段",
+  request: "本次请求点的档",
   settings: "设置中心 · 本流程专属档",
   global: "设置中心 · 默认大模型",
   env: ".env",
@@ -50,13 +51,16 @@ const FROM_LABEL = {
 // 「设置中心」「.env」这两层还要说出是哪个键：标签提取在这层有两个（TAG_LLM_MODEL /
 // TAG_LLM_THINKING），只写「设置中心 · 标签提取模型」，思考那一档就会被显示成模型的。
 // 键名由后端随档位一起回（*_from_key），所以这句话对所有流程都是准的。
-// 代码兜底那一层带模型名：识别流程兜的是 qwen-vl-max，写死 qwen-max 会和前面那格
-// 「模型 qwen-vl-max」自己打自己。思考那一档没有模型名可带（它的兜底是「这个键别
+// 请求级档位也说键名：客户传 high 时真正决定发谁的是设置中心 TIER_HIGH_MODEL 那一格，
+// 只写「本次请求点的档」会让人以为页面上改「视觉理解模型」能压住它（那一格在它下面）。
+// 代码兜底那一层带模型名：识别流程兜的是 qwen3.8-flash，写死 qwen-max 会和前面那格
+// 「模型 qwen3.8-flash」自己打自己。思考那一档没有模型名可带（它的兜底是「这个键别
 // 发」），所以没传模型名时不能说成兜底某个模型，否则「思考 关 · 来自 代码兜底
 // qwen-max」会被读成「这个模型给的」。
 const fromLabel = (tag, key, model) =>
   (tag === "settings" && key ? `设置中心 · ${key}`
     : tag === "env" && key ? `.env 的 ${key}`
+    : tag === "request" && key ? `本次请求点的档 · ${key}`
     : tag === "default" && model ? `代码兜底 ${model}`
     : tag === "default" ? "这一层没人表态"
     : FROM_LABEL[tag] || tag);

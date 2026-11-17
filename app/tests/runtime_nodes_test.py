@@ -70,6 +70,53 @@ class ModelLayerTest(_Clean):
         name, src = nr.model_layers("qwen3.7-plus", "flow", "TAG_LLM_MODEL")
         self.assertEqual((name, src), ("qwen3.7-plus", "flow"))
 
+    # ---- 请求级档位（宏视在报警报文里点名的 high/mid/low）----
+
+    def test_request_tier_lands_between_segment_and_pinned_model(self):
+        """客户点的档在「本节点/公共段」之下、在钉死档之上。
+
+        往下压过 ``DASHSCOPE_VL_MODEL`` 是这条链路的业务口径：那条格是「没点名时吃什么」，
+        点名了就不该再吃它。往上让编排台那一格赢是运维口径：页面上写死一个名字是当场
+        点名「这一调就发它」，排障与验收时要能压住客户的选择，否则只能改客户的报文。
+        """
+        st._vals["TIER_HIGH_MODEL"] = "qwen4-max"
+        st._vals["DASHSCOPE_VL_MODEL"] = "qwen3.6-plus"
+        got = nr.model_layers("", "", "DASHSCOPE_VL_MODEL", vl=True,
+                              request_model=nr.tier_model("high"))
+        self.assertEqual(got, ("qwen4-max", "request"))
+        # 节点/公共段自己表了态，请求里的词就让位
+        self.assertEqual(nr.model_layers("qwen3.7-plus", "node", "DASHSCOPE_VL_MODEL",
+                                         vl=True, request_model="qwen4-max"),
+                         ("qwen3.7-plus", "node"))
+
+    def test_tier_word_without_a_name_is_no_declaration(self):
+        """没带档位词时，这一层一个字都不写：识别流程照旧吃钉死档。
+
+        三档对照表的默认名写在 SPEC 里（不在运行时才现编），所以「带了词」和「没带」
+        是这条链上唯一的分岔点 —— 没带就往下落，这一层不会把谁挡在后面。
+        """
+        with mock.patch.dict(os.environ, {"DASHSCOPE_VL_MODEL": "qwen3.6-plus"},
+                             clear=True):
+            rt = nr.resolve_runtime(model_key="DASHSCOPE_VL_MODEL", vl=True)
+            self.assertEqual((rt["model"], rt["model_from"]), ("qwen3.6-plus", "env"))
+            # 设了 TIER_HIGH_MODEL 也不会被读到：没带 model_tier 就等于没进这一层
+            st._vals["TIER_HIGH_MODEL"] = "qwen4-max"
+            self.assertEqual(nr.resolve_runtime(model_key="DASHSCOPE_VL_MODEL", vl=True),
+                             rt)
+
+    def test_unknown_tier_word_is_dropped_not_forwarded(self):
+        """认不出这三个词就当没带档位：词是客户写的，程序不许拿它当模型名发出去。"""
+        self.assertEqual(nr.norm_tier("ultra"), "")
+        self.assertEqual(nr.norm_tier("  HIGH "), "high")
+        self.assertEqual(nr.norm_tier(None), "")
+
+    def test_tier_is_reported_with_the_settings_key_that_gave_it(self):
+        """页面那句「来自 …」要说得出对照表的键，否则改 TIER_HIGH_MODEL 没人信它在跑。"""
+        st._vals["TIER_LOW_MODEL"] = "qwen3.8-flash"
+        rt = nr.resolve_runtime(model_key="DASHSCOPE_VL_MODEL", vl=True, tier="LOW")
+        self.assertEqual((rt["model"], rt["model_from"], rt["model_from_key"], rt["tier"]),
+                         ("qwen3.8-flash", "request", "TIER_LOW_MODEL", "low"))
+
     def test_an_empty_override_is_not_a_declaration(self):
         """节点存了空串 = 「这一层明确说要跟随」，来源不能还算本节点。
 
@@ -92,7 +139,7 @@ class ModelLayerTest(_Clean):
     def test_flow_specific_key_written_in_env_is_that_layer(self):
         """专属键写在 ``.env`` 就说成 .env 那一层，不说成「设置中心」。
 
-        ``.env.example`` 就教人写 ``DASHSCOPE_VL_MODEL=qwen-vl-max``；把它报成设置中心
+        ``.env.example`` 就教人写 ``DASHSCOPE_VL_MODEL=qwen3.8-flash``；把它报成设置中心
         给的，等于把回落链上那一层 ``.env`` 藏起来 —— 业务会去设置中心找一个只写在启动
         文件里的键，然后认定「页面上说的落点没用」。
         """
@@ -112,12 +159,12 @@ class ModelLayerTest(_Clean):
         文本档 —— 回落链上明明写着 ``.env DASHSCOPE_VL_MODEL``，来源却报 DASHSCOPE_MODEL
         的话，业务照着去找就找错那一格。
         """
-        with mock.patch.dict(os.environ, {"DASHSCOPE_VL_MODEL": "qwen3-vl-plus"},
+        with mock.patch.dict(os.environ, {"DASHSCOPE_VL_MODEL": "qwen3.6-plus"},
                              clear=True):
             rt = nr.resolve_runtime(model_key="DASHSCOPE_VL_MODEL", vl=True)
         self.assertEqual((rt["model_from"], rt["model_from_key"]),
                          ("env", "DASHSCOPE_VL_MODEL"))
-        self.assertEqual(rt["model"], "qwen3-vl-plus")
+        self.assertEqual(rt["model"], "qwen3.6-plus")
         with mock.patch.dict(os.environ, {"DASHSCOPE_MODEL": "qwen3.8-flash"},
                              clear=True):
             rt2 = nr.resolve_runtime(model_key="TAG_LLM_MODEL")

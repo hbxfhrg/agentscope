@@ -54,6 +54,7 @@ from common import alarm_core as core  # noqa: E402
 from common import alarm_sim as sim  # noqa: E402
 from common import error_codes as ec  # noqa: E402
 from common import callback, llm_client, outward, runtime, settings, task_db, task_repo  # noqa: E402
+from common import models as md  # noqa: E402
 
 API_KEY = "***"
 
@@ -384,11 +385,59 @@ class IntentContractTest(_AlarmBase):
         # 业务性失败（需求本身超出能力边界）不属于 §5.4.4.5 的七类异常，码留空。
         self.assertIsNone(data["code"])
 
-    async def test_no_event_recognised_is_unsupported(self) -> None:
-        """听得懂但一个事件都没抽出来 —— 不能返回一份空配置让人以为设好了。"""
+    async def test_no_event_recognised_asks_with_candidates(self) -> None:
+        """听得懂但一个事件都没落到：先按清单追问，不再一上来就判「不支持」。
+
+        改造前这一句直接 unsupported + 「请重新描述」，用户照着改还是可能空 ——
+        文档 3.3.2.2 C 类要的是追问或推荐修改。候选全是从清单/推荐表现出的原词。
+        """
         self.script_chat(_intent_json(focus_events=[], mute_events=[]))
         data = self.data(await self.client.post(
             "/api/ai/intent", json={"message": "帮我看着点店里"}))
+        self.assertEqual(data["status"], "clarify")
+        self.assertIn("还没听出你要盯哪一类事件", data["clarify"]["question"])
+        self.assertIn("人员进入", data["clarify"]["question"])   # 清单当场填进问话
+        self.assertEqual(data["clarify"]["options"][:2],
+                         [core._recommend_option("商铺/门店"), "人员进入"])
+        self.assertEqual(set(data["clarify"]["options"][1:]), set(core.supported_events()))
+
+    async def test_clarify_choice_saves_without_a_model_call(self) -> None:
+        """点选候选：程序照同名落草稿，这一次模型一个字都不用打。"""
+        self.script_chat(_intent_json(focus_events=[], mute_events=[]))
+        first = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "帮我看着点店里",
+                                    "session_id": "sess-pick"}))
+        self.assertEqual(first["status"], "clarify")
+        calls = self.script_chat(_intent_json())          # 真被调用就会记账，用来验没调用
+        second = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "宠物出现", "session_id": "sess-pick"}))
+        self.assertEqual(calls.n, 0)
+        self.assertEqual(second["config"]["focus_events"], ["宠物出现"])
+        self.assertEqual(second["status"], "pending_confirm")
+
+    async def test_clarify_choice_of_recommendation_fills_both_lists(self) -> None:
+        """选「按某场景的推荐配」：关注/勿扰一次配齐，这才是 C 类说的推荐修改出口。"""
+        self.script_chat(_intent_json(focus_events=[], mute_events=[]))
+        first = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "帮我看着点店里",
+                                    "session_id": "sess-rec"}))
+        option = first["clarify"]["options"][0]
+        self.assertTrue(option.startswith("按「商铺/门店」的推荐配"), option)
+        second = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": option, "session_id": "sess-rec"}))
+        rec = core.RECOMMEND_TABLE["商铺/门店"]
+        self.assertEqual(second["config"]["focus_events"], rec["focus_events"])
+        self.assertEqual(second["config"]["mute_events"], rec["mute_events"])
+        self.assertEqual(second["config"]["scene"], "商铺/门店")
+
+    async def test_no_event_after_clarify_is_unsupported(self) -> None:
+        """追问都答了还是落不到事件上：这才回那句「未识别到」，不返回空配置。"""
+        self.script_chat(_intent_json(focus_events=[], mute_events=[]))
+        await self.client.post("/api/ai/intent", json={
+            "message": "帮我看着点店里", "session_id": "sess-still"})
+        self.script_chat(_intent_json(focus_events=[], mute_events=[]))
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "就是看着点", "session_id": "sess-still"}))
         self.assertEqual(data["status"], "unsupported")
         self.assertIn("未识别到", data["reply"])
 
@@ -553,17 +602,18 @@ class RecognizeContractTest(_AlarmBase):
         """
         put = await self.client.put("/api/flow/config/prompt", json={
             "type": "alarm_recognize", "node": "perceive_image", "part": "model",
-            "content": "qwen3-vl-plus", "updated_by": "alarm_api_test"})
+            "content": "qwen3.6-plus", "updated_by": "alarm_api_test"})
         self.assertTrue(put.json().get("ok"), put.text)
         try:
             vl = self.script_vl(_perception_json())
             data = self.data(await self.client.post("/api/ai/recognize", json={
                 "image_url": "http://img/2.jpg", "event_id": "ev-tier"}))
-            self.assertEqual(vl.calls[0][1]["model"], "qwen3-vl-plus")
-            # 没在页面上表态思考 → 这个键交出去但值为 None，由 vl_completion 决定不发
-            self.assertIsNone(vl.calls[0][1]["enable_thinking"])
+            self.assertEqual(vl.calls[0][1]["model"], "qwen3.6-plus")
+            # 页面上没表态思考 → 跟着设置中心「值守视觉调用开思考」（默认关）。这一档
+            # 必须是明确的 False 而不是 None：三档默认开思考，不发这个键等于换了一次档。
+            self.assertIs(vl.calls[0][1]["enable_thinking"], False)
             full = await task_repo.step_full(data["task_id"], "match_rules")
-            self.assertEqual(full["data"]["model"], "qwen3-vl-plus")
+            self.assertEqual(full["data"]["model"], "qwen3.6-plus")
         finally:
             await self.client.delete("/api/flow/config/prompt", params={
                 "type": "alarm_recognize", "node": "perceive_image",
@@ -572,6 +622,109 @@ class RecognizeContractTest(_AlarmBase):
         self.data(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img/3.jpg", "event_id": "ev-tier-back"}))
         self.assertEqual(vl2.calls[0][1]["model"], llm_client.default_vl_model())
+
+    async def test_model_tier_in_the_request_picks_the_model(self) -> None:
+        """宏视在报文里点档 → 那一次调用发的就是对照表里的名字。
+
+        三处必须同时接上才算数：接口收下 ``model_tier``、``receive_alarm`` 把它带进任务
+        input、档位解析把它排在钉死档之上。少任何一处，回执照样成功、跑的却是默认档 ——
+        客户以为按高档付了钱，这是最难发现的一种「设了没效果」。
+        """
+        for tier, want in (("high", "qwen4-max"), ("mid", "qwen3.7-plus"),
+                           ("low", "qwen3.8-flash")):
+            with self.subTest(tier=tier):
+                vl = self.script_vl(_perception_json())
+                data = self.data(await self.client.post("/api/ai/recognize", json={
+                    "image_url": f"http://img/{tier}.jpg", "event_id": f"ev-t-{tier}",
+                    "model_tier": tier}))
+                self.assertEqual(vl.calls[0][1]["model"], want)
+                full = await task_repo.step_full(data["task_id"], "match_rules")
+                self.assertEqual(full["data"]["model"], want)
+
+    async def test_high_tier_closes_thinking_without_any_registration(self) -> None:
+        """点高档时「关思考」发不发得出去 —— 这一条不能靠「部署时记得登记」。
+
+        ``accepts_thinking_switch`` 是一道按模型名的闸门：不认这个参数的模型收到它会拖长
+        调用（qwen-max 实测 210 秒还不回合法 JSON），所以 ``False`` 也一样发不出去。族判
+        以前只认 ``qwen3`` 开头，``qwen4-max`` 过不去 —— 新库一行都没登记时客户点的高档实际
+        跑成默认开思考（实测同一任务贵 3.5 倍），而从回执上看不出来。11-16 把族判放宽到
+        ``qwen[3-9]``，所以这一条既钉「三档都不依赖登记」，也钉清单仍是最高优先级：
+        登记成「不认这个参数」时这个键照样消失。
+        """
+        await md.load(force=True)      # 清单缓存是进程级的：先让它对齐本用例那份空表
+        for tier, want in (("high", "qwen4-max"), ("mid", "qwen3.7-plus"),
+                           ("low", "qwen3.8-flash")):
+            with self.subTest(tier=tier):
+                self.assertIsNone(md.thinking_of(want))
+                vl = self.script_vl(_perception_json())
+                self.data(await self.client.post("/api/ai/recognize", json={
+                    "image_url": f"http://img/{want}.jpg", "event_id": f"ev-reg-{want}",
+                    "model_tier": tier}))
+                self.assertEqual(vl.calls[0][1]["model"], want)
+                self.assertIs(vl.calls[0][1]["enable_thinking"], False)
+
+        await md.create("qwen4-max", purpose=md.PURPOSE_TEXT,
+                        thinking=md.THINKING_OFF, created_by="alarm_api_test")
+        try:
+            declared_off = self.script_vl(_perception_json())
+            self.data(await self.client.post("/api/ai/recognize", json={
+                "image_url": "http://img/off.jpg", "event_id": "ev-reg-off",
+                "model_tier": "high"}))
+            self.assertIsNone(declared_off.calls[0][1]["enable_thinking"])
+        finally:
+            # 登记行删掉、缓存跟着重读：进程缓存是全局的，留着这一行会替后面的用例
+            # 把 qwen4-max 判成「不认这个参数」，那就是拿上一条用例的结论验它自己。
+            await md.remove("qwen4-max")
+
+    async def test_model_tier_is_forgiving_on_form_and_strict_on_word(self) -> None:
+        """大小写和空格顺着客户，认不出的词当场拒 —— 后者不能静默按默认档跑完。
+
+        没带这一格仍然走今天那条链（视觉理解模型那格），这是「不点档就不变」的口径。
+        """
+        upper = self.script_vl(_perception_json())
+        self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/upper.jpg", "event_id": "ev-t-upper",
+            "model_tier": "  HIGH "}))
+        self.assertEqual(upper.calls[0][1]["model"], "qwen4-max")
+
+        blank = self.script_vl(_perception_json())
+        self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/blank.jpg", "event_id": "ev-t-blank",
+            "model_tier": ""}))
+        self.assertEqual(blank.calls[0][1]["model"], llm_client.default_vl_model())
+
+        bad = await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/bad.jpg", "event_id": "ev-t-bad",
+            "model_tier": "ultra"})
+        self.assertEqual(bad.status_code, 400, bad.text)
+        body = bad.json()
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["code"], ec.FIELD_MISSING)
+        self.assertIn("model_tier", body["error"])
+        # 被拒的这一次压根没登记任务：拿着 event_id 去查必须是「未找到」，
+        # 否则宏视会以为这条已经排队了。
+        missing = (await self.client.get("/api/ai/recognize/ev-t-bad")).json()
+        self.assertFalse(missing["ok"], missing)
+
+    async def test_node_override_still_beats_the_requested_tier(self) -> None:
+        """编排台点名过这一格时，客户带的档位让位 —— 排障与验收要压得住。
+
+        这一条把优先级写死：如果反过来，运维在页面上钉一个模型做对照实验会被线上报文
+        随时打断，那种时候只能去改客户的推送，成本高到等于没有这个开关。
+        """
+        put = await self.client.put("/api/flow/config/prompt", json={
+            "type": "alarm_recognize", "node": "perceive_image", "part": "model",
+            "content": "qwen3.6-plus", "updated_by": "alarm_api_test"})
+        self.assertTrue(put.json().get("ok"), put.text)
+        try:
+            vl = self.script_vl(_perception_json())
+            self.data(await self.client.post("/api/ai/recognize", json={
+                "image_url": "http://img/pin.jpg", "event_id": "ev-t-pinned",
+                "model_tier": "high"}))
+            self.assertEqual(vl.calls[0][1]["model"], "qwen3.6-plus")
+        finally:
+            await self.client.delete("/api/flow/config/prompt", params={
+                "type": "alarm_recognize", "node": "perceive_image", "part": "model"})
 
     async def test_focus_and_mute_both_hit_are_returned_without_a_verdict(self) -> None:
         """关注与勿扰同时命中：两类都带回去，分析层不替宏视排优先级。

@@ -20,10 +20,16 @@
 """
 from __future__ import annotations
 
+import os
+import sys
 import unittest
 
-from common import pia_docs as pd
-from common import pia_pii as pp
+_APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _APP_ROOT not in sys.path:
+    sys.path.insert(0, _APP_ROOT)
+
+from common import pia_docs as pd  # noqa: E402
+from common import pia_pii as pp  # noqa: E402
 
 
 class RecognizerTest(unittest.TestCase):

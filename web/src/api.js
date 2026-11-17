@@ -1,52 +1,21 @@
 import axios from "axios";
 
-// 统一在请求头带 X-User-ID（后端用）与 X-API-Key（内部接口鉴权）。
-// dev 时由 vite proxy 转发到 :8000。
+// 统一在请求头带 X-User-ID（后端用）。dev 时由 vite proxy 转发到 :8000。
 //
-// 密钥不再写死在前端源码里 —— 这个包是公开仓库的一部分，打进 bundle 的字符串等于
-// 公开。现在它由使用者在登录页输入，存 localStorage（只在本机），axios 每次请求时
-// 现取；后台管理接口再叠一层 X-Admin-Token（由 /api/admin/login 用口令换发）。
-const KEY_STORE = "qc.api_key";
-const TOKEN_STORE = "qc.admin_token";
-
-export function getApiKey() {
-  return localStorage.getItem(KEY_STORE) || "";
-}
-
-export function setApiKey(v) {
-  const val = (v || "").trim();
-  if (val) localStorage.setItem(KEY_STORE, val);
-  else localStorage.removeItem(KEY_STORE);
-}
-
-export function getAdminToken() {
-  return localStorage.getItem(TOKEN_STORE) || "";
-}
-
-export function setAdminToken(v, expiresAt) {
-  const val = (v || "").trim();
-  if (!val) {
-    localStorage.removeItem(TOKEN_STORE);
-    return;
-  }
-  localStorage.setItem(TOKEN_STORE, val);
-  if (expiresAt) localStorage.setItem(TOKEN_STORE + ".exp", String(expiresAt));
-}
-
-export function adminTokenExpiresAt() {
-  return Number(localStorage.getItem(TOKEN_STORE + ".exp") || 0);
-}
-
+// 这个文件里不再有「凭证」那一格。以前前端要在本机 localStorage 存两样东西：一把
+// 接口密钥（每个请求都带 X-API-Key）和一串登录 token（写接口带 X-Admin-Token），
+// 于是「能不能登进来」取决于这台浏览器里有没有那两串 —— 换台电脑就得重登，别人
+// 连门都摸不到，而且同源页面一旦被人塞进脚本就能把它们读走。
+//
+// 现在登录只输后台口令；口令换来的会话是服务端 ``flow_admin_sessions`` 里的一行，
+// 浏览器拿到的是一枚 HttpOnly cookie（JS 读不到），axios 和 EventSource 都会自动带。
+// 前端不再持有任何凭证，也就没有「本机存了才登得进」这件事。
 export const client = axios.create({ headers: { "X-User-ID": "demo" } });
 
-// 请求现取密钥：改完不需要重建 axios 实例
-client.interceptors.request.use((cfg) => {
-  const key = getApiKey();
-  if (key) cfg.headers["X-API-Key"] = key;
-  const token = getAdminToken();
-  if (token) cfg.headers["X-Admin-Token"] = token;
-  return cfg;
-});
+// 老那一版在这台浏览器里存过两串东西（一把接口密钥、一个 token 和它的过期时间）。
+// 新代码一处都不读它们，但明文还躺在 localStorage 里 —— 「本机不留凭证」要连这些残留
+// 一起清掉才成立。租户门户那把 qk- 钥匙不在此列：那一屏是另一套凭证，按设计存在本机。
+["qc.api_key", "qc.admin_token", "qc.admin_token.exp"].forEach((k) => localStorage.removeItem(k));
 
 // ---------------------------------------------------------------------------
 // 业务流程
@@ -83,7 +52,8 @@ export async function getTrace(type, flowId) {
 }
 
 // SSE 进度订阅地址：前端用 new EventSource(runStreamUrl(...)) 订阅。
-// EventSource 不能自定义请求头，所以密钥走查询参数兜底（后端两种都收）。
+// EventSource 不能自定义请求头，但它会自动带上同源 cookie —— 后台会话就在 cookie 里，
+// 所以这里既不用拼密钥，也不用拼 token。
 export function runStreamUrl(type, flowId, fileId, opts = {}) {
   const qs = new URLSearchParams({ type, flow_id: flowId });
   if (fileId) qs.set("file_id", fileId);
@@ -95,8 +65,6 @@ export function runStreamUrl(type, flowId, fileId, opts = {}) {
   }
   if (opts.resume) qs.set("resume", "1");
   if (opts.decision) qs.set("decision", opts.decision);
-  const key = getApiKey();
-  if (key) qs.set("api_key", key);
   return `/api/flow/stream?${qs.toString()}`;
 }
 
@@ -269,6 +237,9 @@ export async function configApi(type) {
 // ---------------------------------------------------------------------------
 // 后台管理（/api/admin/*）
 // ---------------------------------------------------------------------------
+// 登录态是一枚 HttpOnly cookie，前端读不到也不需要读：每个请求浏览器自己带上。
+// 所以这一节里没有「取 token / 存 token」这类函数，只有「问服务端我登没登」和
+// 「把某台设备踢掉」。
 export async function adminSession() {
   const { data } = await client.get("/api/admin/session");
   return data;
@@ -279,8 +250,24 @@ export async function adminLogin(passcode) {
   return data;
 }
 
+export async function adminLogout() {
+  const { data } = await client.post("/api/admin/logout");
+  return data;
+}
+
 export async function adminSetPasscode(old, next) {
   const { data } = await client.post("/api/admin/passcode", { old, new: next });
+  return data;
+}
+
+// 现在哪些浏览器/机器登录着后台（要登录态才能读）
+export async function adminSessions() {
+  const { data } = await client.get("/api/admin/sessions");
+  return data;
+}
+
+export async function adminRevokeSession(ref) {
+  const { data } = await client.delete(`/api/admin/sessions/${encodeURIComponent(ref)}`);
   return data;
 }
 
@@ -315,10 +302,10 @@ export async function adminTasks(params = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// 租户与密钥（后台侧写操作在 /api/admin/tenants*，要 X-Admin-Token）
+// 租户与密钥（后台侧写操作在 /api/admin/tenants*，凭的是那一枚会话 cookie）
 // ---------------------------------------------------------------------------
 
-// 列表是只读的那一屏（和 /api/admin/tasks 同一口径），所以不要 token；
+// 列表是只读的那一屏（和 /api/admin/tasks 同一口径）：浏览器自动带 cookie，脚本带 X-Admin-Token；
 // 它不含密钥明文，只有 key_hint 前缀。
 export async function adminTenants(range = {}) {
   const { data } = await client.get("/api/admin/tenants", { params: range });
@@ -340,7 +327,7 @@ export async function adminRotateTenantKey(tenantId) {
   return data;
 }
 
-// 大模型清单。读接口不要 X-Admin-Token（这一屏没有凭证明文），写接口 interceptor 会带上。
+// 大模型清单。读接口只要 API Key（这一屏没有凭证明文）；写接口在浏览器里靠 cookie，在脚本里靠 X-Admin-Token。
 export async function adminModels() {
   const { data } = await client.get("/api/admin/models");
   return data; // { ok, data:{items,total,registered,unregistered,purposes,thinking_choices,note} }

@@ -7,8 +7,14 @@
 - 租户密钥（``common/tenants.py`` 发的 ``qk-`` 开头那把）走同一道依赖：命中租户表
   就放行，并把这一家的信息挂到 ``request.state.tenant`` 上。它是**独立凭证**，
   所以即使全局密钥没配、或和这把不一样，也照样能用。
+- 后台会话（``common/admin_sessions.py``：浏览器放 HttpOnly cookie，脚本放
+  ``X-Admin-Token``）也是这一道门的合法凭证。这一条是给「换台电脑就登不进来」补的：
+  配了 API_KEY 的部署里，浏览器不该先被要求粘一把只存在于本机 localStorage 的密钥 ——
+  口令登录换来的会话就够，第二道门验的还是同一串。
 - 携带方式二选一：``X-API-Key: <key>``（常规调用）/ ``?api_key=<key>``
   （EventSource 不能自定义请求头时的兜底）。
+- ``/api/admin/login``、``/api/admin/session``、``/api/admin/logout`` 不受全局密钥约束：
+  走到这三条时手上还没有任何凭证可带，硬要钥匙等于把门锁在钥匙里面。
 - 都不认识 -> 401；认出是租户但走了内部面 -> 403。
 
 为什么要拦内部面
@@ -23,8 +29,13 @@ import hmac
 
 from fastapi import Header, HTTPException, Query, Request, status
 
+from common import admin_sessions
+
 #: 租户密钥不许走的前缀（编排台 / 后台 / 演示接口）。
 _INTERNAL_PREFIXES = ("/api/flow", "/api/admin", "/api/demo")
+
+#: 登录类入口：进来时手上只有口令，还没有任何凭证，所以这道门要先放过它们。
+_LOGIN_PATHS = ("/api/admin/login", "/api/admin/session", "/api/admin/logout")
 
 
 def _expected_key() -> str | None:
@@ -66,7 +77,23 @@ async def verify_api_key(
             detail="这把租户钥匙已停用或不认识。",
         )
     expected = _expected_key()
+    # 后台会话：浏览器每个请求都自动带 cookie，这里认它，前端就不必再持有一把密钥。
+    # 判定放在全局密钥之前 —— 配了 API_KEY 的部署里，登录过的后台照样要能用。
+    session = await admin_sessions.verify_request(request)
+    if session is not None:
+        # cookie 是浏览器会自动带的，跨站页面也借得到；所以写类方法必须同源，否则
+        # 某个恶意页面点一下，就等于以登录状态改了配置、起了花钱任务。
+        if (admin_sessions.came_from_cookie(request)
+                and request.method.upper() in admin_sessions.UNSAFE_METHODS
+                and not admin_sessions.same_origin(request)):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="后台会话 cookie 不接受跨站写请求（Origin 对不上）。",
+            )
+        return
     if not expected:  # 未配置 -> 开发模式放行
+        return
+    if request.url.path in _LOGIN_PATHS:
         return
     if not provided or not hmac.compare_digest(provided, expected):
         raise HTTPException(

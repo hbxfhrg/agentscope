@@ -1433,6 +1433,36 @@ class TimeWindowTimezoneTest(unittest.TestCase):
                                              "Asia/Shanghai"))
         self.assertIsNone(core.in_time_range("不是时间", self.NIGHT, "Asia/Shanghai"))
 
+    def test_date_only_is_unknown_not_midnight(self) -> None:
+        """只有日期没有时刻：fromisoformat 会补 00:00，跨天窗就一律判「在时段内」。
+
+        抓图路径常是 ``…/2026-11-16/xxx.jpg``，文件名那一层拿到的就是这种串，所以它必须
+        回判不了，而不是回一个补出来的零点。真到 00:00 的那一条照样要判得住。
+        """
+        for date_only in ("2026-11-16", "20261116", "2026-11-16T", "2026-11-16 "):
+            self.assertIsNone(core.in_time_range(date_only, self.NIGHT), date_only)
+            self.assertIsNone(core.in_time_range(date_only, {"start": "09:00",
+                                                              "end": "18:00"}), date_only)
+        self.assertIs(core.in_time_range("2026-11-16T00:00:00", self.NIGHT), True)
+        self.assertIs(core.in_time_range("2026-11-16T12:00:00", self.NIGHT), False)
+
+    def test_basic_format_and_hour_only_still_judge(self) -> None:
+        """分隔符后有数字就算带时刻：基本格式 ``20261116T233205``、只到时的 ``T23`` 都要判。"""
+        self.assertIs(core.in_time_range("20261116T233205", self.NIGHT), True)
+        self.assertIs(core.in_time_range("2026-11-16T23", self.NIGHT), True)
+        self.assertIs(core.in_time_range("2026-11-16T09", self.NIGHT), False)
+
+    def test_date_only_still_returns_the_other_hits(self) -> None:
+        """判不了时间不影响别的命中条件：关注命中照旧回，时段那一格回 null 给宏视判。"""
+        p = {"has_valuable_target": True, "detected_events": ["人员进入"],
+             "scene": "商铺/门店", "targets": [], "summary": "有人进店", "rationale": ""}
+        cfg = {"focus_events": ["人员进入"], "time_range": self.NIGHT}
+        out = core.match(p, cfg, "2026-11-16")
+        self.assertIsNone(out["time_in_range"])
+        self.assertEqual(out["focus_hit"], ["人员进入"])
+        self.assertTrue(out["suggest_alarm"])
+        self.assertNotIn("时间段", out["business_reason"])
+
     def test_match_echoes_captured_at_and_honours_tz(self) -> None:
         """判定那一步要把拍摄时间原样带回去，且用的是同一个时区口径。"""
         p = {"has_valuable_target": True, "detected_events": ["人员进入"],

@@ -157,7 +157,7 @@ export default function SettingsConfig() {
                 {k}
               </code>
             ))}
-            <div>重启方式：停掉服务再起来（<code style={{ background: "#f6f8fa", padding: "1px 5px", borderRadius: 4 }}>cd app && python main.py</code>）—— 仓库根那个 dev.ps1 起的是 examples/agent_service，不是这个服务。</div>
+            <div>重启方式：<code style={{ background: "#f6f8fa", padding: "1px 5px", borderRadius: 4 }}>.\scripts\restart.ps1</code>（仓库根跑；起完回显代码指纹，当场能看见换成没换成）；手工起是 <code style={{ background: "#f6f8fa", padding: "1px 5px", borderRadius: 4 }}>cd app && python main.py</code>。</div>
           </div>
         </Panel>
       )}

@@ -643,6 +643,18 @@ async def suggest_regions(image_src: str, *,
 # 规则匹配（确定性计算：AI 只做感知，匹配判定可回归）
 # ---------------------------------------------------------------------------
 
+def _has_clock(raw: str) -> bool:
+    """串里到底有没有时刻部分：日期与时刻的分隔符（``T``/``t``/空格）后面还有数字。
+
+    要这一条是因为 ``fromisoformat`` 对只有日期的串也 succeeds，并把时刻补成 00:00 ——
+    于是跨天窗「22:00~08:00」对一条 ``2026-11-16`` 一律回「在时段内」，白天窗一律回
+    「不在」，看着像判过了，其实是拿一个补出来的零点判的。分隔符后必须还有数字，是为了
+    认下 ``20261116T233205`` 这种基本格式，同时拒掉 ``2026-11-16T`` 这种半截写法。
+    """
+    return any(any(c.isdigit() for c in raw[i + 1:])
+               for i in (raw.find("T"), raw.find("t"), raw.find(" ")) if i >= 0)
+
+
 def in_time_range(captured_at: str | None, tr: dict | None,
                   tz: str | None = None) -> bool | None:
     """拍摄时间是否在检测时段内；无法判断返回 None。tr={"start","end"}，start>end 为跨天。
@@ -654,12 +666,19 @@ def in_time_range(captured_at: str | None, tr: dict | None,
     ``tz`` 留空 = 认时间戳自带的偏移（时间戳本来就是设备当地时间时这样是对的）；时间戳
     不带偏移时无从换算，按原样比。时区名认不出来同样返回 None —— 判不了就说判不了，
     不要拿一个错的小时数去替用户决定要不要告警。
+
+    回 None 的四种情形：没给时间戳、没配时段、格式认不出、**只有日期没有时刻**。最后
+    那种在真实链路里最可能出现的是文件名（抓图路径常是 ``…/2026-11-16/xxx.jpg``），
+    见 :func:`_has_clock`。
     """
-    if not captured_at or not tr:
+    body = str(captured_at or "")
+    if not body or not tr:
         return None
     try:
-        dt = datetime.fromisoformat(str(captured_at).replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(body.replace("Z", "+00:00"))
     except ValueError:
+        return None
+    if not _has_clock(body):
         return None
     if tz and dt.tzinfo is not None:
         try:

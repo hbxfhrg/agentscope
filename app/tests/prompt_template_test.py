@@ -6,9 +6,15 @@
 为什么能自己吞掉、``format_map`` 为什么不炸、字面化为什么数得出来。写不出这些用例，
 下一层（别的流程接进来）就只能靠人肉对正文。
 """
+import os
+import sys
 import unittest
 
-from common import prompt_template as pt
+_APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _APP_ROOT not in sys.path:
+    sys.path.insert(0, _APP_ROOT)
+
+from common import prompt_template as pt  # noqa: E402
 
 
 class SlotsTest(unittest.TestCase):

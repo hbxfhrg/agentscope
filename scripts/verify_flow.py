@@ -40,8 +40,10 @@
   跑完开发库仍回到跑前状态。
   两层开跑前都先比一次代码指纹（``common/code_stamp.py``）：入口在 Windows 上不开
   reload，服务里可能是旧进程，那种情况按 WARN 说「跑 scripts/restart.ps1」，不冒充验过。
-- **admin**：真实服务的 `/api/admin/*`，覆盖「两道门（API Key + 后台口令/token）、
-  配置改了立刻生效、报表只读」。**写过的项在收尾全部 reset**，临时引导的口令也删掉，
+- **admin**：真实服务的 ``/api/admin/*``，覆盖「两道门（API Key + 后台口令换来的会话）、
+  配置改了立刻生效、报表只读」。会话是 ``flow_admin_sessions`` 里的一行，浏览器拿 HttpOnly
+  cookie、探针拿响应里那一次性的 ``token`` 走 ``X-Admin-Token``。
+  **写过的项在收尾全部 reset**，临时引导的口令也删掉，探针自己那一台的会话也撤销；
   跑完开发库回到跑前状态；清理只调 plan / dry_run，绝不真删。
   这一层里另有一段租户：在真 MySQL 上把「发钥匙 → 拿这把钥匙提交一条 ``passenger_flow``
   （一步模型都不调、挂起在人工确认，是唯一免费落 ``tenant_id`` 的入口）→ 门户只看得到自己
@@ -149,7 +151,7 @@ def layer_contract(rep: Report) -> bool:
     for mod, expect in (("tests.flow_runtime_test", 24), ("tests.flow_api_test", 17),
                         ("tests.engine_cache_test", 15),
                         ("tests.engine_retry_test", 10),
-                        ("tests.admin_api_test", 23), ("tests.flow_symbols_test", 18),
+                        ("tests.admin_api_test", 35), ("tests.flow_symbols_test", 18),
                         ("tests.tag_extract_test", 60), ("tests.flow_discovery_test", 10),
                         ("tests.prompt_config_test", 81), ("tests.runtime_nodes_test", 39),
                         ("tests.flow_params_test", 28), ("tests.llm_client_test", 31),
@@ -1238,6 +1240,10 @@ def layer_admin(rep: Report) -> bool:
     key = _api_key()
     c = httpx.Client(base_url=_BASE, headers={"X-API-Key": key}, timeout=30)
     anon = httpx.Client(base_url=_BASE, timeout=30)
+    # 登录/引导走这一把一次性的客户端：服务端下发的会话是一枚 cookie，落在这个探针
+    # 自己的 jar 里就变成「已经登录的浏览器」，后面「无 token 的写接口 401」那两条
+    # 断言测的不再是它们要测的事。cookie 这条路自己有一项判定（见下面 sessions）。
+    probe = httpx.Client(base_url=_BASE, headers={"X-API-Key": key}, timeout=30)
     wrote: list[str] = []          # 需要收尾 reset 的键
     token = ""
     bootstrapped = False           # 口令是探针临时设的，收尾要删
@@ -1264,8 +1270,8 @@ def layer_admin(rep: Report) -> bool:
         # 2. 第二道门：拿到管理 token
         if base_passcode:
             rep.check("错口令登录被拒 401",
-                      c.post("/api/admin/login",
-                             json={"passcode": "definitely-wrong"}).status_code == 401)
+                      probe.post("/api/admin/login",
+                                 json={"passcode": "definitely-wrong"}).status_code == 401)
             # 口令只可能来自进程环境：库里存的是 PBKDF2 哈希，读不出原文。两个变量名
             # 都当候选试（QC_ADMIN_PASSCODE 是探针专用，ADMIN_PASSCODE 是本机习惯名），
             # 原值一律不进日志 —— 判定只看状态码和 ok 字段。
@@ -1273,11 +1279,18 @@ def layer_admin(rep: Report) -> bool:
                           (os.getenv("QC_ADMIN_PASSCODE"), os.getenv("ADMIN_PASSCODE"))
                           if (v or "").strip()), "")
             if given:
-                lr = c.post("/api/admin/login", json={"passcode": given})
+                lr = probe.post("/api/admin/login", json={"passcode": given})
                 body = lr.json() if "json" in (lr.headers.get("content-type") or "") else {}
                 token = (body.get("data") or {}).get("token") or ""
                 if lr.status_code == 200 and body.get("ok") is True and token:
                     rep.check("正确口令换到 token", True)
+                    # cookie 这条路是浏览器真正走的那条：只带它、不带 X-API-Key，
+                    # 读接口也该放行。名字来自 app/common/admin_sessions.COOKIE_NAME，
+                    # 这一层是黑盒探针，不 import 被测代码，所以在这里按字面写死。
+                    ck = anon.get("/api/admin/sessions",
+                                  cookies={"qc_admin": lr.cookies.get("qc_admin", "")})
+                    rep.check("只带会话 cookie 的后台读接口 200（不要 API Key）",
+                              ck.status_code == 200, ck.text[:150])
                 else:
                     # 接口行为是对的（口令不对就该 401），对不上的是探针拿到的值。
                     # 记 WARN 而不是 FAIL：红的是「这段没验到」，不是「代码坏了」，
@@ -1293,7 +1306,7 @@ def layer_admin(rep: Report) -> bool:
                 rep.skip("登录 token（要 QC_ADMIN_PASSCODE）",
                          "库里已设口令；要覆盖这段就 export QC_ADMIN_PASSCODE=<口令> 再跑")
         else:
-            bp = c.post("/api/admin/passcode", json={"new": "verify-" + _sec.token_hex(8)})
+            bp = probe.post("/api/admin/passcode", json={"new": "verify-" + _sec.token_hex(8)})
             d = bp.json().get("data") or {}
             rep.check("无口令时首次引导可用（此时只靠 API Key 保护）",
                       bp.status_code == 200 and d.get("bootstrap") is True and d.get("token"),
@@ -1315,7 +1328,10 @@ def layer_admin(rep: Report) -> bool:
                             json={"values": {"CALLBACK_MAX_ATTEMPTS": 3}}).status_code == 401)
             rep.check("伪造 token 的写接口 401",
                       c.put("/api/admin/settings",
-                            headers={"X-Admin-Token": f"admin.{int(time.time()) + 999}.deadbeef"},
+                            # 会话认的是 flow_admin_sessions 里那一行，不是串上写的数：
+                            # 编一条形似而库里没有的，照样要拒（旧写法是 admin.<未来时间戳>.<乱码>，
+                            # 那验的是已经被拿掉的无状态 HMAC 串）。
+                            headers={"X-Admin-Token": "as_" + _sec.token_hex(32)},
                             json={"values": {"CALLBACK_MAX_ATTEMPTS": 3}}).status_code == 401)
 
         # 3. 校验：非法值要变成业务错误，而不是 500
@@ -1460,6 +1476,19 @@ def layer_admin(rep: Report) -> bool:
                        headers={"X-Admin-Token": token}, json={"keys": keys})
             except Exception as e:
                 print(f"  [复位] reset 失败，手工检查 flow_settings：{type(e).__name__}: {e}")
+        if token:
+            # 探针这一台的会话收尾撤掉：口令那行被 reset 删了以后，旧会话不该还能开门，
+            # 否则「库里已经没有口令、这台浏览器还登着」就是这次改动留下的那件不该留的事。
+            try:
+                lo = probe.post("/api/admin/logout", headers=auth)
+                rep.check("收尾：探针这台设备的会话已撤销",
+                          _json_body(lo).get("data", {}).get("revoked") == 1, lo.text[:150])
+                rep.check("撤销之后同一 token 401",
+                          c.put("/api/admin/settings", headers=auth,
+                              json={"values": {"CALLBACK_MAX_ATTEMPTS": 3}}).status_code == 401)
+            except Exception as e:
+                print(f"  [复位] 会话撤销失败：{type(e).__name__}: {e}")
+        probe.close()
         after = _get_json(c, "/api/admin/health").get("data") or {}
         rep.check("收尾：覆盖行数回到起始值",
                   int(after.get("override_rows") or 0) == base_overrides,

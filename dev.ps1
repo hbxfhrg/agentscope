@@ -15,8 +15,10 @@
   用法：
     .\dev.ps1            # 搭建/确认 venv+依赖，并验证项目启动(/health)与 Redis 连通
     .\dev.ps1 -Setup    # 仅搭建 venv + 安装依赖（幂等）
-    .\dev.ps1 -Verify   # 仅验证：项目可启动 + Redis 默认连通
-    .\dev.ps1 -Start    # 确保 Redis 运行，并用 venv 启动 examples/agent_service
+    .\dev.ps1 -Verify   # 仅验证：上游包可启动 + Redis 默认连通
+    .\dev.ps1 -Start    # 不起进程：本仓库服务的入口在 scripts\restart.ps1，这里只把它说出来
+
+  本仓库那套流程服务（app/main.py，端口 8000）不从这里起，入口是 .\scripts\restart.ps1。
 #>
 param(
   [switch]$Setup,
@@ -114,13 +116,15 @@ asyncio.run(redis_ok())
 }
 
 function Invoke-Start {
-  if (-not (Test-Path $Py)) { Ensure-Venv }
-  $ok = Ensure-Redis
-  if (-not $ok) { Write-Warning "Redis 未就绪，agent_service 可能无法连接 storage" }
-  $main = Join-Path $Root "examples\agent_service\main.py"
-  if (-not (Test-Path $main)) { throw "未找到 $main" }
-  Write-Host "[start] 启动 agent_service（Ctrl+C 停止）..." -ForegroundColor Green
-  & $Py $main
+  # 这一格以前会拉起 Redis 并用 venv 跑 examples/agent_service/main.py。那是上游包自带的
+  # 演示服务：不读本项目 .env 里的 MySQL，也没有 /api/flow/*，和 :8000 上这套流程看板
+  # 没有关系。它挂着「一键启动」的名字，结果点的人以为起来的就是这个服务，改完 .py 看不
+  # 见变化还得先猜是不是自己没起对。所以这里不再自己拉进程，只把真正的入口说出来。
+  Write-Host "[start] 本仓库的服务不从这里起。入口是仓库根的 scripts\restart.ps1：" -ForegroundColor Cyan
+  Write-Host "  .\scripts\restart.ps1           # 重启服务，等接口起来并回显代码指纹" -ForegroundColor DarkGray
+  Write-Host "  .\scripts\restart.ps1 -Status   # 只看 :8000 现在跑的是哪一版，不动进程" -ForegroundColor DarkGray
+  Write-Host "  cd app && python main.py        # 手工起（前台，端口 8000，能直接看回显）" -ForegroundColor DarkGray
+  Write-Host "[start] examples\agent_service 是上游包的演示服务，要用它时单独跑那个目录的 main.py。" -ForegroundColor DarkGray
 }
 
 # 入口逻辑

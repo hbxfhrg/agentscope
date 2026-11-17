@@ -29,7 +29,7 @@ _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
-from common import settings, task_db, task_repo, tenants  # noqa: E402
+from common import admin_sessions, settings, task_db, task_repo, tenants  # noqa: E402
 
 API_KEY = "***"
 PASSCODE = "admin-1234"
@@ -72,13 +72,22 @@ class TenantApiTest(IsolatedAsyncioTestCase):
         await task_db.dispose_db()
         settings.invalidate()
         tenants.invalidate()
+        # 这套的登录会话留在缓存里走到下一套（另一个库）= 下一套看到不该看到的登录态
+        admin_sessions.forget()
 
     # ------------------------------------------------------------------ 工具
     async def _login(self) -> str:
-        resp = await self.client.post("/api/admin/passcode",
-                                      json={"new": PASSCODE}, headers=self.admin)
-        self.assertEqual(resp.status_code, 200, resp.text)
-        return resp.json()["data"]["token"]
+        """引导口令并拿回会话号明文，且不让那枚 cookie 落到 self.client 上。
+
+        ``/api/admin/passcode`` 首次引导会顺手发一次登录：cookie 进了 self.client 的
+        jar，之后每个请求都是「已登录的浏览器」，「不带钥匙就该 401」那类判据就测不到了。
+        """
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
+                                    base_url="http://svc", timeout=30) as one:
+            resp = await one.post("/api/admin/passcode",
+                                  json={"new": PASSCODE}, headers=self.admin)
+            self.assertEqual(resp.status_code, 200, resp.text)
+            return resp.json()["data"]["token"]
 
     async def _tenant(self, name: str) -> dict:
         """经后台接口发一家租户，返回 ``{tenant_id, api_key, headers}``。"""

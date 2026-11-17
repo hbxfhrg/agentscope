@@ -361,6 +361,42 @@ class FlowSettingRow(Base):
     __table_args__ = ({"comment": "流程配置覆盖表"},)
 
 
+class FlowAdminSessionRow(Base):
+    """后台登录会话：一行 = 一个浏览器/一台机器。
+
+    为什么要有这张表：口令只存在 ``flow_settings`` 的哈希里，登录态原先是本机
+    localStorage 上的一串无状态 HMAC —— 换台电脑就得重登，谁也说不清「现在谁登着」，
+    要踢掉某个人只能改口令把所有人一起踢。落库之后这三件事都变成一行数据。
+
+    主键是会话号的 SHA-256，不是会话号本身：库里被读走也拿不到能用的凭证。
+    ``ref`` 是给人看的短编号（撤销接口按它认，16 位以内不会撞），跟凭证无关。
+    """
+
+    __tablename__ = "flow_admin_sessions"
+
+    token_hash: Mapped[str] = mapped_column(
+        String(64), primary_key=True, comment="会话号的 SHA-256",
+    )
+    ref: Mapped[str] = mapped_column(String(16), nullable=False, unique=True, comment="短编号")
+    ua: Mapped[str | None] = mapped_column(String(200), comment="浏览器串")
+    ip: Mapped[str | None] = mapped_column(String(64), comment="来源地址")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, comment="登录时间",
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, comment="最近使用时间",
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, comment="过期时间")
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime, comment="撤销时间（空=还在登录状态）",
+    )
+
+    __table_args__ = (
+        Index("ix_admin_sessions_expires", "expires_at"),
+        {"comment": "后台登录会话表"},
+    )
+
+
 class FlowPromptOverrideRow(Base):
     """提示词分段覆盖：主键 ``(flow_type, node, part)``，一行一段。
 
@@ -854,19 +890,22 @@ def _patch_aiomysql_bytes_escape() -> bool:
     表现完全不像是驱动问题：流程第一步 ``receive`` 只发出一个 start 事件就没了下文，
     任务反复重跑、看板只剩「pending」。
 
-    两边都已是最新发行版（aiomysql 0.3.2 / PyMySQL 1.2.3），升级解决不了；
-    换回的实现就是 PyMySQL 自己的 ``escape_bytes``（产出 ``_binary X'<hex>'``），
-    与 aiomysql 当年想要的语义一致。只在名字确实坏了的时候才动手，
-    所以新旧 PyMySQL 上都是无害的。
+    两边都已是最新发行版（aiomysql 0.3.2 / PyMySQL 1.2.3），升级解决不了。补回去的实现
+    是自己拼 ``_binary X'<hex>'``，不借用 ``pymysql.converters.escape_bytes``：1.1.x 的
+    那一版把 bytes 当 ascii 文本转义，正好的 gzip 字节会被转坏成一段乱码，1.2.x 的才产出
+    hex 前缀形式。只在名字确实坏了的时候才动手，所以新旧 PyMySQL 上都是无害的。
     """
     try:
         import aiomysql.connection as amc
-        from pymysql.converters import escape_bytes
     except ImportError:  # 本机没装驱动（纯 SQLite 跑法）
         return False
     if callable(getattr(amc, "escape_bytes_prefixed", None)):
         return False
-    amc.escape_bytes_prefixed = lambda obj: escape_bytes(obj)
+
+    def _escape_bytes_prefixed(obj: bytes) -> str:
+        return "_binary X'%s'" % bytes(obj).hex()
+
+    amc.escape_bytes_prefixed = _escape_bytes_prefixed
     print("[task_db] 已补上 aiomysql 的 bytes 转义（PyMySQL 1.2.x 把别名换成了字符串）",
           flush=True)
     return True

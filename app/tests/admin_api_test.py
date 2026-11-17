@@ -31,7 +31,7 @@ _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
-from common import code_stamp, result_refs, retention, settings, task_db, task_repo, worker  # noqa: E402
+from common import admin_sessions, code_stamp, result_refs, retention, settings, task_db, task_repo, worker  # noqa: E402
 from common.task_db import utcnow  # noqa: E402
 
 API_KEY = "***"
@@ -90,6 +90,9 @@ class AdminApiTest(IsolatedAsyncioTestCase):
                 os.environ[key] = saved
         await task_db.dispose_db()
         settings.invalidate()
+        # 会话缓存跟着这套的临时库一起走：留到下一套（另一个库、另一个 API_KEY）就是
+        # 「上一个库发的会话在这个库还认」，那一红看着像鉴权坏了。
+        admin_sessions.forget()
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
     # ------------------------------------------------------------------ 工具
@@ -99,11 +102,21 @@ class AdminApiTest(IsolatedAsyncioTestCase):
         return await self.client.request(method, url, json=json_body, headers=headers)
 
     async def bootstrapped(self) -> str:
-        """设好口令并返回一个合法 admin token。"""
-        resp = await self.api("POST", "/api/admin/passcode",
-                              json_body={"new": PASSCODE})
+        """设好口令并登进来一次，返回会话号明文（同时存 self.token / self.ref）。
+
+        这里用一个一次性的客户端：口令引导那一步顺手发的那枚 cookie 不该落到
+        ``self.client`` 上 —— 落了的话，之后每个请求都变成「已经登录的浏览器」，
+        「不带 token 就该 401」那几条断言测的就不再是它们要测的那件事了。
+        """
+        transport = httpx.ASGITransport(app=self.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://svc",
+                                    headers={"X-API-Key": API_KEY},
+                                    timeout=10) as one:
+            resp = await one.post("/api/admin/passcode", json={"new": PASSCODE})
         self.assertEqual(resp.status_code, 200, resp.text)
-        return resp.json()["data"]["token"]
+        self.token = resp.json()["data"]["token"]
+        self.ref = resp.json()["data"]["ref"]
+        return self.token
 
     async def drive(self, biz_key: str, *, flow_type: str = "badge_qc",
                     callback_url: str | None = None, outcome: str = "succeeded",
@@ -281,7 +294,105 @@ class AdminApiTest(IsolatedAsyncioTestCase):
         body = resp.text
         self.assertNotIn(PASSCODE, body)
         self.assertIn("pbkdf2$", settings.passcode_hash())
-        self.assertEqual(token.split(".")[0], "admin")
+        # 会话号是新前缀（旧的是 admin.<exp>.<HMAC> 无状态串，已经删掉了），
+        # 浏览器拿的是 HttpOnly cookie，脚本用的是这里回的一次性明文。
+        self.assertTrue(token.startswith("as_"), token)
+        again = resp.json()["data"]["token"]
+        self.assertEqual(resp.cookies.get(admin_sessions.COOKIE_NAME), again)
+
+    async def test_cookie_session_without_api_key_header(self) -> None:
+        """登录过的浏览器不该再被要求粘一把全局密钥 —— 每个请求都自动带 cookie。"""
+        await self.bootstrapped()
+        transport = httpx.ASGITransport(app=self.app)
+        # 钥匙留在本机：这一台只带 cookie，X-API-Key 一个都不带。
+        async with httpx.AsyncClient(transport=transport, base_url="http://svc",
+                                   cookies={admin_sessions.COOKIE_NAME: self.token},
+                                   timeout=10) as ck:
+            resp = await ck.get("/api/admin/sessions")
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertTrue(resp.json()["ok"])
+
+            resp = await ck.put("/api/admin/settings",
+                                json={"values": {"FLOW_STEP_PREVIEW_CHARS": "321"}})
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertEqual(settings.get_int("FLOW_STEP_PREVIEW_CHARS"), 321)
+
+    async def test_cookie_write_from_other_origin_blocked(self) -> None:
+        """cookie 会自动带上，所以写类方法要同源；X-Admin-Token 是显式带的，不受这条约束。"""
+        await self.bootstrapped()
+        transport = httpx.ASGITransport(app=self.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://svc",
+                                   cookies={admin_sessions.COOKIE_NAME: self.token},
+                                   timeout=10) as ck:
+            resp = await ck.put("/api/admin/settings",
+                                 json={"values": {"FLOW_STEP_PREVIEW_CHARS": "111"}},
+                                 headers={"Origin": "https://evil.example"})
+            self.assertEqual(resp.status_code, 403, resp.text)
+            self.assertIn("跨站", resp.json()["detail"])
+            # 不带 Origin/Referer 的请求不是浏览器发的（脚本、探针），照旧放行
+            resp = await ck.put("/api/admin/settings",
+                                 json={"values": {"FLOW_STEP_PREVIEW_CHARS": "112"}})
+            self.assertEqual(resp.status_code, 200, resp.text)
+
+    async def test_sessions_list_and_revoke(self) -> None:
+        """「现在谁登着」+「把某一台踢掉」：列表只给编号，撤销之后那一台立刻 401。"""
+        await self.bootstrapped()
+        other = await admin_sessions.create("as-others-device", ua="Mozilla/5.0 (Other)",
+                                                 ip="10.1.2.3")
+        resp = await self.api("GET", "/api/admin/sessions", token=self.token)
+        self.assertEqual(resp.status_code, 200, resp.text)
+        data = resp.json()["data"]
+        refs = {it["ref"]: it for it in data["items"]}
+        self.assertIn(other["ref"], refs)
+        self.assertTrue(refs[self.ref]["current"], "自己那一行要标出来")
+        self.assertEqual(refs[other["ref"]]["ua"], "Mozilla/5.0 (Other)")
+        # 会话号明文永远不出现在列表里，拿到列表也复制不出一次登录
+        self.assertNotIn("as-others-device", resp.text)
+
+        resp = await self.api("DELETE", f"/api/admin/sessions/{other['ref']}",
+                               token=self.token)
+        self.assertTrue(resp.json()["ok"], resp.text)
+        resp = await self.api("PUT", "/api/admin/settings", token="as-others-device",
+                               json_body={"values": {"FLOW_STEP_PREVIEW_CHARS": "55"}})
+        self.assertEqual(resp.status_code, 401, "被撤销的那台不该还能写设置")
+        # 同一编号再撤一次：那行已经不算数了，回的是业务错误不是 500
+        resp = await self.api("DELETE", f"/api/admin/sessions/{other['ref']}",
+                               token=self.token)
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.json()["ok"])
+
+    async def test_logout_revokes_only_this_device(self) -> None:
+        await self.bootstrapped()
+        await admin_sessions.create("as-another-box")
+        resp = await self.api("POST", "/api/admin/logout", token=self.token)
+        self.assertEqual(resp.json()["data"]["revoked"], 1, resp.text)
+        # 退出只撤自己这一台；那一行在库里已经是 revoked_at
+        self.assertIsNone(await admin_sessions.verify(self.token))
+        self.assertIsNotNone(await admin_sessions.verify("as-another-box"))
+
+        resp = await self.api("GET", "/api/admin/sessions", token="as-another-box")
+        self.assertEqual(resp.status_code, 200, "别人的会话不受这台退出影响")
+
+    async def test_passcode_change_revokes_others_keeps_operator(self) -> None:
+        """换口令 = 换钥匙：除正在操作的这一台，其余登录当场失效。"""
+        await self.bootstrapped()
+        bystander = "as-still-on-old-passcode"
+        await admin_sessions.create(bystander)
+        # 用「已登录」这条路改口令，且不带上别人手里那把旧钥匙
+        resp = await self.api("POST", "/api/admin/passcode", token=self.token,
+                              json_body={"new": "second-4567"})
+        self.assertTrue(resp.json()["ok"], resp.text)
+        self.assertGreaterEqual(resp.json()["data"]["revoked_others"], 1)
+
+        # 旧会话在换过口令之后还能用 = 这条改动没起作用
+        resp = await self.api("GET", "/api/admin/sessions", token=bystander)
+        self.assertEqual(resp.status_code, 401, resp.text)
+
+        # 正在操作的那一台被留在里面，否则改完立刻掉回登录页，看不出改成功了
+        resp = await self.api("GET", "/api/admin/session", token=self.token)
+        self.assertTrue(resp.json()["data"]["logged_in"], resp.text)
+        resp = await self.api("POST", "/api/admin/login", json_body={"passcode": "second-4567"})
+        self.assertTrue(resp.json()["ok"], resp.text)
 
     async def test_token_gates_writes(self) -> None:
         token = await self.bootstrapped()
@@ -310,18 +421,20 @@ class AdminApiTest(IsolatedAsyncioTestCase):
         self.assertFalse(resp.json()["ok"])
 
     async def test_expired_and_forged_tokens_rejected(self) -> None:
-        token = await self.bootstrapped()
-        exp = int(asyncio.get_event_loop().time())  # 无关值，只为构造过期串
-        expired = settings.sign_token(f"admin.{exp - 10}", settings.token_secret())
-        forged = "admin.9999999999" + token[-8:]
-        for bad in (expired, forged, "nonsense"):
+        await self.bootstrapped()
+        # 过期：库里真有一行，但 expires_at 在过去（旧写法是靠 HMAC 串里编个过去的时间戳，
+        # 那个函数已经删了 —— 会话认的是库里的行，不是串上写的数）
+        expired = "as-expired-row"
+        await admin_sessions.create(expired, ttl_secs=-10)
+        forged = "as-" + "0" * 32          # 库里没有这一行，格式对也进不来
+        for bad in (expired, forged, "nonsense", self.token[:-2]):
             resp = await self.api("PUT", "/api/admin/settings", token=bad,
                                   json_body={"values": {"FLOW_STEP_PREVIEW_CHARS": "1"}})
             self.assertEqual(resp.status_code, 401, bad)
 
     async def test_passcode_change_needs_old_or_token(self) -> None:
         token = await self.bootstrapped()
-        # 已有口令：既不带对原口令也不带 token → 拒绝
+        # 已有口令：既不带对原口令也不带会话 → 拒绝
         resp = await self.api("POST", "/api/admin/passcode",
                               json_body={"old": "bad", "new": "another-123"})
         self.assertEqual(resp.status_code, 200)
@@ -335,14 +448,14 @@ class AdminApiTest(IsolatedAsyncioTestCase):
         resp = await self.api("POST", "/api/admin/passcode",
                               json_body={"old": PASSCODE, "new": "second-4567"})
         self.assertTrue(resp.json()["ok"], resp.text)
-        # 库里还没有口令时，token 由 API_KEY 签；设过口令后仍然如此。
-        # 换口令不会让已登录会话失效，换 API_KEY 才会 —— 页面上要说清楚。
-        resp = await self.api("PUT", "/api/admin/settings", token=token,
-                              json_body={"values": {"FLOW_STEP_PREVIEW_CHARS": "88"}})
-        self.assertEqual(resp.status_code, 200, resp.text)
-        resp = await self.api("POST", "/api/admin/login",
-                              json_body={"passcode": "second-4567"})
-        self.assertTrue(resp.json()["ok"], resp.text)
+        # 只带 API_KEY、没有会话也没带原口令：这条是首次引导那扇门，口令已经设过了，
+        # 所以要拒 —— 否则拿到密钥的人能直接把口令提走。
+        transport = httpx.ASGITransport(app=self.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://svc",
+                                   headers={"X-API-Key": API_KEY}, timeout=10) as keyed:
+            resp = await keyed.post("/api/admin/passcode",
+                                    json={"old": "", "new": "third-7890"})
+            self.assertFalse(resp.json()["ok"], resp.text)
 
     # ================================================================== 3 读接口
     async def test_settings_list_shape(self) -> None:

@@ -29,7 +29,7 @@ if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
 from common import llm_client as ll  # noqa: E402
-from common import models, settings, task_db, tenants  # noqa: E402
+from common import admin_sessions, models, settings, task_db, tenants  # noqa: E402
 
 API_KEY = "***"
 PASSCODE = "admin-1234"
@@ -69,10 +69,16 @@ class ModelApiTest(IsolatedAsyncioTestCase):
             transport=httpx.ASGITransport(app=self.app),
             base_url="http://svc", timeout=30)
         self.admin = {"X-API-Key": API_KEY}
-        resp = await self.client.post("/api/admin/passcode",
-                                      json={"new": PASSCODE}, headers=self.admin)
-        self.assertEqual(resp.status_code, 200, resp.text)
-        self.write = {**self.admin, "X-Admin-Token": resp.json()["data"]["token"]}
+        # 引导口令用一个一次性的客户端：服务端随登录下发的那枚会话 cookie 一旦落进
+        # self.client 的 jar，这个 client 之后每个请求都变成「已经登录的浏览器」，
+        # 「不带密钥就该 401」「写接口要登录态」那两条判据要测的东西就测不到了。
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
+                                    base_url="http://svc", timeout=30) as one:
+            resp = await one.post("/api/admin/passcode",
+                                  json={"new": PASSCODE}, headers=self.admin)
+            self.assertEqual(resp.status_code, 200, resp.text)
+            issued = resp.json()["data"]["token"]
+        self.write = {**self.admin, "X-Admin-Token": issued}
 
     async def asyncTearDown(self) -> None:
         for k, v in self._env.items():
@@ -84,6 +90,8 @@ class ModelApiTest(IsolatedAsyncioTestCase):
         await task_db.dispose_db()
         settings.invalidate()
         tenants.invalidate()
+        # 这套的登录会话留在缓存里走到下一套（另一个库）= 下一套看到不该看到的登录态
+        admin_sessions.forget()
         models._cache.clear()
         models._loaded_at = 0.0
 

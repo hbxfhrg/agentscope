@@ -1,26 +1,27 @@
 """后台管理接口：设置中心、概览、任务检索、回调重投、保留窗口清理。
 
 挂载方式沿用 ``api/__init__.py`` 的自动发现 —— 本文件里的 ``router`` 会被自动包进
-带 ``verify_api_key`` 的父路由，所以这些接口**先要过 API Key，再要过管理口令**。
+带 ``verify_api_key`` 的父路由，所以这些接口**先要过第一道门，再要过管理会话**。
 
-管理口令为什么和 API Key 分开：API Key 是「服务对服务」的凭证，前端 ``api.js`` 里那个
-值任何人都能从打包产物里翻出来；它挡得住外网乱调，挡不住拿到 key 的人改配置。所以
-写类接口一律再要一个 ``X-Admin-Token``，由 ``/api/admin/login`` 用后台口令换发。
+管理口令为什么和 API Key 分开：API Key 是「服务对服务」的凭证，谁拿到它谁就能调业务
+接口；它挡得住外网乱调，挡不住拿着 key 的人改配置。所以写类接口一律再要一次登录，
+由 ``/api/admin/login`` 用后台口令换发。
 
-口令本身只存 PBKDF2 哈希（``flow_settings.ADMIN_PASSCODE``），不可回读；token 是无状态
-HMAC（``admin.<过期时间戳>.<签名>``），签名密钥优先取 API_KEY，没配 API_KEY 才退到口令
-哈希 —— 也就是说正常运行（配了 API_KEY）下改口令不会把已登录会话踢掉，改 API_KEY 才会；
-没配 API_KEY 的开发模式下，改口令等于换钥匙，要重新登录。
+口令本身只存 PBKDF2 哈希（``flow_settings.ADMIN_PASSCODE``），不可回读。登录换来的
+不是本机自己算得出的一串，而是 ``flow_admin_sessions`` 里的一行（见
+``common/admin_sessions.py``）：浏览器拿 HttpOnly cookie，脚本拿响应里那一次性的
+``token`` 走 ``X-Admin-Token``。于是「谁登着」列得出来、某一台能单独踢掉，换浏览器
+或换电脑也不再需要本机留着什么秘密 —— 只要口令对，就登得进来。
 """
 from __future__ import annotations
 
 import time
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
-from common import code_stamp, models, retention, runtime, settings, task_db, task_repo, tenants
+from common import admin_sessions, code_stamp, models, retention, runtime, settings, task_db, task_repo, tenants
 from common.result import fail_envelope, ok_envelope
 
 router = APIRouter()
@@ -93,25 +94,66 @@ class ModelPatchBody(BaseModel):
 # ---------------------------------------------------------------------------
 # 管理口令这一层门
 # ---------------------------------------------------------------------------
-def _token_ok(token: str) -> bool:
-    return settings.verify_token(token or "", settings.token_secret()) is not None
+def _is_https(request: Request) -> bool:
+    """该不该给 cookie 打 Secure：直连看 scheme，过反代看 ``X-Forwarded-Proto``。
+
+    本地 :8000 是 http，打了 Secure 浏览器就不存 cookie，登录等于没成功；所以这里
+    只在真的走 https 时才打 —— 不能写死 False，那是把会话明文留在不安全信道上的默认值。
+    """
+    forwarded = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+    return (forwarded or request.url.scheme) == "https"
 
 
-async def require_admin(
-    x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
-    admin_token: str | None = Query(default=None),
-) -> None:
-    """写类接口的第二道门。API Key 已经在父路由上验过了。"""
-    if not _token_ok(x_admin_token or admin_token or ""):
+def _issue_cookie(response: Response, token: str, max_age: int, *, secure: bool) -> None:
+    """把会话号放进 HttpOnly cookie：JS 读不到它，本机也不再留任何凭证。"""
+    response.set_cookie(
+        key=admin_sessions.COOKIE_NAME, value=token, max_age=max_age, path="/",
+        httponly=True, samesite="lax", secure=secure,
+    )
+
+
+async def require_admin(request: Request) -> None:
+    """写类接口的第二道门。API Key / 会话在第一道门上已经过一次，这里只认会话。
+
+    认的是 ``flow_admin_sessions`` 里那一行，不再是本机自己算得出的一串 ——
+    所以后台列得出「谁登着」，也踢得掉单独一个人。
+    """
+    if await admin_sessions.verify_request(request) is None:
         raise HTTPException(
             status_code=401,
-            detail="需要后台登录（先 POST /api/admin/login 换取 X-Admin-Token）",
+            detail="需要后台登录（先 POST /api/admin/login 用口令换会话）",
         )
 
 
+async def _issue_session(request: Request, response: Response) -> tuple[dict, str]:
+    """发一次登录：库里落一行 + 下 cookie，返回 ``(会话视图, 错误说明)``。
+
+    ``flow_admin_sessions`` 是新加的表，DDL 在实例侧跑之前服务不该因为有人登录就 500：
+    错误说明非空时接口回一条业务错误，把「先建表」这件事当场说清楚。
+    """
+    ttl = int(settings.get_int("SESSION_TTL_SECS"))
+    token = admin_sessions.new_token()
+    try:
+        rec = await admin_sessions.create(
+            token,
+            ua=request.headers.get("user-agent") or "",
+            ip=(request.client.host if request.client else "") or "",
+            ttl_secs=ttl,
+        )
+    except Exception as exc:  # noqa: BLE001 - 表缺失/无权限都换成一句能照着办的话
+        return {}, (f"后台会话表写不进去（{type(exc).__name__}）："
+                    "需要先建出 flow_admin_sessions")
+    _issue_cookie(response, token, ttl, secure=_is_https(request))
+    return ({"token": token, "ref": rec["ref"],
+             "expires_at": int(time.time()) + ttl, "ttl_secs": ttl}), ""
+
+
 @router.post("/api/admin/login")
-async def login(body: LoginBody) -> dict:
-    """口令换 token。首次使用（库里还没有口令）时不认任何口令，请先调 set_passcode。"""
+async def login(request: Request, response: Response, body: LoginBody) -> dict:
+    """口令换一次登录：库里落一行会话，浏览器拿 HttpOnly cookie。
+
+    首次使用（库里还没有口令）时不认任何口令，请先调 set_passcode。
+    """
     await settings.load()
     stored = settings.passcode_hash()
     if not stored:
@@ -119,49 +161,105 @@ async def login(body: LoginBody) -> dict:
             "后台口令尚未设置：请先到设置页设一个（POST /api/admin/passcode）")
     if not settings.verify_passcode(stored, body.passcode):
         raise HTTPException(status_code=401, detail="口令不正确")
-    ttl = int(settings.get_int("SESSION_TTL_SECS"))
-    exp = int(time.time()) + ttl
+    issued, err = await _issue_session(request, response)
+    if err:
+        return fail_envelope(err)
+    # ``token`` 是这一次登录的凭证本身：浏览器用不到它（cookie 已经带上），
+    # 但 curl / 探针 / 脚本没有 cookie 罐，靠它继续走 ``X-Admin-Token``。
+    return ok_envelope(issued, valuetype="json")
+
+
+@router.get("/api/admin/session")
+async def session_info(request: Request) -> dict:
+    """口令是否已设、这次请求带没带有效会话 —— 前端据此决定停在登录页还是引导页。"""
+    await settings.load()
+    rec = await admin_sessions.verify_request(request)
     return ok_envelope({
-        "token": settings.sign_token(f"admin.{exp}", settings.token_secret()),
-        "expires_at": exp,
+        "passcode_set": bool(settings.passcode_hash()),
+        "logged_in": rec is not None,
+        "ref": (rec or {}).get("ref", ""),
+        "expires_at": _utc_iso((rec or {}).get("expires_at")),
+    }, valuetype="json")
+
+
+@router.post("/api/admin/logout")
+async def logout(request: Request, response: Response) -> dict:
+    """退出：把自己那一行标成已撤销，并把 cookie 抹掉。"""
+    raw = admin_sessions.raw_from_request(request)
+    n = await admin_sessions.revoke_token(raw) if raw else 0
+    response.delete_cookie(key=admin_sessions.COOKIE_NAME, path="/")
+    return ok_envelope({"revoked": n}, valuetype="json")
+
+
+@router.get("/api/admin/sessions", dependencies=[Depends(require_admin)])
+async def list_sessions(request: Request) -> dict:
+    """现在有哪些浏览器/机器登录着后台，以及哪一行是「我自己」。"""
+    recs = await admin_sessions.list_active()
+    mine = getattr(request.state, "admin_session", None) or {}
+    ttl = int(settings.get_int("SESSION_TTL_SECS"))
+    return ok_envelope({
+        "items": [{
+            "ref": r["ref"],
+            "ua": r["ua"],
+            "ip": r["ip"],
+            "created_at": _utc_iso(r["created_at"]),
+            "last_seen_at": _utc_iso(r["last_seen_at"]),
+            "expires_at": _utc_iso(r["expires_at"]),
+            "current": r["ref"] == mine.get("ref"),
+        } for r in recs],
+        "total": len(recs),
         "ttl_secs": ttl,
     }, valuetype="json")
 
 
-@router.get("/api/admin/session")
-async def session_info() -> dict:
-    """当前是否已登录、口令是否已设置 —— 前端据此决定停在登录页还是设置引导页。"""
-    await settings.load()
-    return ok_envelope({"passcode_set": bool(settings.passcode_hash())},
-                       valuetype="json")
+@router.delete("/api/admin/sessions/{ref}", dependencies=[Depends(require_admin)])
+async def revoke_session(ref: str) -> dict:
+    """踢掉一台设备：只填那一行的 ``revoked_at``，别人的会话不受影响。"""
+    n = await admin_sessions.revoke_ref(ref)
+    if not n:
+        return fail_envelope(f"没有可撤销的会话（{ref}）：已经退出或编号不对")
+    return ok_envelope({"ref": ref, "revoked": n}, valuetype="json")
 
 
 @router.post("/api/admin/passcode")
 async def set_passcode(
+    request: Request,
+    response: Response,
     body: PasscodeBody,
-    x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
 ) -> dict:
     """设置/修改后台口令。
 
     库里还没有口令时（首次引导）只靠 API Key 保护 —— 此时既没有口令可验，也不可能存在
-    合法 token，硬要 require_admin 会死锁。设过之后，必须「带对原口令」或「已登录」
+    合法会话，硬要 require_admin 会死锁。设过之后，必须「带对原口令」或「已登录」
     二选一，否则拿到 API Key 的人就能把自己提上来。
     """
     await settings.load()
     stored = settings.passcode_hash()
+    current_raw = admin_sessions.raw_from_request(request)
+    current = await admin_sessions.verify(current_raw) if current_raw else None
     if stored and not settings.verify_passcode(stored, body.old or ""):
-        if not _token_ok(x_admin_token or ""):
+        if current is None:
             return fail_envelope("原口令不正确（或未登录），拒绝修改")
     await settings.set_passcode(body.new, updated_by="admin")
-    ttl = int(settings.get_int("SESSION_TTL_SECS"))
-    exp = int(time.time()) + ttl
-    # 设完顺手发个 token：省掉「设口令 → 又没登录 → 还要再登一次」的绕路
-    return ok_envelope({
-        "ok": True,
-        "bootstrap": not stored,
-        "token": settings.sign_token(f"admin.{exp}", settings.token_secret()),
-        "expires_at": exp,
-    }, valuetype="json")
+    # 换口令 = 换钥匙。别人手里那把旧钥匙不该还能开门，所以除了正在操作的这一台，
+    # 其余会话当场撤销；正在操作的人留在里面，否则改完立刻掉回登录页，看不出改成功了。
+    try:
+        kicked = await admin_sessions.revoke_all_except(
+            current_raw if current else "")
+    except Exception:  # noqa: BLE001 - 会话表还没建出来时，口令本身已经改成功了
+        kicked = 0
+    if current:
+        return ok_envelope({
+            "ok": True, "bootstrap": False, "revoked_others": kicked,
+            "ref": current["ref"], "expires_at": _utc_iso(current["expires_at"]),
+        }, valuetype="json")
+    # 没有会话的两条路（首次引导、只带对原口令）：顺手发一次登录，
+    # 省掉「设口令 → 又没登录 → 还要再登一次」的绕路
+    issued, err = await _issue_session(request, response)
+    if err:
+        return fail_envelope(err)
+    issued.update({"ok": True, "bootstrap": not stored, "revoked_others": kicked})
+    return ok_envelope(issued, valuetype="json")
 
 
 # ---------------------------------------------------------------------------

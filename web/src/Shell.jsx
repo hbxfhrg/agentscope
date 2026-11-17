@@ -11,8 +11,9 @@ import { buildNav, parseNav } from "./routeHash.js";
 import { SETTINGS_SUBS, pickSub } from "./settingsSubs.js";
 
 // 顶部一级 + 可选的二级（`subs`）：一级只有六个模块，模块里再叠了多件事的那一个用自己的
-// 一条子导航分开。以前「设置」是一屏装了配置项八组表 + 租户与密钥 + 后台口令 + 配置自检，
-// 实测 10,660px ≈ 13.8 个视口，「租户的维护界面在哪」在界面上问不出来 —— 二级菜单是这件事的解。
+// 一条子导航分开。以前「设置」是一屏装了配置项八组表 + 大模型 + 租户与密钥 + 后台口令 +
+// 配置自检，实测 10,660px ≈ 13.8 个视口，「租户的维护界面在哪」在界面上问不出来 ——
+// 二级菜单是这件事的解。
 // subs 的清单在 settingsSubs.js：那一屏自己按同一份选屏，这里只画条，两边不各写一遍。
 const NAV = [
   { hash: "#/run", label: "业务流程台", hint: "上传/输入 → 运行一次 → 实时看进度和结果" },
@@ -23,7 +24,7 @@ const NAV = [
   {
     hash: "#/settings",
     label: "设置",
-    hint: "配置项 / 租户与密钥 / 后台口令 / 配置自检 —— 四屏已拆开，用下面那条二级菜单切",
+    hint: "配置项 / 大模型 / 租户与密钥 / 后台口令 / 配置自检 —— 五屏已拆开，用下面那条二级菜单切",
     subs: SETTINGS_SUBS,
   },
 ];
@@ -44,62 +45,53 @@ function currentNav() {
 
 
 // ---------------------------------------------------------------------------
-// 登录：两道凭证，先 API Key（接口入口），再后台口令（管理接口）
+// 登录：只输后台口令。会话是服务端 flow_admin_sessions 里的一行，浏览器拿 HttpOnly cookie
 // ---------------------------------------------------------------------------
 function Login({ onDone }) {
-  const [key, setKey] = useState(api.getApiKey());
+  // null = 还没读到后端状态。把「没读到」当成「没设置」会在已有口令的机器上摆出
+  // 一个「设置并进入」按钮，点下去只会拿到一句「口令不正确」，让人以为口令错了。
   const [passcodeSet, setPasscodeSet] = useState(null);
   const [pass, setPass] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
-  const probe = useCallback(async (k) => {
+  const probe = useCallback(async () => {
     setErr("");
     try {
-      const r = await api.client.get("/api/admin/session", {
-        headers: { "X-API-Key": k || api.getApiKey() },
-      });
-      if (r.data && r.data.ok) {
-        setPasscodeSet(!!r.data.data.passcode_set);
-        return true;
+      const r = await api.adminSession();
+      if (r && r.ok) {
+        setPasscodeSet(!!r.data.passcode_set);
+        return;
       }
+      setErr(r.error || "读不到后台状态");
     } catch (e) {
-      if (e.response && e.response.status === 401) setErr("API Key 不正确（后端拒了）");
-      else setErr(`连不上后端：${e.message}`);
+      setErr(`连不上后端：${e.message}`);
     }
     setPasscodeSet(null);
-    return false;
   }, []);
 
   useEffect(() => {
     probe();
   }, [probe]);
 
-  async function saveKey() {
-    api.setApiKey(key);
-    await probe(key);
-  }
-
   async function enter() {
     setBusy(true);
+    setErr("");
     try {
-      if (!passcodeSet) {
-        const r = await api.adminSetPasscode(null, pass);
-        if (!r.ok) {
-          setErr(r.error || "设置口令失败");
-          return;
-        }
-        api.setAdminToken(r.data.token, r.data.expires_at);
-        onDone();
-        return;
-      }
-      const r = await api.adminLogin(pass);
+      // 库里没口令 = 第一次部署：这一串直接成为口令并顺手登录（后端只在首次引导时允许）。
+      const r = passcodeSet
+        ? await api.adminLogin(pass)
+        : await api.adminSetPasscode(null, pass);
       if (!r.ok) {
-        setErr(r.error || "登录失败");
+        setErr(r.error || (passcodeSet ? "口令不正确" : "设置口令失败"));
         return;
       }
-      api.setAdminToken(r.data.token, r.data.expires_at);
       onDone();
+    } catch (e) {
+      // 口令错是 401，axios 会抛出来；这里换成一句人话，别把
+      // "Request failed with status code 401" 摆在登录框下面。
+      setErr(e.response && e.response.status === 401
+        ? "口令不正确" : `连不上后端：${e.message}`);
     } finally {
       setBusy(false);
     }
@@ -127,25 +119,14 @@ function Login({ onDone }) {
       >
         <div style={{ fontSize: 17, fontWeight: 600, marginBottom: 4 }}>流程后台</div>
         <div style={{ fontSize: 12, color: C.mute, marginBottom: 16, lineHeight: 1.7 }}>
-          接口密钥 + 后台口令两道门。密钥只存在这台浏览器的 localStorage，不会写进前端源码。
+          后台口令一道门。口令换来的会话存在服务端（<code>flow_admin_sessions</code> 里的一行），
+          浏览器只拿一枚 HttpOnly cookie —— 本机不留任何凭证，换台电脑或换个浏览器，
+          口令对了就登得进来。谁登着、什么时候踢掉某一台，在「设置 → 后台口令」里。
         </div>
 
-        <Field label="API Key（后端 .env / 设置中心里的 API_KEY）">
-          <div style={{ display: "flex", gap: 6 }}>
-            <input
-              type="password"
-              value={key}
-              onChange={(e) => setKey(e.target.value)}
-              placeholder="留空表示后端没配密钥（开发直通）"
-              style={{ ...inputStyle, flex: 1 }}
-            />
-            <Btn onClick={saveKey}>校验</Btn>
-          </div>
-        </Field>
-
-        <div style={{ margin: "12px 0", fontSize: 12 }}>
+        <div style={{ margin: "0 0 12px", fontSize: 12 }}>
           {passcodeSet === null ? (
-            <span style={{ color: C.mute }}>先校验 API Key…</span>
+            <span style={{ color: C.mute }}>正在读后台状态…</span>
           ) : passcodeSet ? (
             <Badge color={C.green}>后台口令已设置</Badge>
           ) : (
@@ -192,15 +173,15 @@ export default function Shell() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  // 有密钥 + token 未过期 = 直接进入，省掉每次刷新都要登一遍
+  // 登录态问服务端：cookie 里那枚会话在 flow_admin_sessions 里还认，就放行。
+  // 不再看本机存过什么 —— 本机什么凭证都没存。
   useEffect(() => {
     (async () => {
-      const token = api.getAdminToken();
-      const exp = api.adminTokenExpiresAt();
-      if (token && exp && exp > Math.floor(Date.now() / 1000)) {
-        setAuthed(true);
-      } else if (token) {
-        api.setAdminToken("");
+      try {
+        const r = await api.adminSession();
+        setAuthed(!!(r && r.ok && r.data.logged_in));
+      } catch {
+        setAuthed(false);
       }
       setChecked(true);
     })();
@@ -257,8 +238,14 @@ export default function Shell() {
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10 }}>
           <span style={{ fontSize: 12, color: C.mute }}>{hintText}</span>
           <Btn
-            onClick={() => {
-              api.setAdminToken("");
+            onClick={async () => {
+              // 先问服务端：撤销失败（后端没起来）就别把人说成已退出，
+              // 否则那台设备在服务端还登着，界面上却显示「退出登录」。
+              try {
+                await api.adminLogout();
+              } catch {
+                return;
+              }
               setAuthed(false);
             }}
           >

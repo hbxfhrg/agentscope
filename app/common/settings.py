@@ -164,12 +164,14 @@ SPEC: dict[str, dict[str, Any]] = {
     "ADMIN_PASSCODE": {
         "label": "后台口令", "group": "鉴权", "kind": "passcode", "hot": True,
         "desc": "管理接口在 API Key 之外的第二道门。库里只存加盐哈希（PBKDF2），"
-                "不存明文、不可回读；忘了只能重新设置覆盖。",
+                "不存明文、不可回读；忘了就重新设一个覆盖掉，改完除本机外所有人的"
+                "登录会话当场失效。",
     },
     "SESSION_TTL_SECS": {
         "label": "后台会话有效期", "group": "鉴权", "kind": "int", "default": 8 * 3600,
         "min": 60, "max": 30 * 86400, "unit": "秒", "hot": True,
-        "desc": "登录换来的 token 多久过期。",
+        "desc": "一次登录在 flow_admin_sessions 里活多久。到期要重新输口令；"
+                "设置页「登录中的设备」能提前踢掉任意一台。",
     },
     # --- 模型调用：所有流程共用的 HTTP 层参数 -------------------------------
     "DASHSCOPE_MODEL": {
@@ -709,21 +711,6 @@ async def ensure_passcode(bootstrap: str) -> bool:
     return True
 
 
-def token_secret() -> str:
-    """登录 token 的签名密钥：用 API_KEY，没有就用口令哈希，都没有则每次进程随机
-    —— 也就是说没配任何密钥时 token 重启即失效，这符合「开发模式」的预期。"""
-    sec = get_secret("API_KEY") or passcode_hash()
-    if sec:
-        return sec
-    global _ephemeral_secret
-    if not _ephemeral_secret:
-        _ephemeral_secret = _secrets.token_hex(16)
-    return _ephemeral_secret
-
-
-_ephemeral_secret = ""
-
-
 async def reset(keys: list[str]) -> int:
     """删掉 DB 覆盖，回落到 env / 默认值。"""
     from sqlalchemy import text
@@ -801,7 +788,7 @@ def list_all() -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# 后台口令与登录 token
+# 后台口令：库里只存哈希
 # ---------------------------------------------------------------------------
 _PBKDF2_ROUNDS = 120_000
 
@@ -823,27 +810,3 @@ def verify_passcode(stored: str, plain: str) -> bool:
         return hmac.compare_digest(dk.hex(), hash_hex)
     except Exception:
         return False
-
-
-def sign_token(payload: str, secret: str) -> str:
-    body = payload.encode("utf-8")
-    sig = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()[:32]
-    return f"{payload}.{sig}"
-
-
-def verify_token(token: str, secret: str) -> str | None:
-    """返回 token 里的 payload（形如 ``admin.<过期时间戳>``），过期或伪造返回 None。"""
-    if not token or "." not in token:
-        return None
-    payload, sig = token.rsplit(".", 1)
-    expect = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"),
-                      hashlib.sha256).hexdigest()[:32]
-    if not hmac.compare_digest(expect, sig):
-        return None
-    try:
-        exp = int(payload.split(".")[-1])
-    except ValueError:
-        return None
-    if exp < int(time.time()):
-        return None
-    return payload

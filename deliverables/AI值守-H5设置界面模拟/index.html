@@ -492,12 +492,16 @@ function draft() {
     region: names.length ? names.join("、") : null,
   };
 }
+function trText(tr) {
+  // 跨天必须写出「次日」：只打 22:00~08:00，读的人得先自己判断这不是填反了，判断错就会手工
+  // 改成 08:00~22:00 —— 夜间时段当场变白天时段。与后端 alarm_core.tr_text 同一口径。
+  if (!tr) return "全天";
+  return tr.start > tr.end ? "当天 " + tr.start + " 至次日 " + tr.end : tr.start + "~" + tr.end;
+}
+function trOpt(a, b) { return trText({start: a, end: b}); }
 function restate(d) {
   const tr = d.time_range;
-  // 跨天回显要写出「次日」：只打 22:00~08:00，读的人得先自己判断这不是写反了。
-  // 场景化那一屏的提示已经是这个口径（见 renderTime 里那句「当天 … 至次日 …」），两屏说法一致。
-  const t = !tr ? "全天" : (tr.start > tr.end ? "当天 " + tr.start + " 至次日 " + tr.end
-                                              : tr.start + "~" + tr.end);
+  const t = trText(tr);
   const parts = [];
   if (d.focus_events.length) parts.push("重点关注：" + d.focus_events.join("、"));
   if (d.mute_events.length) parts.push("勿扰事件：" + d.mute_events.join("、"));
@@ -988,7 +992,7 @@ $("tEnd").addEventListener("change", e => { S.tEnd = e.target.value || "00:00"; 
 
 function renderSaveBar() {
   const d = draft();
-  const t = d.time_range ? d.time_range.start + "~" + d.time_range.end : "全天";
+  const t = trText(d.time_range);
   $("saveSum").innerHTML = "关注 <b>" + d.focus_events.length + "</b> · 勿扰 <b>" + d.mute_events.length + "</b>"
     + (d.mute_abstract ? " · 环境干扰不提醒" : "") + "<br>" + esc(t)
     + (d.region ? " · " + esc(d.region) : " · 整幅画面");
@@ -1006,7 +1010,7 @@ $("btnSave").addEventListener("click", () => {
   $("layerSaved").querySelector("header b").textContent = "已保存";
   $("saveRestate").textContent = restate(d);
   $("saveJson").textContent = JSON.stringify(d, null, 2);
-  $("saveNote").textContent = "模拟保存：场景化配置的写库接口在需求文档 §7.1 的嵌入表格中，尚未拿到；此处只展示将写入的契约字段（scene / focus_events / mute_events / mute_abstract / time_range / region）。";
+  $("saveNote").textContent = "模拟保存：场景化配置的写库接口在需求文档 §7.1 的嵌入表格中，尚未拿到；此处只展示将写入的契约字段（scene / focus_events / mute_events / mute_abstract / time_range / region）。time_range 只填 start / end 两个钟点：跨天由「起点晚于终点」表示，我方在返回里补一格 cross_day 供界面直接渲染（true = 跨到次日），APP 不必填、回传了也不参与判定。";
   openLayer("layerSave");
 });
 $("btnConfirmSave").addEventListener("click", () => {
@@ -1099,12 +1103,12 @@ function demoReply(text) {
     return {status: "clarify", config: cfg,
       reply: "你说的时间段只有一端：从几点到几点结束？另一端你没说明，我不替你补。",
       clarify: {question: "检测时间段到几点结束？",
-        options: from ? ["全天都提醒", from + "~08:00", from + "~18:00"]
-                      : ["全天都提醒", "22:00~08:00", "08:00~22:00"]}};
+        options: from ? ["全天都提醒", trOpt(from, "08:00"), trOpt(from, "18:00")]
+                      : ["全天都提醒", trOpt("22:00", "08:00"), "08:00~22:00"]}};
   }
   return {status: "clarify", config: cfg,
     reply: "需要设置特定时间段吗？如果全天都提醒，请确认。",
-    clarify: {question: "检测时间段怎么设？", options: ["全天都提醒", "22:00~08:00", "08:00~22:00"]}};
+    clarify: {question: "检测时间段怎么设？", options: ["全天都提醒", trOpt("22:00", "08:00"), "08:00~22:00"]}};
 }
 function emptyDraft() {
   return {scene: "未提及", focus_events: [], mute_events: [], mute_abstract: false, time_range: null, region: null};
@@ -1137,7 +1141,7 @@ function renderChat() {
           + cfg.focus_events.map(e => '<span class="tg f">关注 ' + esc(e) + "</span>").join("")
           + cfg.mute_events.map(e => '<span class="tg m">勿扰 ' + esc(e) + "</span>").join("")
           + (cfg.mute_abstract ? '<span class="tg m">环境干扰不提醒</span>' : "")
-          + (cfg.time_range ? '<span class="tg m">' + esc(cfg.time_range.start + "~" + cfg.time_range.end) + "</span>" : '<span class="tg m">全天</span>')
+          + '<span class="tg m">' + esc(trText(cfg.time_range)) + "</span>"
           + "</div>";
       }
       if (st === "clarify" && m.clarify && m.clarify.options && m.clarify.options.length) {
@@ -1185,7 +1189,7 @@ async function answerOpt(key) {
   const cfg = JSON.parse(JSON.stringify(m.config || emptyDraft()));
   if (opt === "全天都提醒") cfg.time_range = null;
   else {
-    const mm = opt.match(/(\d{2}:\d{2})~(\d{2}:\d{2})/);
+    const mm = opt.match(/(\d{2}:\d{2})\s*(?:~|至次日)\s*(\d{2}:\d{2})/);
     if (mm) cfg.time_range = {start: mm[1], end: mm[2]};
   }
   if (S.mode === "live") { await sendLive(opt, cfg); return; }

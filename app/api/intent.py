@@ -104,7 +104,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
                      or core.draft_default())
             payload = {
                 "status": "clarify", "reply": reason,
-                "config": draft,
+                "config": core.with_cross_day(draft),
                 "clarify": {"question": reason,
                             "options": result.get("_suspend_options") or []},
                 "confirm_text": None,
@@ -113,7 +113,8 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
             cfg = (result.get("clarify_time") or {}).get("draft") or core.draft_default()
             text = core.confirm_text(cfg)
             payload = {
-                "status": "pending_confirm", "reply": text, "config": cfg,
+                "status": "pending_confirm", "reply": text,
+                "config": core.with_cross_day(cfg),
                 "clarify": None, "confirm_text": text,
             }
         return ok_envelope({
@@ -125,7 +126,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
     return ok_envelope({
         "session_id": sid, "task_id": result.get("_fid"), "status": "saved",
         "reply": "已保存你的告警配置。",
-        "config": final.get("config"), "clarify": None,
+        "config": core.with_cross_day(final.get("config")), "clarify": None,
         "confirm_text": final.get("confirm_text"),
         "elapsed_ms": elapsed,
     }, valuetype="json")

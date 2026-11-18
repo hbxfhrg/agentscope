@@ -297,12 +297,13 @@ class IntentContractTest(_AlarmBase):
         self.assertEqual(chat.n, 1)
         self.assertEqual(data["status"], "pending_confirm")
         self.assertEqual(data["clarify"], None)
-        self.assertIn("22:00~08:00", data["confirm_text"])
+        self.assertIn("当天 22:00 至次日 08:00", data["confirm_text"])
         self.assertIn("重点关注：人员进入", data["confirm_text"])
         self.assertIn("勿扰事件：宠物出现", data["confirm_text"])
         self.assertEqual(data["config"]["focus_events"], ["人员进入"])
         self.assertEqual(data["config"]["mute_events"], ["宠物出现"])
-        self.assertEqual(data["config"]["time_range"], {"start": "22:00", "end": "08:00"})
+        self.assertEqual(data["config"]["time_range"],
+                         {"start": "22:00", "end": "08:00", "cross_day": True})
         self.assertTrue(data["task_id"])
         self.assertIsInstance(data["elapsed_ms"], int)
 
@@ -323,7 +324,8 @@ class IntentContractTest(_AlarmBase):
                                     "session_id": "sess-clarify"}))
         self.assertEqual(second["status"], "pending_confirm")
         self.assertEqual(second["task_id"], first["task_id"])
-        self.assertEqual(second["config"]["time_range"], {"start": "20:00", "end": "06:00"})
+        self.assertEqual(second["config"]["time_range"],
+                         {"start": "20:00", "end": "06:00", "cross_day": True})
         # 挂起前那句 understand 已经被步骤表缓存，续跑只该多打澄清这一次模型
         self.assertEqual(time_called.n, 1)
         self.assertEqual(time_called.last_user().count("晚上8点到早上6点"), 1)
@@ -343,7 +345,8 @@ class IntentContractTest(_AlarmBase):
             "/api/ai/intent", json={"message": "随便什么时候",
                                     "session_id": "sess-fallback"}))
         self.assertEqual(data["status"], "pending_confirm")
-        self.assertEqual(data["config"]["time_range"], {"start": "00:00", "end": "23:59"})
+        self.assertEqual(data["config"]["time_range"],
+                         {"start": "00:00", "end": "23:59", "cross_day": False})
         self.assertIn("00:00~23:59", data["confirm_text"])
 
     async def test_confirm_action_saves(self) -> None:
@@ -772,7 +775,7 @@ class RecognizeContractTest(_AlarmBase):
                        "time_range": {"start": "22:00", "end": "08:00"}}}))
         self.assertFalse(data["suggest_alarm"])
         self.assertIs(False, data["time_in_range"])
-        self.assertIn("22:00~08:00", data["business_reason"])
+        self.assertIn("不在检测时间段内（当天 22:00 至次日 08:00）", data["business_reason"])
 
     async def test_time_window_does_not_suppress_a_focus_hit(self) -> None:
         """时段外但命中关注：不再压掉，把「不在时段内」一起写进理由交给宏视判。
@@ -787,7 +790,7 @@ class RecognizeContractTest(_AlarmBase):
                        "time_range": {"start": "22:00", "end": "08:00"}}}))
         self.assertTrue(data["suggest_alarm"])
         self.assertIs(False, data["time_in_range"])
-        self.assertIn("22:00~08:00", data["business_reason"])
+        self.assertIn("不在检测时间段内（当天 22:00 至次日 08:00）", data["business_reason"])
         self.assertIn("宏视规则引擎", data["business_reason"])
 
     async def test_time_window_allows_inside_cross_day(self) -> None:
@@ -800,6 +803,21 @@ class RecognizeContractTest(_AlarmBase):
                        "time_range": {"start": "22:00", "end": "08:00"}}}))
         self.assertTrue(data["suggest_alarm"])
         self.assertIs(True, data["time_in_range"])
+
+    async def test_a_echoed_cross_day_flag_is_not_trusted(self) -> None:
+        """宏视把我们回的那格 cross_day 原样带回来也不采信：判定只认 start/end 两个钟点。
+
+        故意给一个自相矛盾的窗（start 早于 end 却标 cross_day=true）。若我方改读这一格，
+        窗会被扩成「08:00 到次日 22:00」那种近全天，凌晨 3 点就从「时段外」翻成「时段内」
+        —— 这正是「设了夜间告警结果白天狂推」的反面现场，所以钉住：这一格纯展示。
+        """
+        self.script_vl(_perception_json())
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/6b.jpg", "event_id": "ev-crossday-echo",
+            "captured_at": "2026-11-05T03:00:00+08:00",
+            "config": {"focus_events": ["包裹出现"],
+                       "time_range": {"start": "08:00", "end": "22:00", "cross_day": True}}}))
+        self.assertIs(False, data["time_in_range"])
 
     async def test_missing_captured_at_reports_unknown_not_false(self) -> None:
         """宏视没带拍摄时间时，时间判定必须是「不知道」，不能当成不在窗口内而误压。"""
@@ -1357,6 +1375,24 @@ class AlarmSimCatalogTest(_AlarmBase):
         tr = {"start": "22:00", "end": "08:00"}
         self.assertTrue(core.in_time_range(data["in_range"]["captured_at"], tr))
         self.assertIs(core.in_time_range(data["out_of_range"]["captured_at"], tr), False)
+
+    async def test_cross_day_flag_is_derived_on_the_way_out(self) -> None:
+        """跨天怎么读法只有一处算法：界面渲染读 cross_day，不必自己比字符串。
+
+        这一格刻意不落库、不进存储形状 —— 「存的」和「算的」一旦分开写就会漂，
+        所以派生值只在出口现算（配置响应的 :func:`common.alarm_core.with_cross_day`、
+        模拟页时间戳的 :func:`common.alarm_sim.times_for`）。
+        """
+        self.assertEqual(core.tr_text(None), "全天")
+        self.assertEqual(core.tr_text({"start": "09:00", "end": "18:00"}), "09:00~18:00")
+        self.assertEqual(core.tr_text({"start": "22:00", "end": "08:00"}),
+                         "当天 22:00 至次日 08:00")
+        self.assertEqual(core.with_cross_day({"time_range": None}), {"time_range": None})
+        self.assertEqual(
+            core.with_cross_day({"time_range": {"start": "22:00", "end": "08:00"}})["time_range"],
+            {"start": "22:00", "end": "08:00", "cross_day": True})
+        data = self.data(await self.client.get("/api/ai/sim/times?start=22:00&end=08:00"))
+        self.assertIs(data["time_range"]["cross_day"], True)
 
     async def test_all_day_range_has_no_outside_timestamp(self) -> None:
         """全天时段本来就无所谓内外：给原因，而不是硬凑一个假时间。"""

@@ -136,7 +136,10 @@ def times_for(time_range: dict | None) -> dict:
                 "time_in_range": flag}
 
     return {
-        "time_range": {"start": start, "end": end} if not all_day else None,
+        # cross_day 走 core 那一处派生，本模块不自己比字符串：界面拿它显示跨天，
+        # 与 /api/ai/intent 返回里的同一格必须是同一个算法。
+        "time_range": core.with_cross_day(
+            {"time_range": {"start": start, "end": end}})["time_range"] if not all_day else None,
         "displayed_as": None if not all_day else {"start": "00:00", "end": "23:59"},
         "in_range": item(inside, True),
         "out_of_range": item(outside, False),

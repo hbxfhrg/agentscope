@@ -12,7 +12,7 @@
 // 内联送模型（不需要公网地址）。勾与不勾、图从哪来，在结果区写得明明白白。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import * as api from "../api.js";
-import { alarmConfigPayload, configSummary } from "../alarmPush.js";
+import { alarmConfigPayload, configSummary, timeText } from "../alarmPush.js";
 import TaskRunLayer from "../TaskRunLayer.jsx";
 import Layer from "../Layer.jsx";
 import { Badge, Btn, C, Field, KV, STATUS_META, inputStyle } from "../ui.jsx";
@@ -270,7 +270,7 @@ function ConfigPane({ catalog, config, setConfig, saved }) {
         </div>
       </Field>
 
-      <Field label="检测时间段（开始 > 结束 表示跨天，如 22:00~08:00）">
+      <Field label="检测时间段（开始 > 结束 表示跨天，界面上写成「当天 22:00 至次日 08:00」）">
         <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
           <input type="time" value={tr.start} onChange={(e) => setTime("start", e.target.value)}
             style={inputStyle} />
@@ -326,7 +326,7 @@ function PushPane({
   const windowText = !times
     ? "时间段窗口还在读…"
     : times.time_range
-      ? `这两个时间戳按 ${times.time_range.start}~${times.time_range.end} 算出来`
+      ? `这两个时间戳按 ${timeText(times.time_range)} 算出来`
       : `还没配时间段，按全天摊开（${times.displayed_as.start}~${times.displayed_as.end}）算出来`;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -770,7 +770,7 @@ export default function AlarmSim() {
         </span>
         <span style={{ marginLeft: "auto", ...sub }}>
           {`关注 ${config.focus_events.length} 项 · 勿扰 ${config.mute_events.length} 项 · 时段 ${
-            config.time_range ? `${config.time_range.start}~${config.time_range.end}` : "全天"}`}
+            timeText(config.time_range)}`}
         </span>
       </div>
 

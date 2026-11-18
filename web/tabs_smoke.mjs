@@ -399,7 +399,10 @@ check("界面那句「带出去的配置」把五项都说出来，且跟着勾�
                              time_range: { start: "22:00", end: "08:00" }, region: "东门" });
   assert.match(on, /环境类干扰 无有效目标时不提醒/);
   assert.match(on, /重点关注 人员进入/);
-  assert.match(on, /22:00~08:00/);
+  // 跨天必须写「次日」，跟后端 alarm_core.tr_text 同一口径；非跨天保持 09:00~18:00 那种写法。
+  assert.match(on, /时间段 当天 22:00 至次日 08:00/);
+  assert.match(configSummary({ time_range: { start: "09:00", end: "18:00" } }),
+               /时间段 09:00~18:00/);
   assert.match(on, /区域 东门/);
   const off = configSummary({});
   assert.match(off, /环境类干扰 不额外压/);

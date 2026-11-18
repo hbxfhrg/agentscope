@@ -197,17 +197,17 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
     "task_id": "003c4f85573d4d67b6d64d000cf4edf5",
     "elapsed_ms": 323,
     "status": "pending_confirm",
-    "reply": "你希望设置为：22:00~08:00，重点关注：人员进入；勿扰事件：宠物出现。",
+    "reply": "你希望设置为：当天 22:00 至次日 08:00，重点关注：人员进入；勿扰事件：宠物出现。",
     "config": {
       "scene": "商铺/门店",
       "focus_events": ["人员进入"],
       "mute_events": ["宠物出现"],
       "mute_abstract": false,
-      "time_range": {"start": "22:00", "end": "08:00"},
+      "time_range": {"start": "22:00", "end": "08:00", "cross_day": true},
       "region": null
     },
     "clarify": null,
-    "confirm_text": "你希望设置为：22:00~08:00，重点关注：人员进入；勿扰事件：宠物出现。"
+    "confirm_text": "你希望设置为：当天 22:00 至次日 08:00，重点关注：人员进入；勿扰事件：宠物出现。"
   },
   "error": null
 }</pre></div>
@@ -238,11 +238,11 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
       "focus_events": ["人员进入"],
       "mute_events": ["宠物出现"],
       "mute_abstract": false,
-      "time_range": {"start": "22:00", "end": "08:00"},
+      "time_range": {"start": "22:00", "end": "08:00", "cross_day": true},
       "region": null
     },
     "clarify": null,
-    "confirm_text": "你希望设置为：22:00~08:00，重点关注：人员进入；勿扰事件：宠物出现。",
+    "confirm_text": "你希望设置为：当天 22:00 至次日 08:00，重点关注：人员进入；勿扰事件：宠物出现。",
     "elapsed_ms": 320
   },
   "error": null
@@ -316,7 +316,7 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
       "focus_events": ["人员进入"],
       "mute_events": ["宠物出现"],
       "mute_abstract": false,
-      "time_range": {"start": "18:00", "end": "23:59"},
+      "time_range": {"start": "18:00", "end": "23:59", "cross_day": false},
       "region": null
     },
     "clarify": null,
@@ -415,7 +415,7 @@ HTTP 200
       <tr><td><code>focus_events</code></td><td>string[]</td><td>空数组</td><td>重点关注事件，取值只能在 7 个事件值域内</td></tr>
       <tr><td><code>mute_events</code></td><td>string[]</td><td>空数组</td><td>勿扰事件，同一把尺子。允许和 <code>focus_events</code> 重合，重合时接口二会把两边命中都回给你并说明冲突</td></tr>
       <tr><td><code>mute_abstract</code></td><td>bool</td><td>false</td><td>用户说「起雾、反光、有人就不提醒」这类不带事件名的勿扰意图时置 true</td></tr>
-      <tr><td><code>time_range</code></td><td>{start,end}</td><td>null</td><td>「HH:MM」两个时刻；<b>start &gt; end 表示跨天</b>（22:00~08:00 就是这个）。全天不限制时为 null</td></tr>
+      <tr><td><code>time_range</code></td><td>{start,end,cross_day}</td><td>null</td><td>「HH:MM」两个时刻；<b>start &gt; end 表示跨天</b>（<code>cross_day:true</code> 就是这个）。<b>你们推报警时只填 start / end</b>；<code>cross_day</code> 是我们在配置返回里补的展示格，随 start / end 现算，回传了也一律不看、不参与判定。全天不限制时整格为 null</td></tr>
       <tr><td><code>region</code></td><td>string</td><td>null</td><td>现在只存得下一句话，识别时作为提示附加给模型。是「框」还是「一句话」是第 3 节第 5 条</td></tr>
     </tbody>
   </table>
@@ -494,7 +494,7 @@ HTTP 200
     ],
     "summary": "一名人员进入店内",
     "rationale": "画面左下有行人跨入门槛",
-    "business_reason": "命中重点关注事件：人员进入；拍摄时间不在检测时间段 22:00~08:00 内。是否提醒由宏视规则引擎判定",
+    "business_reason": "命中重点关注事件：人员进入；拍摄时间不在检测时间段内（当天 22:00 至次日 08:00）。是否提醒由宏视规则引擎判定",
     "time_in_range": false,
     "suggest_alarm": true,
     "image_width": 1920,
@@ -597,7 +597,7 @@ HTTP 200
     ],
     "summary": "一名人员进入店内",
     "rationale": "画面左下有行人跨入门槛",
-    "business_reason": "命中重点关注事件：人员进入；拍摄时间不在检测时间段 22:00~08:00 内。是否提醒由宏视规则引擎判定",
+    "business_reason": "命中重点关注事件：人员进入；拍摄时间不在检测时间段内（当天 22:00 至次日 08:00）。是否提醒由宏视规则引擎判定",
     "time_in_range": false,
     "suggest_alarm": true,
     "image_width": 1920,
@@ -658,7 +658,7 @@ HTTP 200
       ],
       "summary": "一名人员进入店内",
       "rationale": "画面左下有行人跨入门槛",
-      "business_reason": "命中重点关注事件：人员进入；拍摄时间不在检测时间段 22:00~08:00 内。是否提醒由宏视规则引擎判定",
+      "business_reason": "命中重点关注事件：人员进入；拍摄时间不在检测时间段内（当天 22:00 至次日 08:00）。是否提醒由宏视规则引擎判定",
       "time_in_range": false,
       "suggest_alarm": true,
       "image_width": 1920,
@@ -692,7 +692,7 @@ HTTP 200
   "targets": [{"label": "人", "bbox": [0.1, 0.2, 0.3, 0.6], "confidence": 0.9}],
   "summary": "一名人员进入店内",
   "rationale": "画面左下有行人跨入门槛",
-  "business_reason": "命中重点关注事件：人员进入；同时命中勿扰事件：人员进入；拍摄时间不在检测时间段 22:00~08:00 内。是否提醒由宏视规则引擎判定",
+  "business_reason": "命中重点关注事件：人员进入；同时命中勿扰事件：人员进入；拍摄时间不在检测时间段内（当天 22:00 至次日 08:00）。是否提醒由宏视规则引擎判定",
   "time_in_range": false,
   "suggest_alarm": true,
   "image_width": 1920,

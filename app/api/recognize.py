@@ -34,7 +34,11 @@ _RECOGNIZE_FLOW = "alarm_recognize"
 
 
 class TimeRange(BaseModel):
-    """标准时间结构（start > end 表示跨天，如 22:00~08:00）。"""
+    """标准时间结构（start > end 表示跨天，如 22:00~08:00）。
+
+    宏视若把我们返回里那格 ``cross_day`` 原样回传，这里按多余键忽略：它是 start/end 的
+    派生值，判定只认钟点，写错也不会把窗读反，所以不校验、不采信、也不回写。
+    """
     start: str = "00:00"
     end: str = "23:59"
 

@@ -141,6 +141,34 @@ def norm_tr(tr) -> dict | None:
     return {"start": s, "end": e} if ok(s) and ok(e) else None
 
 
+def tr_text(tr) -> str:
+    """时段给人看的那一句：全天 / 09:00~18:00 / 当天 22:00 至次日 08:00。
+
+    跨天必须写「次日」：只回「22:00~08:00」，读的人得先自己判断这不是填反了，判断错就
+    会手工改成「08:00~22:00」—— 夜间时段当场变成白天时段。判定只认 start/end 两个钟点
+    （:func:`in_time_range`），写法不参与算，所以这一处只负责说清楚，改动零风险。
+    """
+    if not tr:
+        return "全天"
+    s, e = tr.get("start"), tr.get("end")
+    return f"当天 {s} 至次日 {e}" if s and e and str(s) > str(e) else f"{s}~{e}"
+
+
+def with_cross_day(config):
+    """返回给宏视的 config 里，给 time_range 补一格 ``cross_day``（起点晚于终点 = 跨天）。
+
+    只补在**响应出口**，落库和任务入参那份仍然只有两个钟点：这一格是 start/end 的派生值，
+    存起来就有了「存的」和「算的」两套说法，所以每次现算。宏视推识别任务时带不带这一格
+    都不看 —— 判定只认钟点，写错也不会把窗读反。APP 侧要显示跨天，读它比字符串可靠。
+    """
+    if not isinstance(config, dict):
+        return config
+    tr = config.get("time_range")
+    if not (isinstance(tr, dict) and tr.get("start") and tr.get("end")):
+        return config
+    return dict(config, time_range=dict(tr, cross_day=str(tr["start"]) > str(tr["end"])))
+
+
 async def extract_intent(message: str, draft=None, pending=None, *,
                          model: str | None = None,
                          enable_thinking: bool | None = None,
@@ -212,8 +240,7 @@ def merge_draft(draft: dict, ext: dict) -> dict:
 
 
 def confirm_text(draft: dict) -> str:
-    tr = draft.get("time_range") or {}
-    t = f"{tr.get('start')}~{tr.get('end')}" if tr else "全天"
+    t = tr_text(draft.get("time_range"))
     parts = []
     if draft.get("focus_events"):
         parts.append(f"重点关注：{'、'.join(draft['focus_events'])}")
@@ -734,7 +761,9 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     # 用 mute_cfg 猜等于永远猜不中，宏视直传的「镜头起雾」会被静默丢掉。
     abstract_mute = bool(cfg.get("mute_abstract")) or is_abstract_mute(raw_mute)
     tr = cfg.get("time_range") or {}
-    out_of_window = f"拍摄时间不在检测时间段 {tr.get('start')}~{tr.get('end')} 内"
+    # 括弧里放时段：这句会拼成「…不在检测时间段 当天 22:00 至次日 08:00 内」那种两个「内」叠在一起
+    # 的读法，跨天串本身已经带了「当天」。
+    out_of_window = f"拍摄时间不在检测时间段内（{tr_text(tr)}）"
     mute_text = f"命中勿扰事件：{'、'.join(mute_hit)}"
 
     if not perception.get("has_valuable_target"):

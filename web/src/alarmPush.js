@@ -18,11 +18,17 @@ export function alarmConfigPayload(config) {
   };
 }
 
+export function timeText(tr) {
+  // 与后端 common/alarm_core.py 的 tr_text 同一口径：跨天写「次日」，不写「08:00~22:00」的反面窗。
+  if (!tr) return "全天";
+  return tr.start > tr.end ? `当天 ${tr.start} 至次日 ${tr.end}` : `${tr.start}~${tr.end}`;
+}
+
 export function configSummary(config) {
   const c = alarmConfigPayload(config);
   const list = (a) => (a.length ? a.join("、") : "（空）");
   return `带出去的配置：重点关注 ${list(c.focus_events)}；勿扰 ${list(c.mute_events)}；`
     + `环境类干扰 ${c.mute_abstract ? "无有效目标时不提醒" : "不额外压"}；`
-    + `时间段 ${c.time_range ? `${c.time_range.start}~${c.time_range.end}` : "全天"}；`
+    + `时间段 ${timeText(c.time_range)}；`
     + `区域 ${c.region || "（不限）"}。`;
 }

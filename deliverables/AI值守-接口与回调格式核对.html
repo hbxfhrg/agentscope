@@ -98,9 +98,9 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
   <p class="sub">你们只需要接两个 HTTP 接口：一个把用户说的人话换成告警规则，一个把一帧抓图换成「这一帧看到了什么」。<br>
      这份稿子按这两个接口讲，中间插的报文全部是真跑出来的原文，不是照着文档写的示意。</p>
   <div class="meta">
-    <span>代码口径 3f652351b7be + 后续改动（本机，未提交）</span>
-    <span>报文为 2026-11-16 本机实跑原文</span>
-    <span>模型层打桩 · 未产生 token 费用</span>
+    <span>代码口径 f286bf8e52dc + 后续改动（本机，未提交）</span>
+    <span>报文为 2026-11-18 本机实跑原文</span>
+    <span>接口二的识别报文这次是<b>真打模型</b>跑出来的（产生了调用费，也带回了 token 读数）；接口一的对话报文仍是打桩链</span>
     <span>要你们今天定的：5 件</span>
   </div>
 </header>
@@ -134,9 +134,15 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
     <div class="box"><b>接口二</b>一帧图 + 这份规则 → 识别结果（同步回 / 回调推）</div>
   </div>
   <div class="callout">
-    <b>怎么读这份稿。</b>所有 JSON 都是 2026-11-16 在本机用真实接口跑出来的原文，只在最下面一层把模型调用换成替身（所以耗时那一格不是真跑模型的数，见附录）。
+    <b>怎么读这份稿。</b>所有 JSON 都是 2026-11-18 在本机用真实接口跑出来的原文。第 2 节（接口二）这一版<b>没有再替模型调用打桩</b>：图是本地一张 81KB 的双目样张以内联方式送进网关，所以 <code>usage</code> 那四格、<code>model</code> 那一格、<code>elapsed_ms</code> 都是网关的真实回执；第 1 节（接口一）的对话报文仍是打桩链，那一份的毫秒数不作数。
     其中 <code>image_url</code>、<code>event_id</code>、<code>device_id</code>、<code>callback_url</code>、<code>task_id</code>、<code>image_width</code> / <code>image_height</code>（1920×1080 是我们编的）、签名时间戳是演示值，其余的键名、键序、取值都是接口现在真实的输出。
     稿子里贴的就是接口<b>现在</b>的输出形状，不存在「先按旧版接、以后再改」。除第 3 节那 5 件定下来之后可能新增的字段，接口形状不再变。
+    <br><b>这一版比上一版只多两处，都是为你们按条对账加的：</b>结果里回显一帧实际跑的模型型号（<code>result.model</code>），回包里带一组 token 用量（<code>usage</code> 四格）。业务字段的判定口径、值域、命中规则一个都没动，你们已有的解析代码不会因为这一版报错。
+  </div>
+  <div class="callout">
+    <b>两个接口共用一张返回码表。</b>每一个回包——接口一、接口二、查询口、回调体，连入参写错的 400 都算——顶层都有一格 <code>code</code>。
+    正常给结论就是 <code>SUCCESS</code>，其余取值全部列在第 2 节末尾那张表里（12 行，成功那一行也在内），没有「这次到底有没有这一格」的情况：<b>格恒在，值只有表里那 12 个</b>——唯一的例外是钥匙不对时那挡 401/403，它还在框架形状里，第 2 节末尾单列了一句要你们定。
+    你们那边因此只需要一条判据：读 <code>code</code>，是 <code>SUCCESS</code> 就按业务字段走，不是就按表里那一行的动作兜底。上一版里 <code>data.code</code> 和顶层 <code>code</code> 并存、以及失败时回 <code>null</code> 的写法，这一版都收敛掉了。
   </div>
 </section>
 
@@ -148,7 +154,7 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
   <table>
     <thead><tr><th>字段</th><th>类型</th><th>必填</th><th>说明</th></tr></thead>
     <tbody>
-      <tr><td><code>message</code></td><td>string</td><td>是</td><td>用户原话；反问之后就是用户对反问的回答；点「确认」按钮时可以直接传「确认」</td></tr>
+      <tr><td><code>message</code></td><td>string</td><td>是</td><td>用户原话，<b>最长 200 字</b>（中文一个字算一个，标点也算）；反问之后就是用户对反问的回答；点「确认」按钮时可以直接传「确认」。超了就在登记之前拦下：HTTP 400 + <code>code:"FIELD_MISSING"</code>，<code>error</code> 里点明「字段 message 超过 200 字上限（本次 N 字）」，一次模型都不打。这个上限不是随手取的——我们手上 16 条真实配置需求的中位数是 21 字、最长的一条 32 字，200 字留了六倍余量，够一句话把场景、时段、多个事件、区域说全；再长就不是在描述一条规则了（那一段是要原样进提示词的，几千 token 白烧）</td></tr>
       <tr><td><code>session_id</code></td><td>string</td><td>否</td><td>不传我们会生成一个并在回包里给出。同一轮对话请复用同一个，换了就等于重新开始</td></tr>
       <tr><td><code>action</code></td><td>string</td><td>否</td><td><code>confirm</code> = 确认保存。不给也行，<code>message</code> 命中「确认 / 保存 / 确定 / 是 / ok」同样算确认</td></tr>
       <tr><td><code>wait_secs</code></td><td>int</td><td>否</td><td>同步等结果的秒数，1~120，默认 60。超时不回错误，回 <code>status:"running"</code> + <code>task_id</code>，你们接着查</td></tr>
@@ -162,10 +168,11 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
       <tr><td><code>clarify</code></td><td>信息不齐，缺什么反问什么</td><td>把 <code>clarify.question</code> 显示出来，<code>clarify.options</code> 画成可点选项；用户回答后再调一次</td><td><code>clarify</code></td></tr>
       <tr><td><code>pending_confirm</code></td><td>规则齐了，复述一遍</td><td>显示 <code>confirm_text</code>，给「确认 / 改一下」两个按钮；确认后带 <code>action:"confirm"</code> 再调</td><td><code>config</code>、<code>confirm_text</code></td></tr>
       <tr><td><code>saved</code></td><td>用户确认了，规则出好了</td><td><b>此时我们这边不落库</b>，规则得有人存——这是要你们定的第 1 件事</td><td><code>config</code>（最终规则）</td></tr>
-      <tr><td><code>unsupported</code></td><td>这句需求我们做不到，或这次调用出事了</td><td><code>code</code> 为 <code>null</code> 是做不到，直接把 <code>reply</code>（含替代建议）显示给用户；非 <code>null</code> 是出事了，按错误码兜底</td><td><code>code</code>、<code>reply</code></td></tr>
+      <tr><td><code>unsupported</code></td><td>这句需求我们做不到，或这次调用出事了</td><td>读<b>顶层</b> <code>code</code>（这一格恒有值，不再有 <code>null</code>）：<code>NOT_SUPPORTED</code> 是这句需求超出能力边界，把 <code>reply</code>（含替代建议）显示给用户；<code>NEED_MORE_INFO</code> 是追问一轮还没落上任何事件，把 <code>reply</code> 问回用户等用户补一句；其余取值是这次调用真出事了，按第 2 节末尾那张统一码表兜底</td><td><code>code</code>、<code>reply</code></td></tr>
       <tr><td><code>running</code></td><td>超过 <code>wait_secs</code> 还在跑</td><td>拿 <code>task_id</code> 轮询，任务不会丢</td><td><code>task_id</code></td></tr>
     </tbody>
   </table>
+  <p class="legend">上面这张表说的是 <code>data.status</code>（对话走到哪一步）。「这次返回算哪一类」由<b>顶层</b>的 <code>code</code> 说：接口一的每一个回包，包括 400 那一条，顶层都有这一格，成功是 <code>SUCCESS</code>，其余取值见第 2 节末尾的统一码表。客户端的判据可以收成一句——<code>code</code> 是 <code>SUCCESS</code> 就按 <code>status</code> 走对话，不是这一轮就没有规则。</p>
 
   <h3>真实报文<span class="tagline">同一条规则从「说需求」到「出结果」，四步跑出来的原文</span></h3>
   <div class="tabs">
@@ -209,7 +216,8 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
     "clarify": null,
     "confirm_text": "你希望设置为：当天 22:00 至次日 08:00，重点关注：人员进入；勿扰事件：宠物出现。"
   },
-  "error": null
+  "error": null,
+  "code": "SUCCESS"
 }</pre></div>
   </div>
 
@@ -245,7 +253,8 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
     "confirm_text": "你希望设置为：当天 22:00 至次日 08:00，重点关注：人员进入；勿扰事件：宠物出现。",
     "elapsed_ms": 320
   },
-  "error": null
+  "error": null,
+  "code": "SUCCESS"
 }</pre></div>
     <div class="callout warn">
       <b>这一格文案要改。</b><code>reply</code> 写的是「已保存你的告警配置。」，但流程到最后一步只是把规则复述出来，没有任何落库动作（<code>app/flows/alarm_config/steps.py:73-85</code>）。规则由谁存、接口二从哪儿读，是第 3 节第 1 条。
@@ -286,7 +295,8 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
     },
     "confirm_text": null
   },
-  "error": null
+  "error": null,
+  "code": "SUCCESS"
 }</pre></div>
     <p class="legend">反问的选项文案是可以点的，用户也可以直接打字回答；两种回答都调同一个接口、带同一个 <code>session_id</code>。</p>
   </div>
@@ -322,13 +332,14 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
     "clarify": null,
     "confirm_text": "你希望设置为：18:00~23:59，重点关注：人员进入；勿扰事件：宠物出现。"
   },
-  "error": null
+  "error": null,
+  "code": "SUCCESS"
 }</pre></div>
     <p class="legend">「下班后」被理解成 18:00 起，「到晚上12点」落在 23:59——这种口语到时刻的换算由模型给，前端只负责复述和确认。</p>
   </div>
 
   <div class="pane">
-    <p class="cap">这句需求超出能力边界（穿戴、携带属性认不出）→ <code>unsupported</code> + <code>code:null</code>，<code>reply</code> 里已经带替代方案，直接显示即可。</p>
+    <p class="cap">这句需求超出能力边界（穿戴、携带属性认不出）→ <code>unsupported</code> + 顶层 <code>code:"NOT_SUPPORTED"</code>，<code>reply</code> 里已经带替代方案，直接显示即可。</p>
     <div class="codebox"><pre>POST /api/ai/intent
 
 {
@@ -344,7 +355,6 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
   "data": {
     "session_id": "s-unsup",
     "status": "unsupported",
-    "code": null,
     "reply": "戴帽子、背包这类穿戴和携带我现在认不出，改成「有人进店就提醒」可以吗？",
     "config": {
       "scene": "未提及",
@@ -358,11 +368,14 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
     "confirm_text": null,
     "elapsed_ms": 319
   },
-  "error": null
+  "error": null,
+  "code": "NOT_SUPPORTED"
 }</pre></div>
     <div class="callout">
-      <b><code>unsupported</code> 里混着两回事，用 <code>code</code> 分。</b><code>code:null</code> = 这句需求本身做不到（该引导用户换说法，就像上面这条）；
-      <code>code</code> 非空 = 这一次调用真出事了，属于接口二那一套七类错误码（见第 2 节末尾），该按码兜底而不是引导。
+      <b><code>unsupported</code> 里混着两回事，用顶层 <code>code</code> 分。</b><code>NOT_SUPPORTED</code> = 这句需求本身做不到（该引导用户换说法，就像上面这条）；
+      <code>NEED_MORE_INFO</code> = 追问一轮还是没落上任何事件（该把那句 <code>reply</code> 问回用户）；
+      码表里其余取值 = 这一次调用真出事了（超时、图拿不到那一类），该按码兜底而不是引导。
+      这三类以外不再有 <code>null</code>：摘不出码的内部故障我们兜给 <code>PROVIDER_ERROR</code>，因为「看服务状态、恢复后重推」这个动作对它同样成立，而 <code>null</code> 是一个没法写进 switch 的值。
       我们保持同一个 <code>status</code> 值、不新增一个状态，是为了让客户端只写一条分支。
     </div>
   </div>
@@ -382,7 +395,8 @@ HTTP 200
     "mute_events": ["宠物出现", "车辆出现"],
     "notes": "营业时间外有人进入重点关注；宠物与门店外普通车辆经过不提醒"
   },
-  "error": null
+  "error": null,
+  "code": "SUCCESS"
 }</pre></div>
     <div class="codebox"><pre>GET /api/ai/recommend
 
@@ -390,7 +404,6 @@ HTTP 200
 {
   "ok": true,
   "valuetype": "json",
-  "error": null,
   "data": [
     {"scene": "商铺/门店", "label": "商铺/门店-经营状况",
      "focus_events": ["人员进入", "人员出现"], "mute_events": ["宠物出现", "车辆出现"],
@@ -402,7 +415,8 @@ HTTP 200
      "focus_events": ["人员进入", "车辆出现"], "mute_events": ["宠物出现"],
      "notes": "非办公时间人员进入/车辆出现重点关注；日常人员活动不提醒"}
   ],
-  "error": null
+  "error": null,
+  "code": "SUCCESS"
 }</pre></div>
     <p class="legend">清单里只有 3 个场景，是因为目前只配了这 3 份推荐值；值域里的 10 个场景其余 7 个的推荐配置在你们那边（第 4 节要的材料第 2 份）。这几份推荐值现在是设置中心的热配置项 <code>ALARM_SCENES</code>，你们给口径后我们改配置，不用发版。</p>
   </div>
@@ -436,6 +450,8 @@ HTTP 200
       <tr><td><code>event_id</code></td><td>string</td><td>建议必给</td><td>你们这边的报警事件号，用来去重和回调对账。≤118 个 ASCII 字符（第 3 节第 3 条）</td></tr>
       <tr><td><code>device_id</code></td><td>string</td><td>否</td><td>设备号，回显在 <code>result.device_id</code>，对账用；长度没有上限要求，也不占用我们内部的会话列——那一列只留给配置链的一轮对话</td></tr>
       <tr><td><code>captured_at</code></td><td>string</td><td>否</td><td>拍摄时间，ISO 8601。带不带时区偏移决定时间段判断准不准，是第 3 节第 4 条</td></tr>
+      <tr><td><code>model_tier</code></td><td>string</td><td>否</td><td>这一帧用哪一档：<code>high</code> / <code>mid</code> / <code>low</code>，对照表在 11-16 那份《识别接口档位追加说明》里。<b>不传 = 用我们给这条链路钉死的那一档</b>（现在就是低档），大小写和首尾空格我们都收（<code>" HIGH "</code> 算 <code>high</code>），但拼错的词（<code>ultra</code>）当场拒、不会静默按默认档跑。实际跑了哪一档由结果里的 <code>model</code> 那一格回显，不靠你们自己记</td></tr>
+      <tr><td><code>frame_layout</code></td><td>object</td><td>否</td><td>双目/四目拼接图的布局：<code>{"rows": 2, "cols": 1}</code> = 上下两个画面。给了就按等分切成 rows×cols 片（合计上限 4 片）、每片各认一次，坐标仍还原到整图；<b>代价是一条报警要打片数次模型</b>，用量那一组里的 <code>llm_calls</code> 就是片数。不传 = 整图认一次。超上限（如 3×3）在登记之前就拒，不会先回「已受理」再悄悄烧九次调用</td></tr>
       <tr><td><code>image_width</code><br><code>image_height</code></td><td>int</td><td>否（建议必给）</td><td>这一帧抓图的像素宽高。<b>你们传过来，我们原样回显到结果里，不做换算、不读图校验</b>——抓图是你们产生的，尺寸你们比我们准。没传或传成非正数时结果里这两格回 <code>null</code>，识别照跑；传的不是数字属于入参类型错，走校验失败那条路</td></tr>
       <tr><td><code>config</code></td><td>object</td><td>否（但要命中就得给）</td><td>这台设备的那份规则，结构和接口一产出的 <code>config</code> 完全一致。不给就只回画面事实，<code>focus_hit</code> / <code>mute_hit</code> 是空数组</td></tr>
       <tr><td><code>callback_url</code></td><td>string</td><td>否</td><td>给了就转异步：立刻回「已受理」，结果 POST 推到这个地址（完整上限 512 字符）</td></tr>
@@ -455,7 +471,7 @@ HTTP 200
   </div>
 
   <div class="pane on">
-    <p class="cap">不带 <code>callback_url</code>：一次调用拿到结果。<code>data</code> 里前 17 格是业务字段，后面 5 格是这次调用的运行时信息。这份是 2026-11-16 本机实跑的原文。</p>
+    <p class="cap">不带 <code>callback_url</code>：一次调用拿到结果。<code>data</code> 里前 18 格是业务字段（末尾那格 <code>model</code> 是这一帧实际按哪一档认的），后面 6 格是这次调用的运行时信息（<code>usage</code> 是这一条真烧掉的账）。这份是 2026-11-18 本机真打模型跑出来的原文，图片是本地一张双目样张。</p>
     <div class="codebox"><pre>POST /api/ai/recognize        X-API-Key: ***
 
 {
@@ -466,13 +482,13 @@ HTTP 200
   "image_width": 1920,
   "image_height": 1080,
   "config": {
-    "focus_events": ["人员进入", "包裹出现"],
+    "focus_events": ["人员出现", "包裹出现"],
     "mute_events": ["车辆出现"],
     "mute_abstract": false,
     "time_range": {"start": "22:00", "end": "08:00"},
     "region": null
   },
-  "wait_secs": 30
+  "wait_secs": 60
 }</pre></div>
     <div class="codebox"><pre>HTTP 200
 
@@ -485,60 +501,70 @@ HTTP 200
     "captured_at": "2026-11-16T14:32:05+08:00",
     "scene": "商铺/门店",
     "has_valuable_target": true,
-    "detected_events": ["人员进入"],
+    "detected_events": ["人员出现", "车辆出现"],
     "dropped_events": [],
-    "focus_hit": ["人员进入"],
-    "mute_hit": [],
+    "focus_hit": ["人员出现"],
+    "mute_hit": ["车辆出现"],
     "targets": [
-      {"label": "人", "bbox": [0.1, 0.2, 0.3, 0.6], "confidence": 0.9}
+      {"label": "行人",   "bbox": [0.01, 0.28, 0.09, 0.42], "confidence": 0.95},
+      {"label": "三轮车", "bbox": [0.53, 0.72, 0.63, 0.82], "confidence": 0.92},
+      {"label": "轿车",   "bbox": [0.62, 0.73, 0.69, 0.79], "confidence": 0.9},
+      {"label": "摩托车", "bbox": [0.45, 0.86, 0.62, 0.99], "confidence": 0.88}
     ],
-    "summary": "一名人员进入店内",
-    "rationale": "画面左下有行人跨入门槛",
-    "business_reason": "命中重点关注事件：人员进入；拍摄时间不在检测时间段内（当天 22:00 至次日 08:00）。是否提醒由宏视规则引擎判定",
+    "summary": "画面显示商业店铺门前区域，一名黑衣行人在左侧行走，路边停放有红色三轮车、轿车及多辆摩托车。",
+    "rationale": "上半部分画面清晰捕捉到一名正在行走的行人；下半部分画面展示了道路场景，包含静止或行驶中的机动车（三轮车、轿车）和非机动车（摩托车），符合人员与车辆出现的特征。",
+    "business_reason": "命中重点关注事件：人员出现；同时命中勿扰事件：车辆出现；拍摄时间不在检测时间段内（当天 22:00 至次日 08:00）。是否提醒由宏视规则引擎判定",
     "time_in_range": false,
     "suggest_alarm": true,
     "image_width": 1920,
     "image_height": 1080,
-    "task_id": "1c246fe0a2ad46be84ea5e686c40cc24",
-    "elapsed_ms": 318,
+    "model": "qwen3.8-flash",
+    "task_id": "dfe9ade317944ab5bac3f85ca349c069",
+    "usage": {
+      "tokens_prompt": 867,
+      "tokens_completion": 356,
+      "tokens_cached": 768,
+      "llm_calls": 1
+    },
+    "elapsed_ms": 5945,
     "queue_pending": 0,
     "queue_running": 0,
     "throttle": false
   },
-  "error": null
+  "error": null,
+  "code": "SUCCESS"
 }</pre></div>
-    <p class="legend">最下面五格里：<code>task_id</code> 是我们内部的任务号（对账、查询用）；<code>elapsed_ms</code> 这次是打桩链的数，不代表真实识别耗时；<code>queue_pending</code> / <code>queue_running</code> / <code>throttle</code> 是给你们控流用的信号——积压超过告警线时 <code>throttle</code> 为 true，你们可以先降推图速率。</p>
+    <p class="legend">最下面六格里：<code>model</code> 是这一帧实际用的模型型号（见下面「用量与档位」那一节）；<code>usage</code> 是这一条任务的 token 总账，<b>你们要按条对账就读这一格</b>；<code>task_id</code> 是我们内部的任务号（对账、查询用）；<code>elapsed_ms</code> 5,945 毫秒是真打模型的数，可以拿去做超时预算；<code>queue_pending</code> / <code>queue_running</code> / <code>throttle</code> 是给你们控流用的信号——积压超过告警线时 <code>throttle</code> 为 true，你们可以先降推图速率。</p>
     <div class="codebox">
       <pre># 同一个 event_id 再推一次：不重跑模型、不重算
+# 第二次回来的 task_id 和第一次同一个，usage 四格一个数都没涨
+
 {
-  "task_id_第一次": "1c246fe0a2ad46be84ea5e686c40cc24",
-  "model_calls_累计": 1        # 第二次调用后仍然只有 1 次模型调用
+  "第一次的 task_id": "dfe9ade317944ab5bac3f85ca349c069",
+  "第二次的 task_id": "dfe9ade317944ab5bac3f85ca349c069",
+  "第一次的 usage": {"tokens_prompt": 867, "tokens_completion": 356, "tokens_cached": 768, "llm_calls": 1},
+  "第二次的 usage": {"tokens_prompt": 867, "tokens_completion": 356, "tokens_cached": 768, "llm_calls": 1},
+  "第二次的 elapsed_ms": 15
 }</pre>
     </div>
-    <p class="legend">这是实跑的幂等结果：去重是永久的、不分终态。你们要重跑同一张图，得换 <code>event_id</code>（第 3 节第 3 条问的是要不要给一个「强制重跑」开关）。</p>
+    <p class="legend">这是实跑的幂等结果：去重是永久的、不分终态。第二次调用没打模型，所以账没涨、耗时从 5,945 毫秒掉到 15 毫秒——<b>这一格 <code>usage</code> 因此也可以当「这条到底重跑过没有」的读数用</b>。你们要重跑同一张图，得换 <code>event_id</code>（第 3 节第 3 条问的是要不要给一个「强制重跑」开关）。</p>
     <div class="codebox">
-      <pre># 尺寸不传 / 传成非正数：这两格回 null，识别完全不受影响
-
-不传 image_width / image_height：
+      <pre># 不传 image_width / image_height：这两格回 null，业务字段照旧给全，这里只截那两格
 {
   "image_width": null,
-  "image_height": null,
-  "suggest_alarm": true,
-  "summary": "一名人员进入店内"
-}
-
-传 image_width=0, image_height=-400：
+  "image_height": null
+}</pre></div>
+    <div class="codebox">
+      <pre># 传 image_width=0, image_height=-400：非正数按没传处理，回包和上面一模一样
 {
   "image_width": null,
-  "image_height": null,
-  "suggest_alarm": true
-}</pre>
-    </div>
+  "image_height": null
+}</pre></div>
     <p class="legend">这两格是纯回显，不参与判断也不做换算，所以我们没为它加任何校验分支：非正数按没传处理，回包照样是完整的识别结果。</p>
   </div>
 
   <div class="pane">
-    <p class="cap">带 <code>callback_url</code>：立刻回受理回执，结果跑完再 POST 回来。回执里没有业务字段，只有队列信号。</p>
+    <p class="cap">带 <code>callback_url</code>：立刻回受理回执，结果跑完再 POST 回来。回执里没有业务字段，也没有用量，只有队列信号——这一刻任务还没跑，账还没发生。</p>
     <div class="codebox"><pre>POST /api/ai/recognize        X-API-Key: ***
 
 {
@@ -549,7 +575,7 @@ HTTP 200
   "image_width": 1920,
   "image_height": 1080,
   "config": {
-    "focus_events": ["人员进入", "包裹出现"],
+    "focus_events": ["人员出现", "包裹出现"],
     "mute_events": ["车辆出现"],
     "mute_abstract": false,
     "time_range": {"start": "22:00", "end": "08:00"},
@@ -564,23 +590,24 @@ HTTP 200
   "ok": true,
   "valuetype": "json",
   "data": {
-    "task_id": "e11d40f1f63a403a8c2cccd0bff177ea",
+    "task_id": "ce2e401660384e0aaf72b38f241e9bed",
     "status": "pending",
     "async": true,
     "event_id": "ev-2026-11-16-0002",
-    "accepted_at": "2026-11-16T04:01:32",
+    "accepted_at": "2026-11-18T02:57:40",
     "result_url": "/api/ai/recognize/ev-2026-11-16-0002",
     "queue_pending": 1,
     "queue_running": 0,
     "throttle": false
   },
-  "error": null
+  "error": null,
+  "code": "SUCCESS"
 }</pre></div>
-    <p class="cap">结果就绪后，我们 POST 到这个地址的原文。外层固定 7 个键，业务字段全在 <code>result</code> 里：</p>
+    <p class="cap">结果就绪后，我们 POST 到这个地址的原文。外层固定 8 个键（成功的那一条多一个 <code>usage</code>），业务字段全在 <code>result</code> 里：</p>
     <div class="codebox"><pre>POST https://alarm-gw.hongshi.example/api/ai/alarm/callback
 
 {
-  "task_id": "e11d40f1f63a403a8c2cccd0bff177ea",
+  "task_id": "ce2e401660384e0aaf72b38f241e9bed",
   "status": "succeeded",
   "result": {
     "event_id": "ev-2026-11-16-0002",
@@ -588,31 +615,41 @@ HTTP 200
     "captured_at": "2026-11-16T14:32:05+08:00",
     "scene": "商铺/门店",
     "has_valuable_target": true,
-    "detected_events": ["人员进入"],
+    "detected_events": ["人员出现", "车辆出现"],
     "dropped_events": [],
-    "focus_hit": ["人员进入"],
-    "mute_hit": [],
+    "focus_hit": ["人员出现"],
+    "mute_hit": ["车辆出现"],
     "targets": [
-      {"label": "人", "bbox": [0.1, 0.2, 0.3, 0.6], "confidence": 0.9}
+      {"label": "行人",   "bbox": [0.02, 0.28, 0.10, 0.42], "confidence": 0.95},
+      {"label": "三轮车", "bbox": [0.53, 0.72, 0.63, 0.82], "confidence": 0.9},
+      {"label": "轿车",   "bbox": [0.62, 0.73, 0.70, 0.79], "confidence": 0.9},
+      {"label": "轿车",   "bbox": [0.82, 0.80, 0.99, 0.99], "confidence": 0.95}
     ],
-    "summary": "一名人员进入店内",
-    "rationale": "画面左下有行人跨入门槛",
-    "business_reason": "命中重点关注事件：人员进入；拍摄时间不在检测时间段内（当天 22:00 至次日 08:00）。是否提醒由宏视规则引擎判定",
+    "summary": "画面显示商铺门前区域，一名行人在左侧行走，路边停放着多辆机动车及电动车。",
+    "rationale": "上半部分画面清晰捕捉到一名身穿深色上衣的行人正在经过；下半部分画面展示了道路环境，包含一辆红色三轮车、一辆白色轿车以及右下角停放的车辆，符合人员与车辆出现的特征。",
+    "business_reason": "命中重点关注事件：人员出现；同时命中勿扰事件：车辆出现；拍摄时间不在检测时间段内（当天 22:00 至次日 08:00）。是否提醒由宏视规则引擎判定",
     "time_in_range": false,
     "suggest_alarm": true,
     "image_width": 1920,
-    "image_height": 1080
+    "image_height": 1080,
+    "model": "qwen3.8-flash"
   },
   "error": null,
-  "code": null,
-  "created_at": "2026-11-16T04:01:32Z",
-  "finished_at": "2026-11-16T04:01:32Z"
+  "code": "SUCCESS",
+  "created_at": "2026-11-18T02:57:40Z",
+  "finished_at": "2026-11-18T02:57:46Z",
+  "usage": {
+    "tokens_prompt": 867,
+    "tokens_completion": 347,
+    "tokens_cached": 768,
+    "llm_calls": 1
+  }
 }</pre></div>
     <div class="callout ok">
-      外层固定这 7 个键，不会多出别的：<code>flow_type</code>、<code>biz_key</code>、<code>attempt</code> 这些我们自己任务表里的列（流程类型、幂等键、第几次投递）不到你们这边来。
+      外层固定这 8 个键，不会多出别的：<code>flow_type</code>、<code>biz_key</code>、<code>attempt</code> 这些我们自己任务表里的列（流程类型、幂等键、第几次投递）不到你们这边来。
       你们要定位一条回调对应哪次调用，读 <code>task_id</code> 就够了。
       设备号只在 <code>result.device_id</code> 一处，顶层没有第二个和它同值的键，对账不存在歧义源。
-      <code>result</code> 里那 17 格一个都没动，和同步回执、查询口是同一份。
+      <code>result</code> 里那 18 格一个都没动，和同步回执、查询口是同一份；<code>usage</code> 和同步回执、查询口也是同一份（同一行任务的那四列，三个出口不会各说一个数）。
     </div>
     <h3>回调的固定参数</h3>
     <table>
@@ -639,45 +676,54 @@ HTTP 200
   "ok": true,
   "valuetype": "json",
   "data": {
-    "task_id": "e11d40f1f63a403a8c2cccd0bff177ea",
+    "task_id": "ce2e401660384e0aaf72b38f241e9bed",
     "status": "succeeded",
-    "error": null,
-    "code": null,
     "result": {
       "event_id": "ev-2026-11-16-0002",
       "device_id": "80210000001320000001",
       "captured_at": "2026-11-16T14:32:05+08:00",
       "scene": "商铺/门店",
       "has_valuable_target": true,
-      "detected_events": ["人员进入"],
+      "detected_events": ["人员出现", "车辆出现"],
       "dropped_events": [],
-      "focus_hit": ["人员进入"],
-      "mute_hit": [],
+      "focus_hit": ["人员出现"],
+      "mute_hit": ["车辆出现"],
       "targets": [
-        {"label": "人", "bbox": [0.1, 0.2, 0.3, 0.6], "confidence": 0.9}
+        {"label": "行人",   "bbox": [0.02, 0.28, 0.10, 0.42], "confidence": 0.95},
+        {"label": "三轮车", "bbox": [0.53, 0.72, 0.63, 0.82], "confidence": 0.9},
+        {"label": "轿车",   "bbox": [0.62, 0.73, 0.70, 0.79], "confidence": 0.9},
+        {"label": "轿车",   "bbox": [0.82, 0.80, 0.99, 0.99], "confidence": 0.95}
       ],
-      "summary": "一名人员进入店内",
-      "rationale": "画面左下有行人跨入门槛",
-      "business_reason": "命中重点关注事件：人员进入；拍摄时间不在检测时间段内（当天 22:00 至次日 08:00）。是否提醒由宏视规则引擎判定",
+      "summary": "画面显示商铺门前区域，一名行人在左侧行走，路边停放着多辆机动车及电动车。",
+      "rationale": "上半部分画面清晰捕捉到一名身穿深色上衣的行人正在经过；下半部分画面展示了道路环境，包含一辆红色三轮车、一辆白色轿车以及右下角停放的车辆，符合人员与车辆出现的特征。",
+      "business_reason": "命中重点关注事件：人员出现；同时命中勿扰事件：车辆出现；拍摄时间不在检测时间段内（当天 22:00 至次日 08:00）。是否提醒由宏视规则引擎判定",
       "time_in_range": false,
       "suggest_alarm": true,
       "image_width": 1920,
-      "image_height": 1080
+      "image_height": 1080,
+      "model": "qwen3.8-flash"
     },
-    "elapsed_ms": 35,
-    "callback_status": "pending"
+    "elapsed_ms": 6289,
+    "callback_status": "pending",
+    "usage": {
+      "tokens_prompt": 867,
+      "tokens_completion": 347,
+      "tokens_cached": 768,
+      "llm_calls": 1
+    }
   },
-  "error": null
+  "error": null,
+  "code": "SUCCESS"
 }</pre></div>
     <div class="callout ok">
       这一份就是全部业务字段，没有再按我们内部的步骤名分包。<b>三个出口同一份</b>：同步回执平铺在 <code>data</code> 下（你们一次调用就要拿到结果，多套一层没意义），回调体和这里都叫 <code>result</code>。
-      这一份和上面回调体里那份逐字节相同，只有键序按出口各自的位置排。<code>callback_status</code> 是给我们排障用的（这条到底投出去没有），你们对账时也可以读。
+      这一份和上面回调体里那份逐字节相同，只有键序按出口各自的位置排；<code>usage</code> 也和那份同一个数。这一条的回调当时还没投出去，所以 <code>callback_status</code> 是 <code>pending</code>——这一格是给我们排障用的（这条到底投出去没有），你们对账时也可以读。
     </div>
   </div>
 
   <div class="pane">
-    <p class="cap">关注事件和勿扰事件同时命中（用户既说「有人进店提醒」又说「有人不提醒」）：两边都留在结果里，<code>business_reason</code> 把冲突说明白，谁优先由你们判。</p>
-    <div class="codebox"><pre># 请求只改一处：config.mute_events 换成 ["人员进入"]
+    <p class="cap">关注事件和勿扰事件同时命中（用户既说「有人出现提醒我」又说「有人出现不要提醒」）：两边都留在结果里，<code>business_reason</code> 把冲突说明白，谁优先由你们判。</p>
+    <div class="codebox"><pre># 请求只改一处：config 的 focus_events 和 mute_events 都填 ["人员出现"]
 
 {
   "event_id": "ev-2026-11-16-0009",
@@ -685,20 +731,34 @@ HTTP 200
   "captured_at": "2026-11-16T14:32:05+08:00",
   "scene": "商铺/门店",
   "has_valuable_target": true,
-  "detected_events": ["人员进入"],
+  "detected_events": ["人员出现", "车辆出现"],
   "dropped_events": [],
-  "focus_hit": ["人员进入"],
-  "mute_hit": ["人员进入"],
-  "targets": [{"label": "人", "bbox": [0.1, 0.2, 0.3, 0.6], "confidence": 0.9}],
-  "summary": "一名人员进入店内",
-  "rationale": "画面左下有行人跨入门槛",
-  "business_reason": "命中重点关注事件：人员进入；同时命中勿扰事件：人员进入；拍摄时间不在检测时间段内（当天 22:00 至次日 08:00）。是否提醒由宏视规则引擎判定",
+  "focus_hit": ["人员出现"],
+  "mute_hit": ["人员出现"],
+  "targets": [
+    {"label": "行人",   "bbox": [0.02, 0.28, 0.10, 0.41], "confidence": 0.95},
+    {"label": "行人",   "bbox": [0.53, 0.13, 0.56, 0.19], "confidence": 0.85},
+    {"label": "三轮车", "bbox": [0.51, 0.73, 0.60, 0.81], "confidence": 0.9},
+    {"label": "轿车",   "bbox": [0.58, 0.73, 0.65, 0.79], "confidence": 0.9},
+    {"label": "电动车", "bbox": [0.45, 0.88, 0.62, 0.99], "confidence": 0.9},
+    {"label": "轿车",   "bbox": [0.82, 0.80, 0.99, 0.99], "confidence": 0.95}
+  ],
+  "summary": "画面展示了商铺门前区域，上方镜头中一名黑衣女子正在行走，下方镜头显示路边停放着多辆汽车和电动车。",
+  "rationale": "根据画面中的店铺招牌（如“长翠茶”）及户外桌椅判断为商铺场景。上图左侧捕捉到一名明显的行人正在移动；下图展示了街道环境，包含一辆红色三轮车、一辆白色轿车以及前景停放的电动车，均属于有效目标。",
+  "business_reason": "命中重点关注事件：人员出现；同时命中勿扰事件：人员出现；拍摄时间不在检测时间段内（当天 22:00 至次日 08:00）。是否提醒由宏视规则引擎判定",
   "time_in_range": false,
   "suggest_alarm": true,
   "image_width": 1920,
   "image_height": 1080,
-  "task_id": "85ec4e610b014edeab7f13a81ad89f68",
-  "elapsed_ms": 316,
+  "model": "qwen3.8-flash",
+  "task_id": "d57cdeea7da847a8bd74ae6137b4a65b",
+  "usage": {
+    "tokens_prompt": 867,
+    "tokens_completion": 470,
+    "tokens_cached": 768,
+    "llm_calls": 1
+  },
+  "elapsed_ms": 10711,
   "queue_pending": 0,
   "queue_running": 0,
   "throttle": false
@@ -707,18 +767,25 @@ HTTP 200
   </div>
 
   <div class="pane">
-    <p class="cap">失败信封（这一条是 §5.4.4.5 的第 3 类：图片无法被下载）。</p>
+    <p class="cap">失败信封（这一条是 §5.4.4.5 的第 3 类：图片无法被下载）。失败也带账，只是这一条的账是四个 0——图没到手，一次模型也没打成。</p>
     <div class="codebox"><pre>HTTP 200
 
 {
   "ok": false,
-  "valuetype": "object",
-  "data": null,
-  "error": "抓图无法被模型下载（HTTP 400）: {\"code\":\"InvalidParameter.DownloadFailed\"}",
+  "valuetype": "json",
+  "data": {
+    "usage": {
+      "tokens_prompt": 0,
+      "tokens_completion": 0,
+      "tokens_cached": 0,
+      "llm_calls": 0
+    }
+  },
+  "error": "抓图无法被模型下载（HTTP 400）: {\"error\":{\"message\":\"The provided URL does not appear to be valid. Ensure it is correctly formatted.\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_parameter_error\"},\"id\":\"chatcmpl-63f608ae-a284-9aa6-9c37-4fc45dc942b6\",\"request_id\":\"63f608ae-a284-9aa6-9c37-4fc45dc942b6\"}",
   "code": "IMAGE_UNAVAILABLE"
 }</pre></div>
-    <p class="legend">注意 HTTP 状态码仍然是 200，成功与否看 <code>ok</code>。这是既有接口的统一约定，你们写客户端时按 <code>ok</code> 分支、不要按状态码分支。唯一会给出非 2xx 的是入参校验失败，但它的体也是同一套四键信封（⑥ 那一页），所以分支条件仍然只有 <code>ok</code> 一个。</p>
-    <p class="cap">同一条失败任务从查询口看：业务字段那格是空对象，原因和码在外层。</p>
+    <p class="legend">注意 HTTP 状态码仍然是 200，成功与否看 <code>ok</code>。这是既有接口的统一约定，你们写客户端时按 <code>ok</code> 分支、不要按状态码分支。唯一会给出非 2xx 的是入参校验失败，但它的体也是同一套信封（⑥ 那一页，五个键一个不多），所以分支条件仍然只有 <code>ok</code> 一个。</p>
+    <p class="cap">同一条失败任务从查询口看：业务字段那格是空对象，原因和码在外层，<code>usage</code> 和失败信封里那份同一个数。</p>
     <div class="codebox"><pre>GET /api/ai/recognize/ev-2026-11-16-0003
 
 HTTP 200
@@ -726,36 +793,68 @@ HTTP 200
   "ok": true,
   "valuetype": "json",
   "data": {
-    "task_id": "b82ec675414442539503876fd11a1918",
+    "task_id": "59b5ec3e7c9d4c3e8127ed01d2dbe638",
     "status": "failed",
-    "error": "抓图无法被模型下载（HTTP 400）: {\"code\":\"InvalidParameter.DownloadFailed\"}",
-    "code": "IMAGE_UNAVAILABLE",
     "result": {},
     "elapsed_ms": null,
-    "callback_status": "skipped"
+    "callback_status": "skipped",
+    "usage": {
+      "tokens_prompt": 0,
+      "tokens_completion": 0,
+      "tokens_cached": 0,
+      "llm_calls": 0
+    }
   },
-  "error": null
+  "error": "抓图无法被模型下载（HTTP 400）: {\"error\":{\"message\":\"The provided URL does not appear to be valid. Ensure it is correctly formatted.\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_parameter_error\"},\"id\":\"chatcmpl-63f608ae-a284-9aa6-9c37-4fc45dc942b6\",\"request_id\":\"63f608ae-a284-9aa6-9c37-4fc45dc942b6\"}",
+  "code": "IMAGE_UNAVAILABLE"
 }</pre></div>
-    <p class="legend">查询口本身是成功的（<code>ok:true</code> = 这条查到了），任务的失败与否在 <code>data.status</code> 和 <code>data.code</code>。这一格 <code>callback_status</code> 回 <code>skipped</code> 是这次没配回调地址；真配了的话失败的回调照投，外层 <code>code</code> 与这里同一个值。</p>
-    <h3>七类错误码，以及哪些值得你们重试</h3>
+    <p class="legend">两格各说一件事：<code>ok:true</code> 说的是<b>这次查询成功了、这条记录查到了</b>；顶层 <code>code</code> 说的是<b>这条任务当时算哪一类</b>——它就是同一条任务从回调体里会看到的那个码，不是「查询口坏了」。任务的成败在 <code>data.status</code>，<code>data</code> 里没有第二个 <code>code</code>，一处只有一处给值。这一格 <code>callback_status</code> 回 <code>skipped</code> 是这次没配回调地址；真配了的话失败的回调照投，回调体的 <code>code</code> 与这里同一个值。</p>
+    <p class="cap">与上面那条不同的另一种「查不到」：这个 <code>event_id</code> 我们这儿没有记录（11-18 本机真接口取的原样）。</p>
+    <div class="codebox"><pre>GET /api/ai/recognize/ev-none-1118
+
+HTTP 200
+{
+  "ok": false,
+  "valuetype": "object",
+  "data": null,
+  "error": "未找到 event_id 对应的任务: ev-none-1118",
+  "code": "NOT_FOUND"
+}</pre></div>
+    <p class="legend">这两条别混：<b>上面</b>那条 <code>ok:true</code> 是查到了、任务本身失败了；<b>这一条</b> <code>ok:false</code> 是连记录都没查到，所以 <code>data</code> 是 <code>null</code> 而不是空对象。你们的动作在两个出口都一样——按 <code>code</code> 分支，这一格说「查得太早或那个键没推过」，稍后再查一次即可，不重推识别（重推只是白烧一次调用费）。</p>
+    <h3>统一返回码表：两个接口共用，每次返回都读顶层这一格<span class="tagline">成功和失败都在表里，没有「这格这会儿到底在不在」的问题</span></h3>
+    <p class="lead">这一格叫 <code>code</code>，在<b>信封顶层</b>（不在 <code>data</code> 里，<code>data</code> 里从这一版起不再有 <code>code</code>，一处只有一处给值）。同步回执、异步受理回执、查询口、回调体、400 校验失败——五个出口都是同一张表、同一句判据。成功也有值，是 <code>SUCCESS</code>；表里没有任何一行会回 <code>null</code>。</p>
     <table>
       <thead><tr><th><code>code</code></th><th>什么意思</th><th>重投有没有用</th><th>你们的动作</th></tr></thead>
       <tbody>
+        <tr><td><code>SUCCESS</code></td><td>这一次调用正常给了结论。接口一还要再看 <code>data.status</code>（澄清 / 待确认 / 已保存），接口二看 <code>data</code> 里的业务字段</td><td>不适用</td><td>按业务字段走正常流程。<b>别把「有结果」等同于「要弹通知」</b>，提不提醒看 <code>suggest_alarm</code> 和你们自己的规则引擎</td></tr>
         <tr><td><code>MODEL_CALL_FAILED</code></td><td>模型调用失败（限流、网络、厂商侧 5xx）</td><td>有用</td><td>按你们自己的节奏重推同一个 <code>event_id</code>；这类码我们内部已经自动再跑过——一条任务最多 3 次尝试，间隔取退避表前两档（30 秒、120 秒）</td></tr>
         <tr><td><code>MODEL_TIMEOUT</code></td><td>模型超时未回</td><td>有用</td><td>同上，建议隔几分钟再推</td></tr>
         <tr><td><code>IMAGE_UNAVAILABLE</code></td><td>图下载不到（签名过期、防盗链、内网不可达）</td><td>换个可用地址有用</td><td>检查地址可达性与有效期——这是第 3 节第 2 条要定的</td></tr>
         <tr><td><code>AI_PARSE_FAILED</code></td><td>模型回了但不是能用的结果</td><td>有用</td><td>当「这条没结论」处理，别当「画面里没有异常」</td></tr>
-        <tr><td><code>FIELD_MISSING</code></td><td>约定的必要字段没给。现在有两个来源：我们这边结果缺描述句，或你们这边<b>入参缺字段</b>（⑥ 那一页那条 400 就是）</td><td>没用</td><td>补字段或改说法；重推同一份改不了结果</td></tr>
+        <tr><td><code>FIELD_MISSING</code></td><td>约定的必要字段没给。现在有三个来源：我们这边结果缺描述句、你们这边<b>入参缺字段</b>（⑥ 那一页那条 400 就是）、<b>入参超长</b>（接口一 <code>message</code> 超过 200 字）</td><td>没用</td><td>补字段、改说法或把这段话改短再推；重推同一份改不了结果</td></tr>
         <tr><td><code>RESULT_INVALID</code></td><td>结果形状不对（该数组的不是数组）</td><td>没用</td><td>当「这条没结论」处理，别当「画面里没有异常」；把 <code>event_id</code> 报给我们，我们查原始返回调提示词</td></tr>
         <tr><td><code>PROVIDER_ERROR</code></td><td>厂商侧明确报错（配额、网关、内容审核拦截）</td><td>配额/网关类：恢复后有用；审核拦截类：没用</td><td>按 <code>error</code> 文案分：配额与网关抖动就隔一会儿重推，内容被拦就把这条记成不可识别事件</td></tr>
-        <tr><td><code>null</code>（配 <code>ok:false</code>）</td><td>业务性不通过，比如规则本身超出能力边界</td><td>没用</td><td>按 <code>error</code> 文案提示用户改需求</td></tr>
+        <tr><td><code>NOT_SUPPORTED</code></td><td>需求超出当前能力边界。接口一是这句人话我们认不出（穿戴、携带、徘徊这类）；接口二是场景没有推荐模板或不支持（<code>/api/ai/recommend</code>）</td><td>没用</td><td>不重推。给的那句提示（接口一在 <code>data.reply</code>，推荐口在 <code>error</code>）里已经含替代建议，原样显示给用户即可</td></tr>
+        <tr><td><code>NEED_MORE_INFO</code></td><td>追问一轮之后还是没落上任何事件，等于这条需求没听清</td><td>没用</td><td>不重推。把 <code>data.reply</code> 那句问回用户，等用户补一句再调</td></tr>
+        <tr><td><code>CANCELED</code></td><td>这条任务被取消了：看板上有人点了取消，或者跑的那台机器租约过期被回收兜底落终态</td><td>没用</td><td>不重推；重推等于替那个点取消的人改主意。要结果就按 <code>event_id</code> 重推一条<b>新</b> <code>event_id</code> 的</td></tr>
+        <tr><td><code>NOT_FOUND</code></td><td>按 <code>event_id</code> 查不到记录：查得太早，或那个键根本没推过</td><td>不适用</td><td>稍后再查一次；这条不烧模型钱。注意回调是<b>推</b>的，你们落库慢了不影响这条</td></tr>
       </tbody>
     </table>
-    <p class="legend">「重投有没有用」这一列不是我们口头拍的，它直接读代码里那一格白名单：<code>MODEL_CALL_FAILED</code> / <code>MODEL_TIMEOUT</code> / <code>IMAGE_UNAVAILABLE</code> / <code>AI_PARSE_FAILED</code> / <code>PROVIDER_ERROR</code> 这 5 类算「再推一次可能变好」，<code>FIELD_MISSING</code>、<code>RESULT_INVALID</code> 和压根没码的业务结论算确定性失败——同一份输入再撞一遍还是同一句话，而每撞一遍模型都是真收费的。清单写成白名单不写成黑名单：以后新加的码默认落进「别重投」，最坏是少试一次，不是白烧三遍。<b>我们内部那套自动重试读的是同一格判据</b>，所以上面「内部已经自动再跑过」那一句和这一列永远不会互相打脸。<span class="src">app/common/error_codes.py:54-73（兜底建议表 + 白名单） · app/flows/engine.py:636-640（内部重试共用同一判据）</span></p>
+    <p class="legend">「重投有没有用」这一列不是我们口头拍的，它直接读代码里那一格白名单：<code>MODEL_CALL_FAILED</code> / <code>MODEL_TIMEOUT</code> / <code>IMAGE_UNAVAILABLE</code> / <code>AI_PARSE_FAILED</code> / <code>PROVIDER_ERROR</code> 这 5 类算「再推一次可能变好」，<code>FIELD_MISSING</code>、<code>RESULT_INVALID</code> 和下面四行算确定性失败——同一份输入再撞一遍还是同一句话，而每撞一遍模型都是真收费的。清单写成白名单不写成黑名单：以后新加的码默认落进「别重投」，最坏是少试一次，不是白烧三遍。<b>我们内部那套自动重试读的是同一格判据</b>，所以上面「内部已经自动再跑过」那一句和这一列永远不会互相打脸。<span class="src">app/common/error_codes.py:85-128（兜底建议表 + 白名单） · app/flows/engine.py:636-640（内部重试共用同一判据）</span></p>
+    <div class="callout warn">
+      <b>表里 <code>SUCCESS</code> 和下面四行（<code>NOT_SUPPORTED</code> / <code>NEED_MORE_INFO</code> / <code>CANCELED</code> / <code>NOT_FOUND</code>）是我方这一版新加或新补的，前七行才是需求文档 §5.4.4.5 列的那七类。</b>
+      这四行不是我们凭空造的：历史任务表里 175 行实测有 4 条失败摘不出码（2 条业务结论、2 条取消），当时只能靠读中文句子分支。
+      码的名字和动作是我们定的，<b>要不要按这四行写兜底请你们点头</b>——你们的兜底表是按七类评审的，多出来的行得你们认了才算数。
+    </div>
+    <div class="callout warn">
+      <b>表外只剩一种情况，先说清楚：钥匙不对时的 401 / 403 现在不走这套信封。</b>
+      鉴权失败回的是框架那份 <code>{"detail": "Invalid or missing API key."}</code>（401；拿租户钥匙走后台口是 403），体里<b>没有</b> <code>ok</code>、也没有 <code>code</code>。
+      这不是漏写：这一层挡在业务路由之前，把它并进来要同时改全站所有接口（含我们自己后台那批），所以我们没有擅自动它。<b>要你们定一句</b>：401/403 要不要也并成同一套五个键——要，我们改，改完这一格也进表；不要，你们这侧对 401/403 就按 HTTP 状态码分支、<code>ok</code> 那条判据只管 200 那些包。
+    </div>
   </div>
 
   <div class="pane">
-    <p class="cap">入参没给全（缺 <code>image_url</code>）：HTTP 400，体就是上面那套一直在用的四键信封。</p>
+    <p class="cap">入参没给全（缺 <code>image_url</code>）：HTTP 400，体就是上面那套一直在用的信封，五个键。</p>
     <div class="codebox"><pre>POST /api/ai/recognize        X-API-Key: ***
 
 {"event_id": "ev-x"}</pre></div>
@@ -788,6 +887,18 @@ HTTP 200
   "error": "入参不符合约定：缺少必要字段 message",
   "code": "FIELD_MISSING"
 }</pre></div>
+    <p class="cap"><code>message</code> 超过 200 字也是同一条路（这条下面贴着的就是接口一，不是接口二）：拦在登记之前，一次模型都不打。</p>
+    <div class="codebox"><pre>POST /api/ai/intent        （message 传了 201 个字）
+
+HTTP 400
+
+{
+  "ok": false,
+  "valuetype": "json",
+  "data": null,
+  "error": "入参不符合约定：字段 message 超过 200 字上限（本次 201 字）",
+  "code": "FIELD_MISSING"
+}</pre></div>
     <div class="callout ok">
       入参没给对只有这一套形状：状态码 400，<code>code</code> 统一 <code>FIELD_MISSING</code>，<code>error</code> 是人话，字段名写在文案里；不会再出现框架 422 那种 <code>detail</code> 数组，客户端只有一条解析分支。
       括号里那串是框架原始 <code>msg</code>，留着是为了你们改了字段名我们能对上号；解析请只读 <code>ok</code> / <code>code</code>，别去 <code>split</code> 这句文案。
@@ -809,12 +920,13 @@ HTTP 200
     "throttle": false,
     "worker_slots": 2
   },
-  "error": null
+  "error": null,
+  "code": "SUCCESS"
 }</pre></div>
-    <p class="legend">前三格和同步回执、异步受理回执里的是同一个数（同一处代码算出来的，不会两处不一致）；<code>worker_slots</code> 是我们当前吃这条链的并发上限，你们的推图速率按它和 <code>throttle</code> 调。<b>样例里这个 2 是跑这份报文时那套临时夹具的池大小</b>，生产环境的 worker 数由我们的部署配置给，联调时以接口实际回的值为准。这是给「只走异步」那套用法兜底的，不是必须轮询的接口——积压到告警线（我们侧配置项，默认 20 条）以上 <code>throttle</code> 才置 true。要不要按它做自适应推图，等第 4 节第 3 份材料跑出真实耗时再定。</p>
+    <p class="legend">前三格和同步回执、异步受理回执里的是同一个数（同一处代码算出来的，不会两处不一致）；<code>worker_slots</code> 是我们当前吃这条链的并发上限，你们的推图速率按它和 <code>throttle</code> 调。<b>样例里这个 2 是跑这份报文时那套临时夹具的池大小</b>，生产环境的 worker 数由我们的部署配置给，联调时以接口实际回的值为准——11-18 另起一个不走夹具的服务真打了一次 curl，那一格回的是 3。这是给「只走异步」那套用法兜底的，不是必须轮询的接口——积压到告警线（我们侧配置项，默认 20 条）以上 <code>throttle</code> 才置 true。要不要按它做自适应推图，等第 4 节第 3 份材料跑出真实耗时再定。</p>
   </div>
 
-  <h3>输出里的业务字段<span class="tagline">同步回执的 <code>data</code>、回调体的 <code>result</code>、查询出口的 <code>result</code>，都是这同一份 17 格；末尾两格是尺寸回显</span></h3>
+  <h3>输出里的业务字段<span class="tagline">同步回执的 <code>data</code>、回调体的 <code>result</code>、查询出口的 <code>result</code>，都是这同一份 18 格；末尾两格是尺寸回显，倒数第三格是这一帧实际跑的型号</span></h3>
   <table>
     <thead><tr><th>字段</th><th>类型</th><th>口径</th></tr></thead>
     <tbody>
@@ -833,6 +945,7 @@ HTTP 200
       <tr><td><code>business_reason</code></td><td>string</td><td>命中归因的一句话，会把「命中关注」「同时命中勿扰」「不在时段内」都写清楚。<b>给人看的，不要拿去解析</b>；机器判断请读上面那几格数组</td></tr>
       <tr><td><code>time_in_range</code></td><td>bool / null</td><td><b>三态</b>：拍摄时间在时段内 true、不在 false，<b>判不了是 null</b>（没给 <code>captured_at</code>、没配 <code>time_range</code>、或时间戳格式认不出来）。别把 null 当 false</td></tr>
       <tr><td><code>suggest_alarm</code></td><td>bool</td><td>我们的建议位，<b>不是最终结论</b>。只有三种情况建议不提醒：画面没有有价值目标、在时段外且没命中关注、一个关注事件都没命中</td></tr>
+      <tr><td><code>model</code></td><td>string</td><td><b>11-18 起新增的一格</b>：这一帧<b>实际</b>送去识别的模型型号。请求里带了 <code>model_tier</code> 就是那一档对照表里的型号，没带就是我们给这条链路钉死的那一档。三档对照表在 11-16 那份《识别接口档位追加说明》里已经发过；这一格是「结果里回显真实跑的那一个」，不是回显你们传的词，所以拼错被我们拒掉的请求不会在这儿出现一个型号</td></tr>
       <tr><td><code>image_width</code><br><code>image_height</code></td><td>int / null</td><td><b>原样回显请求里传进来的值</b>，我们不解码图片也不校验。没传（或传非正数）时是 <code>null</code>，键恒在。用途只有一个：前端把 <code>bbox</code> 的比例值换算成像素框时当尺子；不传的话前端用 <code>&lt;img&gt;</code> 自己的 <code>naturalWidth</code> 也一样算得出</td></tr>
     </tbody>
   </table>
@@ -854,10 +967,54 @@ HTTP 200
     <br>要像素框就 <code>bbox[i] × image_width 或 image_height</code>。这两个字段由<b>你们随请求传进来、我们在结果里原样回显</b>（第 3 节第 2 条已定）；不传时前端用 <code>&lt;img&gt;</code> 的 <code>naturalWidth</code> 也算得出来，所以它不是硬要求，只是省一次取尺寸。
     <span class="src">app/common/alarm_core.py:300-316（坐标归一） · app/common/alarm_core.py:349-354（置信度）</span>
   </div>
-  <p class="legend">
-    有三类东西不会出现在给你们任何一个出口里，是刻意不发的：模型实际用的档位、这一趟真花掉的 token 账、内部逐步骤的执行轨迹。
-    前两类是成本与排障数据，放在我们自己的看板上；需要按条对账时我们再单独出一份，不塞进业务回包让客户端多解析三格。
-  </p>
+  <h3>用量与档位<span class="tagline">这一版为「按条对账」新增：一组 <code>usage</code> 读数 + 一格 <code>model</code> 型号</span></h3>
+  <p class="lead">你们要的「方便自己统计用量」，落在两处：结果里多回显一格这一帧实际跑的型号，回包里多一组四个数的 token 账。<b>档位比 token 数更要紧</b>——三档的单价不是一个数量级，只知道数不知道档，这个账换算不成钱，所以两样都给。</p>
+  <table>
+    <thead><tr><th>字段</th><th>类型</th><th>口径</th></tr></thead>
+    <tbody>
+      <tr><td><code>usage.tokens_prompt</code></td><td>int</td><td>输入侧消耗的 token 数，<b>图像本身也算在这一格里</b>（按画面的分辨率折算，不是按文件字节）。同一张图在我们这儿这一格基本稳定：实测 867~878</td></tr>
+      <tr><td><code>usage.tokens_completion</code></td><td>int</td><td>输出侧消耗的 token 数，随模型写多少字走，实测 347~470</td></tr>
+      <tr><td><code>usage.tokens_cached</code></td><td>int</td><td>输入里命中缓存的那一部分。<b>命中与否由模型侧决定，不是我们能控制的开关</b>，同一档连续跑有时会命中、有时不会；命中那部分单价低，所以单列出来，你们对账时按「输入减去这一格」算全价部分。没命中就是 0，0 不代表异常</td></tr>
+      <tr><td><code>usage.llm_calls</code></td><td>int</td><td>这一条真的打了几次模型。单帧正常是 1；一条没答上、我们回灌重问，就会大于 1；拼接图按片认（请求里带 <code>frame_layout</code>）就是片数。<b>这一格是这几格里的「成本条数」</b>，其他三格是量</td></tr>
+    </tbody>
+  </table>
+  <p class="cap">这组数出现在哪几个出口（同一行任务的同一份账，四个出口不会各说一个数）</p>
+  <table>
+    <thead><tr><th>出口</th><th><code>usage</code> 在哪一格</th><th>什么时候有</th></tr></thead>
+    <tbody>
+      <tr><td>同步回执（不带 <code>callback_url</code>）</td><td><code>data.usage</code>，和 <code>task_id</code> 同一层</td><td>跑完了就有，成功失败都有</td></tr>
+      <tr><td>回调体</td><td>顶层 <code>usage</code>，和 <code>result</code>、<code>code</code> 同一层</td><td>同上，失败的回调也带</td></tr>
+      <tr><td>查询口 <code>GET /api/ai/recognize/{event_id}</code></td><td><code>data.usage</code></td><td>任务到终态就有</td></tr>
+      <tr><td>同步失败信封（<code>ok:false</code>）</td><td><code>data.usage</code>，此时 <code>data</code> 里只有这一格</td><td>失败也带：认不出而回灌三遍的那条，三遍的钱是真花掉了</td></tr>
+      <tr><td>异步受理回执</td><td><b>没有这一格</b></td><td>这一刻任务还没跑，账还没发生</td></tr>
+      <tr><td>等待超时转异步那一份</td><td><b>没有这一格</b></td><td>同上，跑完之后从查询口或回调体拿</td></tr>
+      <tr><td>入参校验失败（HTTP 400）</td><td><b>没有这一格</b>，<code>data</code> 是 <code>null</code></td><td>连任务都没登记，谈不上账</td></tr>
+    </tbody>
+  </table>
+  <p class="legend">为什么「还没跑」发的是<b>没有这一格</b>，而不是四个 0：发 0 会被读成「跑过了、但没消耗」，这是两件事。所以这一格在不在本身就是读数——你们按条统计时有三种情况要分开看：<b>没有这一格</b> = 这条还没跑，或者压根没登记（400）；<b>有、但四个数全 0</b> = 登记了也跑了，但一次模型都没打成（取图失败就是这一类，看同一份返回里的 <code>code</code>）；<b>有、且大于 0</b> = 这一条真花了量。先判在不在，再取值，就不用替我们猜。</p>
+  <div class="callout">
+    三条对账口径，都是我们这边的规则，写出来免得以后各自理解：
+    ① <b>这组数给的是「量」，不给「钱」。</b>单价、折扣、包量价走你们的商务条款，我们只做换算的除数不当计价的一方——把金额写进接口，等于把一份合同塞进一个每天要跑的字段里。
+    ② <b>幂等不重复计价。</b>同一个 <code>event_id</code> 重推不会重跑模型，账也不涨（上面 ① 那一页末尾的实测就是这个：两次回来的 <code>usage</code> 一模一样，第二次 <code>elapsed_ms</code> 只有 15 毫秒）。要真正重跑就得换 <code>event_id</code>。
+    ③ <b>四个数全 0 只有两种意思。</b>要么这一条登记了、也执行了，但一次模型都没打成（取图失败就是这样，<code>code</code> 会回 <code>IMAGE_UNAVAILABLE</code>）；要么这条任务早于这一版上线、那时还没有这几列。<b>注意别和「没有这一格」混</b>：入参就被拒的 400 没有这一格，跑到一半发现字段不齐的 <code>FIELD_MISSING</code> 反而带着真账（回灌的那几遍是花出去的）。三种情况在同一个判据里分开：先看 <code>ok</code> 和 HTTP 状态码，再看这一格在不在，最后取值。
+    <span class="src">app/common/outward.py:37-58（四格键名与取数） · app/api/recognize.py:141-153, 265-295 · app/common/callback.py:117-121 · app/common/task_repo.py（按执行遍数累加那四列）</span>
+  </div>
+  <p class="cap">真实读数（2026-11-18 本机，同一张 81KB 双目拼接样张，内联送图，每档各打一次）</p>
+  <table>
+    <thead><tr><th>请求</th><th><code>model</code></th><th>tokens_prompt</th><th>tokens_completion</th><th>tokens_cached</th><th>llm_calls</th><th>elapsed_ms</th></tr></thead>
+    <tbody>
+      <tr><td><code>model_tier: "high"</code></td><td>qwen4-max</td><td>878</td><td>394</td><td>0</td><td>1</td><td>9,610</td></tr>
+      <tr><td><code>model_tier: "mid"</code></td><td>qwen3.7-plus</td><td>867</td><td>461</td><td>0</td><td>1</td><td>8,517</td></tr>
+      <tr><td><code>model_tier: "low"</code></td><td>qwen3.8-flash</td><td>867</td><td>413</td><td>768</td><td>1</td><td>7,890</td></tr>
+      <tr><td>不带 <code>model_tier</code>（我们钉死的那一档，就是低档）</td><td>qwen3.8-flash</td><td>867</td><td>356</td><td>768</td><td>1</td><td>5,945</td></tr>
+      <tr><td><code>frame_layout: {"rows":2,"cols":1}</code>（双目按上下等分切两片）</td><td>qwen3.8-flash</td><td>1,294</td><td>645</td><td>512</td><td><b>2</b></td><td>7,203</td></tr>
+      <tr><td>抓图地址取不到（失败）</td><td>—（没有结果，型号只在 <code>result</code> 里给）</td><td>0</td><td>0</td><td>0</td><td>0</td><td>—</td></tr>
+    </tbody>
+  </table>
+  <p class="legend">这张表能读出三件事：
+  ① 三档的输入侧几乎一样（867~878），差别全在输出和单价上，所以<b>档位必须由 <code>model</code> 那一格带出来</b>，光给 token 数换算不成钱。
+  ② <b>切片对成本是乘法</b>：两片就是 <code>llm_calls: 2</code>，输入相加 1,294（比整图一次的 867 多一半，因为每片各自带一份提示词、但画面像素减半），输出 645，端到端 token 合计约为整图那次的 1.6 倍——而且并发占用也翻倍。你们要按片数预算 QPS 和量，别按条数。这一格要请求里带 <code>frame_layout</code> 才会走，入参形状在 <code>openapi.json</code> 里，不在这一版要你们定的 5 件之内。
+  ③ <code>elapsed_ms</code> 从这一版起是<b>真打模型的实测</b>，可以拿来定你们的超时（这一批样张在 5.9~10.7 秒之间）；但这是我们本机一张白天的清晰样张，夜间、逆光、起雾那些帧的耗时和准确率还是要你们的真实抓图才能量出来，那就是第 4 节第 3 份材料。</p>
 </section>
 
 <section id="d">
@@ -962,21 +1119,21 @@ HTTP 200
       <tr>
         <td>3</td>
         <td>一批真实抓图（含误报、夜间、逆光、起雾这些不理想的帧）</td>
-        <td>跑准确率，也跑<b>单帧真实耗时</b>——这个数我们到现在没有，全文里所有毫秒级耗时都是打桩跑出来的，不能拿去做你们的超时配置</td>
+        <td>跑准确率，也跑<b>那一类帧的真实耗时</b>——白天清晰的样张我们这一版已经量到了（单帧 5.9~10.7 秒，第 2 节那张表），但夜间、逆光、起雾的帧全仓没有，而超时上限和并发配额恰恰要按最坏的那一批定</td>
         <td>超时参数、并发配额、你们的推图速率上限都只能拍脑袋</td>
       </tr>
     </tbody>
   </table>
   <div class="callout">
     <b>流量口径已经收到，但不在这份稿里展开。</b>你们 11-13 给的 QPM 8~9k、每台日均 100 条、QPS 需满足 150 是容量与部署的事，走另一份《部署与压测说明》谈。
-    这份稿只谈接口形状。唯一的交点是上面第 3 份材料：真实单帧耗时不出来，QPS 上限就没有依据。
+    这份稿只谈接口形状。唯一的交点是上面第 3 份材料：白天清晰那一类的单帧耗时这一版量到了（5.9~10.7 秒），夜间、逆光、起雾那一批还没量到，而 QPS 上限要按最坏的那一批定。
   </div>
 </section>
 
 <section id="g">
   <h2><span class="no">附</span>值域、约定与出处</h2>
 
-  <h3>值域<span class="tagline">都是代码默认值，运行期从设置中心热读，你们给新口径后改配置不改代码</span></h3>
+  <h3>值域<span class="tagline">都是代码默认值，除最后那行长度上限外运行期从设置中心热读，你们给新口径后改配置不改代码</span></h3>
   <table>
     <thead><tr><th>项</th><th>现在支持的</th><th>配置项</th></tr></thead>
     <tbody>
@@ -985,6 +1142,7 @@ HTTP 200
       <tr><td>明确不做（7 类）</td><td>徘徊/逗留等持续性行为；主观模糊表达（摸鱼、鬼鬼祟祟）；需多帧或行为分析（跌倒、聚集、打架）；数量阈值与统计（来了几辆车）；身份归属（是不是快递员）；外观与携带（戴帽子、背包）；具体动作过程（翻墙、奔跑）</td><td><code>ALARM_UNSUPPORTED</code></td></tr>
       <tr><td>时段判断基准时区</td><td>默认留空 = 认 <code>captured_at</code> 自带偏移</td><td><code>ALARM_TIMEZONE</code></td></tr>
       <tr><td>队列告警线</td><td>积压 20 条起提示 <code>throttle</code></td><td><code>ALARM_QUEUE_WARN</code></td></tr>
+      <tr><td>接口一 <code>message</code> 长度</td><td>200 字（中文一个字算一个，标点也算）。超了当场回 400 + <code>FIELD_MISSING</code>，不进队列、不打模型</td><td>代码常量 <code>MESSAGE_MAX_CHARS</code>，改它要发版</td></tr>
     </tbody>
   </table>
   <p class="legend">「明确不做」这 7 类不是我们不接，是认不出来：写成了数据清单，宏视哪天确认能做，我们删一条即可，不用改提示词里的散文。接口一说「做不到」时给出的替代建议就是按这份清单来的。</p>
@@ -996,31 +1154,33 @@ HTTP 200
       <tr><td>密钥怎么带</td><td>请求头 <code>X-API-Key: ***</code>（也支持查询串 <code>?api_key=</code>，但建议用头）。密钥由我方后台发放，一个环境一把</td></tr>
       <tr><td>归属怎么记</td><td>按密钥认租户，请求体里没有 <code>tenant_id</code> 字段、也不允许有。任务行、回调、查询都按归属隔离</td></tr>
       <tr><td>内部接口</td><td><code>/api/flow</code>、<code>/api/admin</code>、<code>/api/demo</code> 对租户密钥一律 403，你们调不到也不需要调</td></tr>
-      <tr><td>成功与否</td><td>看 <code>ok</code>，不看 HTTP 状态码。业务失败回 200 + <code>ok:false</code>；入参没写对回 400 + 同一套四键信封，<code>ok</code> 也是 <code>false</code>——所以客户端只有一条分支</td></tr>
+      <tr><td>成功与否</td><td>看 <code>ok</code>，不看 HTTP 状态码；<b>「这次算哪一类」看顶层 <code>code</code></b>，取值只有第 2 节末尾那张统一码表里的 12 个。业务失败回 200 + <code>ok:false</code>；入参没写对回 400 + 同一套信封，<code>ok</code> 也是 <code>false</code>——所以客户端只有一条分支</td></tr>
+      <tr><td>返回码在哪一格</td><td>只在信封<b>顶层</b>那一格。<code>data</code> 里没有 <code>code</code>，回调体的 <code>code</code> 与同一条任务查询口顶层的 <code>code</code> 同源同值（都从任务行那一句「<code>CODE: 原因</code>」现拆）——一处只有一处给值，不存在两处不一致要你们判断信谁</td></tr>
       <tr><td>幂等</td><td>靠 <code>event_id</code>（接口二）。接口一靠 <code>session_id</code> 串会话，不做去重——重复调一次只会重新理解这句话</td></tr>
     </tbody>
   </table>
 
   <h3>本稿出处</h3>
-  <p>报文原文（两份都在本机现跑，未手写）：<code>logs/contract_dump.txt</code>（告警链 15 段）、<code>logs/intent_dump.txt</code>（配置链 8 段），本稿第 1、2 节页签里的每一段都能在这两份里逐字对上。
-     脚本在仓库外临时目录，复用 <code>app/tests/alarm_api_test.py</code> 的夹具，任务库指向临时目录的一次性 SQLite，只替最下面一层模型调用（<code>chat_completion</code> / <code>vl_completion</code>）。</p>
+  <p>报文原文（都在本机现跑，未手写）：<b>第 2 节（接口二）七个页签这一版全部换成真打模型的原文</b>，逐字出自 <code>logs/live_recognize_doc_1118.out</code>（同步 / 同 <code>event_id</code> 二次推送 / 受理回执 / 回调体 / 查询口 / 冲突 / 取图失败 / 入参缺字段 / 队列，脚本 <code>logs/live_recognize_doc_1118.py</code>）；「用量与档位」那三张表里的数出自 <code>logs/live_usage_1118.out</code>（四个出口的同一份账）、<code>logs/live_usage_tiers_1118.out</code>（high/mid/low 三档各自的型号与 token）、<code>logs/live_usage_tiles_1118.out</code>（切片两片的账）。第 1 节（接口一）的对话报文仍是 <code>logs/envelopes_1118.txt</code>（配置链 5 段、入参拒绝 3 段、场景推荐 3 段、告警链 7 段、队列 1 段、查不到的 <code>event_id</code> 1 段，共 20 段）与 <code>logs/live_curl_1118.out</code>（另起一个真 HTTP 服务、用 curl 打出去的 5 段）这两份，那两份把最下面一层模型调用（<code>chat_completion</code> / <code>vl_completion</code>）换成了替身，所以<b>第 1 节的耗时仍是打桩数、只有第 2 节的是真数</b>。
+     真打模型这几份的跑法一致：任务库指向 <code>logs/</code> 下一次性 SQLite，路由、鉴权、档位解析、记账全是真的，图片是本机一张 81KB 双目样张转 base64 内联（稿子里换成演示用的预签名地址，其余键名、键序、取值原样）。</p>
   <p class="src">
-    接口层：app/api/intent.py:41-47, 54-120 · app/api/recognize.py:53-69, 75-80, 93-115, 117-132, 147-192, 194-213 · app/api/regions.py:34-40 · app/api/upload.py:30-56<br>
-    校验形状：app/api/_errors.py:45-98 · app/main.py:182-188<br>
+    接口层：app/api/intent.py:47（<code>message</code> 200 字上限）, 50-56（入参模型）, 65-153（各状态出口） · app/api/recognize.py:53-69, 75-80, 93-115, 117-132, 147-192, 194-213 · app/api/recommend.py:16-35 · app/api/regions.py:34-40 · app/api/upload.py:30-56<br>
+    校验形状：app/api/_errors.py:34-62（中文原因与五键信封）, 93-107（422 换成 400） · app/main.py:182-188<br>
     流程层：app/flows/alarm_config/steps.py:73-86 · app/flows/alarm_recognize/steps.py:39-47, 50-57, 60-93, 146-153 · app/flows/alarm_recognize/__init__.py:19-32（三个出口共用的字段清单）<br>
     业务口径：app/common/alarm_core.py:27-48（值域与不做清单）, 300-316（坐标归一）, 319（清洗入口）, 341（<code>dropped_events</code> 回显）, 349-354（置信度）, 397（区域提示）, 535（时段判定）, 578-647（命中匹配）<br>
-    投递与幂等：app/common/callback.py:20-32（三条验签口径）, 75-110（回调体）, 111-151（签名与投递退避） · app/common/error_codes.py（<code>split_for_outward</code> 与码表） · app/common/task_repo.py:84-104 · app/common/task_db.py:165, 226, 241 · app/common/outward.py<br>
+    投递与幂等：app/common/callback.py:20-32（三条验签口径）, 75-122（回调体）, 125-165（签名与投递） · app/common/error_codes.py（<code>split_for_outward</code> 与码表） · app/common/task_repo.py:84-104 · app/common/task_db.py:190-202（用量那四列） · app/common/outward.py:37-58（对外的四格键名）<br>
+    用量怎么记：app/common/llm_client.py:129-217（每次网关回执结算一处） · app/common/task_repo.py:432-459, 489（按执行遍数累加那四列） · app/common/task_db.py:190-202（用量四列的定义） · app/common/flow_runner.py:118, 136（<code>_usage</code> 随结果一起回、失败也带） · app/common/node_runtime.py:55-60（三档对照）<br>
     配置项：app/common/settings.py:98-127（两张退避表）, 333-385（AI 值守组） · app/api/_auth.py<br>
-    代码口径提交：<b>3f652351b7be</b> + 后续改动（当前在工作区，提交后本行与页首、页脚一起换新 hash）
+    代码口径指纹：<b>f286bf8e52dc</b>（入口 + <code>api/</code> + <code>common/</code> + <code>flows/</code> 共 98 个 .py 的内容指纹，不是提交号；改动仍在工作区，提交后本行与页首、页脚一起换新值）
   </p>
   <div class="callout bad">
     <b>这份稿里没验的东西，说清楚。</b>
-    ① 全文所有 <code>elapsed_ms</code> 与「几百毫秒」都是模型层打桩跑出来的，<b>真实单帧识别耗时全仓无实测数</b>，不能用来定超时——这就是第 4 节要材料第 3 份的原因。
+    ① 从这一版起，第 2 节（接口二）报文里的 <code>elapsed_ms</code> 是<b>真打模型的实测</b>（同一张白天清晰的双目样张，单帧 5.9~10.7 秒，三档各一次的数在第 2 节「用量与档位」那张表里）；第 1 节（接口一）的报文仍是打桩链，那一份的毫秒数不作数。两头都没有的是<b>夜间、逆光、起雾这些不理想的帧</b>的耗时和准确率——这就是第 4 节要材料第 3 份的原因。
     ② 回调从首投到停投约 81 分钟（60+300+900+3600 = 4,860 秒）、一条任务最多 3 次尝试（30 秒、120 秒两档），前者是设置中心默认值的算术、后者是代码默认值，<b>都没在真抖动的网络里实测过</b>；你们接口的实际抖动特征出来后这两个数要重算一遍。
-    ③ 本稿报文全部按本机实跑重贴，35 个测试模块 exit=0（共 1,126 项，识别链契约 105 项在内）；<b>没跑的是这三样</b>：真库 MySQL 上的回归（测试跑的是临时 SQLite 任务库，列宽与索引行为可能有差异）、回调签名的跨端联调（±300 秒容差和新旧双密钥并行验签是我方口径，宏视接收侧一次也没实测过）、以及 <code>GET /api/ai/queue</code> 在积压真实发生时的读数（现在这套夹具造不出真积压）。
+    ③ 本稿报文全部按本机实跑重贴，39 个测试模块 exit=0（共 1,277 项；其中 <code>alarm_sanitize_test</code> 是把回调体那一格断言补上 <code>usage</code> 之后单独复跑绿的）。和这一版「用量与档位」直接对得上的是四套：<code>alarm_api_test</code> 119 项（两个接口的报文形状、码表、<code>usage</code> 那一格）、<code>alarm_usage_account_test</code> 22 项（哪一遍算钱、失败也带账、任务行四列按执行遍数累加）、<code>alarm_sanitize_test</code> 27 项（回调体外层八个键、发出去的产品结论不被遮）、<code>tenant_test</code> 12 项（租户链上还是同一份账）；返回码这一格和 <code>message</code> 200 字上限这四处，还另起一个不走测试夹具的服务用 curl 真打了一遍，原文在 <code>logs/live_curl_1118.out</code>。<b>没跑的是这三样</b>：真库 MySQL 上的回归（测试跑的是临时 SQLite 任务库，列宽与索引行为可能有差异）、回调签名的跨端联调（±300 秒容差，以及轮换期用新旧两把并行验签 —— 这一条是我方口径、动作在你们接收侧，我们每次只发一把当前密钥的签名，宏视那边一次也没实测过）、以及 <code>GET /api/ai/queue</code> 在积压真实发生时的读数（现在这套夹具造不出真积压）。
     ④ 页面只做了浏览器里的结构校验（标签块、页签切换、复制按钮），像素级观感未逐屏确认。
   </div>
-  <footer>AI 值守 · 两个接口怎么对接 ｜ 2026-11-16 ｜ 代码口径 3f652351b7be + 后续改动（工作区，未提交）｜ 本稿整体换版、不做局部修订</footer>
+  <footer>AI 值守 · 两个接口怎么对接 ｜ 接口二报文 2026-11-18 本机真打模型实跑，接口一报文同日打桩实跑（上一版 2026-11-16）｜ 代码口径 f286bf8e52dc + 后续改动（工作区，未提交）｜ 本稿整体换版、不做局部修订</footer>
 </section>
 
 </div>

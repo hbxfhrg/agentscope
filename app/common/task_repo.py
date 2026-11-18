@@ -16,6 +16,8 @@ from typing import Any
 
 from sqlalchemy import and_, delete, func, insert, or_, select, update
 
+from common import error_codes as ec
+
 from common.task_db import (
     ACTIVE,
     AWAITING,
@@ -526,7 +528,7 @@ async def finish_failed(task_id: str, node_id: str, error: str, *,
                 .where(FlowTaskRow.task_id == task_id)
                 .values(
                     status=CANCELED,
-                    error=error or "已取消",
+                    error=error or f"{ec.CANCELED}: 已取消",
                     finished_at=now,
                     updated_at=now,
                     lease_expires_at=None,
@@ -725,7 +727,10 @@ async def request_cancel(task_id: str) -> str | None:
 
 async def finish_canceled(task_id: str, node_id: str,
                           *, usage: dict | None = None) -> None:
-    await _finish(task_id, node_id, CANCELED, result=None, error="已取消", usage=usage)
+    # 这句接下来去查询响应、回调体和出站回调三处，摘得出码才算「按码分支」的一条 ——
+    # 留着裸文本，宏视拿到的就是 code=null + 一句中文，等于又多一种判据。
+    await _finish(task_id, node_id, CANCELED, result=None,
+                  error=f"{ec.CANCELED}: 已取消", usage=usage)
 
 
 # ---------------------------------------------------------------------------
@@ -773,7 +778,7 @@ async def sweep_expired_leases() -> dict[str, int]:
                         updated_at=now,
                         lease_expires_at=None,
                         processing_node=None,
-                        error="已取消（租约过期，由回收兜底落终态）",
+                        error=f"{ec.CANCELED}: 已取消（租约过期，由回收兜底落终态）",
                         callback_status=(
                             CALLBACK_PENDING if row.callback_url else CALLBACK_SKIPPED
                         ),

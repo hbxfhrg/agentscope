@@ -266,7 +266,11 @@ class TestRegionRecognition(_RegionBase):
     async def test_unknown_file_id_does_not_burn_a_call(self) -> None:
         env = (await self._regions("0" * 32)).json()
         self.assertFalse(env["ok"])
-        self.assertEqual(env["code"], "FILE_NOT_FOUND")
+        # 这一口写在给宏视的稿里，所以码只能取那张表里的值：「图没传进服务」归
+        # IMAGE_UNAVAILABLE。上面 GET /api/upload/{file_id} 是我们自己 H5 取图用的，
+        # 不进那张表，仍回更精确的 FILE_NOT_FOUND。
+        self.assertEqual(env["code"], "IMAGE_UNAVAILABLE")
+        self.assertIn("uploads/", env["error"])
         self.assertEqual(self.vl.n, 0)
 
     async def test_oversized_image_is_refused_before_the_call(self) -> None:

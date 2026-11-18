@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 值守 · 部署软硬件要求清单</title>
+<style>
+  :root{
+    --ink:#1c2126; --muted:#5b6672; --line:#dfe4e9; --bg:#f6f8fa;
+    --accent:#0f5c8c; --ok:#1f7a4d; --warn:#a1560b; --bad:#a12323;
+    --mono:"JetBrains Mono","Cascadia Mono",Consolas,"Courier New",monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:32px 20px 60px;color:var(--ink);background:var(--bg);
+       font:15px/1.62 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;}
+  .host{max-width:1080px;margin:0 auto;background:#fff;border:1px solid var(--line);
+        border-radius:10px;padding:30px 34px 36px;}
+  h1{font-size:25px;margin:0 0 6px;letter-spacing:.3px}
+  h2{font-size:19px;margin:34px 0 12px;padding-bottom:8px;border-bottom:2px solid var(--line);
+     display:flex;align-items:baseline;gap:10px}
+  h2 .no{display:inline-grid;place-items:center;min-width:26px;height:26px;padding:0 6px;
+         background:var(--accent);color:#fff;border-radius:6px;font-size:14px}
+  h3{font-size:16px;margin:22px 0 8px}
+  h3 .tagline{font-weight:400;color:var(--muted);font-size:13px;margin-left:8px}
+  p{margin:8px 0}
+  .lead{color:var(--muted)}
+  table{border-collapse:collapse;width:100%;margin:10px 0 6px;font-size:14px}
+  th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+  th{background:#eef2f6;font-weight:600}
+  td code,th code{font:13px/1.5 var(--mono)}
+  .cap{font-size:13px;color:var(--muted);margin:14px 0 2px}
+  .legend{font-size:13.5px;color:var(--muted);margin:4px 0 12px;padding-left:10px;
+          border-left:3px solid var(--line)}
+  .callout{border:1px solid #cfe0ee;background:#f2f8fc;border-radius:8px;
+           padding:12px 14px;margin:14px 0;font-size:14px}
+  .callout.warn{border-color:#f0d8b8;background:#fdf6ec}
+  .callout.bad{border-color:#ecc9c9;background:#fdf2f2}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 4px}
+  .chip{border:1px solid var(--line);border-radius:999px;padding:3px 11px;font-size:12.5px;
+        color:var(--muted);background:#fafbfc}
+  .chip.hot{border-color:#bfd8ea;color:var(--accent);background:#f0f6fb}
+  pre{margin:8px 0;padding:11px 13px;background:#0f1720;color:#e6edf3;border-radius:8px;
+      font:12.8px/1.62 var(--mono);overflow:auto}
+  pre code{color:inherit}
+  .src{display:block;font:12.5px/1.7 var(--mono);color:var(--muted);margin-top:8px}
+  .ok{color:var(--ok);font-weight:600}
+  .warn{color:var(--warn);font-weight:600}
+  .bad{color:var(--bad);font-weight:600}
+  .num{text-align:right;font-variant-numeric:tabular-nums}
+  footer{margin-top:30px;padding-top:14px;border-top:1px solid var(--line);
+         font-size:12.5px;color:var(--muted)}
+  @media print{body{background:#fff;padding:0}.host{border:0;border-radius:0;padding:0 6mm}}
+</style>
+</head>
+<body>
+<div class="host">
+
+<h1>AI 值守 · 部署软硬件要求清单</h1>
+<p class="lead">给运维和提工单的人用：一台机器要什么规格、装什么版本、开什么口、配什么键，
+按这张表报就够。<b>本清单的范围是 AI 值守这条链路</b>（两个接口 + 后台编排台 + H5 演示页），
+PIA 那四条能力不在本项目里，差异全部收在第 8 节。</p>
+<div class="chips">
+  <span class="chip hot">代码口径 <code>fc39467ad1dd</code>（98 个 .py 现算，2026-11-18）</span>
+  <span class="chip">Python 3.13.14（实测组合）</span>
+  <span class="chip">MySQL 8.0.28（实测）</span>
+  <span class="chip">Redis / Qdrant 服务 <b>不需要</b></span>
+  <span class="chip">PIA 相关件已按第 8 节摘除</span>
+  <span class="chip">压测数 2026-11-11 · 模型实测数 2026-11-18</span>
+</div>
+
+<h2><span class="no">1</span>一页申请清单<span class="tagline" style="font-weight:400;color:#5b6672;font-size:13px">测试按最小可跑，生产按宏视流量口径推</span></h2>
+<table>
+  <thead><tr><th>申请项</th><th>测试环境（联调验收）</th><th>生产环境</th><th>为什么是这个数</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>应用服务器 ECS</td>
+      <td>1 台 4核8G<br>系统盘 40G + 数据盘 100G</td>
+      <td>3 台 8核16G<br>每台数据盘 200G</td>
+      <td>每台跑 1 个进程，进程内 worker 并发可调（默认 3）。生产那 3 台不是为了 HTTP，是为了把并发堆到日均流量需要的 ~46 路，见第 7 节。<b>必须与数据库同 VPC 同可用区，走内网地址。</b></td>
+    </tr>
+    <tr>
+      <td>数据库 RDS MySQL</td>
+      <td>1 个 4核8G，存储 100G</td>
+      <td>1 主 1 备 8核16G 高可用，存储 500G</td>
+      <td>版本 8.0，字符集 utf8mb4，引擎 InnoDB。唯一真相在这套库里，进程可以随便重启。</td>
+    </tr>
+    <tr>
+      <td>对象存储（放报警抓图）</td>
+      <td>40G 借用测试桶即可</td>
+      <td>按量，示例 5,000 台约 1.5 TB/月</td>
+      <td><b>图不入库、不落我们的盘。</b>单画面路径是我们一个字节都不下载图（由模型网关取图）；切片路径下载后只在内存里切，用完就丢。</td>
+    </tr>
+    <tr>
+      <td>出网（我方 → 外）</td>
+      <td>10 Mbps</td>
+      <td>≥ 100 Mbps，且能出公网 HTTPS</td>
+      <td>两个方向都在外面：打模型网关（<code>dashscope.aliyuncs.com</code>）和把结果回调推给你们。</td>
+    </tr>
+    <tr>
+      <td>入网（宏视 → 我方）</td>
+      <td>对联调方开放 <code>8000</code></td>
+      <td>SLB + 443，转发到三台的 8000；<b>SSE 长连接不能被代理掐</b></td>
+      <td>要开的口只有三个业务口 + 后台，矩阵见第 6 节。</td>
+    </tr>
+    <tr>
+      <td>大模型调用配额</td>
+      <td>默认配额（约 60 次/分）够用</td>
+      <td>峰值 150 次/秒 = 9,000 次/分</td>
+      <td><b>这是整套系统唯一的真卡点，不是 CPU 也不是内存。</b>单条模型侧耗时 5.9~10.7 秒（第 7 节实测），150 次/秒意味着约 1,200 路并发在跑，任何服务器都堆不出来，只能靠配额 + 限流 + 排队。</td>
+    </tr>
+    <tr>
+      <td>时钟同步</td>
+      <td>开 NTP</td>
+      <td>开 NTP/chrony，偏差 &lt; 5 秒</td>
+      <td>回调体 HMAC 签名带时间戳，容差 ±300 秒；机器时钟偏了会被接收端判成无效签名。</td>
+    </tr>
+    <tr>
+      <td>缓存 Redis</td>
+      <td colspan="2"><b>不需要</b></td>
+      <td>只有显式写 <code>DB_BACKEND=redis</code> 才用得到（那是给框架会话存储留的老路）。<b>本机自测改用 <code>DB_BACKEND=sqlite</code>，一台机器一个文件就能起，不用先装 Redis。</b></td>
+    </tr>
+    <tr>
+      <td>向量库 Qdrant 服务</td>
+      <td colspan="2"><b>不需要</b></td>
+      <td>代码里用的是进程内嵌（<code>location=":memory:"</code>），不连外部服务，也不需要磁盘。<span class="src">app/main.py:66</span></td>
+    </tr>
+  </tbody>
+</table>
+<p class="legend">规模一变（台数不是 5,000、日均不是 100 条）就按比例调 ECS 台数、RDS 存储和模型配额；
+推导式在第 7 节，不用重算一遍口径。</p>
+
+<h2><span class="no">2</span>软件与版本</h2>
+
+<h3>运行时<span class="tagline">下表「本机实测」这一列就是今天跑通全量测线与真模型实跑的那套组合</span></h3>
+<table>
+  <thead><tr><th>组件</th><th>要求</th><th>本机实测</th><th>备注</th></tr></thead>
+  <tbody>
+    <tr><td>操作系统</td><td>Linux 或 Windows 均可</td><td>开发机 Windows 11 build 26300</td>
+        <td class="warn">Linux 我们这边没实跑过部署，只核过一个差异：Linux 上 uvicorn 会默认开热重载，生产必须显式关掉（第 3 节命令里已关）。</td></tr>
+    <tr><td>Python</td><td>声明下限 ≥ 3.11</td><td>3.13.14</td>
+        <td><b>建议直接锁 3.13</b>：3.11 / 3.12 没在本仓跑过测线，报错风险由我方承担不值当。</td></tr>
+    <tr><td>FastAPI / Starlette / Uvicorn</td><td>—</td><td>0.150.0 / 1.9.0 / 0.54.0</td><td>单进程监听 <code>0.0.0.0:8000</code>，不用 <code>--workers</code>（进程内已有任务池，多进程只会多占数据库连接）。</td></tr>
+    <tr><td>Pydantic</td><td>2.x</td><td>2.14.1</td><td>入参校验，含 <code>model_tier</code> 的 high/mid/low 正则。</td></tr>
+    <tr><td>SQLAlchemy / alembic</td><td>≥ 2.0（asyncio）</td><td>2.1.5 / 1.20.0</td><td>启动时自动建缺表、自动补旧表缺的列（补列要有 ALTER 权限）。</td></tr>
+    <tr><td>aiomysql</td><td><b>必须手装</b></td><td>0.3.2</td><td>上游刻意把驱动留给使用方自选，不在任何 extra 里；<code>PyMySQL</code> 由它带进来，不用单列。</td></tr>
+    <tr><td>PyMySQL</td><td>≥ 1.2.3</td><td>1.2.3</td>
+        <td class="bad">别降到 1.1.x：1.1.3 的 <code>escape_bytes</code> 会把 bytes 当文本转义，二进制列写进去就是坏数据。代码里已有垫片，但版本再降就不保证。</td></tr>
+    <tr><td>httpx / aiohttp</td><td>—</td><td>0.28.1 / 3.14.5</td><td>取图下载、回调投递、内部 HTTP 客户端。</td></tr>
+    <tr><td>Pillow</td><td>—</td><td>13.0.0</td><td>双目/多目拼接图按等分切片要用它解像素；单画面识别不碰。</td></tr>
+    <tr><td>任务进度长连接（SSE）</td><td>不用手装</td><td>sse-starlette 3.5.0</td>
+        <td>我方那两个流式口用的是 <code>StreamingResponse(media_type="text/event-stream")</code>（<code>app/api/tasks.py:454</code>、<code>app/api/flow.py:188</code>），<b>代码里没 import sse-starlette</b>；它在启动阶段被加载，是因为 <code>mcp</code> 的服务端模块（<code>mcp/server/sse.py</code>、<code>streamable_http.py</code>）要它。所以这一条随基础层的 <code>mcp</code> 自动带进来，不用单独写进安装命令。这一项真正的坑在代理缓冲，不在依赖（第 6 节）。</td></tr>
+    <tr><td>qdrant-client</td><td>可省</td><td>1.19.1（本机装了）</td>
+        <td class="ok"><b>今天实测：入口 <code>import main</code> 跑完之后，<code>qdrant_client</code> 没进 <code>sys.modules</code></b>（<code>logs/probe_deps_1118.out</code>） —— <code>QdrantStore(location=":memory:")</code> 的构造只存参数，真正 import 客户端是在第一次取 client 的时候（知识库操作）。本项目不跑知识库，所以这一条可以从安装里去掉。<span class="warn">代价：</span>一旦有人点了走检索的能力，第一次会报缺包；要留余量就把 <code>qdrant-client</code> 装上，多一个包不多一个服务。</td></tr>
+    <tr><td>mcp</td><td>≥ 2.0.0，<b>硬依赖</b></td><td>2.3.0</td><td>它在 <code>import main</code> 时确实被加载了（实测进 <code>sys.modules</code>），是本体基础依赖，去不掉；但 <code>/mcp</code> 那个面对本项目没有业务用途，防火墙不暴露即可（第 6 节）。</td></tr>
+    <tr><td>APScheduler</td><td><b>必装</b></td><td>3.11.3</td><td>启动阶段真被加载（<code>sys.modules</code> 实测），定时任务用；上游把它捆在 <code>service</code> 那个 extra 里，第 3 节把它单拆出来装，为的是不拖进 <code>aiortc</code>。</td></tr>
+    <tr><td>ag-ui-protocol</td><td>可省</td><td>1.0.0</td><td>只有 <code>src/agentscope/app/middleware/_protocol/_agui.py</code> 会 import 它，报警链路不经过；<code>import main</code> 实测未加载。上游在 <code>service</code> extra 里，装不装都不影响本项目起服务。</td></tr>
+    <tr><td>alembic</td><td>可省</td><td>1.20.0</td><td>本仓 <code>app/</code> 与 <code>scripts/</code> 里 0 引用（grep 核过）——建表和补列走的是启动时按映射类全量比对，不是迁移脚本。上游 <code>sql</code> extra 里有它，本项目不需要。</td></tr>
+    <tr><td>dashscope / openai</td><td>—</td><td>1.27.8 / 3.35.1</td><td>真被加载的是 <code>openai</code>（启动阶段，走 DashScope 的 OpenAI 兼容模式）；<code>dashscope</code> 原生 SDK 在启动阶段没被加载，但它在基础依赖里、装 <code>-e .</code> 就带进来，不用单独处理。</td></tr>
+    <tr><td>aiosqlite<br>（本机自测那条路）</td><td>要本机 SQLite 就装</td><td>0.22.1</td>
+        <td><code>DB_BACKEND=sqlite</code> 时的驱动（全量测线跑的就是它，今天又用它单独起了一个服务实例，见第 9 节）。交付环境只连 MySQL，这个包不装也行。<span class="src">app/tests/db_switch_test.py</span></td></tr>
+    <tr><td>redis</td><td>不需要</td><td>5.2.1（本机装了）</td>
+        <td class="ok">现在只有显式写 <code>DB_BACKEND=redis</code> 才会用到它（把框架会话主存储换回 Redis 这条老路）。以前「没配 MySQL 就自动掉 Redis」等于逼本机自测先起一个 Redis 服务，这一版改成落 SQLite 了。</td></tr>
+  </tbody>
+</table>
+<p class="legend">本机组合共 117 个包（<code>logs/pipfreeze_1118.txt</code>，今天现导），上表只列会影响部署成败的。
+「启动阶段到底加载了谁」不是猜的：今天用 <code>D:\agentscope\app</code> 下只 <code>import main</code>（不跑 lifespan、不起服务、不发一条 SQL）
+再查 <code>sys.modules</code>，<b>MySQL 口径与 <code>DB_BACKEND=sqlite</code> 口径各跑一遍，两份结果逐字相同</b>
+（<code>logs/probe_deps_mysql_1118.out</code>、<code>logs/probe_deps_sqlite_1118.out</code>）——换后端不改依赖。<b>真被加载的 12 组</b>：
+<code>fastapi</code>、<code>starlette</code>、<code>uvicorn</code>、<code>sqlalchemy</code>、<code>httpx</code>、<code>aiohttp</code>、
+<code>apscheduler</code>、<code>openai</code>、<code>numpy</code>、<code>jinja2</code>、<code>mcp</code>、以及 mcp 拖进来的 <code>sse-starlette</code>。
+<b>没被加载的 19 组</b>：<code>aiortc</code>（语音，本机根本没装它、服务和全量测线照样跑绿）、<code>qdrant_client</code>、
+<code>redis</code>、<code>aiosqlite</code>、<code>ag_ui</code>、<code>alembic</code>、
+<code>python-docx</code> / <code>openpyxl</code> / <code>python-pptx</code> / <code>xlrd</code> / <code>pandas</code> / <code>pypdf</code>
+（PIA 与知识库的文档解析，全是函数内延迟 import）、<code>uvloop</code> / <code>watchfiles</code> / <code>websockets</code>
+（<code>uvicorn</code> 不带 <code>[standard]</code> 就不需要它们，我们的启动命令正是裸 <code>uvicorn</code>），
+以及 <code>aiomysql</code> / <code>pymysql</code> / <code>aiosqlite</code> / <code>PIL</code> / <code>dashscope</code>
+—— 这几个不是「用不到」，是<b>运行时才 import</b>：驱动要等第一次取连接（这两次探测刻意没连库、也没发一条 SQL），
+<code>PIL</code> 要等第一次切片，照常要装。</p>
+
+<h3>模型侧<span class="tagline">三档一把钥匙，可在设置中心热改对照表，不用改代码不用重启</span></h3>
+<table>
+  <thead><tr><th>档位</th><th>请求里的值</th><th>实际型号</th><th>这一档实测</th></tr></thead>
+  <tbody>
+    <tr><td>高</td><td><code>model_tier: "high"</code></td><td><code>qwen4-max</code></td><td>9,610 ms，token 878 / 394</td></tr>
+    <tr><td>中</td><td><code>model_tier: "mid"</code></td><td><code>qwen3.7-plus</code></td><td>8,517 ms，token 867 / 461</td></tr>
+    <tr><td>低（不传时的钉死档）</td><td><code>model_tier: "low"</code> 或不传</td><td><code>qwen3.8-flash</code></td><td>5,945 ~ 7,890 ms，token 867 / 356~413，缓存命中 768</td></tr>
+  </tbody>
+</table>
+<p class="legend">老的 <code>qwen-vl-max</code> 已被网关回 404（下架），<b>不要再按它申请配额</b>；
+已交付那份《服务器配置与大模型用量预估》第 1 页写的还是它，那一格待改。
+三个型号同时是代码默认值，所以 <code>.env</code> 里注释掉它们不等于「没配档」。
+<span class="src">app/common/node_runtime.py:55-60 · .env.example 的 TIER_*_MODEL 三行</span></p>
+
+<h3>前端构建<span class="tagline">只在构建机上需要，运行机器不装 Node</span></h3>
+<table>
+  <thead><tr><th>组件</th><th>要求</th><th>本机实测</th></tr></thead>
+  <tbody>
+    <tr><td>Node</td><td>≥ 18</td><td>v24.22.1</td></tr>
+    <tr><td>Vite / @vitejs/plugin-react</td><td>—</td><td>5.4.8 / 4.3.2</td></tr>
+    <tr><td>React / ReactDOM / reactflow / dagre / axios</td><td>—</td><td>18.3.1 / 18.3.1 / 11.11.4 / 0.8.5 / 1.7.7</td></tr>
+  </tbody>
+</table>
+<p class="legend">产物 <code>web/dist</code> 由同一个 Python 进程挂到 <code>/web</code>（后台与编排台），
+H5 演示页挂 <code>/h5</code>，同源免跨域。两处都发 <code>Cache-Control: no-cache</code>，
+改了不用清 CDN。<span class="src">app/main.py:216-252</span></p>
+
+<h2><span class="no">3</span>安装与启动</h2>
+<p class="cap">安装（仓库根执行；已按本项目范围把 <code>rag</code> 那个 extra 去掉）</p>
+<pre><code>python3.13 -m venv .venv
+.venv/bin/pip install -e .                # 基础层：mcp(+sse-starlette) / openai / httpx / pillow / numpy / tzdata
+.venv/bin/pip install fastapi uvicorn apscheduler \
+    "sqlalchemy[asyncio]&gt;=2.0" aiomysql    # 服务层 + MySQL 驱动（PyMySQL 由 aiomysql 带进来）
+cd web &amp;&amp; npm ci &amp;&amp; npm run build        # 构建机执行一次，产物 web/dist
+cp .env.example .env                      # 按第 4 节填六个键</code></pre>
+<p class="legend">为什么不用 <code>-e ".[service,storage,sql,vdb-qdrant]"</code> 那一行省事：<b>这三个 extra 各带一件本项目用不到的东西</b>
+—— <code>service</code> 里捆了 <code>aiortc</code>（语音通道，本机根本没装它、服务和全量测线照样跑绿；Linux 上它要拉 ffmpeg 头文件编译，是最容易把安装环节搞挂的一个包）和 <code>ag-ui-protocol</code>（<code>import main</code> 实测未加载）、
+<code>storage</code> 只等于 <code>redis</code>（现在只有显式 <code>DB_BACKEND=redis</code> 才用得到，交付环境不走这条路）、
+<code>sql</code> 里多一个 <code>alembic</code>（建表补列不走迁移脚本，<code>app/</code> 与 <code>scripts/</code> 里 0 引用）、
+<code>vdb-qdrant</code> 只等于 <code>qdrant-client</code>（知识库才用，构造时不 import，见第 8 节）。
+上面第二条命令列的是「缺了就起不来或跑不了」的五个：启动阶段真被加载的 <code>fastapi</code> / <code>uvicorn</code> / <code>apscheduler</code> / <code>sqlalchemy</code>，加运行时要连库的 <code>aiomysql</code>。
+<span class="warn">一句实话：</span><code>uvicorn</code>、<code>starlette</code>、<code>pydantic</code> 其实会随基础层的 <code>mcp</code> 被传递依赖拖进来（<code>pip show mcp</code> 的 Requires 里就有它们），上面还写出来是不想把启动依赖挂在别人的包上；<code>fastapi</code> 与 <code>apscheduler</code> 则<b>没有任何地方带它</b>，漏装必炸。
+<b>两种余量按需补</b>：<code>.venv/bin/pip install aiosqlite</code> —— 本机想用 <code>DB_BACKEND=sqlite</code> 起服务或跑测线必须要它；
+<code>.venv/bin/pip install qdrant-client</code> —— 防的是有人在编排台上点了走检索的能力，第一次报缺包。</p>
+<p class="legend">Windows 上把 <code>.venv/bin/</code> 换成 <code>.venv\Scripts\</code>。
+<b>这两条命令我没在干净虚拟环境里复跑过</b>（本机那套是上游开发用的大组合）。判据很干脆：
+起服务时日志出现 <code>[runtime] 就绪</code> 就是依赖齐了，缺包会在导入阶段直接报
+<code>ModuleNotFoundError</code>，报的就是缺的那个名字。要可复现，部署当天把
+<code>pip freeze</code> 存成 lock 附进交付包。</p>
+
+<p class="cap">启动（生产形态：单进程、关热重载、日志重定向到文件）</p>
+<pre><code>cd app
+../.venv/bin/python -m uvicorn main:app --host 0.0.0.0 --port 8000 \
+    --no-access-log &gt; ../logs/server.out.log 2&gt; ../logs/server.err.log</code></pre>
+<p class="legend">不要直接 <code>python main.py</code> 上生产：那个入口在 Linux 上会把热重载打开
+（<code>reload=sys.platform != "win32"</code>），一存盘就重启进程、在跑的任务靠租约重排，白丢一阵吞吐。
+开发机上用 <code>.\scripts\restart.ps1</code> 起，它只管命令行里带 <code>main.py</code> 的进程，
+日志落在仓库根 <code>logs/</code>、按次留名。</p>
+
+<p class="cap">本机自测（一个键换库，不用装 Redis、不用连 RDS）</p>
+<pre><code># Linux/macOS
+cd app &amp;&amp; DB_BACKEND=sqlite SQLITE_PATH=../logs/local.db \
+    ../.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8010 --no-access-log
+# Windows PowerShell
+$env:DB_BACKEND="sqlite"; $env:SQLITE_PATH="../logs/local.db"; cd app; ..\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8010 --no-access-log</code></pre>
+<p class="legend">今天这么起过一次，两行日志自己就把落点说清了（<code>logs/sqlite_serve_1118.out</code>）：
+<code>[storage] 会话主存储: sqlite @ sqlite+aiosqlite:///…/local_1118.db</code> 与
+<code>[task_db] 任务库就绪: 同一个文件</code> —— <b>会话存储和业务表不会各连一处</b>；起来后
+<code>GET /api/ai/queue</code> 回 <code>SUCCESS</code>，<code>scripts/schema_ddl.py --quiet</code> 只回一个空行（= 没有要补的列、索引、表）。
+显式写 <code>DB_BACKEND=mysql</code> 而缺键时服务<b>直接不起</b>，日志点名缺哪几项 ——
+「以为在 RDS 上验证、其实写进本机单文件」这种事故就是这么挡的。SQLite 那条只限一台机器：
+它是单文件写锁，并发一高就 <code>database is locked</code>，交付环境一律 MySQL。</p>
+
+<p class="cap">起完自检（三条，从快到慢）</p>
+<pre><code>curl -H "X-API-Key: &lt;密钥&gt;" http://127.0.0.1:8000/api/ai/queue
+# 期望 {"ok":true,...,"data":{"queue_pending":0,"queue_running":0,"throttle":false,"worker_slots":3}}
+
+cd app &amp;&amp; ../.venv/bin/python ../scripts/schema_ddl.py --quiet
+# 期望什么都不输出；有输出就是库里缺列/缺表，那句 DDL 直接贴给有 DDL 权限的账号跑
+
+curl -s http://127.0.0.1:8000/web/ -o /dev/null -w "%{http_code}\n"
+# 期望 200</code></pre>
+<p class="legend"><code>worker_slots</code> 回的是进程内 worker 池大小，也就是 <code>FLOW_WORKER_CONCURRENCY</code>
+现在的实际生效值 —— 三台机器各回各的数，对不上就说明某台没重启或某台的 <code>.env</code> 不一样。</p>
+
+<h2><span class="no">4</span>配置要求</h2>
+
+<h3>必须填的<span class="tagline">.env 六个键，缺一个就是跑不通或裸奔</span></h3>
+<table>
+  <thead><tr><th>键</th><th>不填的后果</th><th>备注</th></tr></thead>
+  <tbody>
+    <tr><td><code>DB_BACKEND=mysql</code>（或留 <code>auto</code>）+ <code>DB_HOST/PORT/NAME/USER/PASSWORD</code></td><td><code>auto</code> 下四项不齐就落到本地 SQLite 单文件；写成 <code>mysql</code> 而缺键则<b>当场报错退出</b>，日志点出缺的是哪几项</td><td>值里含 <code>@ : / # % &amp;</code> 时整段加引号；口令不需要手工 URL 编码，代码里已 <code>quote_plus</code>。<code>DB_ENABLED=false</code> 仍是「不连 MySQL」的老写法简写，现在等价于 <code>DB_BACKEND=sqlite</code>，<b>不再掉到 Redis</b>。想临时指另一套库或试 PostgreSQL，给整条 <code>DB_URL</code> 即可，它盖掉前面所有判断。</td></tr>
+    <tr><td><code>FLOW_STORE_BACKEND=db</code></td><td>默认就是 db，被改成 memory 就丢任务</td><td>仅启动生效。</td></tr>
+    <tr><td><code>DASHSCOPE_API_KEY</code></td><td>打模型直接报「DASHSCOPE_API_KEY 未设置」</td><td>文本/视觉/ASR 三路共用这一把。</td></tr>
+    <tr><td><code>API_KEY</code></td><td class="bad">留空 = 开发直通模式，所有 <code>/api/*</code> 不验票</td><td><b>交付与演示环境必须设</b>，这是对外接口的唯一门。</td></tr>
+    <tr><td><code>CALLBACK_SIGN_SECRET</code></td><td>回调不签名，启动日志会打一行提醒</td><td>你们用同一把验签。<b>代码里只有一把密钥</b>（<code>sign()</code> 只吃 <code>CALLBACK_SIGN_SECRET</code>，没有双签名头），所以换密钥要接收端配合：轮换期间你们拿新旧两把各算一遍 HMAC，任一命中即接受，就不会有换钥匙的时间窗。</td></tr>
+    <tr><td><code>ADMIN_PASSCODE</code></td><td>后台（<code>/web</code>）进不去</td><td>库里只存 PBKDF2 加盐哈希、不可回读；<b>设过之后改这个键无效</b>，忘了只能用 <code>scripts/reset_passcode.py</code> 重置，输出里不会出现口令原值，只打印哈希前缀与撤销的会话台数。</td></tr>
+  </tbody>
+</table>
+
+<h3>运行参数<span class="tagline">默认值就是代码里的默认值，标「热改」的在设置中心改了最迟 5 秒生效</span></h3>
+<table>
+  <thead><tr><th>键</th><th>默认</th><th>生效</th><th>部署时怎么定</th></tr></thead>
+  <tbody>
+    <tr><td><code>FLOW_WORKER_CONCURRENCY</code></td><td class="num">3</td><td class="bad">仅启动</td><td><b>生产必改的一项</b>，它同时是给模型侧限流的阀门；推导见第 7 节。</td></tr>
+    <tr><td><code>FLOW_LEASE_SECS</code></td><td class="num">120</td><td class="warn">热改</td><td>进程被 kill 掉后，任务最多等这么久被别的节点接走。</td></tr>
+    <tr><td><code>FLOW_POLL_INTERVAL</code></td><td class="num">0.5 秒</td><td class="warn">热改</td><td>调小起步快，但每个空闲 worker 每轮都要打一次库，乘上 worker 数就是实打实的 SQL 量。</td></tr>
+    <tr><td><code>FLOW_SWEEP_INTERVAL</code></td><td class="num">30 秒</td><td class="warn">热改</td><td>回收过期租约 + 每 20 轮按保留窗口清历史（约 10 分钟一次）。</td></tr>
+    <tr><td><code>FLOW_SHUTDOWN_DRAIN_SECS</code></td><td class="num">10 秒</td><td class="warn">热改</td><td>停机时在跑任务的最长等待；超时就让出租约，任务不丢。</td></tr>
+    <tr><td><code>FLOW_RUNTIME</code></td><td class="num">on</td><td class="bad">仅启动</td><td>off = 只当接口、不起 worker 与回调；灰度和排障用，生产别关。</td></tr>
+    <tr><td><code>FLOW_RETRY_BACKOFF</code></td><td class="num">30,120,600,1800,7200</td><td class="warn">热改</td><td>任务侧第 N 次失败后隔这么多秒再排队，超出长度用最后一档。</td></tr>
+    <tr><td><code>CALLBACK_MAX_ATTEMPTS</code></td><td class="num">5</td><td class="warn">热改</td><td rowspan="3">回调从首投到停投约 81 分钟（60+300+900+3600+21600 秒里取前四档），<b>这组数没在真抖动的网络里实测过</b>，你们接口的抖动特征出来后要重算。</td></tr>
+    <tr><td><code>CALLBACK_RETRY_BACKOFF</code></td><td class="num">60,300,900,3600,21600</td><td class="warn">热改</td></tr>
+    <tr><td><code>CALLBACK_TIMEOUT</code> / <code>CALLBACK_POLL_INTERVAL</code> / <code>CALLBACK_BATCH</code></td><td class="num">10 / 2.0 / 20</td><td class="warn">热改</td></tr>
+    <tr><td><code>FLOW_TASK_RETENTION_DAYS</code></td><td class="num">30</td><td class="warn">热改</td><td>超过这么久且已终态的任务连步骤一起删；0 = 不删。后台「清理」页可以先看计划再动手（默认 <code>dry_run=true</code>）。</td></tr>
+    <tr><td><code>FLOW_STEP_RETENTION_DAYS</code> / <code>FLOW_EVENT_RETENTION_SECS</code></td><td class="num">7 / 604800</td><td class="warn">热改</td><td>步骤只删正文留预览，任务行还在列表里能看到。删除顺序是先正文再任务后事件，反了会留下没主人的步骤行。</td></tr>
+    <tr><td><code>ALARM_QUEUE_WARN</code></td><td class="num">20</td><td class="warn">热改</td><td>待执行 + 正在执行 ≥ 这个数，回执里 <code>throttle</code> 给 true，你们可以先降推图速率。</td></tr>
+    <tr><td><code>ALARM_VL_THINKING</code></td><td class="num">False</td><td class="warn">热改</td><td>抓图那一次调用要不要开思考。<b>默认关</b>：开着慢 3 倍多、贵的 3.5 倍，换到的结论差别很小。</td></tr>
+    <tr><td><code>DASHSCOPE_BASE_URL</code></td><td class="num">兼容模式地址</td><td class="bad">仅启动</td><td>切自建或第三方 OpenAI 兼容网关只改这里，不用改代码。</td></tr>
+    <tr><td><code>TIER_HIGH_MODEL</code> / <code>TIER_MID_MODEL</code> / <code>TIER_LOW_MODEL</code></td><td class="num">见第 2 节</td><td class="warn">热改</td><td>三档对照表；网关回「模型不存在」多半是这里名字写错。</td></tr>
+    <tr><td><code>ALARM_FALLBACK_MODEL</code> / <code>ALARM_VL_FALLBACK_MODEL</code></td><td class="num">空</td><td class="warn">热改</td><td>主档打不通（超时、连接失败、429、模型名不存在）时的备用档，文本路和视觉路分开配。</td></tr>
+    <tr><td><code>AMAP_API_KEY</code> / <code>CLAWHUB_API_TOKEN</code></td><td class="num">空</td><td class="bad">仅启动</td><td>本项目不用，留空不影响报警链路。</td></tr>
+  </tbody>
+</table>
+
+<h2><span class="no">5</span>数据库要求</h2>
+<table>
+  <thead><tr><th>项</th><th>要求</th></tr></thead>
+  <tbody>
+    <tr><td>后端切换</td><td><b>一个键 <code>DB_BACKEND</code>：交付用 <code>mysql</code>（或留 <code>auto</code>），本机自测用 <code>sqlite</code></b>。两种库跑同一套映射类、同一套建表补列逻辑，差别只在连接串和驱动：长文本列 MySQL 是 <code>LONGTEXT</code>、SQLite 自动退化 <code>TEXT</code>，upsert 按方言走 <code>ON DUPLICATE</code> / <code>ON CONFLICT</code>，自增主键与 <code>BIGINT</code> 也有变体。<b>业务表和框架会话存储从同一个解析器取 URL，不存在一处连 MySQL、一处连 SQLite 的中间态</b>（启动日志 <code>[storage]</code> 与 <code>[task_db]</code> 两行写的就是最终落点）。SQLite 侧 <code>SQLITE_PATH</code> 指哪都行，留空落 <code>app/data/tasks.db</code>。<span class="bad">SQLite 只限一台机器自测</span>：单文件写锁，多进程或并发一高就 <code>database is locked</code>。<span class="src">app/common/db_config.py · app/tests/db_switch_test.py 11 例</span></td></tr>
+    <tr><td>版本</td><td>MySQL 8.0（实测 <code>SELECT VERSION()</code> = 8.0.28，阿里云 RDS），连接串里钉 <code>charset=utf8mb4</code>；SQLite 走 <code>sqlite+aiosqlite</code>，驱动见第 2 节</td></tr>
+    <tr><td>表</td><td><b>本项目实际用 11 张</b>：<code>flow_tasks</code>（任务主表）、<code>flow_task_steps</code>（步骤正文，gzip）、<code>flow_task_events</code>（事件流）、<code>flow_settings</code>（设置中心）、<code>flow_admin_sessions</code>（后台登录态）、<code>flow_prompt_overrides</code> + <code>flow_prompt_override_hist</code>、<code>flow_params</code>、<code>flow_prompt_docs</code>、<code>flow_tenants</code>、<code>flow_models</code>。<br><span class="warn">库里还会额外出现 <code>pia_*</code> 五张空表</span>：启动是按代码里全部映射类建表的，不做 PIA 它们也建，只是空着不碍事；要连建都不建需要改代码（第 8 节）。</td></tr>
+    <tr><td>建表权限</td><td>服务自己会建缺表、补旧表缺的列，所以账号要 <code>CREATE</code> <b>和</b> <code>ALTER</code> <b>和</b> <code>INDEX</code>，加上 DML 四样。只给 <code>CREATE</code> 的账号是踩过的：一加列启动就抛 <code>SchemaBlocked</code>，接口一起 500，只能让 DMS 手工补。</td></tr>
+    <tr><td>必须存在的列</td><td>任务表里这四列缺一条就报：<code>usage_prompt_tokens</code>、<code>usage_completion_tokens</code>、<code>usage_cached_tokens</code>、<code>usage_calls</code>。它们是对外回包那组 token 读数的来源（11-18 加）。<b>建库时一次给全，别让我们事后补列。</b><span class="src">app/common/task_db.py:197-204</span></td></tr>
+    <tr><td>连接配额</td><td>代码固定 <code>pool_size=5, max_overflow=10, pool_pre_ping=True, pool_recycle=3600</code>，也就是<b>每进程最多 15 条连接</b>。三台 = 45 条；<b>生产环境</b>把 worker 并发调到几十路时，按「进程数 × 15 × 2」让 DBA 定 <code>max_connections</code>。RDS 会掐空闲连接，那两条 pre_ping/recycle 就是防这个的，别去掉。<span class="src">app/common/task_db.py:1060-1061</span></td></tr>
+    <tr><td>DDL 交付件</td><td><code>deliverables/AI值守-数据结构.sql</code> 由映射类现算，命令 <code>python scripts/schema_ddl.py --full --out deliverables/AI值守-数据结构.sql</code>。<span class="bad">当前那份有两处待换版</span>：缺 11-17 新加的 <code>flow_admin_sessions</code>，还带着 <code>pia_*</code> 五张。</td></tr>
+    <tr><td>长文本</td><td>大正文列在 MySQL 侧统一是 <code>LONGTEXT</code>：MySQL 的 <code>TEXT</code> 是 64KB <b>字节</b>，中文约两万字就顶到，一份提示词动辄三五万字，SQLite 上测得好好的、上开发库默默截断就是这么来的。</td></tr>
+  </tbody>
+</table>
+
+<h2><span class="no">6</span>网络、端口与暴露面</h2>
+<table>
+  <thead><tr><th>路径</th><th>用途</th><th>鉴权</th><th>本项目是否对外</th></tr></thead>
+  <tbody>
+    <tr><td><code>/api/ai/*</code></td><td>业务面：识别、查询、队列、SSE、取消/续跑</td><td><code>X-API-Key</code> 或租户密钥</td><td class="ok">对宏视开</td></tr>
+    <tr><td><code>/api/tenant/*</code></td><td>租户自助：我的用量、我的任务</td><td>租户密钥（<code>qk-</code> 开头）</td><td>按商务给谁开，可先不开</td></tr>
+    <tr><td><code>/api/flow/*</code>、<code>/api/admin/*</code></td><td>编排台、设置中心、报表、清理、租户与模型清单</td><td>全局密钥 + 后台口令换会话（HttpOnly cookie，落库）</td><td class="warn"><b>只开内网</b>，别出现在公网入口</td></tr>
+    <tr><td><code>/web</code>、<code>/h5</code></td><td>后台界面、H5 演示页</td><td>同上面那套</td><td class="warn">演示期开，验收后建议收</td></tr>
+    <tr><td><code>/mcp</code></td><td>把 PIA 四条能力反向发布成 MCP 工具</td><td>全局密钥</td><td class="bad"><b>不对外</b>：本项目不涉 PIA，代理层不转发这一条前缀即可</td></tr>
+  </tbody>
+</table>
+<p class="legend">反向代理要给的参数：<code>proxy_buffering off</code>（SSE 会被缓冲成「转圈不出帧」）、
+<code>proxy_read_timeout</code> ≥ 300 秒（心跳间隔远小于它）、443 终结在代理、后端走内网 8000。
+出网方向要放行两个目标：模型网关地址和你们给的回调地址（80/443）。
+入向只需要一个：你们推事件的那个接口。时钟必对（签名容差 ±300 秒）。</p>
+
+<h2><span class="no">7</span>容量推导<span class="tagline">输入是实测数，结论按 5,000 台 × 日均 100 条</span></h2>
+
+<h3>已实测的<span class="tagline">这几行是这份清单里唯一能当依据的数</span></h3>
+<table>
+  <thead><tr><th>项</th><th>数</th><th>什么时候、什么环境下量的</th></tr></thead>
+  <tbody>
+    <tr><td>单条模型侧耗时</td><td class="num">5,945 ~ 10,711 ms</td><td>11-18 真打网关，同一张 1920×1080 白天清晰双目门店样张</td></tr>
+    <tr><td>单条 token</td><td class="num">输入 867~878 · 输出 347~470 · 缓存命中 768</td><td>同上（高档/中档缓存都没命中，命中与否由模型侧决定）</td></tr>
+    <tr><td>双目切片一条</td><td class="num">输入 1,294 · 输出 645 · <b>调用 2 次</b> · 7,203 ms</td><td>同上，切片是乘法：token ≈ 整图 1.6 倍，并发占用也翻倍</td></tr>
+    <tr><td>单条落库行数</td><td class="num">1 任务行 + 4 步骤行 + 6~6.5 事件行</td><td>11-18 任务库现数（生产形态的 URL 取图路径）</td></tr>
+    <tr><td>单条落库字节</td><td class="num">≈ 6.4 KB</td><td>同上；<b>样本只有 2 条，当量级看，别当承诺</b></td></tr>
+    <tr><td>单实例消化速率</td><td class="num">1.37 条/秒</td><td>11-11 压测，模型打桩，worker 并发 3，<code>logs/lt_all_1111b.json</code></td></tr>
+    <tr><td>提交口</td><td class="num">p50 396 ms · p95 679 ms · 35.1 rps · 失败 0</td><td>同上，120 条并发 30</td></tr>
+    <tr><td>后台最重的读</td><td class="num">p50 221 ms · 80.3 rps</td><td>同上，<code>/api/flow/config/nodes</code></td></tr>
+    <tr><td>SSE</td><td class="num">12 条同时挂排队任务：掉线 0、首帧 p50 741 ms</td><td>同上；<b>25 条以上没测</b></td></tr>
+    <tr><td>网络距离</td><td class="num">一个 SQL 往返约 25 ms</td><td>开发机到公网 RDS 的距离；<b>同 VPC 内网部署整体能好 5~10 倍</b></td></tr>
+  </tbody>
+</table>
+
+<h3>推出来的<span class="tagline">算式写出来，规模一变你们自己重算</span></h3>
+<table>
+  <thead><tr><th>结论</th><th>算式</th><th>数</th></tr></thead>
+  <tbody>
+    <tr><td>平均到达率</td><td>5,000 台 × 100 条 ÷ 86,400 秒</td><td class="num">5.79 条/秒</td></tr>
+    <tr><td>稳态在跑路数</td><td>5.79 × 8 秒（取耗时中位）</td><td class="num">≈ 46 路</td></tr>
+    <tr><td>需要的进程/并发</td><td>默认每进程 3 路 → 要么 <code>FLOW_WORKER_CONCURRENCY</code> 调到 ~48（首选，同租约表不额外抢连接），要么起 16 个进程</td><td class="num">1 台调优 或 3 台 × 16</td></tr>
+    <tr><td>SQL 压力预算</td><td>46 路 ÷ 0.5 秒一轮 claim ≈ 92 句/秒，再加提交、回调、查询、后台看板</td><td class="num">按 300 句/秒 报给 DBA</td></tr>
+    <tr><td class="bad">峰值 150 次/秒</td><td>150 × 8 秒 = 并发在跑路数；这不是加机器能解的</td><td class="num">≈ 1,200 路</td></tr>
+    <tr><td>落库容量</td><td>50 万条/天 × 6.4 KB ≈ 3.2 GB/天；步骤正文 7 天 + 主表 30 天 + 事件 7 天 ≈ 70 GB，含索引按 1.5 倍</td><td class="num">数据盘 200 GB 起</td></tr>
+    <tr><td>带宽</td><td>URL 取图：入向只有几 KB/条 JSON，回调出向 ≈ 1 GB/天。只有走内联/上传那条路才是 81 KB/张 → 40 GB/天</td><td class="num">生产按前者报</td></tr>
+  </tbody>
+</table>
+<div class="callout warn">
+  <b>150 次/秒这一条要你们先澄清，不然后面三问都定不下来。</b>
+  日均 50 万条折平均只有 5.8 条/秒，150 次/秒若是「压测瞬时能扛住」，用排队 + <code>throttle</code> 信号降速就够；
+  若是「持续 150 次/秒不许积压」，那要 1,200 路并发在跑，得先拿到模型侧这么高的并发配额，再回头定服务器台数——
+  <b>顺序不能反，配额拿不到，机器买再多也没用。</b>
+  已交付那份资源表里第 8、9 行（配额与费用）就是按这个口径写的，费用算法是「台数 × 100 条 × 单价」线性放大。
+</div>
+
+<h2><span class="no">8</span>不涉 PIA 之后，还剩什么<span class="tagline">这一节是差异交代，免得部署完发现库里多了几张表</span></h2>
+<table>
+  <thead><tr><th>这一版</th><th>状态</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td>PIA 的三条流程 / 四个 MCP 工具</td><td class="ok">已出范围</td><td>PIA <b>没有自己的对客接口</b>：它挂在编排台的 <code>pia_necessity</code> / <code>pia_prefill</code> / <code>pia_prereview</code> 三条流程和 <code>/mcp</code> 发布的四个工具上。<b>报警链路一处都没 import 它们</b>（今天 grep 核过），互不影响。另外还有一条与本项目无关的示例口 <code>POST /api/analyze</code>（多步骤流程演示），代理层可以一并不开。</td></tr>
+    <tr><td>材料解析依赖 <code>python-docx</code> / <code>openpyxl</code></td><td class="ok">已按范围砍掉</td><td>只有 PIA 的文档解析器会 import 它们，且是函数内延迟 import，不装不影响起服务。安装命令里的 <code>rag</code> extra 因此也去掉了。</td></tr>
+    <tr><td><code>/mcp</code> 那一层</td><td class="warn">代码仍挂载，暴露面要收</td><td>它发布的四个工具全是 PIA。代理不转发这一条前缀就对外不存在；要连挂载一起摘，需要改 <code>app/main.py</code> 第 196-207 行。</td></tr>
+    <tr><td><code>qdrant-client</code> 依赖</td><td class="ok">可省（改口了）</td><td>入口确实在模块级 import <code>agentscope.rag</code> 并构造 <code>QdrantStore(location=":memory:")</code>，但今天实测：<code>import main</code> 之后 <code>qdrant_client</code> 没进 <code>sys.modules</code>——构造只存参数，客户端是第一次取用时才 import（<code>src/agentscope/rag/_vdb/_qdrant.py:93-113</code>）。本项目不跑知识库，所以它<b>不是「不装就起不来」的硬依赖</b>，第 3 节的安装命令里已去掉；要留余量就手动补一行。</td></tr>
+    <tr><td><code>pia_*</code> 五张空表</td><td class="warn">仍会被建出来</td><td>启动按映射类全量建表。空表不占空间也不参与任何查询；要严格只建 11 张，需要把那几个模型类从建表元数据里摘出去（代码改动，未做）。</td></tr>
+  </tbody>
+</table>
+<div class="callout">
+  <b>结论：范围能砍的都在上面砍了（第 1、2、4 行），代码形状留下的只有两处</b>——<code>/mcp</code> 那层仍挂载、
+  <code>pia_*</code> 五张空表仍会被建出来。这两处都不是配置能关的。
+  要我们把 <code>/mcp</code> 挂载和 <code>pia_*</code> 建表真摘掉，说一声，
+  那是一轮代码改动 + 全量回归，摘完这份清单第 2 节和第 5 节就能各少一行「还是要装/还是要建」。
+</div>
+
+<h2><span class="no">9</span>没实测过的<span class="tagline">照着这份清单部署前，先把这几条知道清楚</span></h2>
+<div class="callout bad">
+  ① <b>Linux 上的真实部署我们没做过</b>。全程 Windows + <code>scripts/restart.ps1</code>，Linux 侧只核过
+  热重载那一个差异；systemd 单元、文件句柄数（<code>LimitNOFILE</code> ≥ 65535，SSE 长连接要吃）、
+  时区与 locale 这些到客户环境当天才能验。
+  ② <b>§3 那两条安装命令没在干净虚拟环境里复跑过</b>，判据写在命令下面；<code>sys.modules</code> 那份探测也只回答「启动 import 了谁」，
+  没有验证「少装一个包会不会在运行期炸」——<code>aiomysql</code> / <code>PIL</code> 这类运行时才 import 的，仍按必装处理。
+  ③ <b>150 次/秒全链路没压过</b>，模型配额也没申请过；11-11 那组数里模型是打桩的，且服务与被压点在同一台机器。
+  ④ <b>SSE 只证明 12 条稳</b>，上限没量到。
+  ⑤ 回调退避 81 分钟 / 最多 5 次是代码默认值的算术，没在真抖动网络里测过；跨端验签（±300 秒容差，
+  以及轮换期由接收端拿新旧两把并行验 —— 我方每次只发当前一把的签名）宏视侧一次也没实测过。
+  ⑥ Python 3.11 / 3.12 没装过（本机只有 3.13 这一份解释器）；<code>DB_BACKEND=redis</code> 只测到「URL 解析与会话存储换不回 SQLAlchemy」这一层，<b>没连真 Redis 起过服务</b>；PostgreSQL 与多进程并发写 SQLite 也没试。<b>开发库 <code>flow_tasks</code> 上那四列 usage 到今天仍未补</b>（补列语句在 <code>schema_ddl.py</code> 的比对结果里，账号权限不够、要 DBA 走 DMS），MySQL 真库那侧的读回还是缺一次实测。
+  ⑦ 夜间、逆光、起雾这些不理想的帧，耗时和准确率都没有数据 —— 这就是要真实抓图样本的原因。
+</div>
+
+<h2><span class="no">附</span>出处与再生成</h2>
+<p>本清单每个数都能回到这几处，没有手抄项：</p>
+<p class="src">
+  版本与依赖：本机 <code>.venv</code> 的 <code>pip freeze</code> 现导（2026-11-18，117 个包，留在 <code>logs/pipfreeze_1118.txt</code>） · <code>pyproject.toml:20-53</code>（requires-python、base 依赖）、<code>68-74</code>（<code>service</code> 含 <code>aiortc</code>）、<code>76</code>（<code>storage-redis</code> 只等于 <code>redis</code>）、<code>80-83</code>（<code>storage-sql</code> 含 <code>alembic</code>）、<code>129</code>（<code>vdb-qdrant</code> 只等于 <code>qdrant-client</code>）、<code>138-145</code>（<code>rag</code>） · <code>web/package.json</code><br>
+  「启动加载了谁」的实测：2026-11-18 在 <code>app/</code> 下跑 <code>logs/probe_deps_1118.py</code>（<code>DB_ENABLED=false</code>，只 <code>import main</code>、不起服务、不发 SQL），输出 <code>logs/probe_deps_1118.out</code>：查 31 组、启动阶段加载 12 组、没加载 19 组，第 2 节和第 3 节的装/不装结论都出自这一份 · <code>src/agentscope/rag/_vdb/_qdrant.py:93-113</code>（<code>QdrantStore</code> 构造只存 kwargs、客户端延迟 import） · <code>mcp/server/sse.py:48</code>、<code>mcp/server/streamable_http.py:39</code>（<code>sse-starlette</code> 的实际引入方）<br>
+  进程与端口：<code>app/main.py:288-297</code>（<code>uvicorn.run</code> 的 host/port/reload 判据）, 216-252（<code>/web</code>、<code>/h5</code> 静态挂载与 no-cache）, 194-209（<code>/mcp</code> 挂载）, 51-66（主存储按 <code>DB_BACKEND</code> 选 Redis 或 SQLAlchemy、内嵌向量库）<br>
+  数据库：<code>app/common/db_config.py:53</code>（四个后端名）、<code>127-143</code>（<code>resolve_url</code> 优先级：<code>DB_URL</code> &gt; <code>DB_BACKEND</code> &gt; <code>auto</code>）、<code>95-110</code>（MySQL 串与 <code>charset=utf8mb4</code>）、<code>113-125</code>（SQLite 落点）、<code>163-177</code>（同步驱动替换）、<code>179-193</code>（日志脱敏） · <code>app/common/task_db.py:862-870</code>（业务表直接调同一份解析器）, 1044-1074（建表与补列）, 1059-1061（连接池四项只给 MySQL）, 197-204（usage 四列）, 61-64（LONGTEXT 落差那条注释） · <code>scripts/schema_ddl.py</code>（缺列/缺表只读比对，<code>--full --out</code> 出现场 DDL）<br>
+  「一个键真换得动库」的实测：2026-11-18 <code>python app/tests/db_switch_test.py</code> 11 例全绿（<code>logs/db_switch_1118.out</code>），含 12 组环境组合的期望落点逐条对、显式 <code>mysql</code> 缺键报错、SQLite 建表读写与 30 万字节 gzip 列不截、<code>import main</code> 后主存储 URL == 业务表 URL<br>
+  SQLite 真起服务：本机 <code>DB_BACKEND=sqlite</code> 起到 <code>:8000</code>，启动日志 <code>[storage]</code> 与 <code>[task_db]</code> 两行指向同一个文件（<code>logs/sqlite_serve_1118.out</code>），随后 <code>scripts/schema_ddl.py</code> 对这份库现比对为<b>零缺列缺表</b>（<code>logs/schema_sqlite_1118.out</code>）；同一天 40 套测线（每套自带临时 SQLite 库）在换完之后整重跑（<code>logs/full_1118b/</code>）<br>
+  配置默认值：<code>app/common/settings.py</code>（<code>SPEC</code> 那张表，40-160、367-445 行） · <code>.env.example</code><br>
+  模型三档：<code>app/common/node_runtime.py:55-60</code> · 实测：<code>logs/live_usage_tiers_1118.out</code>、<code>logs/live_usage_1118.out</code>、<code>logs/live_usage_tiles_1118.out</code>、<code>logs/live_recognize_doc_1118.out</code>（脚本同名 .py）<br>
+  压测：<code>scripts/loadtest.py</code>，报表 <code>logs/lt_all_1111b.json</code>，读法与边界在 <code>deliverables/AI值守-部署与压测说明.md</code> 第十一节<br>
+  落库行数与字节：<code>logs/live_usage_tiles_1118.db</code>、<code>logs/live_recognize_doc_1118.db</code> 里现数（1 任务 / 4 步骤 / 6~6.5 事件；≈6.4KB/条）<br>
+  代码口径指纹：<b>fc39467ad1dd</b>（<code>common/code_stamp.compute()['stamp']</code>，入口 + <code>api/</code> + <code>common/</code> + <code>flows/</code> 共 98 个 .py 的内容指纹，不是提交号；改动仍在工作区未提交）。这一份比《接口与回调格式核对》里的 <code>f286bf8e52dc</code> 新（那份页首/页脚写的是「+ 后续改动」，附录那行本来就注明「提交后再一起换新值」），差的只有当天那轮库侧 plumbing：<code>db_config.py</code> 按 <code>DB_BACKEND</code> 重写、<code>task_db.resolve_url</code> 改为委托、<code>main.py</code> 主存储跟着同源，外加删掉两个没人调的旧别名 —— <b>两个接口的字段、报文与判定逻辑一格未动</b>，所以对客稿那份指纹不用跟着改。
+</p>
+<p class="legend">改代码后重新生成本清单里三样东西：DDL（<code>schema_ddl.py --full --out</code>）、
+接口文档（<code>python scripts/export_openapi.py</code>）、指纹（<code>python -c "from common import code_stamp as C; print(C.compute()['stamp'])"</code>）。
+这份清单本身是手写文本，但每个数都出自上面那几处，搬去客户环境前请按第 9 节把那几条未验项补测一遍。</p>
+
+<footer>AI 值守 · 部署软硬件要求清单 ｜ 2026-11-18 按当前磁盘代码现读整理 ｜ 范围：两个接口 + 后台编排台 + H5，不含 PIA ｜ 代码口径 fc39467ad1dd（工作区，未提交）</footer>
+</div>
+</body>
+</html>

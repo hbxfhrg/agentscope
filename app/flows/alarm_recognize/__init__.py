@@ -6,8 +6,16 @@
 ``output`` 是对外契约：直调回执、回调体、按 event_id 查询三个出口都只发这些字段
 （见 common/outward.py）。判据是纪要技术接口段约定的「事件类型、坐标、置信度、时间、
 标签」加上 docx §5.4.4.2/3 的关注/勿扰命中，以及 §5.4.1 那句「最终匹配判断由宏视做」
-所需的依据。**不在里面的是 model**：哪一档模型认出来的属于记账与排障，留在步骤正文里，
-编排台「步骤全文」和报表照样看得到，但不跟着发给宏视。
+所需的依据。
+
+``model`` 11-18 起进契约：宏视要按条对账，而三档单价差一个数量级 —— 不知道这一帧实际
+是哪一档认的，token 数就换不出钱。三档型号本来就在《识别接口档位追加说明》里发给他们了，
+这一格只是把「按对照表应该跑哪一档」换成「真跑了哪一档」：换备用档、我们升级型号，
+这一格跟着变，不用他们猜。
+
+``usage_outward`` 是另一个开关：这一条流程的结果出口额外带一格 ``usage``（这一次任务真
+烧掉的 token 四格，取自 ``flow_tasks.usage_*``）。按条结算的口才需要它，所以由流程自己声明，
+不在通用的回调体上默认打开。
 """
 from .steps import build_flow
 
@@ -16,6 +24,7 @@ FLOW_META = {
     "description": "报警图片URL → 并行[视觉感知+时间窗] → 规则匹配 → 告警建议",
     "input": "text",
     "api": "POST /api/ai/recognize",
+    "usage_outward": True,
     "output": {
         "node": "match_rules",
         "fields": [
@@ -25,6 +34,7 @@ FLOW_META = {
             "summary", "rationale", "business_reason",
             "time_in_range", "suggest_alarm",
             "image_width", "image_height",
+            "model",
         ],
     },
 }

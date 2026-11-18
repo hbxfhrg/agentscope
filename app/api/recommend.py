@@ -7,22 +7,29 @@
 from fastapi import APIRouter
 
 from common.alarm_core import RECOMMEND_TABLE, supported_scenes
-from common.result import fail_envelope, ok_envelope
+from common import error_codes as ec
+from common.alarm_core import RECOMMEND_TABLE, supported_scenes
 
 router = APIRouter()
 
 
 @router.get("/api/ai/recommend")
 async def recommend(scene: str | None = None) -> dict:
-    """带 scene 返回该场景的推荐配置；不带则返回全部可选场景清单。"""
+    """带 scene 返回该场景的推荐配置；不带则返回全部可选场景清单。
+
+    两句「没有模板/不支持这个场景」归 ``NOT_SUPPORTED``：这是「能力边界」不是「这次调用坏了」，
+    宏视按码走的是「显示这句提示」，不是「看网关状态重推」。
+    """
     if not scene:
-        return ok_envelope([{"scene": k, **v} for k, v in RECOMMEND_TABLE.items()],
-                           valuetype="json")
+        return ec.ok_envelope([{"scene": k, **v} for k, v in RECOMMEND_TABLE.items()],
+                              valuetype="json")
     item = RECOMMEND_TABLE.get(scene)
     if not item:
         # 场景在值域里但没模板，和场景压根不支持是两件事，别用同一句话糊过去。
         if scene in supported_scenes():
-            return fail_envelope("场景「%s」暂无推荐模板，可直接用自然语言描述需求；"
-                                 "已有模板的场景：%s" % (scene, "、".join(RECOMMEND_TABLE)))
-        return fail_envelope("暂不支持场景「%s」，可选：%s" % (scene, "、".join(supported_scenes())))
-    return ok_envelope({"scene": scene, **item}, valuetype="json")
+            return ec.fail_envelope(f"{ec.NOT_SUPPORTED}: 场景「{scene}」暂无推荐模板，"
+                                    f"可直接用自然语言描述需求；已有模板的场景："
+                                    f"{'、'.join(RECOMMEND_TABLE)}")
+        return ec.fail_envelope(f"{ec.NOT_SUPPORTED}: 暂不支持场景「{scene}」，"
+                                f"可选：{'、'.join(supported_scenes())}")
+    return ec.ok_envelope({"scene": scene, **item}, valuetype="json")

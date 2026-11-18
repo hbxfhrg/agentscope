@@ -3,7 +3,7 @@
   "info": {
     "title": "AgentScope",
     "version": "2.0.11dev",
-    "x-generated-at": "2026-11-17 14:30:39",
+    "x-generated-at": "2026-11-18 11:08:04",
     "x-generated-by": "scripts/export_openapi.py（从磁盘代码现算，非运行中服务）"
   },
   "paths": {
@@ -94,7 +94,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -154,7 +154,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -225,7 +225,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -277,7 +277,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -339,7 +339,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -416,7 +416,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -476,7 +476,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -547,7 +547,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -599,7 +599,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -648,7 +648,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -776,7 +776,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -843,7 +843,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -920,7 +920,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -1048,7 +1048,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -1131,7 +1131,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -1198,7 +1198,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -1250,7 +1250,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -1302,7 +1302,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -1354,7 +1354,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -1406,7 +1406,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -1468,7 +1468,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -1602,7 +1602,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -1675,7 +1675,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -1729,7 +1729,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -1895,7 +1895,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -1966,7 +1966,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -2040,7 +2040,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -2107,7 +2107,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -2212,7 +2212,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -2285,7 +2285,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -2384,7 +2384,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -2458,7 +2458,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -2511,7 +2511,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -2579,7 +2579,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -2628,7 +2628,7 @@
             "description": "Successful Response"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -2680,7 +2680,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -2740,7 +2740,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -2811,7 +2811,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -2863,7 +2863,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -2924,7 +2924,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -2987,7 +2987,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -3047,7 +3047,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -3112,7 +3112,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -3192,7 +3192,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -3264,7 +3264,7 @@
             "description": "Session not found."
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -3388,7 +3388,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -3460,7 +3460,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -3548,7 +3548,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -3601,7 +3601,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -3659,7 +3659,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -3708,7 +3708,7 @@
             "description": "Successful Response"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -3785,7 +3785,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -3845,7 +3845,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -3933,7 +3933,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -3994,7 +3994,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -4046,7 +4046,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -4117,7 +4117,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -4178,7 +4178,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -4247,7 +4247,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -4299,7 +4299,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -4370,7 +4370,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -4441,7 +4441,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -4514,7 +4514,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -4591,7 +4591,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -4660,7 +4660,7 @@
             "description": "Successful Response"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -4731,7 +4731,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -4805,7 +4805,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -4880,7 +4880,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -4957,7 +4957,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -5026,7 +5026,7 @@
             "description": "Successful Response"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -5105,7 +5105,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -5172,7 +5172,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -5250,7 +5250,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -5361,7 +5361,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -5411,7 +5411,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -5461,7 +5461,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -5513,7 +5513,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -5584,7 +5584,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -5634,7 +5634,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -5684,7 +5684,7 @@
             "description": "Not found"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -5763,7 +5763,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -5820,7 +5820,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -5879,7 +5879,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -5937,7 +5937,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -5995,7 +5995,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -6053,7 +6053,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -6119,7 +6119,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -6168,7 +6168,7 @@
             "description": "Successful Response"
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -6226,7 +6226,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -6284,7 +6284,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -6342,7 +6342,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -6400,7 +6400,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -6458,7 +6458,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -6477,7 +6477,7 @@
     "/api/admin/login": {
       "post": {
         "summary": "Login",
-        "description": "口令换 token。首次使用（库里还没有口令）时不认任何口令，请先调 set_passcode。",
+        "description": "口令换一次登录：库里落一行会话，浏览器拿 HttpOnly cookie。\n\n首次使用（库里还没有口令）时不认任何口令，请先调 set_passcode。",
         "operationId": "login_api_admin_login_post",
         "parameters": [
           {
@@ -6537,7 +6537,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -6556,7 +6556,7 @@
     "/api/admin/session": {
       "get": {
         "summary": "Session Info",
-        "description": "当前是否已登录、口令是否已设置 —— 前端据此决定停在登录页还是设置引导页。",
+        "description": "口令是否已设、这次请求带没带有效会话 —— 前端据此决定停在登录页还是引导页。",
         "operationId": "session_info_api_admin_session_get",
         "parameters": [
           {
@@ -6606,7 +6606,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -6622,11 +6622,11 @@
         }
       }
     },
-    "/api/admin/passcode": {
+    "/api/admin/logout": {
       "post": {
-        "summary": "Set Passcode",
-        "description": "设置/修改后台口令。\n\n库里还没有口令时（首次引导）只靠 API Key 保护 —— 此时既没有口令可验，也不可能存在\n合法 token，硬要 require_admin 会死锁。设过之后，必须「带对原口令」或「已登录」\n二选一，否则拿到 API Key 的人就能把自己提上来。",
-        "operationId": "set_passcode_api_admin_passcode_post",
+        "summary": "Logout",
+        "description": "退出：把自己那一行标成已撤销，并把 cookie 抹掉。",
+        "operationId": "logout_api_admin_logout_post",
         "parameters": [
           {
             "name": "api_key",
@@ -6645,7 +6645,7 @@
             }
           },
           {
-            "name": "X-Admin-Token",
+            "name": "X-API-Key",
             "in": "header",
             "required": false,
             "schema": {
@@ -6657,7 +6657,207 @@
                   "type": "null"
                 }
               ],
-              "title": "X-Admin-Token"
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Logout Api Admin Logout Post"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
+            "content": {
+              "application/json": {
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/sessions": {
+      "get": {
+        "summary": "List Sessions",
+        "description": "现在有哪些浏览器/机器登录着后台，以及哪一行是「我自己」。",
+        "operationId": "list_sessions_api_admin_sessions_get",
+        "parameters": [
+          {
+            "name": "api_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Api Key"
+            }
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Sessions Api Admin Sessions Get"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
+            "content": {
+              "application/json": {
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/sessions/{ref}": {
+      "delete": {
+        "summary": "Revoke Session",
+        "description": "踢掉一台设备：只填那一行的 ``revoked_at``，别人的会话不受影响。",
+        "operationId": "revoke_session_api_admin_sessions__ref__delete",
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ref"
+            }
+          },
+          {
+            "name": "api_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Api Key"
+            }
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Revoke Session Api Admin Sessions  Ref  Delete"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
+            "content": {
+              "application/json": {
+                "example": {
+                  "ok": false,
+                  "valuetype": "json",
+                  "data": null,
+                  "error": "入参不符合约定：缺少必要字段 image_url",
+                  "code": "FIELD_MISSING"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/passcode": {
+      "post": {
+        "summary": "Set Passcode",
+        "description": "设置/修改后台口令。\n\n库里还没有口令时（首次引导）只靠 API Key 保护 —— 此时既没有口令可验，也不可能存在\n合法会话，硬要 require_admin 会死锁。设过之后，必须「带对原口令」或「已登录」\n二选一，否则拿到 API Key 的人就能把自己提上来。",
+        "operationId": "set_passcode_api_admin_passcode_post",
+        "parameters": [
+          {
+            "name": "api_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Api Key"
             }
           },
           {
@@ -6701,7 +6901,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -6770,7 +6970,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -6807,22 +7007,6 @@
             }
           },
           {
-            "name": "admin_token",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Admin Token"
-            }
-          },
-          {
             "name": "X-API-Key",
             "in": "header",
             "required": false,
@@ -6836,22 +7020,6 @@
                 }
               ],
               "title": "X-Api-Key"
-            }
-          },
-          {
-            "name": "X-Admin-Token",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Admin-Token"
             }
           }
         ],
@@ -6879,7 +7047,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -6918,22 +7086,6 @@
             }
           },
           {
-            "name": "admin_token",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Admin Token"
-            }
-          },
-          {
             "name": "X-API-Key",
             "in": "header",
             "required": false,
@@ -6947,22 +7099,6 @@
                 }
               ],
               "title": "X-Api-Key"
-            }
-          },
-          {
-            "name": "X-Admin-Token",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Admin-Token"
             }
           }
         ],
@@ -6990,7 +7126,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -7059,7 +7195,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -7266,7 +7402,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -7314,22 +7450,6 @@
             }
           },
           {
-            "name": "admin_token",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Admin Token"
-            }
-          },
-          {
             "name": "X-API-Key",
             "in": "header",
             "required": false,
@@ -7343,22 +7463,6 @@
                 }
               ],
               "title": "X-Api-Key"
-            }
-          },
-          {
-            "name": "X-Admin-Token",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Admin-Token"
             }
           }
         ],
@@ -7376,7 +7480,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -7424,22 +7528,6 @@
             }
           },
           {
-            "name": "admin_token",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Admin Token"
-            }
-          },
-          {
             "name": "X-API-Key",
             "in": "header",
             "required": false,
@@ -7453,22 +7541,6 @@
                 }
               ],
               "title": "X-Api-Key"
-            }
-          },
-          {
-            "name": "X-Admin-Token",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Admin-Token"
             }
           }
         ],
@@ -7486,7 +7558,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -7591,7 +7663,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -7628,22 +7700,6 @@
             }
           },
           {
-            "name": "admin_token",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Admin Token"
-            }
-          },
-          {
             "name": "X-API-Key",
             "in": "header",
             "required": false,
@@ -7657,22 +7713,6 @@
                 }
               ],
               "title": "X-Api-Key"
-            }
-          },
-          {
-            "name": "X-Admin-Token",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Admin-Token"
             }
           }
         ],
@@ -7700,7 +7740,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -7748,22 +7788,6 @@
             }
           },
           {
-            "name": "admin_token",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Admin Token"
-            }
-          },
-          {
             "name": "X-API-Key",
             "in": "header",
             "required": false,
@@ -7777,22 +7801,6 @@
                 }
               ],
               "title": "X-Api-Key"
-            }
-          },
-          {
-            "name": "X-Admin-Token",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Admin-Token"
             }
           }
         ],
@@ -7820,7 +7828,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -7868,22 +7876,6 @@
             }
           },
           {
-            "name": "admin_token",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Admin Token"
-            }
-          },
-          {
             "name": "X-API-Key",
             "in": "header",
             "required": false,
@@ -7897,22 +7889,6 @@
                 }
               ],
               "title": "X-Api-Key"
-            }
-          },
-          {
-            "name": "X-Admin-Token",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Admin-Token"
             }
           }
         ],
@@ -7930,7 +7906,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -7999,7 +7975,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -8036,22 +8012,6 @@
             }
           },
           {
-            "name": "admin_token",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Admin Token"
-            }
-          },
-          {
             "name": "X-API-Key",
             "in": "header",
             "required": false,
@@ -8065,22 +8025,6 @@
                 }
               ],
               "title": "X-Api-Key"
-            }
-          },
-          {
-            "name": "X-Admin-Token",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Admin-Token"
             }
           }
         ],
@@ -8108,7 +8052,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -8156,22 +8100,6 @@
             }
           },
           {
-            "name": "admin_token",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Admin Token"
-            }
-          },
-          {
             "name": "X-API-Key",
             "in": "header",
             "required": false,
@@ -8185,22 +8113,6 @@
                 }
               ],
               "title": "X-Api-Key"
-            }
-          },
-          {
-            "name": "X-Admin-Token",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Admin-Token"
             }
           }
         ],
@@ -8228,7 +8140,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -8284,22 +8196,6 @@
             }
           },
           {
-            "name": "admin_token",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Admin Token"
-            }
-          },
-          {
             "name": "X-API-Key",
             "in": "header",
             "required": false,
@@ -8313,22 +8209,6 @@
                 }
               ],
               "title": "X-Api-Key"
-            }
-          },
-          {
-            "name": "X-Admin-Token",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Admin-Token"
             }
           }
         ],
@@ -8346,7 +8226,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -8385,22 +8265,6 @@
             }
           },
           {
-            "name": "admin_token",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Admin Token"
-            }
-          },
-          {
             "name": "X-API-Key",
             "in": "header",
             "required": false,
@@ -8414,22 +8278,6 @@
                 }
               ],
               "title": "X-Api-Key"
-            }
-          },
-          {
-            "name": "X-Admin-Token",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Admin-Token"
             }
           }
         ],
@@ -8457,7 +8305,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -8526,7 +8374,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -8595,7 +8443,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -8680,7 +8528,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -8781,7 +8629,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -8849,7 +8697,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -8918,7 +8766,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -8997,7 +8845,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -9066,7 +8914,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -9155,7 +9003,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -9250,7 +9098,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -9419,7 +9267,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -9500,7 +9348,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -9569,7 +9417,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -9638,7 +9486,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -9707,7 +9555,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -9786,7 +9634,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -9882,7 +9730,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -9949,7 +9797,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -10060,7 +9908,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -10180,7 +10028,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -10249,7 +10097,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -10340,7 +10188,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -10428,7 +10276,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -10513,7 +10361,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -10602,7 +10450,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -10671,7 +10519,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -10740,7 +10588,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -10809,7 +10657,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -10906,7 +10754,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -10985,7 +10833,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -11052,7 +10900,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -11137,7 +10985,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -11216,7 +11064,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -11294,7 +11142,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -11372,7 +11220,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -11441,7 +11289,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -11520,7 +11368,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -11598,7 +11446,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -11617,7 +11465,7 @@
     "/api/ai/recommend": {
       "get": {
         "summary": "Recommend",
-        "description": "带 scene 返回该场景的推荐配置；不带则返回全部可选场景清单。",
+        "description": "带 scene 返回该场景的推荐配置；不带则返回全部可选场景清单。\n\n两句「没有模板/不支持这个场景」归 ``NOT_SUPPORTED``：这是「能力边界」不是「这次调用坏了」，\n宏视按码走的是「显示这句提示」，不是「看网关状态重推」。",
         "operationId": "recommend_api_ai_recommend_get",
         "parameters": [
           {
@@ -11683,7 +11531,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -11762,7 +11610,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -11840,7 +11688,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -11918,7 +11766,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -11997,7 +11845,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -12115,7 +11963,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -12192,7 +12040,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -12270,7 +12118,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -12348,7 +12196,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -12435,7 +12283,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -12533,7 +12381,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -12621,7 +12469,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -12698,7 +12546,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -12783,7 +12631,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -12852,7 +12700,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -12921,7 +12769,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -13026,7 +12874,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -13185,7 +13033,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -13263,7 +13111,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -13341,7 +13189,7 @@
             }
           },
           "400": {
-            "description": "入参不符合约定（缺字段或类型不对）：四键信封，code=FIELD_MISSING，HTTP 400",
+            "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，code=FIELD_MISSING，HTTP 400",
             "content": {
               "application/json": {
                 "example": {
@@ -15727,8 +15575,9 @@
         "properties": {
           "message": {
             "type": "string",
+            "maxLength": 200,
             "title": "Message",
-            "description": "用户自然语言输入"
+            "description": "用户自然语言输入，最长 200 字"
           },
           "session_id": {
             "anyOf": [
@@ -20494,7 +20343,7 @@
         },
         "type": "object",
         "title": "TimeRange",
-        "description": "标准时间结构（start > end 表示跨天，如 22:00~08:00）。"
+        "description": "标准时间结构（start > end 表示跨天，如 22:00~08:00）。\n\n宏视若把我们返回里那格 ``cross_day`` 原样回传，这里按多余键忽略：它是 start/end 的\n派生值，判定只认钟点，写错也不会把窗读反，所以不校验、不采信、也不回写。"
       },
       "ToolCallBlock": {
         "properties": {

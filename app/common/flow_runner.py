@@ -9,13 +9,14 @@
   断点、进度、结果天然互通。
 
 返回值仍是「引擎 ctx 形状」的 dict：各步骤输出按步骤名取，元信息
-``_fid`` / ``_suspended`` / ``_suspend_step`` / ``_trace`` 见 flows/engine.py。
+``_fid`` / ``_suspended`` / ``_suspend_step`` / ``_trace`` / ``_usage`` 见 flows/engine.py。
 新代码请直接用 /api/ai/tasks（提交即返回 + 回调），别再走这个同步壳。
 """
 from typing import Any
 from uuid import uuid4
 
-from common import flow_store, result_refs, runtime, step_view, task_db, task_repo
+from common import (flow_store, outward, result_refs, runtime, step_view, task_db,
+                    task_repo)
 from flows import get_flow
 
 
@@ -25,6 +26,19 @@ class FlowTimeout(RuntimeError):
     def __init__(self, task_id: str, waited: float) -> None:
         super().__init__(f"任务 {task_id} 未在 {waited:.0f}s 内结束（仍在执行中）")
         self.task_id = task_id
+
+
+class FlowFailed(RuntimeError):
+    """任务落到 failed 终态。
+
+    带上行上的用量：三遍回灌都没答上来的那一条，钱是三遍真花出去的，同步回执只回一句
+    「解析不出来」的话，宏视对账就对不上这一条为什么有消耗。仍然是 RuntimeError 的子类，
+    老调用方那句 ``except RuntimeError`` 的行为不变。
+    """
+
+    def __init__(self, error: str, usage: dict) -> None:
+        super().__init__(error)
+        self.usage = usage
 
 
 async def run_flow(
@@ -99,6 +113,9 @@ async def _to_ctx_dict(row: Any, key: str) -> dict:
     out["_trace"] = row.trace or []
     out["_background"] = result.get("background") or []
     out["_elapsed_ms"] = result.get("elapsed_ms")
+    # 这一条任务真烧掉的 token 账（收尾时已落进 flow_tasks 那四列，和终态同一条 UPDATE，
+    # 所以读到终态就读到账）。同步回执从这里取，省掉「跑完再回表查一次」的那一趟往返。
+    out["_usage"] = outward.usage_of(row)
     out["_attempt"] = row.attempt
     if row.status == task_db.AWAITING:
         out["_suspended"] = True
@@ -116,5 +133,5 @@ async def _to_ctx_dict(row: Any, key: str) -> dict:
             out["_suspend_reason"] = ""
             out["_suspend_options"] = None
     elif row.status == task_db.FAILED:
-        raise RuntimeError(row.error or "流程执行失败")
+        raise FlowFailed(row.error or "流程执行失败", out["_usage"])
     return out

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""入参校验失败的对外的形状：四键信封 + ``FIELD_MISSING`` + HTTP 400。
+"""入参没写对时的对外形状：五键信封 + ``FIELD_MISSING`` + HTTP 400。
 
 框架默认给的是 422 和一段 ``detail`` 数组（``loc`` / ``msg`` / ``type`` / ``input``，
 还带 ``ctx``），那是给写代码的人排错用的，不是给调用方分支用的：
@@ -11,9 +11,10 @@
   策略还不一样，422 常被当特殊案例处理）。
 
 所以这一层只做一件事：把框架那份数组翻译成人能照着改的一句话，塞进同一个失败信封，
-状态码回 400。``code`` 一律 ``FIELD_MISSING`` —— 码表里那七类是按「这次调用出事了」分的，
-入参没写对归到「必要字段缺失」最合适；``RESULT_INVALID`` 说的是**模型**回的东西不合约定，
-拿它标注入参错会让排障方向跑偏。
+状态码回 400。``code`` 一律 ``FIELD_MISSING`` —— 入参**超长**（如 ``message`` 超过
+200 字）也走这一格：同一句「这次请求没写对，改对了重推就好」，为它单开一行码等于让
+兜底表多一个和「缺字段」完全一样的分支；``RESULT_INVALID`` 说的是**模型**回的东西
+不合约定，拿它标注入参错会让排障方向跑偏。
 
 顺带改 OpenAPI：``app.openapi()`` 生成的每一路由框架写死 422，行为改了文档得跟着改，
 不然宏视照 openapi.json 生成的客户端会写一个永远不会命中的 422 分支。
@@ -27,6 +28,7 @@ from fastapi.responses import JSONResponse
 from common import error_codes as ec
 
 _MISSING = "missing"
+_TOO_LONG = "string_too_long"
 
 
 def _field(err: dict) -> str:
@@ -39,6 +41,13 @@ def _describe(err: dict) -> str:
     name = _field(err)
     if err.get("type") == _MISSING or str(err.get("msg", "")).lower().startswith("field required"):
         return f"缺少必要字段 {name}"
+    if err.get("type") == _TOO_LONG:
+        # 框架那句是英文的 "String should have at most 200 characters"，直接抄进对客
+        # 句子会让中文报文里冒出一句英文；上限和本次字数都报出来，改的人不用再数一遍。
+        limit = (err.get("ctx") or {}).get("max_length")
+        raw = err.get("input")
+        used = f"（本次 {len(raw)} 字）" if isinstance(raw, str) else ""
+        return f"字段 {name} 超过 {limit} 字上限{used}"
     return f"字段 {name} 不合约定（{err.get('msg')}）"
 
 
@@ -63,7 +72,7 @@ def _rewrite(spec: dict) -> None:
                 continue
             resp.pop("422")
             resp["400"] = {
-                "description": "入参不符合约定（缺字段或类型不对）：四键信封，"
+                "description": "入参不符合约定（缺字段、类型不对或超长）：五键信封，"
                                "code=FIELD_MISSING，HTTP 400",
                 "content": {"application/json": {"example": example}},
             }

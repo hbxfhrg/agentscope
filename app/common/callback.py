@@ -80,7 +80,8 @@ def build_payload(task, result: Any = None) -> dict[str, Any]:
     ``detailed_extraction`` + ``summary_tags``），没声明的照旧给全部步骤全文。
     不传则退回 ``result`` 列里存的原样，方便单测直接构造行。
 
-    外层只有这五组：任务号、状态、结果、失败原因（``error`` + ``code``）、起止时间。
+    外层只有这五组：任务号、状态、结果、失败原因（``error`` + ``code``）、起止时间；
+    按条结算的流程多一组 ``usage``（这一次任务真烧掉的 token，见 :func:`common.outward.usage_of`）。
     对账靠 ``task_id``（同时也在 ``X-Task-Id`` 头里）；``biz_key`` 就是调用方自己给的那个
     业务键、``session_id`` 是我们内部的会话列、``attempt`` 是第几次投递尝试，三样都在任务行
     里查得到，发出去只让每一家接收方多解析三格它本来不需要读的东西 —— 而 ``attempt`` 一旦
@@ -93,19 +94,32 @@ def build_payload(task, result: Any = None) -> dict[str, Any]:
         return v.isoformat(timespec="seconds") + "Z"
 
     code, detail = error_codes.split_for_outward(task.error)
-    return {
+    # 回调体的 ``code`` 和接口信封同一张表、同一句判据：``SUCCESS`` 之外都按码兜底。
+    # 跑成功时 ``error`` 列是空的，摘不出码，那不等于「没结果」，所以给 SUCCESS；
+    # 失败却摘不出码 = 有条路没按表归类，兜给 PROVIDER_ERROR（对方的动作本来就是
+    # 「看服务状态、恢复后重推」），留着 null 让对方拿空值当分支条件才是真没法接。
+    if code is None:
+        code = (error_codes.SUCCESS if task.status == task_repo.SUCCEEDED
+                else error_codes.PROVIDER_ERROR)
+    payload = {
         "task_id": task.task_id,
         "status": task.status,
         "result": task.result if result is None else result,
         # error 只留可读原因，CODE 前缀搬到下面这一格：任务表里只有 error 一列，
-        # 所以内部仍写「CODE: 原因」，到这里才拆。两格恒在：跑成功时是 null，
-        # 业务性失败（需求超出能力边界）没码，也是 null —— 接收方按值分支，
-        # 不用先问「这个键有没有」，也不会把「没码」和「没出错」看成同一件事。
+        # 所以内部仍写「CODE: 原因」，到这里才拆。两格恒在：跑成功时
+        # ``error`` 是 null、``code`` 是 SUCCESS，接收方按值分支，不用先问「这个键
+        # 有没有」，也不会把「没码」和「没出错」看成同一件事。
         "error": detail,
         "code": code,
         "created_at": _iso(task.created_at),
         "finished_at": _iso(task.finished_at),
     }
+    # 按条结算的流程（``FLOW_META["usage_outward"]``）另外带一格 token 总账，宏视拿它
+    # 对账。不在这里默认打开：这一份是所有流程共用的出口，多塞一格等于替没提这个诉求的
+    # 调用方改契约 —— 上一轮刚把 ``attempt`` 那四格内部诊断收回去，道理是同一句。
+    if outward.wants_usage(getattr(task, "flow_type", "") or ""):
+        payload["usage"] = outward.usage_of(task)
+    return payload
 
 
 def sign(secret: str, timestamp: str, body: str) -> str:

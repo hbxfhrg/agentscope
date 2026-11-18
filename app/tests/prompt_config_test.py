@@ -773,8 +773,12 @@ class CallWiringTest(_Cache):
         from common import settings
 
         seen = self._capture("extract_need")
+        # 期望值要按代码那条回落链现算：标签提取模型（库 → .env）→ 默认大模型（库 → .env）
+        # → qwen-max。只写两段的话，开发机 .env 里钉了 DASHSCOPE_MODEL 就必红 ——
+        # 那条断言测的会是本机配置，不是回落链。
         self.assertEqual(seen["model"],
-                         settings.get_str("TAG_LLM_MODEL") or "qwen-max")
+                         settings.get_str("TAG_LLM_MODEL")
+                         or settings.get_str("DASHSCOPE_MODEL") or "qwen-max")
         self.assertIs(seen["enable_thinking"], settings.get_bool("TAG_LLM_THINKING"))
 
     def test_thinking_recorded_only_when_the_model_actually_accepts_it(self):

@@ -18,9 +18,11 @@
 3. **时间全部由 Python 侧算好再绑定进 SQL**（UTC naive datetime），不用 ``NOW()`` 等
    方言函数，保证 MySQL / SQLite 行为一致。
 
-4. **URL 解析优先级**：``FLOW_DB_URL`` > ``.env`` 的 MySQL > 本地 SQLite
-   （``app/data/tasks.db``）。这样「DB 当真相」在没配 MySQL 的开发机上也成立，
-   不存在第二套内存实现要维护。
+4. **一套映射类跑两种库**：MySQL（生产/RDS）与 SQLite（本机自测）由 ``DB_BACKEND``
+   一个开关切，长文本列、自增主键、upsert 三处按方言分支（``with_variant`` /
+   ``dialect_name()``）。URL 的唯一口径在 :mod:`common.db_config`，框架会话存储与
+   业务表从同一处取，所以「没配 MySQL 的开发机」落在本地 SQLite 上，
+   「DB 当真相」照样成立，不存在第二套内存实现要维护。
 
 状态机
 ------
@@ -860,23 +862,13 @@ _resolved_url: str = ""
 
 
 def resolve_url() -> str:
-    """确定任务库 URL：显式覆盖 > MySQL(.env) > 本地 SQLite。"""
-    override = (os.getenv("FLOW_DB_URL") or "").strip()
-    if override:
-        return override
-    from common.db_config import DB_CONFIGURED, DB_ENABLED, database_url
+    """任务库 URL —— 口径只有一份，在 :mod:`common.db_config`（``DB_BACKEND`` / ``DB_URL``）。
 
-    if DB_ENABLED and DB_CONFIGURED:
-        try:
-            return database_url()
-        except Exception:
-            pass  # URL 构造异常则继续降级到本地 SQLite
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # -> app/
-    data_dir = os.path.join(root, "data")
-    os.makedirs(data_dir, exist_ok=True)
-    return "sqlite+aiosqlite:///" + os.path.join(data_dir, "tasks.db").replace(
-        "\\", "/"
-    )
+    这里不再自己排一遍优先级：业务表和框架会话存储必须连同一处库，两份逻辑迟早漂。
+    """
+    from common.db_config import resolve_url as _resolve
+
+    return _resolve()
 
 
 def _patch_aiomysql_bytes_escape() -> bool:
@@ -1082,13 +1074,10 @@ async def init_db(url: str | None = None, *, create_tables: bool = True):
 
 
 def _masked_url(url: str) -> str:
-    """日志里抹掉密码，别把 RDS 凭证打进 stdout。"""
-    if "://" not in url or "@" not in url:
-        return url
-    scheme, rest = url.split("://", 1)
-    creds, host = rest.rsplit("@", 1)
-    user = creds.split(":", 1)[0]
-    return f"{scheme}://{user}:***@{host}"
+    """日志里抹掉密码，别把 RDS 凭证打进 stdout（口径在 ``db_config.masked_url``）。"""
+    from common.db_config import masked_url as _mask
+
+    return _mask(url)
 
 
 def session() -> AsyncSession:

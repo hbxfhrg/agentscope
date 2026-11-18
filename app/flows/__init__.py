@@ -50,6 +50,8 @@ def _register(name: str) -> tuple[str, str]:
         # 可选：对外结果声明（输出节点 + 字段白名单），见 :mod:`common.outward`。
         # 声明了它，回调体和直调回执只给这些字段；没声明的流程照旧给全部步骤正文。
         "output": meta.get("output") or {},
+        # 可选：结果出口带不带用量那格（按条结算的口才声明），见 :mod:`common.outward`。
+        "usage_outward": bool(meta.get("usage_outward")),
         # 工具流程（如提示词拆解）标 internal：照样能被 worker 执行、照样进任务表，
         # 只是不在编排台的流程卡片里出现 —— 那张卡片回答的是「拿这段数据跑哪条业务」，
         # 而工具流程的输入是一份配置、产物是一行草稿，摆在旁边只会让人点开去找数据。

@@ -171,9 +171,11 @@ class ConfigFlowUsageTest(_AlarmBase, _ChatBilling):
     async def test_three_bad_answers_bill_all_three(self) -> None:
         """Schema 回灌三遍都没答对：码归「无法解析」，账记三遍，而不是记最后一遍。"""
         chat = self._billing_chat("非 JSON")
-        data = await self._intent("有人进店提醒我", "sess-bill-5")
-        self.assertEqual(data["status"], "unsupported", data)
-        self.assertEqual(data["code"], ec.AI_PARSE_FAILED, data)
+        body = self.body_of(await self.client.post(
+            "/api/ai/intent", json={"message": "有人进店提醒我",
+                                    "session_id": "sess-bill-5"}))
+        self.assertEqual(body["data"]["status"], "unsupported", body)
+        self.assertEqual(body["code"], ec.AI_PARSE_FAILED, body)
         self.assertEqual(chat.n, 3)
         row = await task_repo.latest_by_session("sess-bill-5", _CONFIG_FLOW)
         item = [t for t in (row.trace or []) if t.get("step") == "understand"][0]
@@ -305,18 +307,48 @@ class FailedAlarmAccountTest(_AlarmBase):
         row = await task_repo.get(task["task_id"])
         self.assertEqual(row.attempt, 1)
 
-    async def test_the_outward_failure_gives_only_the_conclusion(self) -> None:
-        """/api/ai/recognize 的失败信封 ``data`` 还是空的：账留在步骤行，不跟着发给宏视。
+    async def test_the_outward_failure_bills_the_tries_it_spent(self) -> None:
+        """/api/ai/recognize 的失败信封带一格 ``data.usage``：三遍真打了模型，钱在花。
 
-        这一条钉的是「失败带账」的边界 —— 带的是给内部看板看的记账，不是把失败时的半成品
-        正文塞进对外契约。要改这条口径得先改文档 5.4 的失败形状。
+        11-18 改的口径 —— 原来这一条断言的是 ``data`` 恒为 null（账不外发），宏视要按条
+        对账之后，失败那几条恰恰是对不上账的那几条：只回一句「解析不出来」，他们分不清
+        这一条是白烧了三遍还是压根没打到模型。带出去的只有这本账，业务字段一个不给，
+        所以「失败时不许把半成品正文塞进契约」那半句仍然成立。
         """
-        self.script_vl_billing(_perception_json(summary=""))
+        vl = self.script_vl_billing("非 JSON", "还是非 JSON", "仍然非 JSON")
         body = self.body_of(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img/bad2.jpg", "event_id": "ev-bill-fail2",
             "config": {"focus_events": ["人员进入"]}}))
         self.assertFalse(body["ok"])
-        self.assertIsNone(body["data"], body)
+        self.assertEqual(body["code"], ec.AI_PARSE_FAILED)
+        self.assertEqual(vl.n, 3)
+        # 第 N 遍记 N 倍（见 _BillingVl）：三遍并进同一本账 = 6000 / 1200 / 3 次
+        self.assertEqual(body["data"], {"usage": {
+            "tokens_prompt": 6000, "tokens_completion": 1200,
+            "tokens_cached": 0, "llm_calls": 3}}, body["data"])
+
+    async def test_a_picture_that_never_arrived_bills_nothing(self) -> None:
+        """取图就失败的那一条：账上是干净的 0 次，而不是没有这本账。
+
+        和上一条配成一对 —— 「白烧三遍」和「一个 token 没花」在回执里必须分得开，
+        这正是把账发出去的意义。替身自己写：``_BillingVl`` 是先记账再抛，而真的
+        ``vl_completion`` 在 ``raise_for_status()`` 之后才记，打不通的那些遍一个 token 也没有。
+        """
+        attempts: list[int] = []
+
+        async def dead(system, user, image_url, **kw):        # noqa: ARG001
+            attempts.append(1)
+            raise _http_status(400, "Failed to download the image from url")
+
+        self._patches.append(mock.patch("common.alarm_core.vl_completion", new=dead))
+        self._patches[-1].start()
+        body = self.body_of(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/no-picture.jpg", "event_id": "ev-bill-none",
+            "config": {"focus_events": ["人员进入"]}}))
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["code"], ec.IMAGE_UNAVAILABLE)
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(body["data"]["usage"]["llm_calls"], 0, body["data"])
 
     async def test_failed_row_is_not_handed_to_the_next_stage(self) -> None:
         """:func:`engine._unwrap` 见 ``ok=False`` 给 ``None``：拿不到结果要响亮地坏。

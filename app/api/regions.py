@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from common import alarm_core as core
 from common import error_codes as ec
 from common import uploads
-from common.result import billed, fail_envelope, ok_envelope
+from common.result import billed
 from common.settings import get_str
 
 router = APIRouter()
@@ -45,15 +45,16 @@ async def ai_regions(req: RegionsRequest) -> dict:
     except ec.AlarmError as e:
         return ec.fail_envelope(e.as_text())
     if src is None:
-        return fail_envelope("uploads/ 里没有这个 file_id 的图片件（选完图后要先把图传进服务）",
-                             code="FILE_NOT_FOUND")
+        # 码表外不造码：这一条就是「图拿不到」，IMAGE_UNAVAILABLE 那行管得着。
+        return ec.fail_envelope(f"{ec.IMAGE_UNAVAILABLE}: uploads/ 里没有这个 file_id 的图片件"
+                                "（选完图后要先把图传进服务）")
     try:
         r = await core.suggest_regions(
             src, fallback=get_str("ALARM_VL_FALLBACK_MODEL").strip() or None,
             usage_out=usage)
     except ec.AlarmError as e:
         return ec.fail_envelope(e.as_text(), "json", billed(usage))
-    return ok_envelope({
+    return ec.ok_envelope({
         "regions": r["regions"],
         "usage": usage,
         "elapsed_ms": int((time.time() - start) * 1000),

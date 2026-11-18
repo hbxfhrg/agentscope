@@ -187,7 +187,7 @@ def _build_app():
     app = FastAPI()
     for r in routers:
         app.include_router(r)
-    # 和服务同款：入参没写对回四键信封 + 400，不是框架那份 422
+    # 和服务同款：入参没写对回五个键的信封 + 400，不是框架那份 422
     install_error_shape(app)
     return app
 
@@ -280,14 +280,16 @@ class _AlarmBase(IsolatedAsyncioTestCase):
 # ===========================================================================
 class IntentContractTest(_AlarmBase):
 
-    async def test_envelope_is_four_keys_only(self) -> None:
-        """信封固定四个键；接口多吐一个字段就是对外契约的回归。"""
+    async def test_envelope_is_five_keys_with_a_return_code(self) -> None:
+        """信封固定五个键，``code`` 恒在；接口多吐一个字段就是对外契约的回归。"""
         self.script_chat(_intent_json())
         body = self.body_of(await self.client.post(
             "/api/ai/intent", json={"message": "晚上10点以后有人进店提醒我，宠物不要提醒"}))
-        self.assertEqual(set(body), {"ok", "valuetype", "data", "error"})
+        self.assertEqual(set(body), {"ok", "valuetype", "data", "error", "code"})
         self.assertEqual(body["valuetype"], "json")
         self.assertIsNone(body["error"])
+        # 成功也占一格码：宏视要的判据是「每次返回都读 code」，不是成功判 ok、失败才判 code
+        self.assertEqual(body["code"], ec.SUCCESS)
 
     async def test_complete_request_returns_pending_confirm(self) -> None:
         """A 类：支持且明确 —— 一次模型调用后直接进「等确认」，带复述文案。"""
@@ -368,10 +370,12 @@ class IntentContractTest(_AlarmBase):
         self.script_chat(_intent_json())
         await self.client.post("/api/ai/intent", json={
             "message": "晚上10点以后有人进店提醒我", "session_id": "sess-reject"})
-        after = self.data(await self.client.post(
+        after = self.body_of(await self.client.post(
             "/api/ai/intent", json={"message": "取消", "session_id": "sess-reject"}))
-        self.assertEqual(after["status"], "unsupported")
-        self.assertIn("已取消保存", after["reply"])
+        self.assertEqual(after["data"]["status"], "unsupported")
+        self.assertIn("已取消保存", after["data"]["reply"])
+        # 驳回是人的决定，不是这次调用坏了：CANCELED 让宏视知道「别再重推」
+        self.assertEqual(after["code"], ec.CANCELED)
 
     async def test_out_of_boundary_returns_reason(self) -> None:
         """B 类：超出能力边界不生成配置，原文带出模型的修改建议。"""
@@ -379,14 +383,17 @@ class IntentContractTest(_AlarmBase):
             supported=False, understood=True,
             unsupported_reason="当前暂不支持「徘徊」等连续行为识别，"
                                "可改为有人进入商铺/门店时提醒。"))
-        data = self.data(await self.client.post(
+        body = self.body_of(await self.client.post(
             "/api/ai/intent", json={"message": "有人在店门口徘徊超过5分钟提醒我"}))
+        data = body["data"]
         self.assertEqual(data["status"], "unsupported")
         self.assertIn("暂不支持", data["reply"])
         self.assertEqual(data["config"], core.draft_default())
         self.assertIsNone(data["confirm_text"])
-        # 业务性失败（需求本身超出能力边界）不属于 §5.4.4.5 的七类异常，码留空。
-        self.assertIsNone(data["code"])
+        # 需求本身超出能力边界不在 §5.4.4.5 那七类里，但它是一条真实的返回：有自己的码。
+        # 只给一次，在顶层 —— 原来 ``data.code`` 和顶层并存时，客户端得先猜信哪一格。
+        self.assertEqual(body["code"], ec.NOT_SUPPORTED)
+        self.assertNotIn("code", data)
 
     async def test_no_event_recognised_asks_with_candidates(self) -> None:
         """听得懂但一个事件都没落到：先按清单追问，不再一上来就判「不支持」。
@@ -447,12 +454,12 @@ class IntentContractTest(_AlarmBase):
     async def test_bad_json_retries_three_times_then_parse_failed(self) -> None:
         """输出三次不合 Schema：码进 ``code``、``reply`` 只剩可读原因，且真跑满三遍。"""
         chat = self.script_chat("乱七八糟", "还是乱七八糟", "仍然乱七八糟", "再多一句")
-        data = self.data(await self.client.post(
+        body = self.body_of(await self.client.post(
             "/api/ai/intent", json={"message": "晚上有人进店提醒我"}))
         self.assertEqual(chat.n, 3)
-        self.assertEqual(data["status"], "unsupported")
-        self.assertEqual(data["code"], ec.AI_PARSE_FAILED)
-        self.assertNotIn(ec.AI_PARSE_FAILED, data["reply"])
+        self.assertEqual(body["data"]["status"], "unsupported")
+        self.assertEqual(body["code"], ec.AI_PARSE_FAILED)
+        self.assertNotIn(ec.AI_PARSE_FAILED, body["data"]["reply"])
 
     async def test_unsupported_exception_prefix_stripped(self) -> None:
         """引擎前缀「步骤[x]重试 n 次仍失败: 」不该漏到对外文案里。"""
@@ -488,12 +495,12 @@ class IntentContractTest(_AlarmBase):
     async def test_empty_message_never_reaches_model(self) -> None:
         """空输入在步骤里就拒了，不该花一次模型钱。"""
         chat = self.script_chat(_intent_json())
-        data = self.data(await self.client.post(
+        body = self.body_of(await self.client.post(
             "/api/ai/intent", json={"message": "   "}))
         self.assertEqual(chat.n, 0)
-        self.assertEqual(data["status"], "unsupported")
-        self.assertIn("text", data["reply"])
-        self.assertEqual(data["code"], ec.FIELD_MISSING)
+        self.assertEqual(body["data"]["status"], "unsupported")
+        self.assertIn("text", body["data"]["reply"])
+        self.assertEqual(body["code"], ec.FIELD_MISSING)
 
     async def test_session_resolves_to_db_task_not_process_memory(self) -> None:
         """会话状态查的是任务表：重启进程、多实例都不该丢挂起的配置。"""
@@ -533,6 +540,9 @@ class RecognizeContractTest(_AlarmBase):
         轨迹是排障用的，宏视按契约字段取值，多这一格既没人读又把内部步骤名泄出去。
         键集从 ``FLOW_META["output"]`` 现读，不写死一份清单：以后加一格业务字段，
         这条用例跟着走，而不是变成「又漏了一处」的假绿。
+
+        ``usage`` 是白名单外唯一多出来的一格（11-18 加，宏视按条对账）：它和
+        ``elapsed_ms`` 同一层，是计量读数而不是业务判定，所以不进 ``fields``。
         """
         from flows import FLOW_REGISTRY
         declared = set(FLOW_REGISTRY["alarm_recognize"]["output"]["fields"])
@@ -541,7 +551,7 @@ class RecognizeContractTest(_AlarmBase):
             "image_url": "http://img/contract.jpg", "event_id": "ev-contract",
             "captured_at": "2026-11-05T23:00:00+08:00",
             "config": {"focus_events": ["人员进入"]}}))
-        self.assertEqual(set(data), declared | {"task_id", "elapsed_ms",
+        self.assertEqual(set(data), declared | {"task_id", "elapsed_ms", "usage",
                                                 "queue_pending", "queue_running", "throttle"})
         self.assertEqual(data["captured_at"], "2026-11-05T23:00:00+08:00")
 
@@ -551,8 +561,16 @@ class RecognizeContractTest(_AlarmBase):
         row = await task_repo.get(data["task_id"])
         payload = callback.build_payload(row, result=await outward.public_result(row))
         self.assertEqual(set(payload["result"]), declared)
-        # 记账那一格（实际用的哪一档）留在步骤表里，不跟着对外发
-        self.assertNotIn("model", data)
+        # 档位跟着结果发出去（11-18）：三档单价差一个数量级，只给 token 数换不出钱。
+        # 发的是实际跑的型号名，不是请求里那个档位词——换备用档、我们升级型号都看得见。
+        self.assertEqual(data["model"], llm_client.default_vl_model())
+        self.assertEqual(got["result"]["model"], data["model"])
+        self.assertEqual(payload["result"]["model"], data["model"])
+        # 三个出口同一本账（都读任务行那四列），不许一个有一个没有
+        self.assertEqual(set(data["usage"]), {"tokens_prompt", "tokens_completion",
+                                              "tokens_cached", "llm_calls"})
+        self.assertEqual(got["usage"], data["usage"])
+        self.assertEqual(payload["usage"], data["usage"])
         full = await task_repo.step_full(data["task_id"], "match_rules")
         self.assertEqual(full["data"]["model"], llm_client.default_vl_model())
 
@@ -903,8 +921,8 @@ class RecognizeContractTest(_AlarmBase):
             self.assertEqual(body["code"], want, body["error"])
             self.assertNotIn(want, body["error"], "码漏进可读句子了")
             self.assertTrue(body["error"], "error 不能只有码没有原因")
-        self.assertEqual({c[0] for c in cases}, set(ec.CODES),
-                         "码表里有一类没被这条屏覆盖，交付文档就写不满七类")
+        self.assertEqual({c[0] for c in cases}, set(ec.SYSTEM_CLASSES),
+                         "§5.4.4.5 那七类有一类没被这条屏覆盖，交付文档就写不满七类")
 
     async def test_bad_perception_retries_three_times_then_parse_failed(self) -> None:
         """视觉输出不合 Schema：回灌重跑到第三遍仍不合才认输，码 AI_PARSE_FAILED。"""
@@ -957,12 +975,15 @@ class RecognizeContractTest(_AlarmBase):
             "image_url": "http://img/13.jpg", "event_id": "ev-asyncbad", "wait_secs": 0}))
         row = await self.wait_status(receipt["task_id"], *list(task_db.TERMINAL))
         self.assertIn("IMAGE_UNAVAILABLE", row.error)  # 库里存的原样：前缀 + 码都在
-        got = self.data(await self.client.get("/api/ai/recognize/ev-asyncbad"))
-        self.assertEqual(got["status"], task_db.FAILED)
+        got = self.body_of(await self.client.get("/api/ai/recognize/ev-asyncbad"))
+        self.assertEqual(got["data"]["status"], task_db.FAILED)
+        # 码和原因都在顶层信封：data 里原来那两格（code / error）删掉了，一处给值
         self.assertEqual(got["code"], ec.IMAGE_UNAVAILABLE)
         self.assertNotIn(ec.IMAGE_UNAVAILABLE, got["error"])
+        self.assertNotIn("code", got["data"])
+        self.assertNotIn("error", got["data"])
         # 失败任务没有 match_rules 那一步：对外是一份空结果，不是凭空造字段
-        self.assertEqual(got["result"], {})
+        self.assertEqual(got["data"]["result"], {})
 
     async def test_callback_body_carries_the_same_code(self) -> None:
         """回调体的 code 与查询出口同源：两处都从 task.error 现拆，不能一个有一个没有。"""
@@ -976,8 +997,10 @@ class RecognizeContractTest(_AlarmBase):
             row("步骤[perceive_image]重试 1 次仍失败: MODEL_TIMEOUT: 模型响应超时"))
         self.assertEqual(payload["code"], ec.MODEL_TIMEOUT)
         self.assertEqual(payload["error"], "模型响应超时")
+        # 一句没归类的失败也不发 null：兜给 PROVIDER_ERROR，对方的动作（看服务状态、
+        # 恢复后重推）对这类同样成立。配置流程那两条业务结论已经各有码，走不到这里。
         business = callback.build_payload(row("当前暂不支持该需求"))
-        self.assertIsNone(business["code"])
+        self.assertEqual(business["code"], ec.PROVIDER_ERROR)
         self.assertEqual(business["error"], "当前暂不支持该需求")
 
     async def test_callback_outer_body_is_only_the_contract_keys(self) -> None:
@@ -988,12 +1011,13 @@ class RecognizeContractTest(_AlarmBase):
         ``attempt`` 更危险：那是第几次**投递尝试**，不是第几次识别，调用方要是拿它当业务
         序号，一次网络抖动重投就变成「两条不同的结果」。
 
-        成功那条单独断一次 ``error``/``code`` 是 ``null``：任务跑成功时 ``task.error``
-        是空串，不摘这一刀就发出去 ``"error": ""``，而失败信封发的是 ``null`` ——
-        同一个键两种空值写法，接收方要多写一个判空分支。
+        成功那条单独断一次 ``error`` 是 ``null``、``code`` 是 ``SUCCESS``：任务跑成功时
+        ``task.error`` 是空串，不摘这一刀就发出去 ``"error": ""``，而失败信封发的是
+        ``null`` —— 同一个键两种空值写法，接收方要多写一个判空分支。``code`` 那格给
+        ``SUCCESS`` 而不是 ``null``，是为了让接口回执和回调体用同一句判据。
         """
         declared_outer = {"task_id", "status", "result", "error", "code",
-                          "created_at", "finished_at"}
+                          "created_at", "finished_at", "usage"}
         row = SimpleNamespace(task_id="cb-2", flow_type="alarm_recognize",
                               biz_key="ev-2", session_id="s-2", status=task_db.SUCCEEDED,
                               attempt=3, created_at=None, finished_at=None,
@@ -1001,12 +1025,38 @@ class RecognizeContractTest(_AlarmBase):
         payload = callback.build_payload(row, result={"suggest_alarm": True})
         self.assertEqual(set(payload), declared_outer)
         self.assertIsNone(payload["error"])
-        self.assertIsNone(payload["code"])
+        self.assertEqual(payload["code"], ec.SUCCESS)
         for leaked in ("flow_type", "biz_key", "session_id", "attempt"):
             self.assertNotIn(leaked, payload)
+        # 用量按流程声明发：回调体是所有流程共用的出口，没提对账诉求的流程不多这一格
+        # （上一轮刚把 ``attempt`` 那四格收回去，道理同一句）
+        other = SimpleNamespace(**{**row.__dict__, "flow_type": "alarm_config"})
+        self.assertNotIn("usage", callback.build_payload(other, result={}))
+
+    async def test_message_over_the_limit_is_refused_before_any_call(self) -> None:
+        """``message`` 超 200 字：400 + FIELD_MISSING，一次模型都不打。
+
+        上限来自 dev 库 16 条真实需求（最长 32 字）留的六倍余量。这一格必须拦在登记
+        之前：整段对话记录粘进来照样回 200，钱是真花掉的，而它描述不出一条规则。
+        超长不算新的异常类，和「缺字段」同一句「这次请求没写对，改对了重推」。
+        """
+        chat = self.script_chat(_intent_json())
+        resp = await self.client.post("/api/ai/intent",
+                                      json={"message": "晚" * 201})
+        self.assertEqual(resp.status_code, 400, resp.text)
+        body = resp.json()
+        self.assertEqual(body["code"], ec.FIELD_MISSING)
+        self.assertIn("超过 200 字上限（本次 201 字）", body["error"])
+        self.assertNotIn("at most", body["error"], "框架那句英文不该出现在对客报文里")
+        self.assertEqual(chat.n, 0, "拦在登记之前，一次模型都不该打")
+
+        # 正好 200 字放行：上限是「不超过」，别让边界值成为一个说不清的拒绝
+        ok = await self.client.post("/api/ai/intent", json={"message": "晚" * 200})
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertEqual(ok.json()["code"], ec.SUCCESS)
 
     async def test_validation_failure_uses_the_same_envelope(self) -> None:
-        """入参没写对不再吐框架那份 422：同一套四键信封 + FIELD_MISSING + HTTP 400。
+        """入参没写对不再吐框架那份 422：同一套五键信封 + FIELD_MISSING + HTTP 400。
 
         缺字段是「这次请求没写对」，改对了重推就好，和 §5.4.4.5 那七类走的是同一条兜底
         分支；原来那条路上客户端要额外写一份解析 ``detail`` 数组的代码，而 ``detail`` 里
@@ -1171,6 +1221,7 @@ class RecommendContractTest(_AlarmBase):
         """场景名不对要说清有哪些可选，否则 APP 侧只能靠猜。"""
         body = self.body_of(await self.client.get("/api/ai/recommend?scene=机房"))
         self.assertFalse(body["ok"])
+        self.assertEqual(body["code"], ec.NOT_SUPPORTED)
         self.assertIn("暂不支持场景", body["error"])
         for scene in core.supported_scenes():
             self.assertIn(scene, body["error"])
@@ -1179,6 +1230,7 @@ class RecommendContractTest(_AlarmBase):
         """在值域里但没推荐模板，与压根不支持是两件事，不能用同一句话糊过去。"""
         body = self.body_of(await self.client.get("/api/ai/recommend?scene=鱼塘"))
         self.assertFalse(body["ok"])
+        self.assertEqual(body["code"], ec.NOT_SUPPORTED)
         self.assertIn("暂无推荐模板", body["error"])
         self.assertNotIn("暂不支持场景", body["error"])
 
@@ -1198,7 +1250,8 @@ class RecommendContractTest(_AlarmBase):
 
     async def test_envelope_shape(self) -> None:
         body = self.body_of(await self.client.get("/api/ai/recommend"))
-        self.assertEqual(set(body), {"ok", "valuetype", "data", "error"})
+        self.assertEqual(set(body), {"ok", "valuetype", "data", "error", "code"})
+        self.assertEqual(body["code"], ec.SUCCESS)
 
 
 # ===========================================================================
@@ -1609,7 +1662,8 @@ class QueueSignalTest(_AlarmBase):
             "wait_secs": 0, "config": {"focus_events": ["人员进入"]}}))
         self.assertTrue(body["ok"])
         self.assertIsNone(body["error"])
-        self.assertNotIn("code", body)
+        # 忙不忙看 throttle 三格；code 这一格只说「这次返回算哪类」，成功就是 SUCCESS
+        self.assertEqual(body["code"], ec.SUCCESS)
 
 
 # ===========================================================================
@@ -1861,11 +1915,12 @@ class LocalImageRecognizeTest(_AlarmBase):
 # 感知那一次调用的 token 账 —— 「这一条报警花了多少」要实测，不能靠基线估
 # ===========================================================================
 class PerceptionUsageTest(_AlarmBase):
-    """``perceive_image`` 步骤正文里的 ``usage``：这一条报警打了几遍、各遍多少 token。
+    """``perceive_image`` 的 token 账：步骤正文里的明细，和对外那格 ``usage`` 的总数。
 
-    记账口开在 ``alarm_core.perceive`` → ``vl_completion(usage_out=…)`` 那一格。它落在步骤表
-    而不是对外返回：``FLOW_META.output`` 的白名单里没有 ``usage``，跟 ``model`` 同一类 ——
-    记账与排障，编排台「步骤全文」和运维中心照样读得到，但不跟着发给宏视。
+    记账口开在 ``alarm_core.perceive`` → ``vl_completion(usage_out=…)`` 那一格，明细落在步骤表
+    （``quality`` 那一层，编排台「步骤全文」读它）。对外的 ``usage`` 11-18 起也发 —— 宏视要按条
+    对账 —— 但发的是任务行 ``flow_tasks.usage_*`` 那四列而不是步骤正文：列是按执行遍数累加的，
+    重投那一遍的钱在正文里没有，在列里有。
 
     三次都没拿到合规结果时走的是失败信封，那格 ``data`` 过去天生是 ``None``，花掉的钱留在
     异常里而不是账上。现在 :meth:`common.result.Result.fail` 允许带一份小记账，这一路的失败
@@ -1886,9 +1941,27 @@ class PerceptionUsageTest(_AlarmBase):
         u = full["data"]["usage"]
         self.assertEqual((u["prompt"], u["completion"], u["total"], u["calls"]),
                          (1000, 200, 1200, 1))
-        # 记账不外发：对外回执里没有 usage，也没有 model
-        self.assertNotIn("usage", data)
-        self.assertNotIn("model", data)
+        # 对外的四格是同一笔钱的另一种数法：正文带 total（= 输入 + 输出，不另记一遍），
+        # 对外只给能相加、能换钱的三格数字加一个次数。
+        self.assertEqual(data["usage"], {"tokens_prompt": 1000, "tokens_completion": 200,
+                                         "tokens_cached": 0, "llm_calls": 1})
+
+    async def test_the_receipt_of_an_async_submit_has_no_account_yet(self) -> None:
+        """受理回执里没有 ``usage``：任务还没跑，发四个 0 会被读成「跑了但没消耗」。
+
+        跑完之后同一条 ``event_id`` 在查询口就有账了 —— 这两份的差别是「还没花」和「花了」，
+        对账的人要能一眼分得开，所以这里断言的是「键不存在」而不是「值为 0」。
+        """
+        vl = self.script_vl_billing(_perception_json())
+        receipt = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/usage-async.jpg", "event_id": "ev-usage-async",
+            "wait_secs": 0, "config": {"focus_events": ["人员进入"]}}))
+        self.assertTrue(receipt["async"], receipt)
+        self.assertNotIn("usage", receipt)
+        self.assertEqual(vl.n, 0, "受理那一刻不该已经打上模型")
+        await self.wait_status(receipt["task_id"], task_db.SUCCEEDED)
+        got = self.data(await self.client.get("/api/ai/recognize/ev-usage-async"))
+        self.assertEqual(got["usage"]["llm_calls"], 1, got)
 
     async def test_schema_retries_all_land_on_this_one_alarm(self) -> None:
         """回灌重试的那几遍钱也算在这一条报警头上，不是只记最后成功的那遍。

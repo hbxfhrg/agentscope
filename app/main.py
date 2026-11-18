@@ -17,7 +17,7 @@ from agentscope.app.hub import ClawSkillHub, GitHubMCPHub
 from agentscope.app.message_bus import InMemoryMessageBus
 from agentscope.app.rag.knowledge_base_manager import CollectionPerKbManager
 from agentscope.app.storage import RedisStorage
-from common.db_config import DB_ENABLED, DB_CONFIGURED, database_url
+from common import db_config
 from agentscope.app.workspace_manager import LocalWorkspaceManager
 from agentscope.mcp import MCPClient, StdioMCPConfig, HttpMCPConfig
 from agentscope.middleware import AgenticMemoryMiddleware, MiddlewareBase
@@ -48,18 +48,20 @@ if os.getenv("AMAP_API_KEY"):
         ),
     )
 
-# 主存储后端：环境变量齐备时用 MySQL（阿里云 RDS），否则回退本地 Redis。
-storage = RedisStorage(host="localhost", port=6379)
-if DB_ENABLED and DB_CONFIGURED:
-    try:
-        from agentscope.app.storage import AsyncSQLAlchemyStorage
-
-        storage = AsyncSQLAlchemyStorage(database_url(), create_tables=True)
-        print(f"[storage] 使用 MySQL: {database_url().split('@')[-1]}", flush=True)
-    except Exception as e:  # 驱动缺失 / URL 异常 / 连接失败等
-        print(f"[storage] MySQL 初始化失败，回退 Redis: {e}", flush=True)
+# 主存储后端：与业务表共用 common/db_config 那一份解析口径（DB_BACKEND=auto|mysql|sqlite）。
+# Redis 只剩显式选择（DB_BACKEND=redis）这一条路 —— 以前「没配 MySQL 就掉 Redis」
+# 等于逼本机自测先起一个 Redis 服务，而业务表那侧其实早就有 SQLite 可落。
+_storage_url = db_config.resolve_url()
+if db_config.use_redis_storage():
+    storage = RedisStorage(host=db_config.REDIS_HOST, port=db_config.REDIS_PORT)
+    print(f"[storage] 会话主存储: Redis {db_config.REDIS_HOST}:{db_config.REDIS_PORT}"
+          f"；业务表: {db_config.masked_url(_storage_url)}", flush=True)
 else:
-    print("[storage] MySQL 未配置（检查 .env / 环境变量），使用本地 Redis", flush=True)
+    from agentscope.app.storage import AsyncSQLAlchemyStorage
+
+    storage = AsyncSQLAlchemyStorage(_storage_url, create_tables=True)
+    print(f"[storage] 会话主存储: {db_config.backend_name(_storage_url)} "
+          f"@ {db_config.masked_url(_storage_url)}", flush=True)
 
 vector_store = QdrantStore(location=":memory:")
 
@@ -184,7 +186,7 @@ from api._errors import install as install_error_shape
 for _router in routers:
     app.include_router(_router)
 
-# 入参没写对时给四键信封 + 400，而不是框架那份 422 的 detail 数组（见 api/_errors.py）
+# 入参没写对时给五键信封 + 400，而不是框架那份 422 的 detail 数组（见 api/_errors.py）
 install_error_shape(app)
 
 

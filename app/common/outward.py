@@ -14,6 +14,10 @@
 
     {"node": "assemble_result", "fields": ["detailed_extraction", "summary_tags"]}
 
+声明在 ``FLOW_META["output"]`` 之外还有一个开关 ``usage_outward``：置了它的流程，三个出口
+另外带一格 ``usage``（任务行的 token 总账，见 :func:`usage_of`）。这一格不在 ``fields``
+白名单里，因为它不是业务判定，是给对方对账用的计量读数 —— 和 ``elapsed_ms`` 同一层。
+
 ``fields`` 可以省略，省略就是整个输出节点的正文。没声明 ``output`` 的流程按老形状给
 （全部步骤全文）：``passenger_flow``、``badge_qc`` 这些入口各自的调用方认的就是
 ``result.steps.<步骤名>``，那几条要收口得逐条对过业务口径，不在这一刀里顺手改。
@@ -30,8 +34,43 @@ def declaration(flow_key: str) -> dict:
     return (FLOW_REGISTRY.get(flow_key) or {}).get("output") or {}
 
 
+#: 用量对外的四格键名，和 ``flow_tasks.usage_*`` 四列、门户「消耗」那一格同一套叫法：
+#: 同一个数出现两种拼法，对账的人就要先猜哪一份是真的。
+USAGE_KEYS = (
+    ("tokens_prompt", "usage_prompt_tokens"),
+    ("tokens_completion", "usage_completion_tokens"),
+    ("tokens_cached", "usage_cached_tokens"),
+    ("llm_calls", "usage_calls"),
+)
+
+
+def usage_of(row: Any) -> dict:
+    """任务行上的 token 总账 → 对外的 ``usage``。
+
+    读列而不是读步骤正文里的桶：正文只有那一步自己的账，重投的每一遍、双目切片的每一片、
+    Schema 回灌的每一遍，只有在列上（worker 收尾按遍累加，见 ``task_repo._usage_updates``）
+    才汇齐 —— 而「这一条报警烧了多少」要的正是齐的那一份。
+
+    用 ``getattr`` 兜 0：测试与内部构造的行对象常常没有这几列，而这几列落地之前的历史行
+    本来就是 0 —— 少一格账比整条回调发不出去好。四格全 0 有两种意思（没打模型 / 老数据），
+    对账方按 ``task_id`` 拿单条任务详情对，这里不替他们猜是哪种。
+    """
+    return {key: int(getattr(row, col, 0) or 0) for key, col in USAGE_KEYS}
+
+
 def is_declared(flow_key: str) -> bool:
     return bool(declaration(flow_key).get("node"))
+
+
+def wants_usage(flow_key: str) -> bool:
+    """这一条流程的结果要不要带用量：只有按条跟对方结算的那几口在 ``FLOW_META`` 里声明。
+
+    不默认打开：回调体是通用的，别的流程（配置链路、标签提取、演示流程）没有对账诉求，
+    在通用出口上多塞一格就是替所有调用方改了契约。
+    """
+    from flows import FLOW_REGISTRY
+
+    return bool((FLOW_REGISTRY.get(flow_key) or {}).get("usage_outward"))
 
 
 def _pick(node_data: Any, fields: Any) -> dict:

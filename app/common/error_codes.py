@@ -1,25 +1,34 @@
 # -*- coding: utf-8 -*-
-"""异常分类与错误码 —— 文档 §5.4.4.5 那七类异常，一份码表，三条出口同源。
+"""异常分类与错误码 —— 一条返回码表，成功和失败都在表里，三条出口同源。
 
-七类逐条对应（序号就是文档里的列举顺序，「阿里需明确异常返回格式及错误码，宏视根据异常
-状态进行后续业务兜底处理」是这一层存在的唯一理由）：
+§5.4.4.5 那七类逐条对应（序号就是文档里的列举顺序，「阿里需明确异常返回格式及错误码，
+宏视根据异常状态进行后续业务兜底处理」是这一层存在的唯一理由）：
 
   1 模型调用失败             MODEL_CALL_FAILED   请求根本没发出去 / 连接被拒（非超时）
   2 模型响应超时             MODEL_TIMEOUT       连上了但等满超时也没回
   3 图片无法获取             IMAGE_UNAVAILABLE   网关下载不到那张报警抓图
   4 AI结果无法解析           AI_PARSE_FAILED     模型回的内容连 JSON 都不是
-  5 必要字段缺失             FIELD_MISSING       约定的必要字段没有（入参缺，或回的 JSON 缺）
+  5 必要字段缺失             FIELD_MISSING       约定的必要字段没有，或字段没写对（含超长）
   6 模型返回结果不符合标准   RESULT_INVALID      是 JSON、字段齐，但值不合约定
   7 第三方模型服务异常       PROVIDER_ERROR      网关自己返回异常状态（限流、模型名不存在、鉴权）
+
+七类之外另有四行 + 一行成功，是历史任务里真出过、但 §5.4.4.5 没覆盖的返回（175 行实测
+有 4 条失败摘不出码，其中 2 条是业务结论、2 条是取消）：
+
+  8 需求超出当前能力边界   NOT_SUPPORTED  模型答完判不支持（徘徊这类连续行为）
+  9 需求信息不足           NEED_MORE_INFO 追问一轮还是没落上任何事件
+  10 任务已取消            CANCELED       有人取消，或租约过期被回收兜底落终态
+  11 记录不存在            NOT_FOUND      按 event_id 查得太早，或那个键没推过
+  12 成功                  SUCCESS        ``ok=true``，全部返回都带这一格
 
 为什么码和文案要分两半
 --------------------
 兜底要按**码**分支，不能靠读中文句子 —— 句子会为了让人看懂而改，改了就不敢再拿它做条件。
-所以对外信封里多一个 ``code`` 字段（见 :mod:`common.result`），``error`` 只留可读原因。
+所以对外信封里 ``code`` 这一格恒在（成功是 ``SUCCESS``，见 :func:`ok_envelope`），
+``error`` 只留可读原因。
 
 为什么要个 ``split``
--------------------
-任务表里只有一个 ``error`` 字符串列，没有 code 列，所以**流程内部**沿用「``CODE: 原因``」
+-------------------任务表里只有一个 ``error`` 字符串列，没有 code 列，所以**流程内部**沿用「``CODE: 原因``」
 这个前缀写法（步骤失败、并行组汇聚、回调都靠这一个字符串传递）。到对外那一层再由
 :func:`split` 把码摘出来放进制表字段。``split`` 只认下面这张表里的码，业务文案里恰好
 出现大写字不会误判。
@@ -38,8 +47,25 @@ FIELD_MISSING = "FIELD_MISSING"
 RESULT_INVALID = "RESULT_INVALID"
 PROVIDER_ERROR = "PROVIDER_ERROR"
 
-#: 码 → 文档里的异常名称。**顺序**即文档 §5.4.4.5 的列举顺序，交付文档按这份生成，
-#: 不要再抄一份清单出去。
+#: 成功也有一格码。宏视要的是「每次返回都按 ``code`` 分支」，而不是成功时先判 ``ok``
+#: 再去猜失败时有没有 ``code`` —— 少一种「这格这会儿到底在不在」的分支。
+SUCCESS = "SUCCESS"
+
+#: §5.4.4.5 之外、实测真出过的四类。它们不是「这次调用坏了」，所以不进兜底建议里的
+#: 「重推」那栏；但它们是真实的返回，留着 ``null`` 就等于让接收方拿空值当分支条件。
+#: 编号接着七类往后排，交付文档那张码表就是这一份顺序（``SUCCESS`` 排在最前面）。
+#:
+#:   8 需求超出能力边界    NOT_SUPPORTED  模型答完判不支持（徘徊、火焰这类连续行为）
+#:   9 需求没听清          NEED_MORE_INFO 追问一轮之后仍然没落上任何事件
+#:  10 这条任务被取消      CANCELED       看板/接口点了取消，或租约过期由回收兜底落终态
+#:  11 查不到对应记录      NOT_FOUND      按 event_id 查得太早，或那个键根本没推过
+NOT_SUPPORTED = "NOT_SUPPORTED"
+NEED_MORE_INFO = "NEED_MORE_INFO"
+CANCELED = "CANCELED"
+NOT_FOUND = "NOT_FOUND"
+
+#: 码 → 文档里的异常名称。**顺序**即交付文档那张码表的顺序：先七类（宏视文档 §5.4.4.5
+#: 的列举顺序），再上面那三类，最后成功。文档按这份生成，不要再抄一份清单出去。
 CODES: Mapping[str, str] = {
     MODEL_CALL_FAILED: "模型调用失败",
     MODEL_TIMEOUT: "模型响应超时",
@@ -48,6 +74,10 @@ CODES: Mapping[str, str] = {
     FIELD_MISSING: "必要字段缺失",
     RESULT_INVALID: "模型返回结果不符合标准",
     PROVIDER_ERROR: "第三方模型服务异常",
+    NOT_SUPPORTED: "需求超出当前能力边界",
+    NEED_MORE_INFO: "需求信息不足",
+    CANCELED: "任务已取消",
+    NOT_FOUND: "记录不存在",
 }
 
 #: 宏视侧兜底建议：这条码该重推、降级还是直接放过。写死在这里是为了让「按码分支」这件事
@@ -57,14 +87,27 @@ FALLBACK_HINT: Mapping[str, str] = {
     MODEL_TIMEOUT: "可重推，或按场景化保底降级",
     IMAGE_UNAVAILABLE: "先补图（换可下载的预签名 URL）再重推",
     AI_PARSE_FAILED: "已回灌重试过，仍失败按场景化保底降级",
-    FIELD_MISSING: "不重推；查入参或提示词模板",
+    FIELD_MISSING: "不重推；改入参再推一次",
     RESULT_INVALID: "不重推；按场景化保底降级，并留样本给阿里侧调提示词",
     PROVIDER_ERROR: "看网关状态/配额，恢复后重推",
+    NOT_SUPPORTED: "不重推；给的那句提示（``reply`` 或 ``error``）含替代建议，直接显示给用户",
+    NEED_MORE_INFO: "不重推；把 ``reply`` 那句问回用户，等他补一句",
+    CANCELED: "不重推；这条是有人主动取消或超时回收，重推等于替用户改主意",
+    NOT_FOUND: "不重推；这条来自查询口，说的是「这个 event_id 我们没跑过」，稍后再查一次即可，"
+               "重推识别只是白烧一次调用费",
 }
 
+#: §5.4.4.5 原文那七类，按文档列举顺序。单列一份是因为交付文档要「七类」和「我方补的
+#: 四类」分开写：宏视的兜底表是按七类评审的，新加的行要他们点头才能算数。
+SYSTEM_CLASSES: tuple[str, ...] = (
+    MODEL_CALL_FAILED, MODEL_TIMEOUT, IMAGE_UNAVAILABLE, AI_PARSE_FAILED,
+    FIELD_MISSING, RESULT_INVALID, PROVIDER_ERROR,
+)
+
 #: 重投一次**可能**变好的那几类：抖动、超时、网关配额、下载不到图、模型这次答得不对。
-#: 表里没有的（``FIELD_MISSING`` / ``RESULT_INVALID``，以及压根没码的业务结论）按
-#: 「确定性失败」处理 —— 同一份输入再撞一遍还是同一句话，而每撞一遍模型都是真收费的。
+#: 表里没有的（``FIELD_MISSING`` / ``RESULT_INVALID``，以及 ``NOT_SUPPORTED`` / ``NEED_MORE_INFO``
+#: / ``CANCELED`` / ``NOT_FOUND`` 那四类业务结论）按「确定性失败」处理 —— 同一份输入再撞一遍
+#: 还是同一句话，而每撞一遍模型都是真收费的。
 #:
 #: 为什么不写成「哪些码不重推」而要写成白名单：判据一旦是黑名单，新加的码默认就落进
 #: 「值得重投」，而新码多半是些没琢磨过的业务结论，默认值应当反过来 —— 不确定就当
@@ -159,8 +202,8 @@ def split(text: str | None) -> tuple[str | None, str]:
     """「``CODE: 原因``」→ ``(CODE, 原因)``；认不出码就 ``(None, 原文)``，不改写句子。
 
     带引擎前缀的原样也认：先 :func:`strip_engine_prefix` 再拆，所以 ``task.error``
-    那一列直接喂进来就行。业务性失败（需求超出能力边界）本来就没码，出去的是
-    ``(None, 原因)``。
+    那一列直接喂进来就行。业务性失败（不支持、没听清、取消）现在各有一行码，落不进
+    这张表的才回 ``(None, 原文)`` —— 那是一条需要补码的信号，不是合法出口。
     """
     s = strip_engine_prefix(text)
     head, sep, tail = s.partition(": ")
@@ -180,14 +223,33 @@ def split_for_outward(text: str | None) -> tuple[str | None, str | None]:
     return code, (detail or None)
 
 
+def ok_envelope(data=None, valuetype: str = "object") -> dict:
+    """对客成功信封：形状和 :func:`fail_envelope` 同一套键，``code`` 恒是 ``SUCCESS``。
+
+    为什么成功也要一格码：宏视要的分支条件是「每次返回都读 ``code```」，而不是成功时
+    判 ``ok``、失败时再判 ``code``——两套判据意味着客户端要先猜「这一份是哪种形状」。
+    键序 ``ok/valuetype/data/error/code`` 与失败那份一致，``error`` 成功时是 ``null``。
+
+    只用在文档里写给宏视的那几个出口（意图、识别、查询、队列、区域候选）。内部步骤结果
+    继续用 :meth:`common.result.Result.to_dict`：那一份多一格 ``code`` 会把
+    :func:`flows.engine._is_envelope` 的键集判据拉长，而步骤正文本身就是一个 dict，
+    认漏一条就是拿 ``None`` 当结果往下跑（见 engine 里 ``_STEPRESULT_EXTRA``）。
+    """
+    from common.result import ok_envelope as _ok
+
+    env = _ok(data, valuetype)
+    env["code"] = SUCCESS
+    return env
+
+
 def fail_envelope(text: str | None, valuetype: str = "object", data=None) -> dict:
     """异常/失败文本 → 对外失败信封：码摘进 ``code``，``error`` 只留可读原因。
 
     放这一层是因为三个对外出口（识别、意图、推荐）都要做同一个「拆码」动作，而拆的方式
     以后会变（比如任务表真加一列 code）。出口只调用，不各写一遍 ``partition``。
 
-    ``code`` 这一格**恒在**：业务性失败（需求超出能力边界）没有码，出去是 ``null``
-    而不是干脆没这一格。调用方于是只需要判值，不需要先问「这个键在不在」——
+    ``code`` 这一格**恒在**：成功是 ``SUCCESS``（见 :func:`ok_envelope`），失败按上面
+    那张表给值。调用方于是只需要判值，不需要先问「这个键在不在」——
     :meth:`common.result.Result.to_dict` 里那个「没码就不出键」是为了不让步骤结果
     多出键、把 :meth:`flows.engine._unwrap` 的识别搞坏，那一条内部约定不该渗到对外面。
 

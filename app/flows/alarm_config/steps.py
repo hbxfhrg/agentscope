@@ -37,7 +37,9 @@ async def understand(ctx: dict) -> StepResult:
     if not ext.get("understood") or not ext.get("supported"):
         # 「这句不支持」是模型答完才判的，那一次调用的钱照样花出去了 —— 语料里三成输入
         # 走的就是这条出口，不带上账就成了「越多人问不支持，越说不清烧了多少」。
-        return StepResult.fail(core.unsupported_text(ext),
+        # 带 NOT_SUPPORTED 码：宏视那句「按异常状态做业务兜底」要的是能判值的码，
+        # 而模型给的业务文案是会为了让人看懂而改的句子，不能当分支条件。
+        return StepResult.fail(f"{ec.NOT_SUPPORTED}: {core.unsupported_text(ext)}",
                                valuetype="json", data=billed(usage))
     draft = core.merge_draft(core.draft_default(), ext)
     return StepResult.success({"draft": draft, "summary": ext.get("summary", ""),
@@ -92,14 +94,15 @@ async def clarify_scope(ctx: dict) -> StepResult:
         return StepResult.fail(ec.classify_exc(e).as_text(),
                                valuetype="json", data=billed(usage))
     if not ext.get("understood") or not ext.get("supported"):
-        return StepResult.fail(core.unsupported_text(ext),
+        return StepResult.fail(f"{ec.NOT_SUPPORTED}: {core.unsupported_text(ext)}",
                                valuetype="json", data=billed(usage))
     merged = core.merge_draft(draft, ext)
     if kind == core.ASK_EVENTS and not merged["focus_events"] \
             and not merged["mute_events"] and not merged["mute_abstract"]:
         # 追问都答了还是落不到任何事件上 —— 这才回那句「挑一个再说一句」（带上事件清单），
-        # 不再一上来就判不支持
-        return StepResult.fail(core.no_event_text(),
+        # 不再一上来就判不支持。NEED_MORE_INFO 和 NOT_SUPPORTED 的差别就是宏视要的那一步：
+        # 前者该把问题问回用户、等他补一句，后者只能显示「这句我们做不到」。
+        return StepResult.fail(f"{ec.NEED_MORE_INFO}: {core.no_event_text()}",
                                valuetype="json", data=billed(usage))
     return StepResult.success({"draft": merged, "asked": kind, "via": "model",
                                "answer": answer, "note": "", "usage": usage},
@@ -137,7 +140,9 @@ async def confirm_save(ctx: dict) -> StepResult:
         raise FlowSuspend("请确认是否保存该告警配置？（看板点确认保存 / 驳回取消）")
     if str(decision).strip() in ("reject", "驳回", "取消", "no"):
         c = ctx["clarify_time"]
-        return StepResult.fail(f"已取消保存：{core.confirm_text(c['draft'])}")
+        # 驳回是人的决定，不是这次调用坏了：给 CANCELED，宏视按这格知道「不用再重推、
+        # 也别当故障报」；裸中文那句仍然留着，它是排查时看得懂的那半句。
+        return StepResult.fail(f"{ec.CANCELED}: 已取消保存：{core.confirm_text(c['draft'])}")
     c = ctx["clarify_time"]
     return StepResult.success({"config": c["draft"],
                                "confirm_text": core.confirm_text(c["draft"]),

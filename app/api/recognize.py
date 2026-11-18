@@ -10,6 +10,11 @@ alarm_recognize，接口按需要「等结果」或「立即回执 + 回调」�
 
 错误码（文档 5.4.4.5 的七类异常，码表见 :mod:`common.error_codes`）：失败信封多带一格
 ``code``，``error`` 只留可读原因 —— 宏视按码分支，不能靠读中文句子。
+
+用量（11-18 加，宏视要按条对账）：结果那三个出口各带一格 ``usage``，是这一次任务真烧掉的
+token 四格（取自 ``flow_tasks.usage_*``，含重投、切片、回灌的每一遍）；``result.model`` 给
+实际跑的那一档型号。同步失败那条也带账，受理回执与「等待超时转异步」那两份不带 —— 前者钱
+已花，后者还没花。
 """
 import json
 import time
@@ -23,8 +28,8 @@ from common import alarm_tiles as tiles
 from common import error_codes as ec
 from common import node_runtime as nr
 from common import outward, runtime, settings, task_db, task_repo
-from common.flow_runner import FlowTimeout, run_flow
-from common.result import fail_envelope, ok_envelope
+from common.flow_runner import FlowFailed, FlowTimeout, run_flow
+from common.result import billed
 
 from ._auth import tenant_id_of, tenant_of
 
@@ -141,6 +146,10 @@ def _data_from(result: dict) -> dict:
     """
     data = outward.from_ctx(_RECOGNIZE_FLOW, result)
     data["task_id"] = result.get("_fid")
+    # 用量跟着结果走：宏视按条对账，回执里没有这几格他们只能自己数推了多少条。
+    # 和 task_id / elapsed_ms 同一层，不进 FLOW_META 的 fields —— 那一串是业务判定，
+    # 这一格是计量读数（见 flows/alarm_recognize/__init__.py 的 usage_outward）。
+    data["usage"] = result.get("_usage") or {}
     return data
 
 
@@ -183,12 +192,16 @@ async def ai_queue(request: Request) -> dict:
     cong = await _congestion()
     rt = runtime.get_runtime()
     slots = rt.pool.concurrency if rt is not None else settings.get_int("FLOW_WORKER_CONCURRENCY")
-    return ok_envelope({**cong, "worker_slots": slots}, valuetype="json")
+    return ec.ok_envelope({**cong, "worker_slots": slots}, valuetype="json")
 
 
 async def _receipt(row) -> dict:
-    """异步回执：只告诉调用方任务已登记（结果走回调或查询）。"""
-    return ok_envelope({
+    """异步回执：只告诉调用方任务已登记（结果走回调或查询）。
+
+    这一份和下面「等待超时转异步」那一份都没有 ``usage``：任务还没跑完，账还没发生。
+    发四个 0 会被读成「跑了但没消耗」，那和「还没跑」是两件事 —— 用量看终态那两条出口。
+    """
+    return ec.ok_envelope({
         "task_id": row.task_id, "status": row.status, "async": True,
         "event_id": row.biz_key,
         "accepted_at": row.created_at.isoformat(timespec="seconds")
@@ -230,19 +243,23 @@ async def ai_recognize(request: Request, req: RecognizeRequest) -> dict:
         # 等待超时 ≠ 失败：任务还在跑，转成异步回执，结果走查询/回调
         row = await task_repo.get(e.task_id)
         if row is None:
-            return fail_envelope(f"任务丢失: {e.task_id}")
-        return ok_envelope({
+            return ec.fail_envelope(f"{ec.NOT_FOUND}: 任务丢失: {e.task_id}")
+        return ec.ok_envelope({
             "task_id": row.task_id, "status": row.status, "async": True,
             "message": f"识别未在 {req.wait_secs:.0f}s 内完成，"
                        f"可轮询 /api/ai/tasks/{row.task_id}",
             **await _congestion(),
         }, valuetype="json")
+    except FlowFailed as e:
+        # 失败也带账：回灌三遍没答上是 AI_PARSE_FAILED，那三遍的钱真花出去了。
+        # 只回一句原因的话，这一条在宏视那边是「失败了、但不知道有没有消耗」。
+        return ec.fail_envelope(_strip_engine_prefix(str(e)), "json", billed(e.usage))
     except RuntimeError as e:
         return ec.fail_envelope(_strip_engine_prefix(str(e)))
 
     data = _data_from(result)
     data["elapsed_ms"] = int((time.time() - start) * 1000)
-    return ok_envelope({**data, **await _congestion()}, valuetype="json")
+    return ec.ok_envelope({**data, **await _congestion()}, valuetype="json")
 
 
 @router.get("/api/ai/recognize/{event_id}")
@@ -254,14 +271,25 @@ async def recognize_result(request: Request, event_id: str) -> dict:
     if row is not None and rec is not None and row.tenant_id != rec["tenant_id"]:
         row = None
     if row is None:
-        return fail_envelope(f"未找到 event_id 对应的任务: {event_id}")
+        return ec.fail_envelope(f"{ec.NOT_FOUND}: 未找到 event_id 对应的任务: {event_id}")
     # 只取声明的那几格（引用会按步回表换全文）；诊断与中间步骤留在任务表里
     data = await outward.public_result(row)
-    # 任务行只有 error 一个字符串列（里面是「CODE: 原因」），对外拆成两格，两格恒在
+    # 任务行只有 error 一个字符串列（里面是「CODE: 原因」）。这一格接下来上两层：
+    # 先按信封形状给「码 + 原因」两格，再把码从 ``data`` 搬到顶层 —— 一条返回里
+    # 「这次算哪类」只能有一处给值，``data.code`` 和顶层 ``code`` 并存时，客户端
+    # 得先猜信谁。原来 ``data.code`` / ``data.error`` 两格就是并存的那一版。
     code, detail = ec.split_for_outward(row.error)
-    return ok_envelope({
-        "task_id": row.task_id, "status": row.status, "error": detail, "code": code,
+    payload = {
+        "task_id": row.task_id, "status": row.status,
         "result": data,
         "elapsed_ms": (row.result or {}).get("elapsed_ms"),
         "callback_status": row.callback_status,
-    }, valuetype="json")
+        # 与直调回执同一格、同一个来源（任务行那四列）。失败那条这里也有账：
+        # 钱落在收尾那条 UPDATE 上，跟任务成功与否无关。
+        "usage": outward.usage_of(row),
+    }
+    env = ec.ok_envelope(payload, valuetype="json")
+    if code:
+        env["code"] = code
+        env["error"] = detail
+    return env

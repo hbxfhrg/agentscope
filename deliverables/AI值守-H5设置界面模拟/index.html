@@ -1204,13 +1204,20 @@ async function confirmNl(i) {
 }
 
 /* ---------- 自然语言：真实接口 ---------- */
-async function api(path, opt) {
+async function fetchJson(path, opt) {
   // 被嵌在 /h5/ 这类子路径下时，相对路径会落到 /h5/api/…；接口一律挂在根上。
   const url = path.startsWith("/") ? path : "/" + path;
   const r = await fetch(url, opt);
-  const j = await r.json();
-  if (!j || j.ok !== true) throw new Error((j && (j.error || j.code)) || ("HTTP " + r.status));
+  return await r.json();
+}
+function pickData(j, status) {
+  if (!j || j.ok !== true) {
+    throw new Error((j && (j.error || j.code)) || ("HTTP " + (status || "")));
+  }
   return j.data;
+}
+async function api(path, opt) {
+  return pickData(await fetchJson(path, opt));
 }
 async function sendLive(text, cfgHint, action) {
   S.busy = true; renderNlHint();
@@ -1218,10 +1225,13 @@ async function sendLive(text, cfgHint, action) {
   if (S.session) body.session_id = S.session;
   if (action) body.action = action;
   try {
-    const d = await api("api/ai/intent", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const j = await fetchJson("api/ai/intent", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const d = pickData(j);
     S.session = d.session_id || S.session;
     const m = {role: "ai", src: "真实接口", status: d.status, reply: d.reply, config: d.config || cfgHint,
-      clarify: d.clarify, confirm_text: d.confirm_text, task_id: d.task_id, code: d.code};
+      clarify: d.clarify, confirm_text: d.confirm_text, task_id: d.task_id,
+      // 返回码在顶层信封那一格（原来在 data.code）；成功码不标出来，界面只在非 SUCCESS 上多一行
+      code: j.code && j.code !== "SUCCESS" ? j.code : null};
     pushMsg(m);
   } catch (e) {
     pushMsg({role: "ai", src: "真实接口", status: "unsupported", code: "CALL_FAILED",

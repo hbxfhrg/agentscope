@@ -99,7 +99,8 @@ async def receive_alarm(ctx: dict) -> StepResult:
     image_url = payload.get("image_url") or (raw if raw.startswith("http") else "")
     image_file_id = (payload.get("image_file_id") or "").strip()
     if image_url and image_file_id:
-        return StepResult.fail("image_url 和 image_file_id 只能给一个：一个说的是公网抓图、"
+        return StepResult.fail(f"{ec.FIELD_MISSING}: image_url 和 image_file_id 只能给一个："
+                               "一个说的是公网抓图、"
                                "一个说的是本地上传件，同时给就不知道喂哪张图")
     # 替身自带场景，没有真图也能跑；实图路径仍然必须有 URL 或上传件
     if not image_url and not image_file_id and not stand_in:

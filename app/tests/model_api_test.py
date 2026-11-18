@@ -52,13 +52,17 @@ class ModelApiTest(IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.tmpdir = tempfile.mkdtemp(prefix="model_api_test_")
         db_path = os.path.join(self.tmpdir, "m.db").replace("\\", "/")
-        # 三个变量都先存一份：同一进程里接着跑别的模块时，别把这里的临时库和
+        # 四个变量都先存一份：同一进程里接着跑别的模块时，别把这里的临时库和
         # test-key 留给人家（flow_api_doc_test 那类用例假定环境里没有 API_KEY）。
         self._env = {k: os.environ.get(k)
-                     for k in ("FLOW_DB_URL", "API_KEY", "FLOW_RUNTIME")}
+                     for k in ("FLOW_DB_URL", "API_KEY", "FLOW_RUNTIME",
+                               "DASHSCOPE_MODEL")}
         os.environ["FLOW_DB_URL"] = f"sqlite+aiosqlite:///{db_path}"
         os.environ["API_KEY"] = API_KEY
         os.environ["FLOW_RUNTIME"] = "off"
+        # 兜底那一层的断言要的是「登记行删光后仍发 qwen-max」，而开发机 .env 通常给
+        # DASHSCOPE_MODEL 钉了别的档 —— 不先摘掉，这条测的就是本机配置而不是代码。
+        os.environ.pop("DASHSCOPE_MODEL", None)
 
         await task_db.init_db()
         await settings.load(force=True)
@@ -170,7 +174,7 @@ class ModelApiTest(IsolatedAsyncioTestCase):
             self.assertFalse(resp.json()["ok"], body)
             self.assertTrue(resp.json()["error"], body)
         # 空名字连业务层都到不了：和租户接口同一条规矩，由 schema 挡下来
-        # （11-16 起这一挡不再吐框架那份 422，而是同一套四键信封 + 400，见 api/_errors.py）
+        # （11-16 起这一挡不再吐框架那份 422，而是同一套五键信封 + 400，见 api/_errors.py）
         resp = await self.client.post("/api/admin/models", json={"name": ""},
                                       headers=self.write)
         self.assertEqual(resp.status_code, 400, resp.text)

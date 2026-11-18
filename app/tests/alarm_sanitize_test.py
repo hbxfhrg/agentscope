@@ -411,7 +411,9 @@ class CallbackGateTest(_RepoBase):
         sent = json.loads(hook.sent[0][1].decode("utf-8"))
         self.assertEqual(sent["task_id"], fid, "对账靠 task_id，这一格不能被改写")
         self.assertEqual(set(sent), {"task_id", "status", "result", "error", "code",
-                                     "created_at", "finished_at"})
+                                     "created_at", "finished_at", "usage"})
+        self.assertEqual(set(sent["usage"]), {"tokens_prompt", "tokens_completion",
+                                             "tokens_cached", "llm_calls"})
 
 
 class ReceiveAlarmEchoTest(unittest.IsolatedAsyncioTestCase):

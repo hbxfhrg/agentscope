@@ -147,6 +147,29 @@ export default function TenantsPanel() {
     if (data) reload();
   }
 
+  // 管理口令：只写不读 —— 这一屏永远拿不到也显示不出那串字符，只能重置。
+  // 和超管口令、租户密钥同一口径，理由也一样：能读出来就等于把哈希换成了明文仓库。
+  async function savePasscode() {
+    const tid = passFor;
+    const value = (passValue || "").trim();
+    if (!tid || value.length < 6) {
+      setMsg("管理口令至少 6 位");
+      return;
+    }
+    const data = await run(
+      () => api.adminSetTenantPasscode(tid, value),
+      `${tidName(tid)} 的管理口令已设置，这家原来的登录会话已当场撤销`,
+    );
+    setPassFor("");
+    setPassValue("");
+    if (data) reload();
+  }
+
+  const tidName = (tid) => {
+    const hit = ((snapshot && snapshot.items) || []).find((r) => r.tenant_id === tid);
+    return hit ? hit.name : tid;
+  };
+
   async function rotate(rec) {
     const data = await run(
       () => api.adminRotateTenantKey(rec.tenant_id),
@@ -164,6 +187,8 @@ export default function TenantsPanel() {
     reload();
   }
 
+  const [passFor, setPassFor] = useState("");
+  const [passValue, setPassValue] = useState("");
   const items = (snapshot && snapshot.items) || [];
   const un = snapshot && snapshot.unassigned;
   const unTk = tokensText(un);
@@ -315,7 +340,7 @@ export default function TenantsPanel() {
         <thead>
           <tr style={{ textAlign: "left", color: C.dim, fontSize: 12 }}>
             {[
-              "租户", "状态", "钥匙", "调用条数", "成功/失败", "成功率",
+              "租户", "状态", "钥匙", "管理口令", "调用条数", "成功/失败", "成功率",
               "执行耗时", "模型用量", "步骤正文", "调的哪个方法", "最后使用", "操作",
             ].map((h) => (
               <th key={h} style={{ padding: "5px 4px", borderBottom: `1px solid ${C.line}`, whiteSpace: "nowrap" }}>
@@ -349,6 +374,21 @@ export default function TenantsPanel() {
                   </td>
                   <td style={{ fontFamily: "Consolas, monospace", color: C.dim }} title={r.key_hint}>
                     {r.key_hint || "—"}
+                  </td>
+                  <td>
+                    {(() => {
+                      const a = r.admin_account || {};
+                      if (!a.set) return <Badge color={C.mute}>未设</Badge>;
+                      if (!a.enabled) return <Badge color={C.red}>已停用</Badge>;
+                      return (
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          <Badge color={C.green}>已设</Badge>
+                          <Btn onClick={() => { setPassFor(r.tenant_id); setPassValue(""); }}>
+                            重置
+                          </Btn>
+                        </span>
+                      );
+                    })()}
                   </td>
                   <td style={{ fontVariantNumeric: "tabular-nums" }}>{u.tasks ?? 0}</td>
                   <td style={{ fontVariantNumeric: "tabular-nums" }}>
@@ -415,9 +455,30 @@ export default function TenantsPanel() {
                     </div>
                   </td>
                 </tr>
+                {passFor === r.tenant_id && (
+                  <tr>
+                    <td colSpan={13} style={{ padding: "6px 8px", background: "#f7fbff" }}>
+                      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                        <input
+                          type="password"
+                          value={passValue}
+                          onChange={(e) => setPassValue(e.target.value)}
+                          placeholder={`给「${r.name}」设管理口令（≥6 位，只写不读）`}
+                          style={{ flex: 1, padding: "5px 8px", border: `1px solid ${C.line}`, borderRadius: 6 }}
+                        />
+                        <Btn tone="primary" onClick={savePasscode}>保存</Btn>
+                        <Btn onClick={() => setPassFor("")}>取消</Btn>
+                        <span style={{ fontSize: 11, color: C.mute }}>
+                          保存后这家已有的登录会话当场失效；对方用「租户 = {r.tenant_id}」+ 这串口令登录
+                        </span>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+
                 {isEditing && (
                   <tr style={{ background: "#f6f8fa" }}>
-                    <td colSpan={12} style={{ padding: "8px 6px" }}>
+                    <td colSpan={13} style={{ padding: "8px 6px" }}>
                       <div style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
                         <Field label="名称">
                           <input
@@ -467,7 +528,7 @@ export default function TenantsPanel() {
                 )}
                 {confirmRotate === r.tenant_id && (
                   <tr style={{ background: "#fff8e6" }}>
-                    <td colSpan={12} style={{ padding: "8px 6px", fontSize: 12 }}>
+                    <td colSpan={13} style={{ padding: "8px 6px", fontSize: 12 }}>
                       <b style={{ color: C.red }}>轮换会把这把钥匙立刻打失效。</b>
                       {" 对方还在用旧钥匙的那段请求会全 401；新明文只在点完之后显示一次。"}
                       <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
@@ -484,7 +545,7 @@ export default function TenantsPanel() {
           })}
           {!items.length && (
             <tr>
-              <td colSpan={12} style={{ padding: 14, color: C.mute, textAlign: "center" }}>
+              <td colSpan={13} style={{ padding: 14, color: C.mute, textAlign: "center" }}>
                 还没有登记任何租户。现在所有任务都在下面那一档「后台/未登记」里。
               </td>
             </tr>

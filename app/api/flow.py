@@ -12,12 +12,16 @@ import json
 import sys
 from pathlib import Path
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
 from common import flow_symbols, step_view, task_db, task_repo
 from common.result import fail_envelope, ok_envelope
 from flows import FLOW_REGISTRY, discover_flows, get_flow, list_flows
+
+# 编排台整片是超管面：租户管理员只该看到「自己用过哪些流程」，
+# 提示词正文、参数、步骤源码、热重载都是整台机器的东西。
+from ._auth import require_superadmin
 
 router = APIRouter()
 
@@ -44,18 +48,30 @@ def _parse_params(raw: str) -> dict | str:
 
 
 @router.get("/api/flow/list")
-async def flow_list() -> dict:
-    """所有已注册流程清单（前端下拉）。"""
-    return ok_envelope(list_flows(), valuetype="json")
+async def flow_list(request: Request) -> dict:
+    """流程清单（前端下拉）。
+
+    超管看全部；租户管理员只看**这一家跑过的**那些流程 —— 清单本身不涉密，但「有哪些
+    流程可选」等于把这台机器上全部业务摆在人家面前。过滤条件来自服务端会话里的
+    ``tenant_id``，不来自查询参数。
+    """
+    from common import admin_sessions, task_repo
+
+    rec = await admin_sessions.verify_request(request) or {}
+    flows = list_flows()
+    if (rec.get("role") or "admin") == "tenant":
+        used = await task_repo.flow_types_of_tenant(rec.get("tenant_id") or "")
+        flows = [f for f in flows if f["key"] in used]
+    return ok_envelope(flows, valuetype="json")
 
 
-@router.get("/api/flow/dag")
+@router.get("/api/flow/dag", dependencies=[Depends(require_superadmin)])
 async def flow_dag(type: str = "badge_qc") -> dict:
     """指定流程的结构化 DAG。"""
     return ok_envelope(get_flow(type)().to_dag(), valuetype="json")
 
 
-@router.get("/api/flow/asr/providers")
+@router.get("/api/flow/asr/providers", dependencies=[Depends(require_superadmin)])
 async def asr_providers() -> dict:
     """语音转写那条流程的厂商清单（页面那排芯片的取值、默认档和凭证现值）。
 
@@ -72,7 +88,7 @@ async def asr_providers() -> dict:
     return ok_envelope(asr.providers_view(), valuetype="json")
 
 
-@router.get("/api/flow/symbols")
+@router.get("/api/flow/symbols", dependencies=[Depends(require_superadmin)])
 async def flow_symbols_of(type: str = "badge_qc", step: str = "") -> dict:
     """一个节点相关的全部可编辑方法：步骤本体 + 同文件 helper/常量 + 跨文件业务依赖。
 
@@ -89,7 +105,7 @@ async def flow_symbols_of(type: str = "badge_qc", step: str = "") -> dict:
     return ok_envelope({"type": type, "step": step, **data}, valuetype="json")
 
 
-@router.get("/api/flow/trace")
+@router.get("/api/flow/trace", dependencies=[Depends(require_superadmin)])
 async def flow_trace(type: str = "badge_qc", flow_id: str | None = None) -> dict:
     """指定流程最近一次运行的 trace（从任务表读，不再是进程内存）。"""
     if flow_id:
@@ -117,7 +133,7 @@ async def flow_trace(type: str = "badge_qc", flow_id: str | None = None) -> dict
     )
 
 
-@router.get("/api/flow/stream")
+@router.get("/api/flow/stream", dependencies=[Depends(require_superadmin)])
 async def flow_stream(
     request: Request,
     type: str = "badge_qc",
@@ -239,7 +255,7 @@ def _defines(src: str, name: str) -> bool:
     return False
 
 
-@router.post("/api/flow/save_code")
+@router.post("/api/flow/save_code", dependencies=[Depends(require_superadmin)])
 async def flow_save_code(payload: dict) -> dict:
     """把编辑过的源码写回它所在的 .py 并热重载 —— 节点相关方法逐个保存。
 
@@ -339,7 +355,7 @@ async def flow_save_code(payload: dict) -> dict:
     )
 
 
-@router.post("/api/flow/rescan")
+@router.post("/api/flow/rescan", dependencies=[Depends(require_superadmin)])
 async def flow_rescan() -> dict:
     """重扫 ``flows/`` 目录，把新增的流程补进注册表 —— 不用重启服务。
 

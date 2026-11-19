@@ -61,7 +61,10 @@ function offsetLabel(mins) {
   return `UTC${m > 0 ? "+" : "-"}${Number.isInteger(h) ? h : h.toFixed(1)}`;
 }
 
-export default function OpsPage() {
+export default function OpsPage({ role = "admin" }) {
+  // 只读角色（租户管理员）：这一屏的写操作在后端是 403，按钮就不该摆在这儿让人点。
+  // 后端那道门才是真拦；这里收的是「界面承诺了它做不到的事」。
+  const readOnly = role === "tenant";
   const [ov, setOv] = useState(null);
   // 流程下拉从 /api/flow/list 取：写死一份的话，新流程上线就筛不到它的任务
   const [types, setTypes] = useState([""]);
@@ -134,6 +137,7 @@ export default function OpsPage() {
   useEffect(() => {
     // 这一屏只认「名字 → ID」这一件事，租户的账（那几列用量）在设置页看。
     // 读失败就只留「后台/未登记」一档：任务列表照旧能筛，不该因为租户接口挂了而筛不了。
+    if (readOnly) return;   // 这一家不需要「调用方」下拉：它本来就只看得到自己
     api.adminTenants({}).
       then((r) => setTenantOpts(r.ok ? r.data.items || [] : [])).
       catch(() => setTenantOpts([]));
@@ -408,7 +412,7 @@ export default function OpsPage() {
                   <div style={{ fontSize: 11, color: C.dim }}>{when(r.created_at)}</div>
                 </td>
                 <td>
-                  {r.callback_url && r.callback_status !== "pending" && (
+                  {!readOnly && r.callback_url && r.callback_status !== "pending" && (
                     <Btn
                       onClick={(e) => {
                         e.stopPropagation();
@@ -477,8 +481,12 @@ export default function OpsPage() {
                 <KV k="将删事件行" v={`${p.events_rows ?? 0} 行`} />
                 <KV k="预计释放" v={KB(p.freed_bytes_est ?? retention.freed_bytes_est)} />
                 <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-                  <Btn onClick={() => cleanup(true)}>只看 dry-run</Btn>
-                  <Btn tone="danger" onClick={() => cleanup(false)} title="真删，不可回滚">执行清理</Btn>
+                  {!readOnly && (
+                    <>
+                      <Btn onClick={() => cleanup(true)}>只看 dry-run</Btn>
+                      <Btn tone="danger" onClick={() => cleanup(false)} title="真删，不可回滚">执行清理</Btn>
+                    </>
+                  )}
                 </div>
                 <div style={{ fontSize: 11, color: C.mute, marginTop: 6 }}>
                   sweeper 每 {`FLOW_EVENT_PURGE_EVERY`} 轮会自动做一次，窗口在「设置 → 保留」里改，改完热生效。

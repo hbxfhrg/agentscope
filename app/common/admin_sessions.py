@@ -90,6 +90,9 @@ def _public(r: FlowAdminSessionRow) -> dict[str, Any]:
         "created_at": r.created_at,
         "last_seen_at": r.last_seen_at,
         "expires_at": r.expires_at,
+        # 11-19：一次登录属于哪个角色。权限判定要在服务端有出处，不能只靠前端藏菜单。
+        "role": getattr(r, "role", None) or "admin",
+        "tenant_id": getattr(r, "tenant_id", None) or "",
     }
 
 
@@ -229,7 +232,8 @@ async def verify_request(request: Any) -> dict[str, Any] | None:
 # 写
 # ---------------------------------------------------------------------------
 async def create(raw: str, *, ua: str = "", ip: str = "",
-                 ttl_secs: int = 8 * 3600) -> dict[str, Any]:
+                 ttl_secs: int = 8 * 3600, role: str = "admin",
+                 tenant_id: str | None = None) -> dict[str, Any]:
     """登记一次登录，返回公开视图（``ref`` 等，不含会话号）。
 
     顺手清掉过期一天以上的行：登录是低频动作（一天几次），把它当这张表唯一的清理时机，
@@ -245,12 +249,36 @@ async def create(raw: str, *, ua: str = "", ip: str = "",
         created_at=now,
         last_seen_at=now,
         expires_at=now + timedelta(seconds=int(ttl_secs)),
+        role=role if role in ("admin", "tenant") else "admin",
+        tenant_id=(tenant_id or None) if role == "tenant" else None,
     )
     async with task_db.session() as s:
         s.add(row)
         await s.commit()
     invalidate()
     return (await load(force=True)).get(row.token_hash) or _public(row)
+
+
+async def revoke_tenant(tenant_id: str) -> int:
+    """撤销这一家的全部登录会话：停用账号、改这家口令、删租户时都要跟着做。
+
+    为什么不能留着：会话行只认「没撤销 + 没过期」，账号被停用后旧会话还能继续读，
+    那就是「停用了但没停」——和改超管口令时把别人一起踢掉是同一件事，只是范围收到一家。
+    """
+    from sqlalchemy import update
+
+    tid = (tenant_id or "").strip()
+    if not tid:
+        return 0
+    async with task_db.session() as s:
+        r = await s.execute(
+            update(FlowAdminSessionRow)
+            .where(FlowAdminSessionRow.tenant_id == tid,
+                   FlowAdminSessionRow.revoked_at.is_(None))
+            .values(revoked_at=utcnow()))
+        await s.commit()
+    invalidate()
+    return r.rowcount or 0
 
 
 async def revoke_ref(ref: str) -> int:

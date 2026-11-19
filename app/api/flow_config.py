@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 
 from common import flow_params as fpr
 from common import prompt_docs as pd
@@ -29,6 +29,10 @@ from common import prompt_parser as pparse
 from common import runtime, task_repo
 from common.result import fail_envelope, ok_envelope
 from flows import FLOW_REGISTRY
+
+# 编排台整片是超管面：租户管理员只该看到「自己用过哪些流程」，
+# 提示词正文、参数、步骤源码、热重载都是整台机器的东西。
+from ._auth import require_superadmin
 
 router = APIRouter()
 
@@ -45,7 +49,7 @@ def _parts_module(type_: str):
     return pparse.parts_module(type_)
 
 
-@router.get("/api/flow/config/flows")
+@router.get("/api/flow/config/flows", dependencies=[Depends(require_superadmin)])
 async def config_flows() -> dict:
     """哪些流程能配提示词，各有多少个可配节点（前端下拉用）。
 
@@ -84,7 +88,7 @@ def _has_editable_text(mod) -> bool:
     return False
 
 
-@router.get("/api/flow/config/models")
+@router.get("/api/flow/config/models", dependencies=[Depends(require_superadmin)])
 async def config_models() -> dict:
     """模型下拉的候选：编排台那 23 个框和设置中心那 5 个框都吃这一份。
 
@@ -101,7 +105,7 @@ async def config_models() -> dict:
     }, valuetype="json")
 
 
-@router.get("/api/flow/config/nodes")
+@router.get("/api/flow/config/nodes", dependencies=[Depends(require_superadmin)])
 async def config_nodes(type: str = Query("tag_extract")) -> dict:
     """一个流程的全部可配节点与段落，带上默认文本、当前生效值、来源。
 
@@ -200,7 +204,7 @@ def _runtime_text(mod, name: str, as_list: bool = False):
     return str(v or "")
 
 
-@router.get("/api/flow/config/prompt")
+@router.get("/api/flow/config/prompt", dependencies=[Depends(require_superadmin)])
 async def config_prompt_get(type: str, node: str, part: str) -> dict:
     """取一段：默认文本（代码里的）+ 生效文本（配置之后的）+ 来源。"""
     await po.load()
@@ -275,7 +279,7 @@ async def _last_run(type_: str) -> dict:
     }
 
 
-@router.get("/api/flow/config/prompt/history")
+@router.get("/api/flow/config/prompt/history", dependencies=[Depends(require_superadmin)])
 async def config_prompt_history(
     type: str, node: str | None = None, part: str | None = None, limit: int = 30,
 ) -> dict:
@@ -296,7 +300,7 @@ async def config_prompt_history(
                         "history": rows}, valuetype="json")
 
 
-@router.put("/api/flow/config/prompt")
+@router.put("/api/flow/config/prompt", dependencies=[Depends(require_superadmin)])
 async def config_prompt_put(request: Request) -> dict:
     """写一段覆盖。请求体：``{type, node, part, content, updated_by?}``。
 
@@ -345,7 +349,7 @@ async def config_prompt_put(request: Request) -> dict:
     }, valuetype="json")
 
 
-@router.delete("/api/flow/config/prompt")
+@router.delete("/api/flow/config/prompt", dependencies=[Depends(require_superadmin)])
 async def config_prompt_delete(
     type: str, node: str, part: str | None = None,
     updated_by: str = "admin",
@@ -369,7 +373,7 @@ async def config_prompt_delete(
 # ---------------------------------------------------------------------------
 # 整份提示词 → 大模型拆解 → 人确认生效
 # ---------------------------------------------------------------------------
-@router.post("/api/flow/config/prompt/parse")
+@router.post("/api/flow/config/prompt/parse", dependencies=[Depends(require_superadmin)])
 async def config_prompt_parse(request: Request) -> dict:
     """贴一份业务自己写的提示词，登记一次拆解任务，**立刻返回 task_id**。
 
@@ -427,7 +431,7 @@ async def config_prompt_parse(request: Request) -> dict:
     }, valuetype="json")
 
 
-@router.get("/api/flow/config/prompt/docs")
+@router.get("/api/flow/config/prompt/docs", dependencies=[Depends(require_superadmin)])
 async def config_prompt_docs(type: str = Query("tag_extract"),
                              limit: int = Query(12, ge=1, le=50)) -> dict:
     """这个流程最近的解析记录（只有元信息，不背正文）。"""
@@ -435,7 +439,7 @@ async def config_prompt_docs(type: str = Query("tag_extract"),
     return ok_envelope({"type": type, "docs": rows}, valuetype="list")
 
 
-@router.get("/api/flow/config/prompt/doc")
+@router.get("/api/flow/config/prompt/doc", dependencies=[Depends(require_superadmin)])
 async def config_prompt_doc(type: str = Query("tag_extract"),
                             doc_id: str = Query(...)) -> dict:
     """整份草稿：原文、回填出来的文档、三堆明细、状态。"""
@@ -445,7 +449,7 @@ async def config_prompt_doc(type: str = Query("tag_extract"),
     return ok_envelope(row, valuetype="json")
 
 
-@router.get("/api/flow/config/prompt/doc/latest")
+@router.get("/api/flow/config/prompt/doc/latest", dependencies=[Depends(require_superadmin)])
 async def config_prompt_doc_latest(type: str = Query("tag_extract"),
                                   state: str = Query("applied")) -> dict:
     """「最后一次输出给你的模板」：界面上默认要展示的那一版。"""
@@ -453,7 +457,7 @@ async def config_prompt_doc_latest(type: str = Query("tag_extract"),
     return ok_envelope({"type": type, "state": state, "doc": row}, valuetype="json")
 
 
-@router.post("/api/flow/config/prompt/apply")
+@router.post("/api/flow/config/prompt/apply", dependencies=[Depends(require_superadmin)])
 async def config_prompt_apply(request: Request) -> dict:
     """把人勾中的那些行落进生效表。
 
@@ -505,7 +509,7 @@ async def config_prompt_apply(request: Request) -> dict:
                        valuetype="json")
 
 
-@router.post("/api/flow/config/prompt/revert")
+@router.post("/api/flow/config/prompt/revert", dependencies=[Depends(require_superadmin)])
 async def config_prompt_revert(request: Request) -> dict:
     """退回一版已生效的解析：按它生效前抄的旧值逐项还原（旧值没有 = 删掉那一行）。"""
     body = await request.json()
@@ -531,7 +535,7 @@ async def config_prompt_revert(request: Request) -> dict:
                        valuetype="json")
 
 
-@router.delete("/api/flow/config/prompt/doc")
+@router.delete("/api/flow/config/prompt/doc", dependencies=[Depends(require_superadmin)])
 async def config_prompt_doc_delete(type: str, doc_id: str) -> dict:
     """丢掉一份没生效过的草稿。生效过的是凭据，只能退回、不能抹。"""
     try:
@@ -557,7 +561,7 @@ def _as_dict(row: dict) -> dict:
     return out
 
 
-@router.post("/api/flow/config/prompt/preview")
+@router.post("/api/flow/config/prompt/preview", dependencies=[Depends(require_superadmin)])
 async def config_prompt_preview(request: Request) -> dict:
     """按当前配置拼出真实 prompt，不打模型、不花钱。
 
@@ -576,7 +580,7 @@ async def config_prompt_preview(request: Request) -> dict:
                           str(body.get("text") or ""), params)
 
 
-@router.get("/api/flow/config/prompt/preview")
+@router.get("/api/flow/config/prompt/preview", dependencies=[Depends(require_superadmin)])
 async def config_prompt_preview_get(
     type: str = "tag_extract", node: str = "extract_base", text: str = "",
 ) -> dict:
@@ -655,7 +659,7 @@ def _param_hooks(type_: str):
     }
 
 
-@router.get("/api/flow/config/params")
+@router.get("/api/flow/config/params", dependencies=[Depends(require_superadmin)])
 async def config_params_get(type: str = Query("tag_extract")) -> dict:
     """一条流程的全部预设参数，外加页面要说清楚的那几句「现在是什么状况」。
 
@@ -747,7 +751,7 @@ def _alias_targets(type_: str, mod) -> list[dict]:
     return out
 
 
-@router.put("/api/flow/config/params")
+@router.put("/api/flow/config/params", dependencies=[Depends(require_superadmin)])
 async def config_params_put(request: Request) -> dict:
     """写一个参数。请求体：``{type, name, kind?, value?, label?, note?, binds_to?, updated_by?}``。
 
@@ -822,7 +826,7 @@ def _alias_target_error(type_: str, binds_to: str, mod) -> str:
     return ""
 
 
-@router.delete("/api/flow/config/params")
+@router.delete("/api/flow/config/params", dependencies=[Depends(require_superadmin)])
 async def config_params_delete(type: str, name: str) -> dict:
     """删一个参数；还有正文在引用它就拒删，并把引用处列出来。
 
@@ -952,7 +956,7 @@ def _example(openapi: dict, method: str, path: str, *, flow_type: str,
     return body
 
 
-@router.get("/api/flow/config/api")
+@router.get("/api/flow/config/api", dependencies=[Depends(require_superadmin)])
 async def config_api(request: Request, type: str = Query("tag_extract")) -> dict:
     """一条流程的两种调法：直接调用接口，和登记进任务列表。
 

@@ -15,12 +15,23 @@ import { SETTINGS_SUBS, pickSub } from "./settingsSubs.js";
 // 配置自检，实测 10,660px ≈ 13.8 个视口，「租户的维护界面在哪」在界面上问不出来 ——
 // 二级菜单是这件事的解。
 // subs 的清单在 settingsSubs.js：那一屏自己按同一份选屏，这里只画条，两边不各写一遍。
+// 角色决定菜单：租户管理员只有「任务运维中心」，而且那一屏的写操作在后端也是 403。
+// 这里藏菜单是为了让人**看得见**自己能用什么，不是为了收权 —— 收权在服务端
+// （`api/_auth.require_superadmin`），直接敲 #/settings 或 curl 都拦得住。
+const NAV_ADMIN_ONLY = new Set(["#/run", "#/edit", "#/sim", "#/asr", "#/settings"]);
+
 const NAV = [
   { hash: "#/run", label: "业务流程台", hint: "上传/输入 → 运行一次 → 实时看进度和结果" },
   { hash: "#/edit", label: "流程编排台", hint: "看 DAG、改步骤源码、热重载" },
   { hash: "#/sim", label: "AI 值守模拟", hint: "说需求 → 确认配置 → 推一条设备报警，整条链在浏览器里跑一遍" },
   { hash: "#/asr", label: "ASR 验证台", hint: "上传一段录音 → 选厂商跑转写 → 看角色分离和热词替换各做成了什么" },
-  { hash: "#/ops", label: "任务运维中心", hint: "任务检索、详情、回调重投、保留窗口清理" },
+  {
+    hash: "#/ops",
+    label: "任务运维中心",
+    hint: "任务检索、详情、回调重投、保留窗口清理",
+    // 同一格在租户管理员那儿只读：提示语必须跟着角色改，否则界面在承诺点不动的动作
+    hintTenant: "任务检索与详情（这一家）—— 回调重投、删除任务、保留窗口清理属超级管理员",
+  },
   {
     hash: "#/settings",
     label: "设置",
@@ -52,6 +63,7 @@ function Login({ onDone }) {
   // 一个「设置并进入」按钮，点下去只会拿到一句「口令不正确」，让人以为口令错了。
   const [passcodeSet, setPasscodeSet] = useState(null);
   const [pass, setPass] = useState("");
+  const [tenantName, setTenantName] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   // 后端设了 API_KEY 时，浏览器必须先带这把入口密钥才摸得到 /api/*（包括读状态和
@@ -108,13 +120,16 @@ function Login({ onDone }) {
     await probe();
   }
 
+  // 填了租户名/ID 就是登那家的管理员：这时「口令已设置」那格不该再拦着，
+  // 因为这一家的管理口令和超管口令是两串，登录页得让人说清登哪个身份。
+  const asTenant = !!tenantName.trim();
   async function enter() {
     setBusy(true);
     setErr("");
     try {
       // 库里没口令 = 第一次部署：这一串直接成为口令并顺手登录（后端只在首次引导时允许）。
       const r = passcodeSet
-        ? await api.adminLogin(pass)
+        ? await api.adminLogin(pass, tenantName.trim())
         : await api.adminSetPasscode(null, pass);
       if (!r.ok) {
         const why = String(r.error || "");
@@ -128,7 +143,13 @@ function Login({ onDone }) {
         setErr(why || (passcodeSet ? "口令不正确" : "设置口令失败"));
         return;
       }
-      onDone();
+      // 身份从这次登录的返回值里取，不靠上层再问一次：登录后菜单要立刻按角色画，
+      // 而上一版只在页面挂载时读过一次 /api/admin/session，结果用租户口令登进来
+      // 还是按超管画六格菜单（11-19 公网实测撞出来的）。
+      onDone({
+        role: r.data.role || (asTenant ? "tenant" : "admin"),
+        tenantId: r.data.tenant_id || "",
+      });
     } catch (e) {
       // 后端那句人话原样显示；口令错才回「口令不正确」。
       setErr(whyFailed(e));
@@ -196,6 +217,16 @@ function Login({ onDone }) {
           </Field>
         )}
 
+        <Field label="租户（不填 = 超级管理员；填租户 ID 或名称）">
+          <input
+            type="text"
+            value={tenantName}
+            onChange={(e) => setTenantName(e.target.value)}
+            placeholder="例如 tn_1a2b3c4d5e6f7a8b 或「南网测试租户」"
+            style={{ ...inputStyle, width: "100%" }}
+          />
+        </Field>
+
         {passcodeSet !== null && (
           <Field label={passcodeSet ? "后台口令" : "设置后台口令（≥6 位）"}>
             <div style={{ display: "flex", gap: 6 }}>
@@ -228,6 +259,9 @@ export default function Shell() {
   const [nav, setNav] = useState(() => currentNav());
   const [authed, setAuthed] = useState(false);
   const [checked, setChecked] = useState(false);
+  // 这次登录是谁：role=admin（超管）或 role=tenant（那家的管理员）+ tenantId。
+  // 值来自服务端 /api/admin/session，不是本机自己记的 —— 菜单只是照它画，收权在后端。
+  const [who, setWho] = useState({ role: "admin", tenantId: "" });
 
   useEffect(() => {
     const onHash = () => setNav(currentNav());
@@ -241,7 +275,9 @@ export default function Shell() {
     (async () => {
       try {
         const r = await api.adminSession();
-        setAuthed(!!(r && r.ok && r.data.logged_in));
+        const ok = !!(r && r.ok && r.data.logged_in);
+        setAuthed(ok);
+        if (ok) setWho({ role: r.data.role || "admin", tenantId: r.data.tenant_id || "" });
       } catch {
         setAuthed(false);
       }
@@ -254,15 +290,33 @@ export default function Shell() {
   if (nav.top === PORTAL) return <PortalPage />;
 
   if (!checked) return null;
-  if (!authed) return <Login onDone={() => setAuthed(true)} />;
+  if (!authed) {
+    return (
+      <Login
+        onDone={(whoInfo) => {
+          if (whoInfo) setWho(whoInfo);
+          setAuthed(true);
+        }}
+      />
+    );
+  }
 
-  const active = NAV.find((n) => n.hash === nav.top);
+  const role = who.role;
+  const navs = role === "tenant" ? NAV.filter((n) => !NAV_ADMIN_ONLY.has(n.hash)) : NAV;
+
+  // 租户管理员敲 #/settings 这类地址：菜单里没有它，这里直接落到第一格，
+  // 而不是留一个空白屏 —— 后端那道 403 才是真拦，这一层只是不让人卡在空页上。
+  const allowed = navs.some((n) => n.hash === nav.top);
+  const shown = allowed ? nav : { top: (navs[0] || NAV[0]).hash, sub: "" };
+  const active = navs.find((n) => n.hash === shown.top);
   const subs = (active && active.subs) || [];
   // 二级清单只在有第二级的那一格出现；右边那句话跟着当前屏走，比模块级那句更管用。
   // pickSub 和那一屏选内容是同一条判据，所以条上点得开的名字背后一定有东西。
-  const cur = pickSub(subs, nav.sub);
+  const cur = pickSub(subs, shown.sub);
   const subKey = cur ? cur.key : "";
-  const hintText = cur ? cur.hint : active && active.hint;
+  const hintText = cur
+    ? cur.hint
+    : active && (role === "tenant" && active.hintTenant ? active.hintTenant : active.hint);
 
   return (
     <div style={{ height: "100vh", display: "flex", flexDirection: "column", overflow: "hidden" }}>
@@ -279,7 +333,7 @@ export default function Shell() {
         }}
       >
         <b style={{ fontSize: 14 }}>流程后台</b>
-        {NAV.map((n) => (
+        {navs.map((n) => (
           <a
             key={n.hash}
             href={n.hash}
@@ -289,15 +343,20 @@ export default function Shell() {
               textDecoration: "none",
               padding: "5px 10px",
               borderRadius: 6,
-              background: nav.top === n.hash ? "#eef4ff" : "transparent",
-              color: nav.top === n.hash ? C.blue : C.dim,
-              fontWeight: nav.top === n.hash ? 600 : 400,
+              background: shown.top === n.hash ? "#eef4ff" : "transparent",
+              color: shown.top === n.hash ? C.blue : C.dim,
+              fontWeight: shown.top === n.hash ? 600 : 400,
             }}
           >
             {n.label}
           </a>
         ))}
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10 }}>
+          {/* 当前身份摆在角上：同一台机器上超管和租户管理员看到的菜单不一样，
+              不写清楚就会发生「我刚才还能看到设置，现在没了」这种互相说不清的排查。 */}
+          <span style={{ fontSize: 12, color: role === "tenant" ? C.amber : C.mute }}>
+            {role === "tenant" ? "租户管理员" : "超级管理员"}
+          </span>
           <span style={{ fontSize: 12, color: C.mute }}>{hintText}</span>
           <Btn
             onClick={async () => {
@@ -356,12 +415,12 @@ export default function Shell() {
       )}
 
       <div style={{ flex: 1, minHeight: 0 }}>
-        {nav.top === "#/run" && <App mode="run" />}
-        {nav.top === "#/edit" && <App mode="edit" />}
-        {nav.top === "#/sim" && <AlarmSimPage />}
-        {nav.top === "#/asr" && <AsrWorkbenchPage />}
-        {nav.top === "#/ops" && <OpsPage />}
-        {nav.top === "#/settings" && <SettingsPage sub={subKey} />}
+        {shown.top === "#/run" && <App mode="run" />}
+        {shown.top === "#/edit" && <App mode="edit" />}
+        {shown.top === "#/sim" && <AlarmSimPage />}
+        {shown.top === "#/asr" && <AsrWorkbenchPage />}
+        {shown.top === "#/ops" && <OpsPage role={role} />}
+        {shown.top === "#/settings" && <SettingsPage sub={subKey} />}
       </div>
     </div>
   );

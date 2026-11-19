@@ -392,11 +392,53 @@ class FlowAdminSessionRow(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(
         DateTime, comment="撤销时间（空=还在登录状态）",
     )
+    # 11-19 加：一次登录属于哪个角色。以前只有超管一种，会话不需要表态；现在租户管理员
+    # 也能登进来，权限判定必须有一个**服务端**的出处 —— 只在前端藏菜单等于没藏。
+    # ``role``：``admin`` = 全局口令登进来的超管；``tenant`` = 某家租户的管理口令。
+    # ``tenant_id``：只有 role=tenant 时有值，所有列表接口按它强制过滤。
+    role: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="admin", comment="会话角色 admin|tenant",
+    )
+    tenant_id: Mapped[str | None] = mapped_column(String(32), comment="所属租户（仅 tenant 角色）")
 
     __table_args__ = (
         Index("ix_admin_sessions_expires", "expires_at"),
+        Index("ix_admin_sessions_tenant", "tenant_id"),
         {"comment": "后台登录会话表"},
     )
+
+
+class FlowAdminAccountRow(Base):
+    """租户管理员的登录账号：一家租户一个管理口令。
+
+    为什么不复用 ``qk-`` 租户密钥当登录凭证：那把钥匙是**机器调用**用的，人和机器共用一把
+    就有两件事躲不掉——轮换密钥会把正在用的管理员一起踢下线，而且没法给同一家开第二个账号。
+    所以这里单独存一份 PBKDF2 哈希，形状和后台口令一致：只写不读、忘了就重置。
+
+    主键是 ``tenant_id``：本期一家一个管理员账号（他要的就是这个粒度）。将来要开多账号，
+    加一列 ``username`` 并把主键换成 ``(tenant_id, username)``，不要在这张表上塞 JSON。
+    """
+
+    __tablename__ = "flow_admin_accounts"
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(32), primary_key=True, comment="租户ID（一家一个管理口令）",
+    )
+    passcode_hash: Mapped[str] = mapped_column(
+        String(160), nullable=False, comment="PBKDF2 加盐哈希，不可回读",
+    )
+    enabled: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, comment="1=可登录 0=停用（数据保留）",
+    )
+    updated_by: Mapped[str | None] = mapped_column(String(64), comment="设置人")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, comment="首次设置时间",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, comment="最近一次改口令时间",
+    )
+
+    __table_args__ = ({"comment": "租户管理员账号表"},)
 
 
 class FlowPromptOverrideRow(Base):

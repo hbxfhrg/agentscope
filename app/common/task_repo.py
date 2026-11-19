@@ -234,6 +234,23 @@ async def count_by_status(tenant_id: str | None = None) -> dict[str, int]:
     return {st: int(n) for st, n in rows}
 
 
+async def flow_types_of_tenant(tenant_id: str) -> set[str]:
+    """这一家跑过哪些流程（去重）。租户管理员的流程清单按它过滤。
+
+    为什么按「跑过」而不是按配置里勾了：本期没有「租户 ↔ 可用流程」的授权表，
+    而跑过的流程就是这家实际在用的一切；将来要预先授权还没跑过的流程，
+    应该加那张关系表，而不是在这里猜。
+    """
+    tid = (tenant_id or "").strip()
+    if not tid:
+        return set()
+    async with session() as s:
+        rows = (await s.execute(
+            select(FlowTaskRow.flow_type).where(FlowTaskRow.tenant_id == tid).distinct()
+        )).all()
+    return {str(r[0]) for r in rows if r[0]}
+
+
 async def max_event_id(task_id: str) -> int:
     """该任务当前事件游标的最大值（续跑时用它做「只看新事件」的起点）。"""
     async with session() as s:

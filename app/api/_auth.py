@@ -121,3 +121,39 @@ def tenant_id_of(request: Request) -> str | None:
     """写进 ``flow_tasks.tenant_id`` 的那个值。只从鉴权结果来，不看请求体。"""
     rec = tenant_of(request)
     return rec["tenant_id"] if rec else None
+
+
+async def require_superadmin(request: Request) -> None:
+    """超管专属的一道门：租户管理员登进来也只是一家，这些接口管的是整台机器。
+
+    403 而不是 401：他已经登录了，「没登录」那句会把他送回登录页反复登；要说清的是
+    「你登进来了，但这一屏不属于这个角色」。
+    只在前端藏菜单不算收权 —— 直接敲 ``#/settings`` 或 curl 这些接口照样打得到，
+    所以判定必须落在服务端这一层。
+    """
+    rec = await admin_sessions.verify_request(request)
+    if rec is None:
+        raise HTTPException(
+            status_code=401,
+            detail="需要后台登录（先 POST /api/admin/login 用口令换会话）")
+    if (rec.get("role") or "admin") != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="这一屏是超级管理员范围（配置项、租户与密钥、模型清单、保留窗口清理、"
+                   "健康检查、会话管理、全局口令）；租户管理员请只看任务与用量")
+
+
+async def reject_tenant_admin(request: Request) -> None:
+    """只读接口的收权：不要求登录，但**拒绝租户会话**。
+
+    为什么不复用上面那个：这几个口原本的设计就是「只读，所以不要 ``X-Admin-Token``」——
+    ``scripts/restart.ps1`` 靠 ``/api/admin/health`` 的 ``code.stamp`` 判重启成功，
+    要求登录等于把那条自动化和所有运维探针一起改坏。所以这里只加一条：
+    带着租户管理员会话来 → 403；没会话（只有全局 API Key）→ 照旧放行。
+    """
+    rec = await admin_sessions.verify_request(request)
+    if rec is not None and (rec.get("role") or "admin") != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="这些只读数字是整台机器的（配置项、租户清单、模型清单、保留窗口、"
+                   "健康检查）；租户管理员请只看任务与用量")

@@ -24,7 +24,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from . import _gate as gate
-from common import admin_sessions, code_stamp, models, retention, runtime, settings, task_db, task_repo, tenants
+from ._auth import reject_tenant_admin, require_superadmin
+from common import admin_accounts, admin_sessions, code_stamp, models, retention, runtime, settings, task_db, task_repo, tenants
 from common.result import fail_envelope, ok_envelope
 
 router = APIRouter()
@@ -39,6 +40,9 @@ _UNASSIGNED = "unassigned"
 # ---------------------------------------------------------------------------
 class LoginBody(BaseModel):
     passcode: str = Field(description="后台口令")
+    tenant: Optional[str] = Field(
+        default=None, max_length=64,
+        description="登哪家租户的管理员（填租户 ID 或名称）；不填 = 超级管理员")
 
 
 class SettingsBody(BaseModel):
@@ -128,7 +132,9 @@ async def require_admin(request: Request) -> None:
         )
 
 
-async def _issue_session(request: Request, response: Response) -> tuple[dict, str]:
+async def _issue_session(request: Request, response: Response, *,
+                         role: str = "admin",
+                         tenant_id: str | None = None) -> tuple[dict, str]:
     """发一次登录：库里落一行 + 下 cookie，返回 ``(会话视图, 错误说明)``。
 
     ``flow_admin_sessions`` 是新加的表，DDL 在实例侧跑之前服务不该因为有人登录就 500：
@@ -142,6 +148,8 @@ async def _issue_session(request: Request, response: Response) -> tuple[dict, st
             ua=request.headers.get("user-agent") or "",
             ip=(request.client.host if request.client else "") or "",
             ttl_secs=ttl,
+            role=role,
+            tenant_id=tenant_id,
         )
     except Exception as exc:  # noqa: BLE001 - 表缺失/无权限都换成一句能照着办的话
         return {}, (f"后台会话表写不进去（{type(exc).__name__}）："
@@ -170,11 +178,42 @@ async def login(request: Request, response: Response, body: LoginBody) -> dict:
     首次使用（库里还没有口令）时不认任何口令，请先调 set_passcode。
     """
     await settings.load()
+    ip = gate.client_ip(request)
+    # 两种身份两条路：带了 tenant 就走这一家的管理口令，没带就是超管的全局口令。
+    # 为什么要分开而不是「先试全局再试租户」：那样每一次登录都要把全库账号哈希逐个算一遍
+    # （PBKDF2 单次 37ms，几十家就是秒级），而且失败原因会含糊。
+    wanted = (body.tenant or "").strip()
+    if wanted:
+        row = await tenants.get(wanted)
+        if row is None:
+            # 名称也算一次：管理员记不住 32 位 ID，但一定记得住自己公司叫什么
+            low = wanted.lower()
+            row = next((t for t in await tenants.list_tenants()
+                        if str(t.get("name", "")).strip().lower() == low), None)
+        if row is None:
+            return fail_envelope(f"找不到这家租户：{wanted}（填租户 ID 或名称都行）")
+        tid = row["tenant_id"]
+        if str(row.get("status") or "") not in ("", "enabled", "active"):
+            return fail_envelope(f"这家租户已停用（{row.get('status')}），管理口令同样登不进来")
+        stored_tenant = await admin_accounts.passcode_hash(tid)
+        if not stored_tenant:
+            return fail_envelope(
+                "这家租户还没设管理口令，请用超级管理员口令登录后在「租户与密钥」里设置")
+        ok = await asyncio.to_thread(
+            settings.verify_passcode, stored_tenant, body.passcode)
+        if not ok:
+            gate.note_failure(ip)
+            raise HTTPException(status_code=401, detail="该租户的管理口令不正确")
+        gate.note_success(ip)
+        issued, err = await _issue_session(request, response, role="tenant", tenant_id=tid)
+        if err:
+            return fail_envelope(err)
+        return ok_envelope({**issued, "role": "tenant", "tenant_id": tid}, valuetype="json")
+
     stored = settings.passcode_hash()
     if not stored:
         return fail_envelope(
             "后台口令尚未设置：请先到设置页设一个（POST /api/admin/passcode）")
-    ip = gate.client_ip(request)
     wait = gate.gate(ip)
     if wait:
         # 这一句回的是「等多久」而不是「你被拉黑了多久」：限流按来源 IP 计，
@@ -192,9 +231,11 @@ async def login(request: Request, response: Response, body: LoginBody) -> dict:
         gate.note_failure(ip)
         raise HTTPException(status_code=401, detail="口令不正确")
     gate.note_success(ip)
-    issued, err = await _issue_session(request, response)
+    issued, err = await _issue_session(request, response, role="admin")
     if err:
         return fail_envelope(err)
+    issued["role"] = "admin"
+    issued["tenant_id"] = ""
     # ``token`` 是这一次登录的凭证本身：浏览器用不到它（cookie 已经带上），
     # 但 curl / 探针 / 脚本没有 cookie 罐，靠它继续走 ``X-Admin-Token``。
     return ok_envelope(issued, valuetype="json")
@@ -213,6 +254,8 @@ async def session_info(request: Request) -> dict:
     return ok_envelope({
         "passcode_set": bool(settings.passcode_hash()) if identified else None,
         "logged_in": rec is not None,
+        "role": (rec or {}).get("role", ""),
+        "tenant_id": (rec or {}).get("tenant_id", ""),
         "ref": (rec or {}).get("ref", ""),
         "expires_at": _utc_iso((rec or {}).get("expires_at")),
     }, valuetype="json")
@@ -227,7 +270,7 @@ async def logout(request: Request, response: Response) -> dict:
     return ok_envelope({"revoked": n}, valuetype="json")
 
 
-@router.get("/api/admin/sessions", dependencies=[Depends(require_admin)])
+@router.get("/api/admin/sessions", dependencies=[Depends(require_superadmin)])
 async def list_sessions(request: Request) -> dict:
     """现在有哪些浏览器/机器登录着后台，以及哪一行是「我自己」。"""
     recs = await admin_sessions.list_active()
@@ -248,7 +291,7 @@ async def list_sessions(request: Request) -> dict:
     }, valuetype="json")
 
 
-@router.delete("/api/admin/sessions/{ref}", dependencies=[Depends(require_admin)])
+@router.delete("/api/admin/sessions/{ref}", dependencies=[Depends(require_superadmin)])
 async def revoke_session(ref: str) -> dict:
     """踢掉一台设备：只填那一行的 ``revoked_at``，别人的会话不受影响。"""
     n = await admin_sessions.revoke_ref(ref)
@@ -301,7 +344,7 @@ async def set_passcode(
 # ---------------------------------------------------------------------------
 # 设置中心
 # ---------------------------------------------------------------------------
-@router.get("/api/admin/settings")
+@router.get("/api/admin/settings", dependencies=[Depends(reject_tenant_admin)])
 async def list_settings() -> dict:
     """所有配置项：当前生效值、来源（db/env/default）、是否热生效。密钥只给掩码。"""
     await settings.load()
@@ -327,7 +370,7 @@ async def list_settings() -> dict:
     }, valuetype="json")
 
 
-@router.put("/api/admin/settings", dependencies=[Depends(require_admin)])
+@router.put("/api/admin/settings", dependencies=[Depends(require_superadmin)])
 async def update_settings(body: SettingsBody) -> dict:
     """批量改。任何一项校验不过就整批不写（避免改了一半、系统处在混合配置下）。"""
     try:
@@ -343,7 +386,7 @@ async def update_settings(body: SettingsBody) -> dict:
     }, valuetype="json")
 
 
-@router.post("/api/admin/settings/reset", dependencies=[Depends(require_admin)])
+@router.post("/api/admin/settings/reset", dependencies=[Depends(require_superadmin)])
 async def reset_settings(body: ResetBody) -> dict:
     """删掉 DB 覆盖，让配置项回落到 env / 代码默认值。"""
     n = await settings.reset(body.keys)
@@ -354,25 +397,45 @@ async def reset_settings(body: ResetBody) -> dict:
 # 概览与运行时
 # ---------------------------------------------------------------------------
 @router.get("/api/admin/overview")
-async def overview() -> dict:
-    """一屏看清：任务分布、待人工确认、回调积压、存储占用、保留窗口影响面。"""
-    counts = await task_repo.count_by_status()
+async def overview(request: Request) -> dict:
+    """一屏看清：任务分布、待人工确认、回调积压、存储占用、保留窗口影响面。
+
+    租户管理员走的是同一口但**只看自己那家**：计数、样本、回调都按 ``tenant_id`` 过滤，
+    而存储占用、保留窗口影响面、运行时状态这三块整台机器的数字直接不给 ——
+    「这家占了多少字节」和「整台库多大」是两个问题，后者会把别家的量暴露成自己的分母。
+    """
+    rec = await admin_sessions.verify_request(request) or {}
+    scoped = (rec.get("role") or "admin") == "tenant"
+    tid = rec.get("tenant_id") or ""
+    counts = await task_repo.count_by_status(tenant_id=tid if scoped else None)
     rt = runtime.get_runtime()
-    stats = await retention.stats()
-    plan = await retention.plan()
-    awaiting, _ = await task_repo.search_tasks(status=task_db.AWAITING, limit=5)
-    stuck, _ = await task_repo.search_tasks(status=task_db.RUNNING, limit=5)
+    stats = None if scoped else await retention.stats()
+    plan = None if scoped else await retention.plan()
+    awaiting, _ = await task_repo.search_tasks(status=task_db.AWAITING, limit=5,
+                                               tenant_id=tid if scoped else None)
+    stuck, _ = await task_repo.search_tasks(status=task_db.RUNNING, limit=5,
+                                            tenant_id=tid if scoped else None)
     cb_failed, cb_total = 0, 0
     async with task_db.session() as s:
         from sqlalchemy import func, select
 
-        cb_rows = (await s.execute(
-            select(task_repo.FlowTaskRow.callback_status, func.count())
-            .group_by(task_repo.FlowTaskRow.callback_status)
-        )).all()
+        stmt = (select(task_repo.FlowTaskRow.callback_status, func.count())
+                .group_by(task_repo.FlowTaskRow.callback_status))
+        if scoped:
+            stmt = stmt.where(task_repo.FlowTaskRow.tenant_id == tid)
+        cb_rows = (await s.execute(stmt)).all()
         cb_total = int(sum(int(n) for _, n in cb_rows))
         cb_failed = int(next((int(n) for st, n in cb_rows
                               if st == task_repo.CALLBACK_FAILED), 0))
+    retention_view = None if plan is None else {
+        "windows": plan["windows"],
+        "will_delete": {
+            "events_rows": plan["events_rows"], "steps_rows": plan["steps_rows"],
+            "tasks": plan["tasks"], "freed_bytes_est": plan["freed_bytes_est"],
+            # 删任务会连带删掉的子表行数：不给的话页面只能显示 0，看着像「没影响」
+            "task_steps": plan["task_steps"], "task_events": plan["task_events"],
+        },
+    }
     return ok_envelope({
         "task_counts": counts,
         "awaiting_sample": [
@@ -386,13 +449,12 @@ async def overview() -> dict:
              if r.lease_expires_at else None} for r in stuck
         ],
         "callbacks": {"total": cb_total, "failed": cb_failed},
-        "runtime": rt.status() if rt else None,
+        # 这一格说清「这屏数是谁的账」：租户管理员看到的 task_counts 只有自己那家，
+        # 不给口径的话它会拿自己那点量去和整台机器的历史比。
+        "scope": "tenant" if scoped else "all",
+        "runtime": None if scoped else (rt.status() if rt else None),
         "storage": stats,
-        "retention": {"windows": plan["windows"], "will_delete": {
-            "events_rows": plan["events_rows"], "steps_rows": plan["steps_rows"],
-            "tasks": plan["tasks"], "freed_bytes_est": plan["freed_bytes_est"],
-            # 删任务会连带删掉的子表行数：不给的话页面只能显示 0，看着像「没影响」
-            "task_steps": plan["task_steps"], "task_events": plan["task_events"]}},
+        "retention": retention_view,
     }, valuetype="json")
 
 
@@ -428,6 +490,7 @@ def _range_from_dates(created_from: str | None,
 
 @router.get("/api/admin/tasks")
 async def admin_tasks(
+    request: Request,
     type: str | None = None,
     status: str | None = None,
     callback_status: str | None = None,
@@ -451,6 +514,11 @@ async def admin_tasks(
     部署、容器里跑 TZ=UTC）这一天会整体错开几个钟头 —— 页面看得见，就不会出现「明明
     跑过却查不到」。要跨时区精确查，把偏移写进来即可：``2026-11-04T00:00+08:00``。
     """
+    rec = await admin_sessions.verify_request(request) or {}
+    if (rec.get("role") or "admin") == "tenant":
+        # 租户管理员传什么 tenant 都不算：只能看自己那家。放在服务端而不是前端下拉里，
+        # 是因为前端那个筛选框是可以被 curl 绕过的。
+        tenant = rec.get("tenant_id") or ""
     try:
         bounds = _range_from_dates(created_from, created_to)
     except ValueError as exc:
@@ -483,7 +551,7 @@ async def admin_tasks(
 
 
 @router.post("/api/admin/tasks/{task_id}/replay_callback",
-             dependencies=[Depends(require_admin)])
+             dependencies=[Depends(require_superadmin)])
 async def replay_callback(task_id: str) -> dict:
     """手动重投回调：把 outbox 清回 pending，投递器下一轮就会再发一次。"""
     out = await task_repo.reset_callback(task_id)
@@ -494,7 +562,7 @@ async def replay_callback(task_id: str) -> dict:
     return ok_envelope(out, valuetype="json")
 
 
-@router.delete("/api/admin/tasks/{task_id}", dependencies=[Depends(require_admin)])
+@router.delete("/api/admin/tasks/{task_id}", dependencies=[Depends(require_superadmin)])
 async def delete_task(task_id: str) -> dict:
     """单条删除：把这一条任务连步骤正文和事件行一起抹掉（P1「数据可删除」的单条入口）。
 
@@ -541,7 +609,7 @@ def _tenant_view(rec: dict, usage: dict) -> dict:
     }
 
 
-@router.get("/api/admin/tenants")
+@router.get("/api/admin/tenants", dependencies=[Depends(reject_tenant_admin)])
 async def list_tenants(
     created_from: str | None = Query(default=None, description="账目的起始日 YYYY-MM-DD"),
     created_to: str | None = Query(default=None, description="账目的截止日 YYYY-MM-DD"),
@@ -557,9 +625,21 @@ async def list_tenants(
         return fail_envelope(str(exc))
     rows = await tenants.list_tenants()
     book = await tenants.usage_by_tenant(**bounds)
+    accounts = {a["tenant_id"]: a for a in await admin_accounts.list_all()}
     # 停用的租户没有任务行时 book 里根本没有它这一格；补个空账，列表上才是齐的
-    items = [_tenant_view(r, book.get(r["tenant_id"]) or tenants.empty_usage())
-             for r in rows]
+    items = []
+    for r in rows:
+        v = _tenant_view(r, book.get(r["tenant_id"]) or tenants.empty_usage())
+        # 「设过管理口令没有 + 启没启用」摆在这一行上：超管要能一眼看出哪家还没账号、
+        # 哪家被停用了。口令本身永远不出现在这里（只写不读，和超管口令同一口径）。
+        a = accounts.get(r["tenant_id"]) or {}
+        v["admin_account"] = {
+            "set": bool(a),
+            "enabled": bool(a.get("enabled")),
+            "updated_at": a.get("updated_at", ""),
+            "updated_by": a.get("updated_by", ""),
+        }
+        items.append(v)
     unassigned = book.get("") or tenants.empty_usage()
     from api.tenant import _usage_view
 
@@ -578,7 +658,7 @@ async def list_tenants(
     }, valuetype="json")
 
 
-@router.post("/api/admin/tenants", dependencies=[Depends(require_admin)])
+@router.post("/api/admin/tenants", dependencies=[Depends(require_superadmin)])
 async def create_tenant(body: TenantCreateBody) -> dict:
     """登记一家租户并发钥匙。**明文只在这一次返回**，库里存的是 SHA-256。
 
@@ -599,7 +679,7 @@ async def create_tenant(body: TenantCreateBody) -> dict:
     }, valuetype="json")
 
 
-@router.patch("/api/admin/tenants/{tenant_id}", dependencies=[Depends(require_admin)])
+@router.patch("/api/admin/tenants/{tenant_id}", dependencies=[Depends(require_superadmin)])
 async def patch_tenant(tenant_id: str, body: TenantPatchBody) -> dict:
     """改名 / 对接人 / 备注 / 启停用。停用不等于删行：老任务的归属还要查得到名字。"""
     changed = body.model_dump(exclude_unset=True)
@@ -621,8 +701,39 @@ async def patch_tenant(tenant_id: str, body: TenantPatchBody) -> dict:
                        valuetype="json")
 
 
+class TenantPasscodeBody(BaseModel):
+    new: str = Field(min_length=6, max_length=64, description="新的管理口令（≥6 位）")
+
+
+@router.post("/api/admin/tenants/{tenant_id}/passcode",
+             dependencies=[Depends(require_superadmin)])
+async def set_tenant_passcode(tenant_id: str, body: TenantPasscodeBody) -> dict:
+    """给这一家设/重置管理口令：只有超管能做，且改完当场撤销这家所有登录会话。
+
+    为什么要连带撤销：重置口令最常见的动机就是「这个人不该再进来了」。留着旧会话等于
+    重置了但没踢人，而旧会话还能继续读这家的任务与用量。
+    """
+    if await tenants.get(tenant_id) is None:
+        return fail_envelope(f"找不到这家租户: {tenant_id}")
+    try:
+        view = await admin_accounts.set_passcode(tenant_id, body.new, updated_by="admin")
+    except admin_accounts.AccountError as exc:
+        return fail_envelope(str(exc))
+    kicked = await admin_sessions.revoke_tenant(tenant_id)
+    return ok_envelope({**(view or {}), "revoked_sessions": kicked}, valuetype="json")
+
+
+@router.delete("/api/admin/tenants/{tenant_id}/passcode",
+               dependencies=[Depends(require_superadmin)])
+async def remove_tenant_passcode(tenant_id: str) -> dict:
+    """收掉这一家的管理员账号：登不进来，但租户和 ``qk-`` 密钥照旧能用。"""
+    n = await admin_accounts.remove(tenant_id)
+    kicked = await admin_sessions.revoke_tenant(tenant_id)
+    return ok_envelope({"removed": n, "revoked_sessions": kicked}, valuetype="json")
+
+
 @router.post("/api/admin/tenants/{tenant_id}/rotate_key",
-             dependencies=[Depends(require_admin)])
+             dependencies=[Depends(require_superadmin)])
 async def rotate_tenant_key(tenant_id: str) -> dict:
     """换钥匙，旧钥匙当场认不出（本进程立刻，跨进程最迟 5 秒 —— 缓存 TTL）。
 
@@ -656,7 +767,7 @@ def _model_view(row: dict) -> dict:
     }
 
 
-@router.get("/api/admin/models")
+@router.get("/api/admin/models", dependencies=[Depends(reject_tenant_admin)])
 async def list_models() -> dict:
     """清单那一屏：登记过的行 + 现在在用但还没登记的名字，每行带「谁正在用它」。
 
@@ -680,7 +791,7 @@ async def list_models() -> dict:
     }, valuetype="json")
 
 
-@router.post("/api/admin/models", dependencies=[Depends(require_admin)])
+@router.post("/api/admin/models", dependencies=[Depends(require_superadmin)])
 async def create_model(body: ModelCreateBody) -> dict:
     """登记一个模型名。名字就是发给网关的那个字符串，登记后不可改。"""
     try:
@@ -694,7 +805,7 @@ async def create_model(body: ModelCreateBody) -> dict:
                        valuetype="json")
 
 
-@router.patch("/api/admin/models/{name}", dependencies=[Depends(require_admin)])
+@router.patch("/api/admin/models/{name}", dependencies=[Depends(require_superadmin)])
 async def patch_model(name: str, body: ModelPatchBody) -> dict:
     """改中文名 / 用途 / 思考能力声明 / 备注 / 启停用。
 
@@ -721,7 +832,7 @@ async def patch_model(name: str, body: ModelPatchBody) -> dict:
                        valuetype="json")
 
 
-@router.delete("/api/admin/models/{name}", dependencies=[Depends(require_admin)])
+@router.delete("/api/admin/models/{name}", dependencies=[Depends(require_superadmin)])
 async def delete_model(name: str, force: bool = Query(default=False)) -> dict:
     """删一行登记。有引用时先拒并把引用摆出来，``force=true`` 才真删。
 
@@ -745,7 +856,7 @@ async def delete_model(name: str, force: bool = Query(default=False)) -> dict:
 # ---------------------------------------------------------------------------
 # 保留窗口 / 清理
 # ---------------------------------------------------------------------------
-@router.post("/api/admin/cleanup", dependencies=[Depends(require_admin)])
+@router.post("/api/admin/cleanup", dependencies=[Depends(require_superadmin)])
 async def cleanup(body: CleanupBody) -> dict:
     """按保留窗口清理。先 dry_run 看影响面，再真删。"""
     if body.dry_run:
@@ -761,7 +872,7 @@ async def cleanup(body: CleanupBody) -> dict:
     }, valuetype="json")
 
 
-@router.get("/api/admin/cleanup/plan")
+@router.get("/api/admin/cleanup/plan", dependencies=[Depends(reject_tenant_admin)])
 async def cleanup_plan() -> dict:
     """只读的影响面预估，给「清理」页进来先亮个数用。"""
     await settings.load()
@@ -771,7 +882,7 @@ async def cleanup_plan() -> dict:
 # ---------------------------------------------------------------------------
 # 自检：配置到底吃的是哪一份
 # ---------------------------------------------------------------------------
-@router.get("/api/admin/health")
+@router.get("/api/admin/health", dependencies=[Depends(reject_tenant_admin)])
 async def health() -> dict:
     """把「读到的值」原样摊开，排查「页面上改了但行为没变」这类问题用。"""
     await settings.load(force=True)

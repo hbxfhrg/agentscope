@@ -995,5 +995,104 @@ class PasscodeFromEnvTest(IsolatedAsyncioTestCase):
                                              json={"passcode": "另一串-1119"})).json().get("ok"))
 
 
+class TenantAdminRoleTest(IsolatedAsyncioTestCase):
+    """两种身份登进来，看到的接口边界不一样：租户管理员只是一家、且只读。
+
+    钉的是服务端那层，不是前端菜单：直接 curl 这些路径也必须 403。
+    """
+
+    SUPER = "super-role-1119"
+    TENANT = "tenant-role-1119"
+
+    async def asyncSetUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp(prefix="role_admin_")
+        db_path = os.path.join(self.tmpdir, "role.db").replace("\\", "/")
+        self._saved = {k: os.environ.get(k) for k in
+                       ("FLOW_DB_URL", "API_KEY", "FLOW_RUNTIME", "ADMIN_PASSCODE")}
+        os.environ["FLOW_DB_URL"] = f"sqlite+aiosqlite:///{db_path}"
+        os.environ["API_KEY"] = API_KEY
+        os.environ["FLOW_RUNTIME"] = "off"
+        await task_db.init_db()
+        await settings.set_passcode(self.SUPER)
+        self.app = _build_app()
+        # 每次登录用一次性客户端：cookie 罐会把最后一次登录的会话带到后面所有请求上，
+        # 那样「超管带着租户会话」测出来的 403 会被读成「超管也没权限」。
+        self.tokens = {}
+
+    async def asyncTearDown(self) -> None:
+        for key, saved in self._saved.items():
+            if saved is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = saved
+        await task_db.dispose_db()
+        settings.invalidate()
+        admin_sessions.forget()
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    async def _login(self, body: dict) -> str:
+        transport = httpx.ASGITransport(app=self.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://svc",
+                                     headers={"X-API-Key": API_KEY}, timeout=10) as one:
+            r = await one.post("/api/admin/login", json=body)
+            self.assertTrue(r.json().get("ok"), r.text[:160])
+            return r.json()["data"]["token"]
+
+    async def _client(self):
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://svc",
+            headers={"X-API-Key": API_KEY}, timeout=15)
+
+    async def _make_tenant(self) -> str:
+        from common import admin_accounts, tenants
+
+        info, _ = await tenants.create("南网测试租户")
+        await admin_accounts.set_passcode(info["tenant_id"], self.TENANT)
+        return info["tenant_id"]
+
+    async def test_two_identities_and_scoped_lists(self) -> None:
+        from common import task_repo
+
+        tid = await self._make_tenant()
+        await task_repo.submit("tag_extract", input={"text": "x"}, biz_key="r-t1", tenant_id=tid)
+        await task_repo.submit("alarm_config", input={"text": "y"}, biz_key="r-t2")
+        sup = await self._login({"passcode": self.SUPER})
+        ten = await self._login({"passcode": self.TENANT, "tenant": tid})
+        # 按名称登和按 ID 登必须是同一个身份，否则「记住公司名」这条路会登进另一个会话
+        by_name = await self._login({"passcode": self.TENANT, "tenant": "南网测试租户"}); del by_name
+        async with await self._client() as c:
+            hs = {"X-Admin-Token": sup}
+            ht = {"X-Admin-Token": ten}
+            self.assertEqual((await c.get("/api/admin/session", headers=ht)).json()["data"]["role"], "tenant")
+            self.assertEqual((await c.get("/api/admin/session", headers=hs)).json()["data"]["role"], "admin")
+            for path in ("/api/admin/settings", "/api/admin/tenants", "/api/admin/models",
+                         "/api/admin/health", "/api/admin/cleanup/plan", "/api/admin/sessions",
+                         "/api/flow/config/nodes?type=tag_extract", "/api/flow/dag?type=tag_extract"):
+                self.assertEqual((await c.get(path, headers=hs)).status_code, 200, path)
+                self.assertEqual((await c.get(path, headers=ht)).status_code, 403, path)
+            # 流程清单：超管全量，租户只有跑过的那一条
+            n_sup = len((await c.get("/api/flow/list", headers=hs)).json()["data"])
+            rows = (await c.get("/api/flow/list", headers=ht)).json()["data"]
+            self.assertEqual([f["key"] for f in rows], ["tag_extract"])
+            self.assertGreater(n_sup, len(rows))
+            # 任务列表：传什么都不算，服务端按会话覆盖
+            t1 = (await c.get("/api/admin/tasks", headers=ht)).json()["data"]
+            t2 = (await c.get("/api/admin/tasks?tenant=unassigned", headers=ht)).json()["data"]
+            self.assertEqual(t1["total"], 1)
+            self.assertEqual(t2["total"], 1, "tenant 参数不许由调用方决定")
+            # 概览：租户口径没有整台机器的存储与保留窗口数字
+            ov = (await c.get("/api/admin/overview", headers=ht)).json()["data"]
+            self.assertEqual(ov["scope"], "tenant")
+            self.assertIsNone(ov["storage"])
+            self.assertIsNone(ov["retention"])
+            ovs = (await c.get("/api/admin/overview", headers=hs)).json()["data"]
+            self.assertEqual(ovs["scope"], "all")
+            self.assertIsNotNone(ovs["storage"])
+            # 写操作：删除与重投是超管面
+            self.assertEqual((await c.delete("/api/admin/tasks/x", headers=ht)).status_code, 403)
+            self.assertEqual((await c.post("/api/admin/tasks/x/replay_callback", headers=ht)).status_code, 403)
+            self.assertEqual((await c.put("/api/admin/settings", json={"values": {"API_KEY": "z"}},
+                                          headers=ht)).status_code, 403)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

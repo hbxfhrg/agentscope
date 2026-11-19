@@ -266,8 +266,10 @@ export async function adminSession() {
   return data;
 }
 
-export async function adminLogin(passcode) {
-  const { data } = await client.post("/api/admin/login", { passcode });
+export async function adminLogin(passcode, tenant) {
+  // tenant 空 = 超级管理员（全局口令）；填了就是那家的管理口令，后端按 ID 或名称认
+  const { data } = await client.post("/api/admin/login",
+                                     tenant ? { passcode, tenant } : { passcode });
   return data;
 }
 
@@ -340,6 +342,16 @@ export async function adminCreateTenant(body) {
 
 export async function adminPatchTenant(tenantId, body) {
   const { data } = await client.patch(`/api/admin/tenants/${tenantId}`, body);
+  return data;
+}
+
+export async function adminSetTenantPasscode(tenantId, next) {
+  const { data } = await client.post(`/api/admin/tenants/${tenantId}/passcode`, { new: next });
+  return data;
+}
+
+export async function adminRemoveTenantPasscode(tenantId) {
+  const { data } = await client.delete(`/api/admin/tenants/${tenantId}/passcode`);
   return data;
 }
 

@@ -1054,8 +1054,12 @@ class TenantAdminRoleTest(IsolatedAsyncioTestCase):
         from common import task_repo
 
         tid = await self._make_tenant()
-        await task_repo.submit("tag_extract", input={"text": "x"}, biz_key="r-t1", tenant_id=tid)
-        await task_repo.submit("alarm_config", input={"text": "y"}, biz_key="r-t2")
+        await task_repo.submit("tag_extract", input={"text": "x"},
+                               biz_key="tag_extract:k1", tenant_id=tid)
+        # 别家的一条（无归属=后台跑的）：租户管理员拿它的 flow_id 读 trace 必须被拦。
+        # biz_key 必须按看板那套 ``{流程}:{flow_id}`` 拼，否则查不到行、测不到判定。
+        await task_repo.submit("alarm_config", input={"text": "y"},
+                               biz_key="alarm_config:TC-OTHER-TENANT", tenant_id="tn_other")
         sup = await self._login({"passcode": self.SUPER})
         ten = await self._login({"passcode": self.TENANT, "tenant": tid})
         # 按名称登和按 ID 登必须是同一个身份，否则「记住公司名」这条路会登进另一个会话
@@ -1088,6 +1092,23 @@ class TenantAdminRoleTest(IsolatedAsyncioTestCase):
             ovs = (await c.get("/api/admin/overview", headers=hs)).json()["data"]
             self.assertEqual(ovs["scope"], "all")
             self.assertIsNotNone(ovs["storage"])
+            # 编排台那些口对租户会话一律 403，但**纯钥匙调用照旧**（脚本与自动化不许被改坏）
+            for editor in ("/api/flow/dag?type=tag_extract",
+                           "/api/flow/config/nodes?type=tag_extract",
+                           "/api/flow/config/params?type=tag_extract",
+                           "/api/flow/symbols?type=tag_extract"):
+                self.assertEqual((await c.get(editor, headers=ht)).status_code, 403, editor)
+            plain = await c.get("/api/flow/dag?type=tag_extract")   # 只有 X-API-Key，无会话
+            self.assertEqual(plain.status_code, 200, plain.text[:120])
+
+            # 运行时口：trace 按归属收 —— 别家 flow_id 读不到，自己家的能读
+            other = await c.get("/api/flow/trace?type=alarm_config&flow_id=TC-OTHER-TENANT",
+                                headers=ht)
+            self.assertTrue(other.json()["ok"] is False or other.status_code == 403,
+                            other.text[:120])
+            mine = await c.get("/api/flow/trace?type=tag_extract&flow_id=k1", headers=ht)
+            self.assertTrue(mine.json().get("ok"), mine.text[:120])
+
             # 写操作：删除与重投是超管面
             self.assertEqual((await c.delete("/api/admin/tasks/x", headers=ht)).status_code, 403)
             self.assertEqual((await c.post("/api/admin/tasks/x/replay_callback", headers=ht)).status_code, 403)

@@ -21,7 +21,7 @@ from flows import FLOW_REGISTRY, discover_flows, get_flow, list_flows
 
 # 编排台整片是超管面：租户管理员只该看到「自己用过哪些流程」，
 # 提示词正文、参数、步骤源码、热重载都是整台机器的东西。
-from ._auth import require_superadmin
+from ._auth import reject_tenant_admin
 
 router = APIRouter()
 
@@ -65,13 +65,13 @@ async def flow_list(request: Request) -> dict:
     return ok_envelope(flows, valuetype="json")
 
 
-@router.get("/api/flow/dag", dependencies=[Depends(require_superadmin)])
+@router.get("/api/flow/dag", dependencies=[Depends(reject_tenant_admin)])
 async def flow_dag(type: str = "badge_qc") -> dict:
     """指定流程的结构化 DAG。"""
     return ok_envelope(get_flow(type)().to_dag(), valuetype="json")
 
 
-@router.get("/api/flow/asr/providers", dependencies=[Depends(require_superadmin)])
+@router.get("/api/flow/asr/providers")
 async def asr_providers() -> dict:
     """语音转写那条流程的厂商清单（页面那排芯片的取值、默认档和凭证现值）。
 
@@ -88,7 +88,7 @@ async def asr_providers() -> dict:
     return ok_envelope(asr.providers_view(), valuetype="json")
 
 
-@router.get("/api/flow/symbols", dependencies=[Depends(require_superadmin)])
+@router.get("/api/flow/symbols", dependencies=[Depends(reject_tenant_admin)])
 async def flow_symbols_of(type: str = "badge_qc", step: str = "") -> dict:
     """一个节点相关的全部可编辑方法：步骤本体 + 同文件 helper/常量 + 跨文件业务依赖。
 
@@ -105,14 +105,37 @@ async def flow_symbols_of(type: str = "badge_qc", step: str = "") -> dict:
     return ok_envelope({"type": type, "step": step, **data}, valuetype="json")
 
 
-@router.get("/api/flow/trace", dependencies=[Depends(require_superadmin)])
-async def flow_trace(type: str = "badge_qc", flow_id: str | None = None) -> dict:
+async def _session_of(request: Request) -> dict:
+    """这次请求的后台会话（没有就是纯 API Key 调用，按超管对待，与改造前一致）。"""
+    from common import admin_sessions
+
+    return await admin_sessions.verify_request(request) or {}
+
+
+def _same_tenant_or_admin(request_info: dict, row) -> bool:
+    """租户会话只能看自己家的任务；超管/纯钥匙调用不受限。
+
+    为什么这里必须有这一格：``/api/flow/trace`` 和 ``/api/flow/stream`` 只按
+    ``type + flow_id`` 取任务，本身不认归属。以前后台只有超管一种身份，无所谓；
+    11-19 加了租户管理员之后，同一个 URL 换个 ``flow_id`` 就能读到别家的步骤正文。
+    """
+    if (request_info.get("role") or "admin") != "tenant":
+        return True
+    return (row.tenant_id or "") == (request_info.get("tenant_id") or "")
+
+
+@router.get("/api/flow/trace")
+async def flow_trace(request: Request, type: str = "badge_qc",
+                     flow_id: str | None = None) -> dict:
     """指定流程最近一次运行的 trace（从任务表读，不再是进程内存）。"""
+    who = await _session_of(request)
     if flow_id:
         row = await task_repo.get_by_biz_key(type, biz_key_of(type, flow_id))
     else:
         rows = await task_repo.list_tasks(type, limit=1)
         row = rows[0] if rows else None
+    if row is not None and not _same_tenant_or_admin(who, row):
+        return fail_envelope("这条任务不属于这一家租户")
     if row is None:
         return ok_envelope({"type": type, "flow_id": None, "trace": [],
                             "status": None, "task_id": None}, valuetype="json")
@@ -133,7 +156,7 @@ async def flow_trace(type: str = "badge_qc", flow_id: str | None = None) -> dict
     )
 
 
-@router.get("/api/flow/stream", dependencies=[Depends(require_superadmin)])
+@router.get("/api/flow/stream", dependencies=[Depends(reject_tenant_admin)])
 async def flow_stream(
     request: Request,
     type: str = "badge_qc",
@@ -255,7 +278,7 @@ def _defines(src: str, name: str) -> bool:
     return False
 
 
-@router.post("/api/flow/save_code", dependencies=[Depends(require_superadmin)])
+@router.post("/api/flow/save_code", dependencies=[Depends(reject_tenant_admin)])
 async def flow_save_code(payload: dict) -> dict:
     """把编辑过的源码写回它所在的 .py 并热重载 —— 节点相关方法逐个保存。
 
@@ -355,7 +378,7 @@ async def flow_save_code(payload: dict) -> dict:
     )
 
 
-@router.post("/api/flow/rescan", dependencies=[Depends(require_superadmin)])
+@router.post("/api/flow/rescan", dependencies=[Depends(reject_tenant_admin)])
 async def flow_rescan() -> dict:
     """重扫 ``flows/`` 目录，把新增的流程补进注册表 —— 不用重启服务。
 

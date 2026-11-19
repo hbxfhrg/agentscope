@@ -297,7 +297,7 @@ class LangApiTest(IsolatedAsyncioTestCase):
     async def test_absent_lang_is_identical_to_today(self) -> None:
         _, calls = self.script(_intent_json())
         data = (await self._intent("晚上10点后有人进店提醒我，宠物别提醒"))["data"]
-        self.assertEqual(data["lang"], "zh")
+        self.assertEqual(data["lang"], "cn")
         self.assertNotIn(LANG_LINE, calls[0])
 
     async def test_lang_en_reaches_the_model_and_echoes_back(self) -> None:
@@ -311,7 +311,7 @@ class LangApiTest(IsolatedAsyncioTestCase):
     async def test_unknown_lang_is_treated_as_absent(self) -> None:
         _, calls = self.script(_intent_json())
         data = (await self._intent("alert me at night", lang="xx-XX"))["data"]
-        self.assertEqual(data["lang"], "zh", "不认的值按「这次没带」，不静默拼进提示词")
+        self.assertEqual(data["lang"], "cn", "不认的值按「这次没带」，不静默拼进提示词")
         self.assertNotIn("xx-XX", calls[0])
         self.assertNotIn(LANG_LINE, calls[0])
 
@@ -352,6 +352,21 @@ class LangApiTest(IsolatedAsyncioTestCase):
         self.assertEqual(disp.get("focus_events"), ["Person entering"])
         # 规范值一格都没动
         self.assertEqual(en["config"]["focus_events"], ["人员进入"])
+
+    async def test_a_new_session_without_lang_has_no_inherited_language(self) -> None:
+        """换一个 session_id、不带 lang，就必须回中文。
+
+        这条钉的是「服务端没有任何默认语言配置」这个决定（11-19 拍的 B 方案）：
+        语言只跟着请求走，最多在同一会话内继承一轮。一旦哪天加了服务级或租户级默认，
+        这条会红 —— 那是提醒，不是拦人。
+        """
+        _, calls = self.script(_intent_json(), _intent_json())
+        first = (await self._intent("alert me when someone enters",
+                                    session_id="inherit-A", lang="en"))["data"]
+        self.assertEqual(first["lang"], "en")
+        second = (await self._intent("有人进店提醒我", session_id="inherit-B"))["data"]
+        self.assertEqual(second["lang"], "cn", "新会话不继承上一家的语言")
+        self.assertNotIn(LANG_LINE, calls[-1])
 
     async def test_resume_keeps_the_language_of_the_session(self) -> None:
         """第一轮英文 → 挂起；第二轮只回一句答案、不带 lang，仍要按英文问模型。"""

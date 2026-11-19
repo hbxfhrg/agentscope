@@ -127,7 +127,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
             "session_id": sid, "status": "running", "task_id": e.task_id,
             "reply": core.ui_text("running", lang),
             "config": core.draft_default(), "clarify": None, "confirm_text": None,
-            "lang": lang or "zh",
+            "lang": lang or "cn",
             "elapsed_ms": int((time.time() - start) * 1000),
         }, valuetype="json")
     except RuntimeError as e:
@@ -144,7 +144,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
             "session_id": sid, "status": "unsupported",
             "reply": reply,
             "config": core.draft_default(), "clarify": None, "confirm_text": None,
-            "lang": lang or "zh",
+            "lang": lang or "cn",
             "elapsed_ms": int((time.time() - start) * 1000),
         }, valuetype="json")
         # 摘不出码 = 有条步骤忘了按码表归类（配置流程四条 fail 今天都带码）。兜给
@@ -173,7 +173,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
                             "options_display": _options_display(
                                 result.get("_suspend_options") or [], lang)},
                 "confirm_text": None,
-                "lang": lang or "zh",
+                "lang": lang or "cn",
                 **({"display": _display(draft, lang)} if _display(draft, lang) else {}),
             }
         else:  # confirm_save
@@ -183,7 +183,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
                 "status": "pending_confirm", "reply": text,
                 "config": core.with_cross_day(cfg),
                 "clarify": None, "confirm_text": text,
-                "lang": lang or "zh",
+                "lang": lang or "cn",
                 **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
             }
         return ec.ok_envelope({
@@ -197,7 +197,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
         "reply": core.ui_text("saved", lang),
         "config": core.with_cross_day(final.get("config")), "clarify": None,
         "confirm_text": final.get("confirm_text"),
-        "lang": lang or "zh",
+        "lang": lang or "cn",
         **({"display": _display(final.get("config"), lang)}
            if _display(final.get("config"), lang) else {}),
         "elapsed_ms": elapsed,

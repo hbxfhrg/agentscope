@@ -574,9 +574,10 @@ class TilesContractTest(_AlarmBase):
                                       "config": {"focus_events": ["人员进入"]}})
         self.assertEqual(vl.n, 2, "上下两片各认一次")
         self.assertEqual(self.dl.urls, ["http://img/stereo.jpg"], "整图只下载一次，切两片是本地的事")
-        self.assertEqual(set(data), declared | {"task_id", "elapsed_ms", "usage",
-                                                "queue_pending", "queue_running", "throttle"},
-                         "切片路径不新增对外字段")
+        self.assertEqual(set(data), (declared - {"display"})
+                         | {"task_id", "elapsed_ms", "usage",
+                            "queue_pending", "queue_running", "throttle"},
+                         "切片路径不新增对外字段（display 只在带 lang 时出现，这条没带）")
         self.assertNotIn("tiles", data)
         self.assertTrue(data["suggest_alarm"])
         self.assertEqual(data["focus_hit"], ["人员进入"])

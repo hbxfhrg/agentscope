@@ -17,6 +17,7 @@ FLOW_META = {
         f"{_n['dimensions']} 项核对表补齐 → {_n['summary_tags']} 个总结并行 → 组装"
     ),
     "input": "text",
+    "input_hint": "贴上整段对话原文，一行一句（销售：…／客户：…），程序按行编号…",
     "api": "POST /api/ai/tags",
     # 对外只给这两块。``assemble_result`` 的 quality / meta（生效提示词指纹、每组每标签
     # 的 token 与模型档、程序动过哪儿的记账）照样落进步骤表，编排台「步骤全文」看得到，

@@ -10,6 +10,7 @@ FLOW_META = {
     "name": "AI值守-自然语言配置告警",
     "description": "自然语言 → 意图理解 → 澄清(挂起等确认) → 保存结构化告警配置",
     "input": "text",
+    "input_hint": "一句话说明想要的告警规则，例如「晚上 10 点后有人翻围墙就报警」…",
     "api": "POST /api/ai/intent",
 }
 

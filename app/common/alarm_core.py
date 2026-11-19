@@ -67,6 +67,99 @@ def supported_scenes() -> list[str]:
 def unsupported_notes() -> list[str]:
     return _boundary_list("ALARM_UNSUPPORTED", UNSUPPORTED_NOTES)
 
+
+#: 接口 ``lang`` 的白名单：**码表按宏视那份 24 个语言码来**（他们的系统里就是 cn/cht/ita/kd，
+#: 不是 ISO 的 zh/zh-TW/it/da），值 = 写进提示词时对那种语言的人话称呼。
+#: 这一串要拼进模型正文，所以只收这里的键 —— 放调用方原文进去就是提示词注入。
+LANG_LABELS = {
+    "cn": "简体中文",
+    "cht": "繁體中文（繁体中文）",
+    "en": "English（英语）",
+    "ja": "日本語（日语）",
+    "ar": "العربية（阿拉伯语）",
+    "ru": "русский（俄语）",
+    "pt": "português（葡萄牙语）",
+    "th": "ไทย（泰语）",
+    "vi": "Tiếng Việt（越南语）",
+    "fa": "فارسی（波斯语）",
+    "es": "español（西班牙语）",
+    "de": "Deutsch（德语）",
+    "ko": "한국어（韩语）",
+    "pl": "polski（波兰语）",
+    "fr": "français（法语）",
+    "ita": "italiano（意大利语）",
+    "tr": "Türkçe（土耳其语）",
+    "hu": "magyar（匈牙利语）",
+    "ro": "română（罗马尼亚语）",
+    "id": "Bahasa Indonesia（印尼语）",
+    "kd": "dansk（丹麦语）",
+    "cs": "čeština（捷克语）",
+    "sk": "slovenčina（斯洛伐克语）",
+    "uk": "українська（乌克兰语）",
+}
+#: 常见写法的别名：ISO 码、以及我们自己早期用的 zh。不认的还是「这次没带」。
+LANG_ALIASES = {"zh": "cn", "zh-cn": "cn", "zh-hant": "cht", "zh-tw": "cht",
+                "it": "ita", "da": "kd", "in": "id", "pt-br": "pt", "es-mx": "es"}
+#: 这一码 = 现状，什么都不加：正文逐字节不变、显示名格不出现。
+LANG_DEFAULT = "cn"
+
+
+def normalize_lang(lang: str | None) -> str:
+    """把入参收成宏视那 24 个码之一；不认的一律回 ``""``（= 这次没带，按简体中文）。"""
+    v = str(lang or "").strip().lower()
+    v = LANG_ALIASES.get(v, v)
+    return v if v in LANG_LABELS else ""
+
+
+def lang_rule(lang: str | None) -> str:
+    """追加进意图正文的那句「给人看的文字用哪种语言」。
+
+    不传、传空、传 ``zh`` 都回空串：那是逐字节不变的现状，基线测线钉着它，
+    老调用方一个字都不会觉得变了。
+    """
+    code = normalize_lang(lang)
+    if not code or code == LANG_DEFAULT:
+        return ""
+    label = LANG_LABELS[code]
+    return (
+        f"\n8. 输出语言：给人看的文字（summary、unsupported_reason、追问的问题与说明、"
+        f"确认文案）一律用 {label} 写；"
+        f"但结构化取值不受这一条影响 —— scene / focus_events / mute_events 仍然只能用上面"
+        f"中文清单里的原词，追问给出的候选答案也保持中文原词，"
+        f"因为那些词同时就是用户回传时要填的值，翻译了就对不上清单。")
+
+
+#: 不经模型、由程序直接回给调用方的那几句（超时、已保存）。
+#: 和追问句同一个口径：zh 之外只给 en，其余语言回中文，不做机翻充数。
+UI_TEXTS = {
+    "running": {
+        "zh": "正在理解你的告警需求，稍后可用 task_id 查询结果。",
+        "en": "I am still working out your alert rule. Query the result later with task_id.",
+    },
+    "saved": {
+        "zh": "已保存你的告警配置。",
+        "en": "Your alert configuration has been saved.",
+    },
+    # 这两句以前是硬编在步骤里的字面量：模型生成的文案跟着 lang 走了、它们不跟，
+    # 于是英文会话里夹着一句中文追问 —— 11-19 在那台部署机上第一轮就撞出来了。
+    "ask_time": {
+        "zh": "是否需要设置特定时间段？可点选下方选项，或直接输入回答",
+        "en": "Do you want a specific time window? Pick one of the options below, "
+              "or answer in one sentence.",
+    },
+    "ask_confirm": {
+        "zh": "请确认是否保存该告警配置？（看板点确认保存 / 驳回取消）",
+        "en": "Confirm saving this alert rule? (Approve to save, or reject to cancel.)",
+    },
+}
+
+
+def ui_text(key: str, lang: str = "") -> str:
+    """程序写死的那句展示文案，按 lang 取；表外语言回中文那版。"""
+    row = UI_TEXTS[key]
+    return row.get(normalize_lang(lang)) or row["zh"]
+
+
 # ---------------------------------------------------------------------------
 # 场景化事件推荐表 v0（文档 3.3.1/5.3：标签体系由宏视定义，此为示例数据）
 # 只覆盖一部分场景：没模板的场景由 /api/ai/recommend 如实回「暂无推荐」，不编一份。
@@ -100,27 +193,38 @@ RECOMMEND_TABLE = {
 # 抽成两个私有函数是因为**预览和真跑必须走同一条拼装路**——页面在预览里说「这就是下一次
 # 调用发出去的文字」，它就得真的调用这同一个函数，而不是自己再拼一遍近似版。
 
-def _intent_system(draft: dict | None, pending: Any) -> str:
+def _intent_system(draft: dict | None, pending: Any, lang: str = "") -> str:
     """把设置中心那三份清单和会话状态填进「意图理解正文」。
 
     ``pending`` 没内容时传的是 ``None``，模型看到的就是字面的 ``None`` —— 那是改造前
     那一版的原话。把它改成「无」或空串都属于**换正文**，不属于搬正文，要改请在编排台
     上改那一格（改了以后有历史账可查），代码这里保持逐字节不动。
+
+    ``lang`` 那句接在整份正文**之后**，不塞进格子里：分段覆盖改的是格子本身，把语言这句
+    放在覆盖之后，就不会出现「有人把第 8 条覆盖没了、语言跟着漂回中文」这种查不出来的事。
     """
-    return ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "system",
+    body = ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "system",
                    scenes="、".join(supported_scenes()),
                    events="、".join(supported_events()),
                    unsupported="；".join(unsupported_notes()),
                    scene_enum="|".join(supported_scenes()),
                    draft=draft or draft_default(),
                    pending="None" if pending is None else pending)
+    return f"{body}{lang_rule(lang)}"
 
 
-def _perceive_system() -> str:
-    return ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "system",
+def _perceive_system(lang: str = "") -> str:
+    body = ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "system",
                    labels="、".join(supported_events()),
                    schema=ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "schema"),
                    scenes="、".join(supported_scenes() + ["其他"]))
+    if not lang_rule(lang):
+        return body
+    # 视觉这一路的附加句只动「说给人看的那两句」，schema 与标签一个字节都不改：
+    # 事件标签是下游规则比对用的键，改了就是「模型认得出人、程序对不上清单」。
+    return (body + "\n补充：summary 与 rationale 用 "
+            + LANG_LABELS[normalize_lang(lang)]
+            + " 写；labels、scene 和 JSON 结构一律保持上面中文清单与 Schema 的原样。")
 
 
 def draft_default() -> dict:
@@ -141,17 +245,22 @@ def norm_tr(tr) -> dict | None:
     return {"start": s, "end": e} if ok(s) and ok(e) else None
 
 
-def tr_text(tr) -> str:
+def tr_text(tr, lang: str = "") -> str:
     """时段给人看的那一句：全天 / 09:00~18:00 / 当天 22:00 至次日 08:00。
 
     跨天必须写「次日」：只回「22:00~08:00」，读的人得先自己判断这不是填反了，判断错就
     会手工改成「08:00~22:00」—— 夜间时段当场变成白天时段。判定只认 start/end 两个钟点
     （:func:`in_time_range`），写法不参与算，所以这一处只负责说清楚，改动零风险。
+    英文那版同样把跨天说破（``next day``），道理一模一样。
     """
+    en = normalize_lang(lang) == "en"
     if not tr:
-        return "全天"
+        return "all day" if en else "全天"
     s, e = tr.get("start"), tr.get("end")
-    return f"当天 {s} 至次日 {e}" if s and e and str(s) > str(e) else f"{s}~{e}"
+    cross = bool(s and e and str(s) > str(e))
+    if en:
+        return f"{s} to {e} next day" if cross else f"{s}-{e}"
+    return f"当天 {s} 至次日 {e}" if cross else f"{s}~{e}"
 
 
 def with_cross_day(config):
@@ -173,6 +282,7 @@ async def extract_intent(message: str, draft=None, pending=None, *,
                          model: str | None = None,
                          enable_thinking: bool | None = None,
                          fallback: str | None = None,
+                         lang: str = "",
                          usage_out: dict | None = None) -> dict:
     """LLM 意图理解（含能力边界判断）。输出非法时回灌重试，最终失败抛
     :class:`common.error_codes.AlarmError`（码见 §5.4.4.5：不是 JSON 归「AI结果无法解析」，
@@ -193,7 +303,7 @@ async def extract_intent(message: str, draft=None, pending=None, *,
     一遍就各记各的、当场散掉。判定 dict 里不掺记账键 —— 那份 dict 的键集是抽取规则约定的，
     账由流程写进步骤正文（``flows/alarm_config/steps.py``），同步接口不传就不记账。
     """
-    system = _intent_system(draft, pending)
+    system = _intent_system(draft, pending, lang=lang)
     msg = message
     last: ec.AlarmError | None = None
     for _ in range(3):
@@ -239,15 +349,31 @@ def merge_draft(draft: dict, ext: dict) -> dict:
     return draft
 
 
-def confirm_text(draft: dict) -> str:
-    t = tr_text(draft.get("time_range"))
+def confirm_text(draft: dict, lang: str = "") -> str:
+    """确认那一屏的句子。
+
+    英文版的连接词翻译，**事件名保持中文原值**：``focus_events`` 这些是存进规则、也是
+    宏视回传时要对上的清单值，把显示值也翻译掉就会出现「屏上写 Person entering、
+    库里存的是人员进入」两套说法，而这两套在下一屏的点选比对里必须一模一样。
+    """
+    en = normalize_lang(lang) == "en"
+    t = tr_text(draft.get("time_range"), lang)
+    # 标点也跟着语言：全角冒号和顿号混进英文句子里，读起来就是机器拼的
+    colon, sep = (": ", ", ") if en else ("：", "、")
     parts = []
     if draft.get("focus_events"):
-        parts.append(f"重点关注：{'、'.join(draft['focus_events'])}")
+        parts.append(f"{'watch for' if en else '重点关注'}{colon}"
+                     f"{sep.join(draft['focus_events'])}")
     if draft.get("mute_events"):
-        parts.append(f"勿扰事件：{'、'.join(draft['mute_events'])}")
+        parts.append(f"{'ignore' if en else '勿扰事件'}{colon}"
+                     f"{sep.join(draft['mute_events'])}")
     if draft.get("mute_abstract"):
-        parts.append("画面只有环境类干扰（起雾/反光等）、没有有效目标时不提醒")
+        parts.append("no alert when the frame only has environmental noise "
+                     "(fog, glare, wind)" if en
+                     else "画面只有环境类干扰（起雾/反光等）、没有有效目标时不提醒")
+    if en:
+        region = f", monitored area: {draft['region']}" if draft.get("region") else ""
+        return f"Set as: {t}; " + "; ".join(parts) + region + "."
     region = f"，值守区域：{draft['region']}" if draft.get("region") else ""
     return f"你希望设置为：{t}，" + "；".join(parts) + region + "。"
 
@@ -277,6 +403,112 @@ NO_REGION = "不区分区域（整个画面都管）"
 #: 留着它，用户会以为自己能把「家庭」框出来。
 _NOT_A_PLACE = {"家庭"}
 
+# ---------------------------------------------------------------------------
+# 标签的显示名（11-19 加的一层）
+# ---------------------------------------------------------------------------
+# **规范值不换语言**：这些中文词同时是规则比对的判据、点选回传的键、宏视侧已存的配置值
+# 和我们库里的历史结果。换一次语言就要迁一遍这四摊，而「用户看得懂」只需要一层显示名。
+# 所以显示名只在出口贴上去：``options`` 仍是中文原词（回传键），旁边多一格 ``options_display``
+# 同序同长给人看；不传 lang 或 lang=zh 时那格根本不存在，老调用方的形状一个字节都没变。
+# 表外语言（没校对过的小语种）也回中文原词，不发机翻充数的显示名。
+LABEL_I18N_DEFAULT = {
+    "en": {
+        "人员进入": "Person entering", "人员离开": "Person leaving",
+        "人员出现": "Person detected", "车辆出现": "Vehicle detected",
+        "车辆离开": "Vehicle leaving", "宠物出现": "Pet detected",
+        "包裹出现": "Parcel detected",
+        "家庭": "Home", "商铺/门店": "Shop / Store", "门口/入口": "Doorway / Entrance",
+        "院子/庭院": "Yard / Courtyard", "道路": "Road", "办公室": "Office",
+        "停车场": "Parking lot", "仓库": "Warehouse", "农场/牧区": "Farm / Pasture",
+        "鱼塘": "Fish pond",
+        # 感知侧的兜底场景：清单里没有「其他」，但结果里会出现它（见 _perceive_system 的
+        # scenes 槽位 = 清单 + 其他），漏了它，英文会话里这一格会掉回中文。
+        "其他": "Other",
+        NO_SCENE: "No specific scene",
+        NO_REGION: "Ignore regions (cover the whole frame)",
+        # 时间那一问的两条候选：它们是硬编的示例选项，同样既给人看又是要回传的值，
+        # 所以也进这张表 —— 漏了它们，英文会话里就会夹着两条中文选项（11-19 公网复验撞出来的）。
+        "全天（每天24小时）": "All day (24 hours)",
+        "晚上10点到早上8点": "10 PM to 8 AM",
+    },
+}
+
+
+def label_i18n() -> dict[str, dict[str, str]]:
+    """设置中心 ``ALARM_LABEL_I18N`` 那格 → 显示名表；留空 = 用代码默认那份。
+
+    行的写法：``en: 人员进入=Person entering; 道路=Road`` —— 一行一门语言，分号隔开，
+    等号左边是规范中文值。用这种形状而不是 JSON：这一格要在设置中心里手改，
+    少一个引号或逗号就把整格判成空、显示名当场全掉回中文，那种「配置没生效」最难查。
+    """
+    raw = settings.get_str("ALARM_LABEL_I18N")
+    if not raw.strip():
+        return {lang: dict(map_) for lang, map_ in LABEL_I18N_DEFAULT.items()}
+    out: dict[str, dict[str, str]] = {}
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or ":" not in line:
+            continue
+        lang, _, pairs = line.partition(":")
+        lang = normalize_lang(lang)
+        if not lang:
+            continue
+        bucket = out.setdefault(lang, {})
+        for item in pairs.split(";"):
+            if "=" not in item:
+                continue
+            value, _, shown = item.partition("=")
+            value, shown = value.strip(), shown.strip()
+            if value and shown:
+                bucket[value] = shown
+    return out
+
+
+def display_of(value, lang: str) -> str:
+    """一个规范值在这一语言里的显示名；没有表就回原值。"""
+    code = normalize_lang(lang)
+    if not code or code == LANG_DEFAULT:
+        return ""
+    return label_i18n().get(code, {}).get(str(value), "") or str(value)
+
+
+def display_list(values, lang: str) -> list[str]:
+    """一串规范值的显示名，**与入参同序同长** —— 前端按下标对齐用。"""
+    code = normalize_lang(lang)
+    if not code or code == LANG_DEFAULT:
+        return []
+    return [display_of(v, code) for v in (values or [])]
+
+
+def display_on(lang: str) -> bool:
+    """这一趟要不要贴显示名格（zh / 不传 / 不认的语言都不贴，保持老形状）。"""
+    return normalize_lang(lang) not in ("", LANG_DEFAULT)
+
+
+def display_block(perception: dict, detected: list, lang: str) -> dict:
+    """识别结果里的显示名那一格：只贴这一帧真用到的值。"""
+    if not display_on(lang):
+        return {}
+    out = {"detected_events": display_list(detected, lang)}
+    scene = perception.get("scene")
+    if scene:
+        out["scene"] = display_of(scene, lang)
+    return out
+
+
+def place_display(lang: str) -> list[str]:
+    """区域候选的显示名：和 :func:`place_words` 走同一套拆法，保证下标对得上。"""
+    code = normalize_lang(lang)
+    table = label_i18n().get(code, {})
+    out: list[str] = []
+    for scene in supported_scenes():
+        shown = table.get(str(scene), str(scene))
+        for w, s in zip(str(scene).split("/"), shown.split("/")):
+            w = w.strip()
+            if w and w not in _NOT_A_PLACE and w not in out:
+                out.append(s.strip())
+    return out
+
 
 def place_words() -> list[str]:
     """场景清单拆出来的位置词。区域那一问的候选、以及「这句区域认不认得」都吃这一份。"""
@@ -302,12 +534,22 @@ def ambiguity_kind(draft: dict) -> str:
     return ""
 
 
-def ask_question(kind: str) -> str:
-    """追问那句话：正文在编排台上（``understand`` 结点的三个追问格），清单由程序现填。"""
-    return ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, kind,
-                   events="、".join(supported_events()),
-                   scenes="、".join(supported_scenes()),
-                   places="、".join(place_words()))
+def ask_question(kind: str, lang: str = "") -> str:
+    """追问那句话：正文在编排台上（``understand`` 结点的三个追问格），清单由程序现填。
+
+    ``lang=en`` 时先取同一格子的 ``.en`` 那一份，取着为空（业务没填或清空）就回退中文格 ——
+    宁可回中文，也不要发一句没人写过的英文。其余语言直接走中文格：那 11 种语言没有校对过
+    的句子，机翻一句发给客户算我方拔高，不是我方能力。
+    候选值（``ask_options``）任何语言都不翻译，它同时是 :func:`apply_choice` 精确比对的键。
+    """
+    values = {"events": "、".join(supported_events()),
+              "scenes": "、".join(supported_scenes()),
+              "places": "、".join(place_words())}
+    if normalize_lang(lang) == "en":
+        en = ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, f"{kind}.en", **values)
+        if en.strip():
+            return en
+    return ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, kind, **values)
 
 
 def _recommend_option(scene: str) -> str:
@@ -500,6 +742,7 @@ def validate_perception(d) -> dict:
 
 async def perceive(image_url: str, region: str | None = None,
                    model: str | None = None,
+                   lang: str = "",
                    enable_thinking: bool | None = None,
                    fallback: str | None = None,
                    usage_out: dict | None = None) -> dict:
@@ -525,7 +768,7 @@ async def perceive(image_url: str, region: str | None = None,
     但钱是三遍真花出去的。桶在调用方手里，异常照样把账留在原地，步骤的失败信封得以带上它。
     不传就是自己记一笔、只随成功返回体出去（同步接口那条路今天就这样）。
     """
-    system = _perceive_system()
+    system = _perceive_system(lang)
     user = ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "user")
     if region:
         note = ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "region_note", region=region)
@@ -733,7 +976,7 @@ def is_abstract_mute(mute_events: list) -> bool:
 
 
 def match(perception: dict, config: dict, captured_at: str | None = None,
-          *, tz: str | None = None) -> dict:
+          *, tz: str | None = None, lang: str = "") -> dict:
     """感知结果 + 用户配置 → 命中/时间窗/告警建议。
 
     **最终匹配判断在宏视侧**：docx §5.4.1「宏视报警服务器获取 AI 分析结果后，结合用户
@@ -791,7 +1034,7 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     else:
         suggest, reason = True, "未配置关注事件，画面存在有效目标"
 
-    return {
+    out = {
         "scene": perception.get("scene"),
         "has_valuable_target": perception.get("has_valuable_target"),
         "detected_events": detected,
@@ -810,7 +1053,15 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
         # 实际出结果的那一档：perceive 换过备用档时它记的就是备用档，替身路径没这一格，
         # 退回设置中心的视觉模型（「按默认档记账」）。
         "model": perception.get("model") or default_vl_model(),
+        # 显示名一层（11-19）：规范值那几格一个都不动，这一格给前端按 lang 显示。
+        # 不传 lang / zh 时这格是空 dict，出口按「没有就不给」剔掉，老形状零变化。
     }
+    # 不传 lang 时这格压根不出现：出口按「没有这键就跳过」处理（common/outward._pick），
+    # 老调用方读到的字段集合与今天完全一致，不是多一个空 dict。
+    disp = display_block(perception, detected, lang)
+    if disp:
+        out["display"] = disp
+    return out
 
 
 # ---------------------------------------------------------------------------

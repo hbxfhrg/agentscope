@@ -54,6 +54,42 @@ class IntentRequest(BaseModel):
     action: Optional[str] = Field(default=None, description="confirm=确认保存")
     wait_secs: float = Field(default=60, ge=1, le=120,
                              description="同步等待秒数，超时返回 running + task_id")
+    lang: Optional[str] = Field(
+        default=None, max_length=8,
+        description="给人看的文案用哪种语言（en/ja/ko/ru/es/fr/de/pt/id/th/vi/ar；"
+                    "不传或 zh = 中文）。不认的值按「这次没带」处理，实际生效值看响应里的 lang")
+
+
+def _options_display(options: list, lang: str) -> list:
+    """候选项的显示名，与 ``options`` 同序同长；不传 lang 给空数组（老形状）。"""
+    if not core.display_on(lang):
+        return []
+    places = core.place_display(lang)
+    zh_places = core.place_words()
+    out = []
+    for opt in options or []:
+        shown = core.display_of(opt, lang)
+        if shown == str(opt) and opt in places and opt in zh_places:
+            shown = places[zh_places.index(opt)]      # 区域候选是拆出来的位置词
+        out.append(shown)
+    return out
+
+
+def _display(cfg: dict | None, lang: str) -> dict | None:
+    """这一份配置里**用到了的**那几个值的显示名；不传 lang 或 zh 就整格不给。
+
+    只贴用到的值：把 17 条显示名整个塞进每次响应，是给对客报文加了一格没人读的字典，
+    而宏视要的只是「这一屏这几个词怎么显示」。
+    """
+    if not cfg or not core.display_on(lang):
+        return None
+    out: dict = {}
+    if cfg.get("scene"):
+        out["scene"] = core.display_of(cfg["scene"], lang)
+    for key in ("focus_events", "mute_events"):
+        if cfg.get(key):
+            out[key] = core.display_list(cfg[key], lang)
+    return out or None
 
 
 def _strip_engine_prefix(msg: str) -> str:
@@ -70,6 +106,10 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
     sess = await task_repo.latest_by_session(sid, _CONFIG_FLOW, tenant_id=who)
     resume = sess is not None and sess.status == task_db.AWAITING
     key = sess.biz_key if sess is not None else f"intent:{sid}"
+    # 生效语种：这一句没带就沿用上会话上一行存的（挂起续跑时宏视只回一句答案，
+    # 不带 lang 是常态 —— 不沿用就会出现「第一轮英文、第二轮追问回中文」那种漂）。
+    lang = core.normalize_lang(req.lang) or core.normalize_lang(
+        (getattr(sess, "input", None) or {}).get("lang"))
 
     is_confirm = req.action == "confirm" or req.message.strip() in core.CONFIRM_WORDS
     decision = req.message if resume else None
@@ -78,15 +118,16 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
 
     try:
         result = await run_flow(
-            _CONFIG_FLOW, {"text": req.message}, key,
+            _CONFIG_FLOW, {"text": req.message, "lang": lang}, key,
             resume=resume, decision=decision,
             wait_secs=req.wait_secs, session_id=sid, tenant_id=who,
         )
     except FlowTimeout as e:
         return ec.ok_envelope({
             "session_id": sid, "status": "running", "task_id": e.task_id,
-            "reply": "正在理解你的告警需求，稍后可用 task_id 查询结果。",
+            "reply": core.ui_text("running", lang),
             "config": core.draft_default(), "clarify": None, "confirm_text": None,
+            "lang": lang or "zh",
             "elapsed_ms": int((time.time() - start) * 1000),
         }, valuetype="json")
     except RuntimeError as e:
@@ -103,6 +144,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
             "session_id": sid, "status": "unsupported",
             "reply": reply,
             "config": core.draft_default(), "clarify": None, "confirm_text": None,
+            "lang": lang or "zh",
             "elapsed_ms": int((time.time() - start) * 1000),
         }, valuetype="json")
         # 摘不出码 = 有条步骤忘了按码表归类（配置流程四条 fail 今天都带码）。兜给
@@ -127,16 +169,22 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
                 "status": "clarify", "reply": reason,
                 "config": core.with_cross_day(draft),
                 "clarify": {"question": reason,
-                            "options": result.get("_suspend_options") or []},
+                            "options": result.get("_suspend_options") or [],
+                            "options_display": _options_display(
+                                result.get("_suspend_options") or [], lang)},
                 "confirm_text": None,
+                "lang": lang or "zh",
+                **({"display": _display(draft, lang)} if _display(draft, lang) else {}),
             }
         else:  # confirm_save
             cfg = (result.get("clarify_time") or {}).get("draft") or core.draft_default()
-            text = core.confirm_text(cfg)
+            text = core.confirm_text(cfg, lang)
             payload = {
                 "status": "pending_confirm", "reply": text,
                 "config": core.with_cross_day(cfg),
                 "clarify": None, "confirm_text": text,
+                "lang": lang or "zh",
+                **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
             }
         return ec.ok_envelope({
             "session_id": sid, "task_id": result.get("_fid"),
@@ -146,8 +194,11 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
     final = result.get("confirm_save") or {}
     return ec.ok_envelope({
         "session_id": sid, "task_id": result.get("_fid"), "status": "saved",
-        "reply": "已保存你的告警配置。",
+        "reply": core.ui_text("saved", lang),
         "config": core.with_cross_day(final.get("config")), "clarify": None,
         "confirm_text": final.get("confirm_text"),
+        "lang": lang or "zh",
+        **({"display": _display(final.get("config"), lang)}
+           if _display(final.get("config"), lang) else {}),
         "elapsed_ms": elapsed,
     }, valuetype="json")

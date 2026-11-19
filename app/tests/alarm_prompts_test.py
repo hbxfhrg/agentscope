@@ -97,7 +97,8 @@ class PromptBaselineTest(_Clean):
     """
 
     FROZEN = {
-        "intent.system": ("77ce2094b6f3", 1787),
+        # 11-19 改第 5 条「输入语种不限」后的新基线（旧 77ce2094b6f3/1787 字 = 拒收非中文那一版）。
+        "intent.system": ("273b280226a7", 1784),
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),
         "time.system": ("20ce388b723b", 205),

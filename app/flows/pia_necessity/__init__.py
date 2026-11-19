@@ -25,6 +25,9 @@ FLOW_META = {
     "name": "PIA 审批必要性判断",
     "description": "OA 表单 → 事实卡片 → 决策树规则判定 → 语义兜底 → 是否需走 PIA + 命中场景 + 逐条依据",
     "input": "json",
+    # 本项目对客只做 AI 值守，PIA 三条不接：标 internal 把看板入口撤下，流程本体、
+    # worker、/mcp 那三个工具照旧能用，历史任务照旧在任务表里计账（隐藏的是入口）。
+    "internal": True,
     # 这里刻意不声明 "api"：编排台「接口示例」那一屏是按 OpenAPI 的**路径**去核声明的
     # 入口在不在，写 ``POST /api/ai/tasks?type=pia_necessity`` 会带着 query 一起查，
     # 永远核不过、页面上标成「入口写了但调不通」。对外专属入口（/api/pia/*）建好之后

@@ -1041,6 +1041,23 @@ def _ensure_schema(sync_conn) -> list[str]:
     return added
 
 
+def _pin_mysql_charset() -> None:
+    """建表前把 utf8mb4 钉在每张表上，不赌 RDS 的服务器默认字符集。
+
+    实测 2026-11-18：宏视那台 RDS 的 ``character_set_server`` 是 utf8mb3，代码建出来的 16
+    张表就跟着成了 utf8mb3 —— 总结文本或回调体里只要出现一个 4 字节字符（emoji 也算），
+    写库当场 ``Incorrect string value``。开发库看着没事只是因为它的**库默认**恰好是
+    utf8mb4，同一份代码在两台库上建出了两套字符集。交付 DDL 每张表都显式写了
+    ``CHARSET=utf8mb4``，这一格补的是「由代码建表」那条路；``setdefault`` 所以将来谁在某个
+    模型上单独指定了字符集，仍然以那一处为准。
+    """
+    for table in Base.metadata.tables.values():
+        opts = table.dialect_options["mysql"]
+        opts.setdefault("charset", "utf8mb4")
+        opts.setdefault("collate", "utf8mb4_general_ci")
+        opts.setdefault("engine", "InnoDB")
+
+
 async def init_db(url: str | None = None, *, create_tables: bool = True):
     """建引擎、（可选）建表并补齐旧表缺的列/索引。幂等：重复调用只在 URL 变化时重建。
 
@@ -1063,6 +1080,7 @@ async def init_db(url: str | None = None, *, create_tables: bool = True):
     _engine = create_async_engine(url, **kwargs)
     _resolved_url = url
     if create_tables:
+        _pin_mysql_charset()
         async with _engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
             added = await conn.run_sync(_ensure_schema)

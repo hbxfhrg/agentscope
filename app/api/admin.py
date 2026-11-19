@@ -15,12 +15,15 @@
 """
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any, Optional
 
+from fastapi.responses import JSONResponse
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
+from . import _gate as gate
 from common import admin_sessions, code_stamp, models, retention, runtime, settings, task_db, task_repo, tenants
 from common.result import fail_envelope, ok_envelope
 
@@ -148,6 +151,18 @@ async def _issue_session(request: Request, response: Response) -> tuple[dict, st
              "expires_at": int(time.time()) + ttl, "ttl_secs": ttl}), ""
 
 
+def _presents_api_key(request) -> bool:
+    """这次请求有没有带一把能验的全局钥匙（不带或带错都算匿名）。
+
+    只判「有没有过 verify」这一件事，不复制 :mod:`api._auth` 的完整策略：
+    租户密钥在这道门本来就被明令拒绝，所以这里也只认全局那把。
+    """
+    from common import settings as _settings
+
+    raw = (request.headers.get("x-api-key") or request.query_params.get("api_key") or "")
+    expected = _settings.get_str("API_KEY")
+    return bool(raw) and bool(expected) and raw == expected
+
 @router.post("/api/admin/login")
 async def login(request: Request, response: Response, body: LoginBody) -> dict:
     """口令换一次登录：库里落一行会话，浏览器拿 HttpOnly cookie。
@@ -159,8 +174,24 @@ async def login(request: Request, response: Response, body: LoginBody) -> dict:
     if not stored:
         return fail_envelope(
             "后台口令尚未设置：请先到设置页设一个（POST /api/admin/passcode）")
-    if not settings.verify_passcode(stored, body.passcode):
+    ip = gate.client_ip(request)
+    wait = gate.gate(ip)
+    if wait:
+        # 这一句回的是「等多久」而不是「你被拉黑了多久」：限流按来源 IP 计，
+        # 同一出口 NAT 后面换个人也会被这段挡住，所以要说清是暂时的。
+        # 这里必须自己构造响应而不是 raise HTTPException：异常处理器会新建一份响应，
+        # 中间件与 ``response.headers`` 里塞的 ``Retry-After`` 都会被绕掉（测线撞过一次）。
+        return JSONResponse(
+            status_code=429,
+            headers={"Retry-After": str(wait)},
+            content={"detail": f"口令连续失败次数过多，请 {wait} 秒后再试"})
+    # PBKDF2 那 12 万次迭代是 CPU 活（实测单次 37~600ms）。放在事件循环里算，
+    # 几个人同时输错口令就能把整台服务的其它请求一起拖住 —— 挪到线程里去。
+    ok = await asyncio.to_thread(settings.verify_passcode, stored, body.passcode)
+    if not ok:
+        gate.note_failure(ip)
         raise HTTPException(status_code=401, detail="口令不正确")
+    gate.note_success(ip)
     issued, err = await _issue_session(request, response)
     if err:
         return fail_envelope(err)
@@ -174,8 +205,13 @@ async def session_info(request: Request) -> dict:
     """口令是否已设、这次请求带没带有效会话 —— 前端据此决定停在登录页还是引导页。"""
     await settings.load()
     rec = await admin_sessions.verify_request(request)
+    # 口令设过没有这一格，只给「已经证明是自己人」的调用方：带对了全局钥匙，
+    # 或者手里已有一次有效会话。匿名调用只看得到自己登没登 —— 渗透报告第 10 条
+    # 说的就是这一格原先对公网无条件回答「口令已设置/未设置」，等于替扫描器
+    # 判断这台机器是不是还没设口令（还没设 = 可以直接去 POST 引导一个）。
+    identified = rec is not None or _presents_api_key(request)
     return ok_envelope({
-        "passcode_set": bool(settings.passcode_hash()),
+        "passcode_set": bool(settings.passcode_hash()) if identified else None,
         "logged_in": rec is not None,
         "ref": (rec or {}).get("ref", ""),
         "expires_at": _utc_iso((rec or {}).get("expires_at")),

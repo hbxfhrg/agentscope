@@ -240,6 +240,35 @@ class SqliteWorksTests(unittest.TestCase):
 class MainWiringTests(unittest.TestCase):
     """入口那一层不许和解析器各连一处 —— 这两行日志以前就是两个库。"""
 
+    def test_every_table_pins_charset_collate_engine(self) -> None:
+        """建表语句逐表钉死 utf8mb4 / utf8mb4_general_ci / InnoDB，不赌建库默认。
+
+        实测 2026-11-18：宏视那台 RDS 的 ``character_set_server`` 是 utf8mb3，代码建出来的
+        16 张表就跟着成了 utf8mb3 —— 总结文本或回调体里出现一个 4 字节字符（emoji 也算）
+        就当场 ``Incorrect string value``。开发库看着没事只因它的**库默认**恰好是 utf8mb4。
+        排序规则也钉死：不写 COLLATE 时 MySQL 8 会跟库默认走，两台机器就会建出
+        ``utf8mb4_general_ci`` 和 ``utf8mb4_0900_ai_ci`` 两套，跨库比对当场「排序规则混用」。
+        """
+        from sqlalchemy.dialects.mysql import dialect as mysql_dialect
+        from sqlalchemy.schema import CreateTable
+
+        from common import task_db
+
+        task_db._pin_mysql_charset()
+        d = mysql_dialect()
+        bad = {}
+        for table in task_db.Base.metadata.sorted_tables:
+            sql = " ".join(str(CreateTable(table).compile(dialect=d)).split())
+            missing = [want for want in ("CHARSET=utf8mb4", "COLLATE utf8mb4_general_ci",
+                                         "ENGINE=InnoDB") if want not in sql]
+            if missing:
+                bad[table.name] = missing
+        self.assertEqual(bad, {}, f"这些表的 MySQL 建表语句没钉齐三件：{bad}")
+
+        opts = [table.dialect_options["mysql"] for table in task_db.Base.metadata.tables.values()]
+        self.assertTrue(all(o.get("charset") == "utf8mb4" for o in opts))
+        self.assertTrue(all(o.get("collate") == "utf8mb4_general_ci" for o in opts))
+
     def test_storage_object_follows_the_switch(self) -> None:
         saved = {k: os.environ.get(k) for k in _ENV_KEYS}
         saved_pythonpath = list(sys.path)

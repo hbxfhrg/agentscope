@@ -98,10 +98,10 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
    一句话里有多个不连续时段（"早上7点前和晚上10点后"）也输出 null；
    无法确定的时间表达（如下班以后、一会儿）输出 null；
 4. mute_abstract：勿扰表达属于环境/画面质量类（镜头起雾、光线反射、风吹草动等）时为 true，此时 mute_events 可为空；
-5. 输入语种：需求要用中文说。句子里用外文单词或拼音**替代了本该用中文说的词**
-   （"有人 enter 我的 shop"、"you ren jin ru dian pu"、"有人进店就 notify me"）时，
-   不要猜译，supported=false，unsupported_reason 提示用户改用中文重新描述；
-   输出的事件标签一律用上方中文标签；
+5. 输入语种不限：中文、外文、拼音或混着说都按语义正常理解，**不要因为语种判不支持**
+   （"有人 enter 我的 shop"、"you ren jin ru dian pu"、"有人进店就 notify me" 都要照常解析）；
+   输出的事件标签一律用上方中文标签，外文说法对不上中文清单的留空走追问，
+   不要自己造一个清单外的标签，也不要把整句判死；
 6. focus_events / mute_events 只能从支持标签中选择，无法对应的目标不要强行映射；
    一次可以给多个标签。「同时、并且、一起、都」这类组合关系由下游规则引擎判定，
    本身不是拒绝理由：目标认得出来就照常给出这几个标签（"院子里同时有人和狗"→
@@ -149,6 +149,24 @@ ASK_SCENE = ("这条需求没说是哪种场景。场景挑一个：{scenes}；"
 #: 区域歧义：说了「那块」「那边」这类画面里对不上的位置。
 ASK_REGION = ("你说的这块区域，暂时对不上画面里认得出的位置。认得出的位置有：{places}；"
               "也可以回「不区分区域」（整个画面都管），或到设备预览图上框选候选区域。")
+
+# ---------------------------------------------------------------------------
+# 追问句的英文版（``lang=en`` 时生效）
+# ---------------------------------------------------------------------------
+# 为什么单独开三格而不是在代码里另写一张英文表：这三句本来就是编排台上能改、有历史账的
+# 正文，英文再开一份代码常量就成了第二份事实 —— 业务改了中文格没英文格的账，
+# 或者反过来，最后没人说得清线上发出去的是哪一版。
+# 其余 11 种语言暂时回退中文那格：没经母语者校对的小语种句子不该由我方机翻后当成
+# 对客文案发出去；要补就在上面这三格旁边按同样形状加 ``.xx``，程序按 lang 后缀挑格子。
+ASK_EVENTS_EN = ("I could not tell which event you want me to watch. "
+                 "Supported events: {events}. Pick one, or say it in one more specific sentence.")
+ASK_SCENE_EN = ("This request did not say which scene it is. Pick a scene: {scenes}. "
+                "Once picked, I fill in the usual focus/mute events for that scene; "
+                "you can also answer 'no specific scene'.")
+ASK_REGION_EN = ("The area you mentioned does not match any location I can recognize in the "
+                 "picture. Recognized locations: {places}. You can also answer "
+                 "'ignore regions' (cover the whole frame), or draw candidate regions "
+                 "on the device preview.")
 
 # ---------------------------------------------------------------------------
 # 二、段清单：一个结点有哪些框、各自填什么槽位
@@ -208,6 +226,18 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
                   hint="用户说的区域和画面里认得出的位置对不上时问的那句。{places} 是场景"
                        "清单拆出来的位置词，和「值守区域附加句」用的是同一份口径；"
                        "框选候选区域是 /api/ai/regions 的事，这里只负责怎么说。"),
+            # 英文那三格：只有请求带 lang=en 时才生效，缺格或清空都回退中文格。
+            _part("ask_events.en", "追问：没落到事件（英文）", _TEMPLATE, "system",
+                  ASK_EVENTS_EN, max_chars=500, placeholders=("events",),
+                  hint="同一句问话的英文版，``lang=en`` 时用。清单词仍填中文原值 —— "
+                       "候选值同时是回传值，翻译了就对不上设置中心的事件清单。"),
+            _part("ask_scene.en", "追问：没说场景（英文）", _TEMPLATE, "system",
+                  ASK_SCENE_EN, max_chars=500, placeholders=("scenes",),
+                  hint="场景那一问的英文版，同上：{scenes} 填中文原词，回传要同名才落得了草稿。"),
+            _part("ask_region.en", "追问：区域对不上（英文）", _TEMPLATE, "system",
+                  ASK_REGION_EN, max_chars=500, placeholders=("places",),
+                  hint="区域那一问的英文版。{places} 仍是中文位置词；"
+                       "「不区分区域」这类固定回答按中文识别，别在这格里换成英文。"),
         ],
         NODE_CLARIFY_TIME: [
             _part("system", "时间澄清正文（整份 system）", _TEXT, "system",

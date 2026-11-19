@@ -24,6 +24,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field, field_validator
 from pydantic_core import PydanticCustomError
 
+from common import alarm_core as core
 from common import alarm_tiles as tiles
 from common import error_codes as ec
 from common import node_runtime as nr
@@ -85,6 +86,13 @@ class RecognizeRequest(BaseModel):
                     "high/mid/low 换成设置中心三档对照表里的模型名。"
                     "不传 = 用「视觉理解模型」那一格钉死的档。"
                     "三档谁跑实时链路我们不做判断，也不会按档位改任何判定口径。")
+    lang: Optional[str] = Field(
+        default=None, max_length=8,
+        description="这一次识别里给人看的文字（summary、rationale）用哪种语言："
+                    "zh/en/ja/ko/ru/es/fr/de/pt/id/th/vi/ar。不传或 zh = 中文，不认的值按"
+                    "「这次没带」处理并在回执的 lang 里回显生效值 —— 和接口一口径一致，"
+                    "不因为一个文案参数把整条识别判成入参错误。"
+                    "事件标签、场景名、坐标、code 不受这一格影响，永远是中文规范值/数字。")
     config: AlarmConfig = Field(default_factory=AlarmConfig)
     frame_layout: Optional[FrameLayout] = Field(
         default=None,
@@ -133,7 +141,7 @@ def _payload(req: RecognizeRequest) -> dict:
     return {"image_url": req.image_url, "captured_at": req.captured_at,
             "event_id": req.event_id, "device_id": req.device_id,
             "image_width": req.image_width, "image_height": req.image_height,
-            "model_tier": req.model_tier,
+            "model_tier": req.model_tier, "lang": core.normalize_lang(req.lang),
             "frame_layout": (req.frame_layout.model_dump() if req.frame_layout else None),
             "config": req.config.model_dump()}
 

@@ -26,6 +26,7 @@ async def understand(ctx: dict) -> StepResult:
     usage: dict = {}
     try:
         ext = await core.extract_intent(text, usage_out=usage,
+                                        lang=core.normalize_lang(ctx.get("lang")),
                                         **pp.llm_args("understand"))
     except ec.AlarmError as e:
         return StepResult.fail(e.as_text(), valuetype="json", data=billed(usage))
@@ -69,7 +70,7 @@ async def clarify_scope(ctx: dict) -> StepResult:
             return StepResult.success({"draft": draft, "asked": "", "via": "",
                                         "note": "", "usage": {"calls": 0}},
                                        valuetype="json")
-        question = core.ask_question(kind)
+        question = core.ask_question(kind, core.normalize_lang(ctx.get("lang")))
         if not question:
             # 业务把这一格清空白（合法写法）：不追问，按用户原话往下走
             return StepResult.success({"draft": draft, "asked": kind, "via": "",
@@ -84,10 +85,12 @@ async def clarify_scope(ctx: dict) -> StepResult:
         return StepResult.success({"draft": picked, "asked": kind, "via": "choice",
                                    "answer": answer, "note": "",
                                    "usage": {"calls": 0}}, valuetype="json")
-    question = core.ask_question(kind)
+    question = core.ask_question(kind, core.normalize_lang(ctx.get("lang")))
     try:
         ext = await core.extract_intent(answer, draft=draft, pending=question,
-                                        usage_out=usage, **pp.llm_args("understand"))
+                                        usage_out=usage,
+                                        lang=core.normalize_lang(ctx.get("lang")),
+                                        **pp.llm_args("understand"))
     except ec.AlarmError as e:
         return StepResult.fail(e.as_text(), valuetype="json", data=billed(usage))
     except Exception as e:
@@ -119,7 +122,7 @@ async def clarify_time(ctx: dict) -> StepResult:
                                    "usage": {"calls": 0}}, valuetype="json")
     decision = ctx.get("__decision__")
     if decision is None:
-        raise FlowSuspend("是否需要设置特定时间段？可点选下方选项，或直接输入回答",
+        raise FlowSuspend(core.ui_text("ask_time", core.normalize_lang(ctx.get("lang"))),
                           options=["全天（每天24小时）", "晚上10点到早上8点"])
     ctx.pop("__decision__", None)  # 已消费，防同次续跑中 confirm_save 误读为已确认
     usage: dict = {}
@@ -137,15 +140,16 @@ async def clarify_time(ctx: dict) -> StepResult:
 async def confirm_save(ctx: dict) -> StepResult:
     decision = ctx.get("__decision__")
     if decision is None:
-        raise FlowSuspend("请确认是否保存该告警配置？（看板点确认保存 / 驳回取消）")
+        raise FlowSuspend(core.ui_text("ask_confirm",
+                                  core.normalize_lang(ctx.get("lang"))))
     if str(decision).strip() in ("reject", "驳回", "取消", "no"):
         c = ctx["clarify_time"]
         # 驳回是人的决定，不是这次调用坏了：给 CANCELED，宏视按这格知道「不用再重推、
         # 也别当故障报」；裸中文那句仍然留着，它是排查时看得懂的那半句。
-        return StepResult.fail(f"{ec.CANCELED}: 已取消保存：{core.confirm_text(c['draft'])}")
+        return StepResult.fail(f"{ec.CANCELED}: 已取消保存：{core.confirm_text(c["draft"], core.normalize_lang(ctx.get("lang")))}")
     c = ctx["clarify_time"]
     return StepResult.success({"config": c["draft"],
-                               "confirm_text": core.confirm_text(c["draft"]),
+                               "confirm_text": core.confirm_text(c["draft"], core.normalize_lang(ctx.get("lang"))),
                                "note": c.get("note", ""), "saved": True,
                                "decided_by": str(decision)},
                               valuetype="json")

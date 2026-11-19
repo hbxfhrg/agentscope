@@ -58,6 +58,11 @@ def full_ddl() -> str:
     所以这份脚本可以整份按顺序执行。列注释、表注释都在语句里，RDS 控制台能直接看懂。
     """
     d = mysql_dialect()
+    # 字符集/排序/引擎逐表写死：建库默认未必是 utf8mb4（中文正文和 emoji 都存这里），
+    # 宏视那台 RDS 实测 character_set_server=utf8mb3，不钉住就会建出 utf8mb3 的表。
+    # 口径和启动建表共用 :func:`task_db._pin_mysql_charset`，两份事实合成一份 ——
+    # 以前只有这份导出脚本钉了、代码建表没钉，同一套模型在两台库上建出两套字符集。
+    task_db._pin_mysql_charset()
     out = [
         "-- AI 服务后端 数据结构（任务库）",
         f"-- 由 scripts/schema_ddl.py --full 从 app/common/task_db.py 的映射类现算，生成于 "
@@ -68,9 +73,6 @@ def full_ddl() -> str:
         "",
     ]
     for t in task_db.Base.metadata.sorted_tables:
-        # 建库默认字符集未必是 utf8mb4（中文正文和 emoji 都存这里），所以逐表写死；
-        # 只在生成期改这份内存里的元数据，不回写源码。
-        t.dialect_options["mysql"].update({"charset": "utf8mb4", "engine": "InnoDB"})
         stmt = str(CreateTable(t).compile(dialect=d)).strip()
         out.append(f"{stmt};")
         for idx in sorted(t.indexes, key=lambda i: i.name or ""):

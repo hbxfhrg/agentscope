@@ -1,7 +1,21 @@
 -- AI 服务后端 数据结构（任务库）
--- 由 scripts/schema_ddl.py --full 从 app/common/task_db.py 的映射类现算，生成于 2026-11-16 09:59
--- 共 15 张表，只建表、不删表、不带数据。
+-- 由 scripts/schema_ddl.py --full 从 app/common/task_db.py 的映射类现算，生成于 2026-11-18 18:26
+-- 共 16 张表，只建表、不删表、不带数据。
 -- 全新库按顺序整份执行即可；库里已有同名表时本脚本的语句会报「表已存在」，补列/补索引请用 python scripts/schema_ddl.py（不带 --full，它只列库里缺的那几句）。
+
+CREATE TABLE flow_admin_sessions (
+	token_hash VARCHAR(64) NOT NULL COMMENT '会话号的 SHA-256', 
+	ref VARCHAR(16) NOT NULL COMMENT '短编号', 
+	ua VARCHAR(200) COMMENT '浏览器串', 
+	ip VARCHAR(64) COMMENT '来源地址', 
+	created_at DATETIME NOT NULL COMMENT '登录时间', 
+	last_seen_at DATETIME NOT NULL COMMENT '最近使用时间', 
+	expires_at DATETIME NOT NULL COMMENT '过期时间', 
+	revoked_at DATETIME COMMENT '撤销时间（空=还在登录状态）', 
+	PRIMARY KEY (token_hash), 
+	UNIQUE (ref)
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='后台登录会话表' COLLATE utf8mb4_general_ci;
+CREATE INDEX ix_admin_sessions_expires ON flow_admin_sessions (expires_at);
 
 CREATE TABLE flow_models (
 	name VARCHAR(64) NOT NULL COMMENT '模型名', 
@@ -15,7 +29,7 @@ CREATE TABLE flow_models (
 	updated_at DATETIME NOT NULL COMMENT '更新时间', 
 	disabled_at DATETIME COMMENT '停用时间', 
 	PRIMARY KEY (name)
-)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='大模型清单表';
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='大模型清单表' COLLATE utf8mb4_general_ci;
 
 CREATE TABLE flow_params (
 	flow_type VARCHAR(64) NOT NULL COMMENT '流程类型', 
@@ -28,7 +42,7 @@ CREATE TABLE flow_params (
 	updated_by VARCHAR(64) COMMENT '修改人', 
 	updated_at DATETIME NOT NULL COMMENT '修改时间', 
 	PRIMARY KEY (flow_type, name)
-)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='流程预设参数表';
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='流程预设参数表' COLLATE utf8mb4_general_ci;
 
 CREATE TABLE flow_prompt_docs (
 	flow_type VARCHAR(64) NOT NULL COMMENT '流程类型', 
@@ -50,7 +64,7 @@ CREATE TABLE flow_prompt_docs (
 	created_at DATETIME NOT NULL COMMENT '解析时间', 
 	applied_at DATETIME COMMENT '生效时间', 
 	PRIMARY KEY (flow_type, doc_id)
-)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='提示词解析草稿表';
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='提示词解析草稿表' COLLATE utf8mb4_general_ci;
 CREATE INDEX ix_prompt_docs_state ON flow_prompt_docs (flow_type, state, created_at);
 
 CREATE TABLE flow_prompt_override_hist (
@@ -64,7 +78,7 @@ CREATE TABLE flow_prompt_override_hist (
 	updated_by VARCHAR(64) COMMENT '操作人', 
 	created_at DATETIME NOT NULL COMMENT '改动时间', 
 	PRIMARY KEY (id)
-)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='提示词覆盖改动流水表';
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='提示词覆盖改动流水表' COLLATE utf8mb4_general_ci;
 CREATE INDEX ix_override_hist_target ON flow_prompt_override_hist (flow_type, node, part, created_at);
 
 CREATE TABLE flow_prompt_overrides (
@@ -75,7 +89,7 @@ CREATE TABLE flow_prompt_overrides (
 	updated_by VARCHAR(64) COMMENT '修改人', 
 	updated_at DATETIME NOT NULL COMMENT '修改时间', 
 	PRIMARY KEY (flow_type, node, part)
-)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='提示词分段覆盖表';
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='提示词分段覆盖表' COLLATE utf8mb4_general_ci;
 
 CREATE TABLE flow_settings (
 	cfg_key VARCHAR(64) NOT NULL COMMENT '配置键', 
@@ -83,7 +97,7 @@ CREATE TABLE flow_settings (
 	updated_by VARCHAR(64) COMMENT '修改人', 
 	updated_at DATETIME NOT NULL COMMENT '修改时间', 
 	PRIMARY KEY (cfg_key)
-)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='流程配置覆盖表';
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='流程配置覆盖表' COLLATE utf8mb4_general_ci;
 
 CREATE TABLE flow_task_events (
 	id BIGINT NOT NULL COMMENT '事件ID' AUTO_INCREMENT, 
@@ -93,7 +107,7 @@ CREATE TABLE flow_task_events (
 	data JSON COMMENT '附加数据', 
 	created_at DATETIME NOT NULL COMMENT '事件时间', 
 	PRIMARY KEY (id)
-)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='流程进度事件表';
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='流程进度事件表' COLLATE utf8mb4_general_ci;
 CREATE INDEX ix_task_id_id ON flow_task_events (task_id, id);
 
 CREATE TABLE flow_task_steps (
@@ -109,7 +123,7 @@ CREATE TABLE flow_task_steps (
 	created_at DATETIME NOT NULL COMMENT '写入时间', 
 	updated_at DATETIME NOT NULL COMMENT '更新时间', 
 	PRIMARY KEY (task_id, step_name)
-)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='步骤结果表';
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='步骤结果表' COLLATE utf8mb4_general_ci;
 CREATE INDEX ix_flow_task_steps_created ON flow_task_steps (created_at);
 
 CREATE TABLE flow_tasks (
@@ -151,7 +165,7 @@ CREATE TABLE flow_tasks (
 	finished_at DATETIME COMMENT '结束时间', 
 	PRIMARY KEY (task_id), 
 	CONSTRAINT uq_flow_tasks_dedupe_key UNIQUE (dedupe_key)
-)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='流程任务表';
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='流程任务表' COLLATE utf8mb4_general_ci;
 CREATE INDEX ix_callback_status_next ON flow_tasks (callback_status, callback_next_at);
 CREATE INDEX ix_flow_type_biz_key ON flow_tasks (flow_type, biz_key);
 CREATE INDEX ix_session_id_created ON flow_tasks (session_id, created_at);
@@ -174,7 +188,7 @@ CREATE TABLE flow_tenants (
 	last_used_at DATETIME COMMENT '最近调用时间', 
 	PRIMARY KEY (tenant_id), 
 	CONSTRAINT uq_flow_tenants_key_hash UNIQUE (key_hash)
-)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='租户表';
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='租户表' COLLATE utf8mb4_general_ci;
 
 CREATE TABLE pia_cases (
 	case_id VARCHAR(32) NOT NULL COMMENT '案例号', 
@@ -196,7 +210,7 @@ CREATE TABLE pia_cases (
 	created_at DATETIME NOT NULL COMMENT '创建时间', 
 	updated_at DATETIME NOT NULL COMMENT '更新时间', 
 	PRIMARY KEY (case_id)
-)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='PIA 历史案例表';
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='PIA 历史案例表' COLLATE utf8mb4_general_ci;
 CREATE INDEX ix_pia_cases_scenario ON pia_cases (scenario, gold);
 
 CREATE TABLE pia_feedback (
@@ -212,7 +226,7 @@ CREATE TABLE pia_feedback (
 	created_by VARCHAR(64) COMMENT '反馈人', 
 	created_at DATETIME NOT NULL COMMENT '反馈时间', 
 	PRIMARY KEY (fb_id)
-)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='PIA 采纳回流标注表';
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='PIA 采纳回流标注表' COLLATE utf8mb4_general_ci;
 CREATE INDEX ix_pia_feedback_item ON pia_feedback (item, action);
 
 CREATE TABLE pia_questions (
@@ -235,7 +249,7 @@ CREATE TABLE pia_questions (
 	created_at DATETIME NOT NULL COMMENT '创建时间', 
 	updated_at DATETIME NOT NULL COMMENT '更新时间', 
 	PRIMARY KEY (qno, version)
-)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='PIA 问题项表';
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='PIA 问题项表' COLLATE utf8mb4_general_ci;
 CREATE INDEX ix_pia_questions_group ON pia_questions (group_key, status);
 
 CREATE TABLE pia_rules (
@@ -257,7 +271,7 @@ CREATE TABLE pia_rules (
 	created_at DATETIME NOT NULL COMMENT '创建时间', 
 	updated_at DATETIME NOT NULL COMMENT '更新时间', 
 	PRIMARY KEY (rid, version)
-)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='PIA 审查规则表';
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='PIA 审查规则表' COLLATE utf8mb4_general_ci;
 CREATE INDEX ix_pia_rules_kind ON pia_rules (kind, status);
 
 CREATE TABLE pia_scenarios (
@@ -276,5 +290,5 @@ CREATE TABLE pia_scenarios (
 	created_at DATETIME NOT NULL COMMENT '创建时间', 
 	updated_at DATETIME NOT NULL COMMENT '更新时间', 
 	PRIMARY KEY (code, version)
-)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='PIA 场景表';
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='PIA 场景表' COLLATE utf8mb4_general_ci;
 

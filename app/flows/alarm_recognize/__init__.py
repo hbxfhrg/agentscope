@@ -23,6 +23,7 @@ FLOW_META = {
     "name": "AI值守-设备报警识别",
     "description": "报警图片URL → 并行[视觉感知+时间窗] → 规则匹配 → 告警建议",
     "input": "text",
+    "input_hint": "贴上报警识别的 JSON 报文（image_url / event_id / config…）…",
     "api": "POST /api/ai/recognize",
     "usage_outward": True,
     "output": {
@@ -34,7 +35,7 @@ FLOW_META = {
             "summary", "rationale", "business_reason",
             "time_in_range", "suggest_alarm",
             "image_width", "image_height",
-            "model",
+            "model", "display",
         ],
     },
 }

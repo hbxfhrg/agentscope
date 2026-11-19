@@ -229,6 +229,9 @@ export default function App({ mode = "run" }) {
   }, [loadPromptable]);
 
   const flowInput = flows.find((f) => f.key === type)?.input || "file";
+  // 输入框那句话由流程自己在 FLOW_META.input_hint 里说：贴文本的六条流程要贴的东西
+  // 完全不一样（报警要 JSON 报文、标签提取要整段对话），写死一句就会有一半流程在读假话。
+  const flowHint = flows.find((f) => f.key === type)?.input_hint || "";
 
   // 运行台要把「这条流程有哪些预设变量」摆出来，才能让业务只改本次那一次的值。
   // 读失败就当没有变量：输入卡照常工作，不该因为参数接口挂了而跑不了流程。
@@ -468,7 +471,7 @@ export default function App({ mode = "run" }) {
     setFlowId(fid);
     if (flowInput === "text") {
       if (!text.trim()) {
-        setMsg("请先在文本框中输入待质检文本");
+        setMsg("请先在输入框里贴上这条流程的输入内容");
         setBusy(false);
         return;
       }
@@ -1031,7 +1034,7 @@ export default function App({ mode = "run" }) {
             <textarea
               value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder="粘贴待质检文本（支持长文本）…"
+              placeholder={flowHint || "贴上这条流程要处理的输入内容…"}
               rows={6}
               style={{
                 fontSize: 13,

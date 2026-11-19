@@ -1,0 +1,151 @@
+# -*- coding: utf-8 -*-
+"""入口面白名单测线：这台服务对外只有那几张口，上游控制台那一整片必须 404。
+
+跑法::
+
+    python app/tests/surface_test.py
+
+为什么单独一套：11-19 那份渗透报告的 1/2/3/6/7/8 六条全落在上游 ``create_app``
+顺带挂出来的端点上（``/agent/``、``/credential/``、``/health``、``/docs``、
+``/openapi.json``、``/hub/mcp``）。这一套钉的是「它们现在从公网上打不通」——
+判据用真 HTTP 往返，不去翻路由表：这版 fastapi 把 ``include_router`` 收成了
+``_IncludedRouter``，翻表看不见上游那些路径，只有发一个请求才知道它到底通不通。
+"""
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.async_case import IsolatedAsyncioTestCase
+
+_APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _APP_ROOT not in sys.path:
+    sys.path.insert(0, _APP_ROOT)
+
+os.environ.setdefault("FLOW_RUNTIME", "off")   # 不拉 worker，这套只测入口
+
+import httpx  # noqa: E402
+
+from api._surface import SurfaceAllowlist  # noqa: E402
+
+#: 渗透报告里被点名的上游端点，一个都不该从公网打到东西
+BLOCKED = (
+    "/agent/", "/agent/schema", "/credential/", "/credential/schemas",
+    "/sessions/?agent_id=x", "/chat/", "/schedule/", "/skill", "/mcp",
+    "/model/?provider=dashscope", "/hub/mcp", "/hub/skill",
+    "/health", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json",
+    "/workspaces/", "/teams/",
+)
+
+
+class AllowlistLogicTest(unittest.TestCase):
+    """纯函数那一层：前缀判断不能把 ``/api`` 之外的东西放进来。"""
+
+    def test_allowed_prefixes(self) -> None:
+        for p in ("/api/ai/recognize", "/api/admin/tasks", "/api/tenant/usage",
+                  "/api/flow/list", "/api/upload", "/web/", "/web", "/h5/", "/healthz", "/"):
+            self.assertTrue(SurfaceAllowlist.allowed(p), p)
+
+    def test_blocked_paths(self) -> None:
+        for p in BLOCKED:
+            self.assertFalse(SurfaceAllowlist.allowed(p.split("?")[0]), p)
+
+    def test_lookalikes_are_blocked(self) -> None:
+        """``/apifoo``、``/webhook`` 这种「前缀撞车」不能混进来。"""
+        for p in ("/apifoo", "/webhook", "/h5x", "/healthz2", "/apiX/1"):
+            self.assertFalse(SurfaceAllowlist.allowed(p), p)
+
+
+class CorsKnobTest(unittest.TestCase):
+    """跨域那一格默认不加中间件；要加必须显式列来源。"""
+
+    def test_default_is_no_cors_middleware(self) -> None:
+        saved = os.environ.pop("CORS_ALLOW_ORIGINS", None)
+        try:
+            import main
+            self.assertEqual(main._extra_middlewares(), [])
+        finally:
+            if saved is not None:
+                os.environ["CORS_ALLOW_ORIGINS"] = saved
+
+    def test_listed_origins_come_back_narrow(self) -> None:
+        import main
+
+        os.environ["CORS_ALLOW_ORIGINS"] = "https://qc.example.com, https://other.example"
+        try:
+            mw = main._extra_middlewares()
+        finally:
+            os.environ.pop("CORS_ALLOW_ORIGINS", None)
+        self.assertEqual(len(mw), 1)
+        kwargs = mw[0].kwargs
+        self.assertEqual(kwargs["allow_origins"], ["https://qc.example.com", "https://other.example"])
+        self.assertNotIn("*", kwargs["allow_origins"], "通配来源不许再出现")
+        self.assertNotIn("*", kwargs["allow_headers"], "通配请求头不许再出现")
+        self.assertFalse(kwargs["allow_credentials"],
+                         "通配来源 + 带凭证是浏览器禁止的组合，别留这种配置")
+
+
+class SurfaceHttpTest(IsolatedAsyncioTestCase):
+    """真发请求：上游那些口必须 404，我们自己的照旧能通。
+
+    ``ASGITransport`` 只能配异步客户端（同步 ``httpx.Client`` 在 ``__enter__`` 就抛），
+    所以这一套是异步用例，app 在 ``asyncSetUp`` 里取一次。
+    """
+
+    async def asyncSetUp(self) -> None:
+        import main
+        self.app = main.app
+        # ASGITransport 不跑 lifespan，接口要读任务库就会撞「没连库」：
+        # 给这套测线自己起一个临时 SQLite，绝不碰开发库那台共享 RDS。
+        self.tmpdir = tempfile.mkdtemp(prefix="surface_")
+        self._saved = {k: os.environ.get(k) for k in ("FLOW_DB_URL", "API_KEY")}
+        os.environ["FLOW_DB_URL"] = "sqlite+aiosqlite:///" + os.path.join(
+            self.tmpdir, "surface.db").replace("\\", "/")
+        os.environ["API_KEY"] = "sk-surface-test"
+        from common import settings, task_db
+        await task_db.init_db()
+        settings.invalidate()
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app),
+            base_url="http://svc", timeout=10)
+
+    async def asyncTearDown(self) -> None:
+        await self.client.aclose()
+        from common import settings, task_db
+        await task_db.dispose_db()
+        settings.invalidate()
+        for key, val in self._saved.items():
+            if val is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = val
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    async def _get(self, path: str, **kw) -> httpx.Response:
+        return await self.client.get(path, **kw)
+
+    async def test_upstream_surface_is_gone(self) -> None:
+        for path in BLOCKED:
+            r = await self._get(path)
+            self.assertEqual(r.status_code, 404, f"{path} 还能打到（{r.status_code}）")
+
+    async def test_our_surface_still_answers(self) -> None:
+        """这些口的状态码本身由各自的鉴权决定，这里钉的是「没被白名单误杀」。"""
+        self.assertIn((await self._get("/api/flow/list")).status_code, (200, 401),
+                      "业务口被白名单误杀了")
+        self.assertEqual((await self._get("/api/admin/session")).status_code, 200)
+        self.assertIn((await self._get("/web/")).status_code, (200, 307))
+        self.assertIn((await self._get("/h5/")).status_code, (200, 307, 404))
+
+    async def test_healthz_says_only_ok(self) -> None:
+        r = await self._get("/healthz")
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(set(body), {"status"}, f"探活口多给了字段：{set(body)}")
+        text = r.text.lower()
+        for leak in ("version", "component", "storage", "message_bus", "2.0."):
+            self.assertNotIn(leak, text, f"/healthz 里漏了 {leak!r}")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

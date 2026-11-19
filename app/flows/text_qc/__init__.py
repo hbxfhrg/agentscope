@@ -9,6 +9,7 @@ FLOW_META = {
     "name": "文本质检",
     "description": "文本输入 → 抽取 → 并行质检 → 报告（无需录音/文件）",
     "input": "text",
+    "input_hint": "粘贴待质检文本（支持长文本）…",
 }
 
 __all__ = ["build_flow", "FLOW_META"]

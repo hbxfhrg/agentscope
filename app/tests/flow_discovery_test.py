@@ -24,7 +24,7 @@ _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
-from flows import FLOW_REGISTRY, discover_flows, get_flow  # noqa: E402
+from flows import FLOW_REGISTRY, discover_flows, get_flow, list_flows  # noqa: E402
 
 PROBE_KEY = "zz_probe_flow"
 PROBE_DIR = os.path.join(_APP_ROOT, "flows", PROBE_KEY)
@@ -174,6 +174,32 @@ class DiscoverFlowsTest(unittest.TestCase):
                     "passenger_flow", "tag_extract", "asr_transcribe",
                     "pia_necessity", "pia_prefill", "pia_prereview"):
             self.assertIn(key, FLOW_REGISTRY)
+
+    def test_unshipped_flows_lose_only_the_board_entry(self) -> None:
+        """PIA 三条本项目不接：入口清单里不该有，但提交和执行照旧。
+
+        隐藏动的是 ``list_flows()`` 这一份，不是 ``FLOW_REGISTRY`` —— 任务表里跑过的
+        行、worker 认领、``app/mcp_server/`` 那三个工具（本部署不挂 /mcp，包还在）都按
+        注册表查，把目录删掉等于连账一起切。
+        """
+        keys = {f["key"] for f in list_flows()}
+        for pia in ("pia_necessity", "pia_prefill", "pia_prereview"):
+            self.assertIn(pia, FLOW_REGISTRY, "流程本体还在，历史任务才查得到")
+            self.assertNotIn(pia, keys, "看板入口该撤下来")
+            self.assertIsNotNone(get_flow(pia), "撤的是入口，不是 build_flow")
+
+    def test_text_input_flows_each_say_what_to_paste(self) -> None:
+        """吃文本的流程每条自己说「贴什么」：这几条要贴的东西根本不一样。
+
+        以前运行台写死一句「粘贴待质检文本」，报警那条（要 JSON 报文）和标签提取那条
+        （要整段对话）读到的都是别家的话。
+        """
+        hinted = {f["key"]: f.get("input_hint", "") for f in list_flows()
+                  if f["input"] == "text"}
+        self.assertTrue(hinted, "清单里没有吃文本的流程了？")
+        for key, hint in hinted.items():
+            self.assertTrue(hint.strip(), f"{key} 没写 input_hint")
+        self.assertGreater(len(set(hinted.values())), 1, "几条流程共用一句话，等于没分")
 
 
 class RescanApiTest(IsolatedAsyncioTestCase):

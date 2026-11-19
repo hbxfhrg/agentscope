@@ -551,16 +551,23 @@ class RecognizeContractTest(_AlarmBase):
             "image_url": "http://img/contract.jpg", "event_id": "ev-contract",
             "captured_at": "2026-11-05T23:00:00+08:00",
             "config": {"focus_events": ["人员进入"]}}))
-        self.assertEqual(set(data), declared | {"task_id", "elapsed_ms", "usage",
-                                                "queue_pending", "queue_running", "throttle"})
+        # display 是「带 lang 才有」的一格（11-19 加的显示名层），这一条请求没带 lang，
+        # 所以期望集合要把它剔掉 —— 而不是让代码在中文场景下也吐一个空 dict。
+        # 带 lang 时它长什么样，钉在 alarm_lang_test.RecognizeDisplayApiTest。
+        base = declared - {"display"}
+        self.assertEqual(set(data), base | {"task_id", "elapsed_ms", "usage",
+                                           "queue_pending", "queue_running", "throttle"})
+        self.assertNotIn("display", data, "不带 lang 时这格不该出现（老调用方形状零变化）")
         self.assertEqual(data["captured_at"], "2026-11-05T23:00:00+08:00")
 
         got = self.data(await self.client.get("/api/ai/recognize/ev-contract"))
-        self.assertEqual(set(got["result"]), declared)
+        self.assertEqual(set(got["result"]), base)
+        self.assertNotIn("display", got["result"], "查询口同一口径：不带 lang 就不给这格")
 
         row = await task_repo.get(data["task_id"])
         payload = callback.build_payload(row, result=await outward.public_result(row))
-        self.assertEqual(set(payload["result"]), declared)
+        self.assertEqual(set(payload["result"]), base)
+        self.assertNotIn("display", payload["result"], "回调体同一口径：不带 lang 就不给这格")
         # 档位跟着结果发出去（11-18）：三档单价差一个数量级，只给 token 数换不出钱。
         # 发的是实际跑的型号名，不是请求里那个档位词——换备用档、我们升级型号都看得见。
         self.assertEqual(data["model"], llm_client.default_vl_model())

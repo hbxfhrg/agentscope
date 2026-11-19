@@ -2,19 +2,40 @@ import axios from "axios";
 
 // 统一在请求头带 X-User-ID（后端用）。dev 时由 vite proxy 转发到 :8000。
 //
-// 这个文件里不再有「凭证」那一格。以前前端要在本机 localStorage 存两样东西：一把
-// 接口密钥（每个请求都带 X-API-Key）和一串登录 token（写接口带 X-Admin-Token），
-// 于是「能不能登进来」取决于这台浏览器里有没有那两串 —— 换台电脑就得重登，别人
-// 连门都摸不到，而且同源页面一旦被人塞进脚本就能把它们读走。
+// 这个文件里不再有「凭证」那一格 —— 除了下面这把**入口密钥**，口径和租户门户那把
+// ``qk-`` 完全一致：使用者自己输一次、只存这台浏览器的 localStorage、源码和 bundle
+// 里不带明文、换台电脑要重输。为什么非得留这一格：后端设了 ``API_KEY`` 时，浏览器
+// 连「输口令」这一步都摸不到（``/api/admin/session`` 和 ``/api/admin/passcode`` 都在
+// ``/api/*`` 里，先被入口密钥挡掉），登录页于是永远显示成读不到状态。本机 :8000 没设
+// ``API_KEY`` 才一直没暴露这件事 —— 交付环境必然要设，所以这一格是交付必需的。
 //
-// 现在登录只输后台口令；口令换来的会话是服务端 ``flow_admin_sessions`` 里的一行，
+// 登录态本身仍然不进本机：口令换来的会话是服务端 ``flow_admin_sessions`` 里的一行，
 // 浏览器拿到的是一枚 HttpOnly cookie（JS 读不到），axios 和 EventSource 都会自动带。
-// 前端不再持有任何凭证，也就没有「本机存了才登得进」这件事。
 export const client = axios.create({ headers: { "X-User-ID": "demo" } });
 
-// 老那一版在这台浏览器里存过两串东西（一把接口密钥、一个 token 和它的过期时间）。
+const ENTRY_KEY_STORE = "qc.entry_key";
+
+export function getEntryKey() {
+  return localStorage.getItem(ENTRY_KEY_STORE) || "";
+}
+
+export function setEntryKey(v) {
+  const val = (v || "").trim();
+  if (val) localStorage.setItem(ENTRY_KEY_STORE, val);
+  else localStorage.removeItem(ENTRY_KEY_STORE);
+}
+
+// 没填过就不带这个头：后端没设 API_KEY 时匿名放行，多带一个空头反而像配错了钥匙。
+client.interceptors.request.use((cfg) => {
+  const key = getEntryKey();
+  if (key) cfg.headers["X-API-Key"] = key;
+  return cfg;
+});
+
+// 老那一版在这台浏览器里存过两串东西（一个 token 和它的过期时间）。
 // 新代码一处都不读它们，但明文还躺在 localStorage 里 —— 「本机不留凭证」要连这些残留
-// 一起清掉才成立。租户门户那把 qk- 钥匙不在此列：那一屏是另一套凭证，按设计存在本机。
+// 一起清掉才成立。``qc.api_key`` 这一格现在由上面那个有名字的入口密钥位接管，
+// 旧键名仍然清掉，免得两把钥匙并存分不清哪把在生效。
 ["qc.api_key", "qc.admin_token", "qc.admin_token.exp"].forEach((k) => localStorage.removeItem(k));
 
 // ---------------------------------------------------------------------------

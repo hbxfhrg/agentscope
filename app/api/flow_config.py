@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 
 from fastapi import APIRouter, Query, Request
@@ -107,11 +108,13 @@ async def config_nodes(type: str = Query("tag_extract")) -> dict:
     只列不改：页面拿这份清单渲染「哪一段被改过」，改之前先看清左边是代码默认值、
     右边是自己写的那一版。
     """
-    await po.load()
-    await fpr.load()
     mod, why = _parts_module(type)
     if mod is None:
         return fail_envelope(why)
+    # 三份读取各打一次开发库：实测每次 200~950 ms 墙上时间，其中 SQL 只占 40~90 ms，
+    # 剩下的都是连接往返。串行下来就是「参数读取中…」那一秒，所以一起发出去，
+    # 墙上时间取最慢的那一个。
+    _, _, last_run = await asyncio.gather(po.load(), fpr.load(), _last_run(type))
     try:
         nodes = mod.nodes()
     except Exception as exc:
@@ -153,7 +156,7 @@ async def config_nodes(type: str = Query("tag_extract")) -> dict:
         "stamps": po.stamps_of(type),
         # 这条流程最近一次运行：给「我改完到底跑过没有」一个对得上的时间点。
         # 只有「最后一次改动晚于它」这一种判断有用，所以只回一行，不列历史任务。
-        "last_run": await _last_run(type),
+        "last_run": last_run,
         # 提示词变量清单：模板段那里要说「这段能用的是 ids / dim_defs / dialogue，
         # 另外这条流程还有 品牌名」，那句话的名字和值都从这儿现给。写死一份的话，
         # 换一条流程（或加一个变量）页面就开始说假话。
@@ -667,10 +670,10 @@ async def config_params_get(type: str = Query("tag_extract")) -> dict:
     * 别名类的 ``resolved`` —— 值现取（设置中心那一层或节点档位回落链），本表永不存
       副本，所以页面上看到的就是下一次调用真会用的那个。
     """
-    await po.load()
-    await fpr.load()
     if type not in FLOW_REGISTRY:
         return fail_envelope(f"找不到流程: {type}")
+    # 同 config_nodes：这两份读取各一个往返，没有先后依赖，一起发。
+    await asyncio.gather(po.load(), fpr.load())
     hooks = _param_hooks(type)
     usage = hooks["usage"] or {}
     items = []

@@ -31,6 +31,7 @@ FLOW_META = {
     "name": "PIA 表单预填写",
     "description": "OA 表单 + 附件材料 → 活动要素抽取 → 逐问并行判定 → 出处逐字核验 → 预填清单（每问带结论/理由/出处/置信度）",
     "input": "json",
+    "internal": True,  # 同 pia_necessity：本项目不接，只撤看板入口
     # 这里刻意不声明 "api"：理由同 ``pia_necessity`` —— 对外专属入口（/api/pia/*）建好之前，
     # 写了只会让编排台「接口示例」那一屏标成「入口写了但调不通」。
     #

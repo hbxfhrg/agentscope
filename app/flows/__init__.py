@@ -46,15 +46,19 @@ def _register(name: str) -> tuple[str, str]:
         "name": meta.get("name", name),
         "description": meta.get("description", ""),
         "input": meta.get("input", "file"),  # 默认需要文件
+        # 可选：运行台输入框那句提示。要吃文本的流程各家要贴的东西不一样（报警是 JSON
+        # 报文、标签提取是整段对话），所以由流程自己说，前端不猜。
+        "input_hint": meta.get("input_hint", ""),
         "api": meta.get("api", ""),  # 可选：同步调用接口地址（供前端展示）
         # 可选：对外结果声明（输出节点 + 字段白名单），见 :mod:`common.outward`。
         # 声明了它，回调体和直调回执只给这些字段；没声明的流程照旧给全部步骤正文。
         "output": meta.get("output") or {},
         # 可选：结果出口带不带用量那格（按条结算的口才声明），见 :mod:`common.outward`。
         "usage_outward": bool(meta.get("usage_outward")),
-        # 工具流程（如提示词拆解）标 internal：照样能被 worker 执行、照样进任务表，
-        # 只是不在编排台的流程卡片里出现 —— 那张卡片回答的是「拿这段数据跑哪条业务」，
-        # 而工具流程的输入是一份配置、产物是一行草稿，摆在旁边只会让人点开去找数据。
+        # 不给看板入口的流程标 internal，两类：工具流程（提示词拆解）和本项目不接的业务
+        # 流程（PIA 三条）。它们照样能被 worker 执行、照样进任务表 —— 这张卡片回答的是
+        # 「拿这段数据跑哪条业务」，工具流程的输入是一份配置、不接的流程压根不该被点到，
+        # 摆在旁边只会让人点开去找数据。
         "internal": bool(meta.get("internal")),
         "build": build,
     }
@@ -109,9 +113,9 @@ if _boot["failed"]:
 
 
 def list_flows() -> list[dict]:
-    """业务流程的清单（供前端下拉/卡片）。标了 ``internal`` 的工具流程不在这里。
+    """业务流程的清单（供前端下拉/卡片）。标了 ``internal`` 的流程不在这里。
 
-    工具流程照样能提交、照样进任务表（``/api/ai/tasks`` 查的是 ``FLOW_REGISTRY``，
+    隐藏的流程照样能提交、照样进任务表（``/api/ai/tasks`` 查的是 ``FLOW_REGISTRY``，
     不是这份清单），只是不给它一个「跑数据」的入口 —— 隐藏的是入口，不是它跑过的账。
     """
     return [
@@ -120,6 +124,7 @@ def list_flows() -> list[dict]:
             "name": v["name"],
             "description": v["description"],
             "input": v["input"],
+            "input_hint": v.get("input_hint", ""),
             "api": v.get("api", ""),
         }
         for v in FLOW_REGISTRY.values() if not v.get("internal")

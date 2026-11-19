@@ -54,18 +54,45 @@ function Login({ onDone }) {
   const [pass, setPass] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  // 后端设了 API_KEY 时，浏览器必须先带这把入口密钥才摸得到 /api/*（包括读状态和
+  // 输口令这两步）。没这一格，交付环境的登录页就永远停在「读不到后台状态」。
+  const [needKey, setNeedKey] = useState(false);
+  const [keyInput, setKeyInput] = useState(api.getEntryKey());
+
+  // 401 有两种完全不同的原因：入口密钥没带对，和口令不对。合成一句「口令不正确」
+  // 会让人反复重输口令 —— 那台测试 ECS 第一次打开就是这么卡住的。
+  function whyFailed(e) {
+    const st = e.response && e.response.status;
+    const body = (e.response && e.response.data) || {};
+    const why = `${body.error || ""} ${body.detail || ""}`;
+    if (st === 401 && /api.?key|入口密钥|api key/i.test(why)) {
+      setNeedKey(true);
+      return "这台后端设了入口密钥（API_KEY）：先把它填进来，才谈得上输口令";
+    }
+    if (st === 401) return "口令不正确";
+    return `连不上后端：${e.message}`;
+  }
 
   const probe = useCallback(async () => {
     setErr("");
     try {
       const r = await api.adminSession();
       if (r && r.ok) {
+        // 11-19 起 passcode_set 对匿名调用回 null（不再无条件说「口令设过没有」）。
+        // 读到 null 就是「得先证明自己是自己人」：摆出入口密钥那一格，
+        // 填对之后再探一次，那时才拿得到 true/false。
+        if (r.data.passcode_set === null || r.data.passcode_set === undefined) {
+          setNeedKey(true);
+          setErr("这台后端要先验一把入口密钥，才告诉你后台口令设过没有");
+          setPasscodeSet(null);
+          return;
+        }
         setPasscodeSet(!!r.data.passcode_set);
         return;
       }
       setErr(r.error || "读不到后台状态");
     } catch (e) {
-      setErr(`连不上后端：${e.message}`);
+      setErr(whyFailed(e));
     }
     setPasscodeSet(null);
   }, []);
@@ -73,6 +100,12 @@ function Login({ onDone }) {
   useEffect(() => {
     probe();
   }, [probe]);
+
+  async function saveKey() {
+    api.setEntryKey(keyInput);
+    setErr("");
+    await probe();
+  }
 
   async function enter() {
     setBusy(true);
@@ -88,10 +121,8 @@ function Login({ onDone }) {
       }
       onDone();
     } catch (e) {
-      // 口令错是 401，axios 会抛出来；这里换成一句人话，别把
-      // "Request failed with status code 401" 摆在登录框下面。
-      setErr(e.response && e.response.status === 401
-        ? "口令不正确" : `连不上后端：${e.message}`);
+      // 后端那句人话原样显示；口令错才回「口令不正确」。
+      setErr(whyFailed(e));
     } finally {
       setBusy(false);
     }
@@ -120,8 +151,10 @@ function Login({ onDone }) {
         <div style={{ fontSize: 17, fontWeight: 600, marginBottom: 4 }}>流程后台</div>
         <div style={{ fontSize: 12, color: C.mute, marginBottom: 16, lineHeight: 1.7 }}>
           后台口令一道门。口令换来的会话存在服务端（<code>flow_admin_sessions</code> 里的一行），
-          浏览器只拿一枚 HttpOnly cookie —— 本机不留任何凭证，换台电脑或换个浏览器，
+          浏览器只拿一枚 HttpOnly cookie —— 登录态不留本机，换台电脑或换个浏览器，
           口令对了就登得进来。谁登着、什么时候踢掉某一台，在「设置 → 后台口令」里。
+          唯一可能留在本机的是上面那格入口密钥：后端设了 <code>API_KEY</code> 才要填，
+          填一次存本机，源码和构建产物里都没有明文。
         </div>
 
         <div style={{ margin: "0 0 12px", fontSize: 12 }}>
@@ -133,6 +166,23 @@ function Login({ onDone }) {
             <Badge color={C.amber}>首次使用：接下来输入的这串会成为后台口令</Badge>
           )}
         </div>
+
+        {(needKey || keyInput) && (
+          <Field label="入口密钥（这台后端设了 API_KEY 才要填，只存这台浏览器）">
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                type="password"
+                value={keyInput}
+                onChange={(e) => setKeyInput(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && keyInput.trim() && saveKey()}
+                style={{ ...inputStyle, flex: 1 }}
+              />
+              <Btn tone="primary" onClick={saveKey} disabled={!keyInput.trim()}>
+                保存并重试
+              </Btn>
+            </div>
+          </Field>
+        )}
 
         {passcodeSet !== null && (
           <Field label={passcodeSet ? "后台口令" : "设置后台口令（≥6 位）"}>

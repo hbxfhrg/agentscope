@@ -128,6 +128,9 @@ async def receive_alarm(ctx: dict) -> StepResult:
         "captured_at": payload.get("captured_at"),
         "event_id": payload.get("event_id"),
         "device_id": payload.get("device_id"),
+        # lang 必须在这一步往下带：match_rules 读的是这一步的输出，不是请求体 ——
+        # 11-19 公网复验时接口二的 display 一直没出现，就是漏在这一格。
+        "lang": core.normalize_lang(payload.get("lang")),
         "image_width": _dim(payload.get("image_width")),
         "image_height": _dim(payload.get("image_height")),
         "model_tier": tier,
@@ -173,9 +176,11 @@ async def perceive_image(ctx: dict) -> StepResult:
             # 传进来的是 core.perceive 本体，值域清洗与回灌重试都还是那一套，不另写一份。
             p = await tiles.perceive_stitched(image_url, a.get("image_file_id") or "", grid,
                                               region=region, usage_out=usage,
+                                              lang=core.normalize_lang(a.get("lang")),
                                               perceive=core.perceive, **llm)
         else:
-            p = await core.perceive(image_url, region=region, usage_out=usage, **llm)
+            p = await core.perceive(image_url, region=region, usage_out=usage,
+                                      lang=core.normalize_lang(a.get("lang")), **llm)
     except ec.AlarmError as e:
         # 三次都没出合规结果 = 三次真打了模型。桶在调用方手里，异常照样把钱留在原地。
         return StepResult.fail(e.as_text(), valuetype="json", data=billed(usage))
@@ -201,7 +206,8 @@ async def check_time_window(ctx: dict) -> StepResult:
       requires=["perceive_image", "check_time_window"])
 async def match_rules(ctx: dict) -> StepResult:
     a, p = ctx["receive_alarm"], ctx["perceive_image"]
-    data = core.match(p, a["config"] or {}, a.get("captured_at"), tz=_tz())
+    data = core.match(p, a["config"] or {}, a.get("captured_at"), tz=_tz(),
+                      lang=core.normalize_lang(a.get("lang")))
     data["event_id"] = a.get("event_id")
     data["device_id"] = a.get("device_id")
     data["image_width"] = a.get("image_width")

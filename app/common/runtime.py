@@ -59,6 +59,13 @@ async def start_runtime() -> Runtime | None:
     #  管理页全部 500 —— 关掉运行时只是不拉 worker，不该把库也关掉。）
     await task_db.init_db()
     await settings.load(force=True)
+    # 引导口令：库里还没有口令时，拿 .env 的 ADMIN_PASSCODE 建一个。
+    # ``settings.ensure_passcode()`` 本来就是为这一步写的，但全仓库没人调用它 ——
+    # 结果是「新库 + .env 明明写了口令」的部署（宏视那台就是这样）打开后台还是
+    # 「首次使用」那一屏。库里已有口令就一概不动：改 env 不该把已设过的口令顶掉。
+    bootstrap = (os.environ.get("ADMIN_PASSCODE") or "").strip()
+    if bootstrap and await settings.ensure_passcode(bootstrap):
+        print("[runtime] 后台口令由 .env 引导写入（库里原先没有这一格）", flush=True)
     # 提示词分段覆盖和设置中心一个节奏：启动读一遍，之后靠 TTL 跟上页面上的改动
     await prompt_overrides.load(force=True)
     from common import models

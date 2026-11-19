@@ -83,6 +83,27 @@ async def longterm_memory_factory(
     ]
 
 
+def _extra_middlewares():
+    """跨域中间件按来源白名单开，不再 ``allow_origins=["*"]`` 一把全放。
+
+    为什么默认干脆不加：管理台是**同源**托管在本服务的 ``/web`` 下的，浏览器不会发跨域请求；
+    宏视那侧是服务器对服务器调我们的接口，也不经过 CORS。上一版写成通配，等于让任意网页
+    都能带着 ``x-user-id`` 这个身份头来请求（11-19 渗透报告的第 4 条）。
+    真要跨域部署，把来源写进 ``CORS_ALLOW_ORIGINS``（逗号分隔）再重启，
+    只放列出来的那几个源，``allow_headers`` 也跟着收窄成实际用到的三个。
+    """
+    origins = [o.strip() for o in os.getenv("CORS_ALLOW_ORIGINS", "").split(",") if o.strip()]
+    if not origins:
+        return []
+    return [Middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["X-API-Key", "X-User-ID", "Content-Type"],
+        allow_credentials=False,
+    )]
+
+
 app = create_app(
     storage=storage,
     message_bus=InMemoryMessageBus(),
@@ -160,14 +181,7 @@ so anything you want them to see MUST be sent through `TeamSay`.""",
     # Long-term memory. The default PER_AGENT workspace isolation makes
     # the memory survive across sessions of the same agent.
     extra_agent_middlewares=longterm_memory_factory,
-    extra_middlewares=[
-        Middleware(
-            CORSMiddleware,
-            allow_origins=["*"],
-            allow_methods=["*"],
-            allow_headers=["*"],
-        ),
-    ],
+    extra_middlewares=_extra_middlewares(),
     channels=[
         DingTalkChannel,
         DiscordChannel,
@@ -182,6 +196,13 @@ so anything you want them to see MUST be sent through `TeamSay`.""",
 # ---------------------------------------------------------------------------
 from api import routers
 from api._errors import install as install_error_shape
+from api._surface import SurfaceAllowlist
+
+# 入口面白名单：只有 /api/*、/web、/h5、/healthz 进得来，其余（上游控制台那二十多个
+# 端点、/docs、/openapi.json、/health）在中间件这一层就 404。见 api/_surface.py。
+# 用 add_middleware 而不是塞进 create_app：Starlette 的 add_middleware 是往外层加，
+# 这一层必须比鉴权、CORS 都更外，才有「压根没这个口」的效果。
+app.add_middleware(SurfaceAllowlist)
 
 for _router in routers:
     app.include_router(_router)
@@ -190,23 +211,25 @@ for _router in routers:
 install_error_shape(app)
 
 
-# ---------------------------------------------------------------------------
-# MCP 反向发布：四条 PIA 工具挂在同一个进程的 /mcp 上（Streamable HTTP）。
-# 这一层是壳 —— 工具内部回打的就是上面那套受理接口，判定逻辑一格都不在这里重写，
-# 所以外部 Agent 拿到的结果和 OA 回调拿到的是同一份算法算出来的（见 app/mcp_server/）。
-# ---------------------------------------------------------------------------
-from mcp_server import (
-    MOUNT_PATH,
-    BareMountPath,
-    attach as mcp_attach,
-    build_mcp_app,
-    mcp_lifespan,
-)
+@app.get("/healthz")
+async def healthz() -> dict:
+    """部署侧探活：只回一个 ``ok``。
 
-_mcp_app = build_mcp_app()
-mcp_attach(app)          # 工具自调用要打的就是这个 app
-app.add_middleware(BareMountPath, path=MOUNT_PATH)  # 外部客户端地址常写到 /mcp 为止
-app.mount(MOUNT_PATH, _mcp_app, name="mcp")
+    上游那个 ``/health`` 会连带报应用版本和 12 个内部组件的状态（渗透报告第 6 条），
+    那是给开发控制台看的，不是给公网看的。这一格是发布面上的替代品：负载均衡只问一句
+    「活着吗」，答「活着」就够了。
+    """
+    return {"status": "ok"}
+
+
+# ---------------------------------------------------------------------------
+# MCP 反向发布：本项目不挂载。
+# ``app/mcp_server/`` 那层壳发的是 PIA 三条能力（判断要不要做评估 / 预填写 / 合规预审），
+# 对客只走接口一、接口二两条 HTTP，宏视侧没有 MCP 客户端。留着等于在部署里多开一个
+# 没人用的入口，所以这里不 ``mount``：包本身、30 例测线、三条流程本体和历史任务照旧，
+# 哪天要接外部 Agent，把 ``build_mcp_app()`` + ``mcp_attach(app)`` + ``add_middleware``
+# + ``app.mount(...)`` 四行装回来即可（``PIA`` 那三条已标 ``internal``，看板不会出现）。
+# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -269,17 +292,14 @@ _inner_lifespan = app.router.lifespan_context
 @asynccontextmanager
 async def _lifespan_with_runtime(app_instance):
     async with _inner_lifespan(app_instance):
-        # 被 mount 的子应用不会被父应用代跑 lifespan：MCP 那一层的会话管理器
-        # 少了这一步就不启动，握手直接炸成「Session manager is not running」。
-        async with mcp_lifespan(_mcp_app):
-            try:
-                await flow_runtime.start_runtime()
-            except Exception as e:  # DB 不通时不阻断启动：接口照样能起，任务留在库里等恢复
-                print(f"[runtime] 启动失败，任务不会自动执行: {e}", flush=True)
-            try:
-                yield
-            finally:
-                await flow_runtime.stop_runtime()
+        try:
+            await flow_runtime.start_runtime()
+        except Exception as e:  # DB 不通时不阻断启动：接口照样能起，任务留在库里等恢复
+            print(f"[runtime] 启动失败，任务不会自动执行: {e}", flush=True)
+        try:
+            yield
+        finally:
+            await flow_runtime.stop_runtime()
 
 
 app.router.lifespan_context = _lifespan_with_runtime

@@ -38,6 +38,7 @@ FLOW_META = {
     "name": "PIA 合规预审核",
     "description": "已填表单 + 材料 → 第一级确定性检查（零漏报）+ 第二级语义审查（三态判定 + 出处逐字核验）→ 风险建议与表单位置索引；带 base_task_id 时只重审受影响的那几问",
     "input": "json",
+    "internal": True,  # 同 pia_necessity：本项目不接，只撤看板入口
     # 这里刻意不声明 "api"：理由同 ``pia_necessity`` —— 对外专属入口（/api/pia/*）建好之前，
     # 写了只会让编排台「接口示例」那一屏标成「入口写了但调不通」。
     #

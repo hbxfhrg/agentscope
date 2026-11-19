@@ -31,6 +31,7 @@ _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
+from api import _gate as gate
 from common import admin_sessions, code_stamp, result_refs, retention, settings, task_db, task_repo, worker  # noqa: E402
 from common.task_db import utcnow  # noqa: E402
 
@@ -828,6 +829,170 @@ class AdminApiTest(IsolatedAsyncioTestCase):
         await settings.reset(["FLOW_RETRY_BACKOFF"])
         self.assertEqual(settings.get_ints("FLOW_RETRY_BACKOFF"),
                          (30, 120, 600, 1800, 7200))
+
+
+class LoginGateTest(IsolatedAsyncioTestCase):
+    """登录那道门：连错要被限，匿名不许读出口令配置状态。
+
+    渗透报告第 9 条的「77 次尝试零惩罚」和第 10 条「/api/admin/session 无条件回答
+    口令设过没有」都在这一套里钉住。限流按来源 IP 计（ASGITransport 下来源固定是
+    testserver），所以每条用例开头都要把账清一遍，别互相污染。
+    """
+
+    async def asyncSetUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp(prefix="login_gate_")
+        db_path = os.path.join(self.tmpdir, "gate.db").replace("\\", "/")
+        self._saved = {k: os.environ.get(k) for k in ("FLOW_DB_URL", "API_KEY", "FLOW_RUNTIME")}
+        os.environ["FLOW_DB_URL"] = f"sqlite+aiosqlite:///{db_path}"
+        os.environ["API_KEY"] = API_KEY
+        os.environ["FLOW_RUNTIME"] = "off"
+        await task_db.init_db()
+        await settings.load(force=True)
+        gate.reset()
+        self.app = _build_app()
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://svc",
+            headers={"X-API-Key": API_KEY}, timeout=10)
+
+    async def asyncTearDown(self) -> None:
+        await self.client.aclose()
+        for key, saved in self._saved.items():
+            if saved is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = saved
+        await task_db.dispose_db()
+        settings.invalidate()
+        admin_sessions.forget()
+        gate.reset()
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    async def _set_passcode(self, value: str) -> None:
+        r = await self.client.post("/api/admin/passcode", json={"old": None, "new": value})
+        self.assertTrue(r.json()["ok"], r.text)
+
+    async def test_repeated_failures_get_locked_out(self) -> None:
+        await self._set_passcode("right-123456")
+        codes = []
+        for i in range(gate.FAIL_LIMIT):
+            r = await self.client.post("/api/admin/login", json={"passcode": f"nope-{i}"})
+            codes.append(r.status_code)
+        self.assertEqual(codes, [401] * gate.FAIL_LIMIT, "锁之前每次都该是 401")
+
+        r = await self.client.post("/api/admin/login", json={"passcode": "right-123456"})
+        self.assertEqual(r.status_code, 429, r.text)
+        self.assertIn("Retry-After", r.headers, "要说清是暂时的、等多久")
+        self.assertLessEqual(int(r.headers["Retry-After"]), gate.LOCK_SECS)
+
+    async def test_a_success_clears_the_counter(self) -> None:
+        await self._set_passcode("right-123456")
+        for i in range(gate.FAIL_LIMIT - 1):
+            await self.client.post("/api/admin/login", json={"passcode": f"nope-{i}"})
+        ok = await self.client.post("/api/admin/login", json={"passcode": "right-123456"})
+        self.assertTrue(ok.json()["ok"], "差一次就锁，中间登成过一次就该清零")
+        again = await self.client.post("/api/admin/login", json={"passcode": "wrong-again"})
+        self.assertEqual(again.status_code, 401, "清零后不该接着把下一轮直接判锁")
+
+    async def test_anonymous_cannot_read_passcode_state(self) -> None:
+        """没带钥匙也没会话时，只看得到自己没登进来，看不到「口令设过没有」。"""
+        await self._set_passcode("right-123456")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://svc",
+            timeout=10) as anon:
+            body = (await anon.get("/api/admin/session")).json()["data"]
+        self.assertIsNone(body["passcode_set"], "匿名不许回布尔，回 null")
+        self.assertFalse(body["logged_in"], "logged_in 照旧给 —— 那是调用方自己的状态")
+
+        keyed = (await self.client.get("/api/admin/session")).json()["data"]
+        self.assertTrue(keyed["passcode_set"], "带对钥匙的部署侧探针要能读到真值")
+
+
+class PasscodeFromEnvTest(IsolatedAsyncioTestCase):
+    """.env 里的引导口令必须在新库上真的种下去。
+
+    这台机器上踩到的形状：宏视那台是全新库，``.env`` 明明写了 ``ADMIN_PASSCODE``，
+    打开后台却仍是「首次使用」那一屏 —— 因为 ``settings.ensure_passcode()`` 写好了
+    却没人调用。现在由 ``runtime.start_runtime()`` 在 ``settings.load`` 之后调它，
+    两条规矩要钉住：库里没有口令时种下并让 ``passcode_set`` 变 true；
+    库里已有口令时 env 一概不动（改了 ``.env`` 不该把已设过的口令顶掉）。
+    """
+
+    BOOT = "引导串-abc-1119"
+
+    async def asyncSetUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp(prefix="passcode_env_")
+        db_path = os.path.join(self.tmpdir, "pc.db").replace("\\", "/")
+        self._saved = {k: os.environ.get(k)
+                       for k in ("FLOW_DB_URL", "API_KEY", "FLOW_RUNTIME", "ADMIN_PASSCODE")}
+        os.environ["FLOW_DB_URL"] = f"sqlite+aiosqlite:///{db_path}"
+        os.environ["API_KEY"] = API_KEY
+        os.environ["FLOW_RUNTIME"] = "off"       # 引导口令和跑不跑 worker 无关
+        os.environ["ADMIN_PASSCODE"] = self.BOOT
+        await task_db.init_db()
+        await settings.load(force=True)
+        self.app = _build_app()
+
+    async def asyncTearDown(self) -> None:
+        for key, saved in self._saved.items():
+            if saved is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = saved
+        await task_db.dispose_db()
+        settings.invalidate()
+        admin_sessions.forget()
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    async def _session_flag(self) -> bool:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://svc",
+            headers={"X-API-Key": API_KEY}, timeout=10,
+        ) as one:
+            r = await one.get("/api/admin/session")
+        return bool((r.json().get("data") or {}).get("passcode_set"))
+
+    async def test_env_bootstraps_a_fresh_database(self) -> None:
+        from common import runtime
+
+        self.assertFalse(settings.passcode_hash(), "这套临时库本来就该没口令")
+        self.assertFalse(await self._session_flag())
+
+        await runtime.start_runtime()            # 幂等；off 模式也要走完引导
+
+        self.assertTrue(settings.passcode_hash(), "start_runtime 没把 env 引导口令种进库")
+        self.assertTrue(await self._session_flag(), "登录页该摆「后台口令」而不是「首次使用」")
+        # 种下去的是哈希，且那串原文真能登进来
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://svc",
+            headers={"X-API-Key": API_KEY}, timeout=10,
+        ) as one:
+            r = await one.post("/api/admin/login", json={"passcode": self.BOOT})
+            self.assertTrue(r.json().get("ok"), r.text[:120])
+            wrong = await one.post("/api/admin/login", json={"passcode": self.BOOT + "x"})
+            self.assertFalse(wrong.json().get("ok"))
+
+    async def test_existing_passcode_is_not_overridden_by_env(self) -> None:
+        from common import runtime
+
+        await runtime.start_runtime()
+        first = settings.passcode_hash()
+        self.assertTrue(first)
+
+        os.environ["ADMIN_PASSCODE"] = "另一串-1119"
+        settings.invalidate()
+        await settings.load(force=True)
+        await runtime.start_runtime()
+
+        self.assertEqual(settings.passcode_hash(), first, "env 改动把已设过的口令顶掉了")
+        # 旧口令仍然登得进、新写进 env 的那串登不进 —— 这就是「以库里那份为准」
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://svc",
+            headers={"X-API-Key": API_KEY}, timeout=10,
+        ) as one:
+            self.assertTrue((await one.post("/api/admin/login",
+                                            json={"passcode": self.BOOT})).json().get("ok"))
+            self.assertFalse((await one.post("/api/admin/login",
+                                             json={"passcode": "另一串-1119"})).json().get("ok"))
 
 
 if __name__ == "__main__":

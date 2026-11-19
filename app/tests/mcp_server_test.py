@@ -208,6 +208,37 @@ class ImportGuardTest(unittest.TestCase):
                                       "prereview_compliance", "get_task_result"))
         self.assertEqual(MOUNT_PATH, "/mcp")
 
+    def test_this_deployment_does_not_mount_it(self) -> None:
+        """壳发四条照旧，但本部署不挂 /mcp —— PIA 三条本项目不接，对客只有接口一/二。
+
+        钉的是「挂载」这一格：``app/mcp_server/`` 包本身、上面这些用例、三条 PIA 流程和
+        历史任务都保留，撤掉的是服务上的可达性（``main.py`` 那四行装配）。哪天要接外部
+        Agent，装配装回来时这一条会红 —— 那是提醒，不是拦人。
+
+        判据用手上的真握手而不是路由表：这版 fastapi 把 ``include_router`` 收成了
+        ``_IncludedRouter``，路由表里看不见业务路径，而 ``/mcp`` 那一格恰好被上游那个
+        同名接口占着（``GET /mcp`` → 400、``POST`` → 405），只有「握手能不能拿到
+        ``tools/list``」这句话是干净的。
+        """
+        import main
+
+        mounts = [getattr(r, "path", "") for r in main.app.routes
+                  if type(r).__name__ == "Mount"]
+        self.assertNotIn(MOUNT_PATH, mounts, "main.py 又把 /mcp 挂回来了")
+
+        async def _handshake(path: str) -> int:
+            import httpx
+
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),
+                                         base_url="http://svc", timeout=10) as c:
+                resp = await c.post(path, json={"jsonrpc": "2.0", "id": 1,
+                                                "method": "initialize", "params": {}})
+                return resp.status_code
+
+        for path in (MOUNT_PATH, MOUNT_PATH + "/"):
+            code = asyncio.run(_handshake(path))
+            self.assertNotEqual(code, 200, f"{path} 还回得来 MCP 会话")
+
 
 # ===========================================================================
 # 二、参数映射与回参裁剪（受理接口换成记录器）

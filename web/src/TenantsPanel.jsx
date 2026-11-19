@@ -377,14 +377,20 @@ export default function TenantsPanel() {
                   </td>
                   <td>
                     {(() => {
+                      // 三种状态都要有动作。上一版只在「已设」时给按钮，结果没设过的
+                      // 这家（宏视科技）屏幕上只有一个「未设」徽章 —— 想设置的人没有入口，
+                      // 只能去 curl，而这一格本来就是给超管在界面上办的。
                       const a = r.admin_account || {};
-                      if (!a.set) return <Badge color={C.mute}>未设</Badge>;
-                      if (!a.enabled) return <Badge color={C.red}>已停用</Badge>;
+                      const state = !a.set
+                        ? { label: "未设", tint: C.mute, action: "设置" }
+                        : !a.enabled
+                          ? { label: "已停用", tint: C.red, action: "重设并启用" }
+                          : { label: "已设", tint: C.green, action: "重置" };
                       return (
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                          <Badge color={C.green}>已设</Badge>
+                          <Badge color={state.tint}>{state.label}</Badge>
                           <Btn onClick={() => { setPassFor(r.tenant_id); setPassValue(""); }}>
-                            重置
+                            {state.action}
                           </Btn>
                         </span>
                       );
@@ -463,7 +469,7 @@ export default function TenantsPanel() {
                           type="password"
                           value={passValue}
                           onChange={(e) => setPassValue(e.target.value)}
-                          placeholder={`给「${r.name}」设管理口令（≥6 位，只写不读）`}
+                          placeholder={`给「${r.name}」设管理口令（≥6 位，只写不读；保存后这家的旧会话全部失效）`}
                           style={{ flex: 1, padding: "5px 8px", border: `1px solid ${C.line}`, borderRadius: 6 }}
                         />
                         <Btn tone="primary" onClick={savePasscode}>保存</Btn>

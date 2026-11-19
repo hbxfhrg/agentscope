@@ -217,12 +217,12 @@ function Login({ onDone }) {
           </Field>
         )}
 
-        <Field label="租户（不填 = 超级管理员；填租户 ID 或名称）">
+        <Field label="登录名（不填 = 超级管理员）">
           <input
             type="text"
             value={tenantName}
             onChange={(e) => setTenantName(e.target.value)}
-            placeholder="例如 tn_1a2b3c4d5e6f7a8b 或「南网测试租户」"
+            placeholder="租户管理员的登录名，由超管在「租户与密钥」里设置"
             style={{ ...inputStyle, width: "100%" }}
           />
         </Field>

@@ -408,6 +408,46 @@ class FlowAdminSessionRow(Base):
     )
 
 
+class FlowTenantKeyRow(Base):
+    """一家租户的一把 API Key：一行一把，可以多把并存。
+
+    为什么要拆开：原先 ``flow_tenants.key_hash`` 一格一把，于是「给 OA 一把、给报表
+    任务一把、给外包联调一把」做不到 —— 要么共用一把（泄露时无法单独停，轮换时两边
+    一起断），要么再开一家租户（那家就多算一份，账单和归属都失真）。
+
+    只存 SHA-256 哈希与前缀，原文只在发放那一次返回；``status`` 停用不删行，
+    老任务上的归属才查得到名字。
+    """
+
+    __tablename__ = "flow_tenant_keys"
+
+    key_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment="钥匙ID")
+    tenant_id: Mapped[str] = mapped_column(String(32), nullable=False, comment="归属租户")
+    label: Mapped[str | None] = mapped_column(String(64), comment="用途说明（给谁用的）")
+    key_hash: Mapped[str] = mapped_column(
+        String(64), nullable=False, unique=True, comment="密钥哈希，认钥匙就靠它",
+    )
+    key_hint: Mapped[str | None] = mapped_column(String(16), comment="前缀，只用于认人")
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="enabled", comment="enabled|revoked",
+    )
+    created_by: Mapped[str | None] = mapped_column(String(64), comment="发放人")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, comment="发放时间",
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime, comment="最近一次用这把钥匙的时间",
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime, comment="停用时间（空=还在用）",
+    )
+
+    __table_args__ = (
+        Index("ix_tenant_keys_tenant", "tenant_id", "status"),
+        {"comment": "租户API Key表（一家多把）"},
+    )
+
+
 class FlowAdminAccountRow(Base):
     """租户管理员的登录账号：一家租户一个管理口令。
 
@@ -424,6 +464,15 @@ class FlowAdminAccountRow(Base):
     tenant_id: Mapped[str] = mapped_column(
         String(32), primary_key=True, comment="租户ID（一家一个管理口令）",
     )
+    # 登录名：给人记的那个，全局唯一。为什么必须有 —— 上一版登录要填
+    # ``tn_97225ff149ef0a6a`` 这串租户 ID，没人记得住，也没人能从记忆里推出它。
+    # 可空是给这一版之前已经存在的账号行留的（那些行只能按租户 ID 登）。
+    # 唯一性走 __table_args__ 里的**具名约束**，不用列级 ``unique=True``：列级约束在表已经
+    # 存在时不会被 ``_ensure_schema`` 认成待补对象，于是老库上会出现「有列、没唯一索引」——
+    # 两个租户抢同一个登录名，后登进去的那个读的是前一家的数据，这种错只在运行时才露头。
+    username: Mapped[str | None] = mapped_column(
+        String(64), comment="管理员登录名（全局唯一，可空=只能按租户 ID 登）",
+    )
     passcode_hash: Mapped[str] = mapped_column(
         String(160), nullable=False, comment="PBKDF2 加盐哈希，不可回读",
     )
@@ -438,7 +487,10 @@ class FlowAdminAccountRow(Base):
         DateTime, default=utcnow, onupdate=utcnow, comment="最近一次改口令时间",
     )
 
-    __table_args__ = ({"comment": "租户管理员账号表"},)
+    __table_args__ = (
+        UniqueConstraint("username", name="uq_flow_admin_accounts_username"),
+        {"comment": "租户管理员账号表"},
+    )
 
 
 class FlowPromptOverrideRow(Base):
@@ -604,7 +656,14 @@ class FlowTenantRow(Base):
 
     tenant_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment="租户ID")
     name: Mapped[str] = mapped_column(String(64), nullable=False, comment="租户名")
-    key_hash: Mapped[str] = mapped_column(String(64), nullable=False, comment="密钥哈希")
+    # 11-19 起：一家可以有多把钥匙，**认钥匙只读 flow_tenant_keys**。这两列留着只因为
+    # 它们是 NOT NULL + 唯一索引，而开发库那个账号没有 ALTER 权限 —— 当场改列会让本机
+    # 启动直接抛 SchemaBlocked。所以现在的写法是「主钥匙同步写在这里 + 全部钥匙写在新表」，
+    # 读路径一律走新表。等 DMS 有窗口时跑这两句收尾（顺序：先删索引再删列）：
+    #   ALTER TABLE flow_tenants DROP INDEX uq_flow_tenants_key_hash;
+    #   ALTER TABLE flow_tenants DROP COLUMN key_hash, DROP COLUMN key_hint;
+    # 然后把 tenants.py 里 _mirror_primary_key 那一步删掉。
+    key_hash: Mapped[str] = mapped_column(String(64), nullable=False, comment="主密钥哈希（遗留镜像）")
     key_hint: Mapped[str | None] = mapped_column(String(16), comment="密钥前缀")
     # enabled / disabled：只有 enabled 的密钥能用。
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="enabled",

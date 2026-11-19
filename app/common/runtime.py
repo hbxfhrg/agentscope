@@ -63,6 +63,15 @@ async def start_runtime() -> Runtime | None:
     # ``settings.ensure_passcode()`` 本来就是为这一步写的，但全仓库没人调用它 ——
     # 结果是「新库 + .env 明明写了口令」的部署（宏视那台就是这样）打开后台还是
     # 「首次使用」那一屏。库里已有口令就一概不动：改 env 不该把已设过的口令顶掉。
+    # 一家多把钥匙（11-19）：老列里那把先搬进 flow_tenant_keys，否则升级后
+    # 现存的调用方一把都认不出来 —— 那不是「结构没对齐」，是全线 401。
+    from common import tenants as _tenants
+
+    moved = await _tenants.migrate_legacy_keys()
+    if moved:
+        print(f"[runtime] 已把 {moved} 家租户的老钥匙搬进 flow_tenant_keys（幂等，跑过就不再搬）",
+              flush=True)
+
     bootstrap = (os.environ.get("ADMIN_PASSCODE") or "").strip()
     if bootstrap and await settings.ensure_passcode(bootstrap):
         print("[runtime] 后台口令由 .env 引导写入（库里原先没有这一格）", flush=True)

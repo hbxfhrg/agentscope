@@ -157,11 +157,12 @@ export default function TenantsPanel() {
       return;
     }
     const data = await run(
-      () => api.adminSetTenantPasscode(tid, value),
+      () => api.adminSetTenantPasscode(tid, value, passLogin.trim()),
       `${tidName(tid)} 的管理口令已设置，这家原来的登录会话已当场撤销`,
     );
     setPassFor("");
     setPassValue("");
+    setPassLogin("");
     if (data) reload();
   }
 
@@ -169,6 +170,35 @@ export default function TenantsPanel() {
     const hit = ((snapshot && snapshot.items) || []).find((r) => r.tenant_id === tid);
     return hit ? hit.name : tid;
   };
+
+  // 一把钥匙一个用途：给 OA 一把、给报表一把、给外包联调一把。
+  // 停一把不影响别把 —— 这是这次改成多把的全部理由，共用一把时「怀疑泄露」只能整家轮换，
+  // 而轮换会把两边同时打断。
+  async function addKey(rec) {
+    const data = await run(
+      () => api.adminAddTenantKey(rec.tenant_id, newKeyLabel.trim()),
+      `${rec.name} 多了一把钥匙，明文只显示这一次`,
+    );
+    setNewKeyFor("");
+    if (!data) return;
+    setIssued({
+      name: `${rec.name}（${data.label || "未写用途"}）`,
+      tenant_id: rec.tenant_id,
+      api_key: data.api_key,
+      once: data.once,
+      warning: "关掉这一块就再也看不到；忘了只能再发一把或停用这把",
+    });
+    setNewKeyLabel("");
+    reload();
+  }
+
+  async function revokeKey(rec, k) {
+    const data = await run(
+      () => api.adminRevokeTenantKey(rec.tenant_id, k.key_id),
+      `已停用 ${k.key_hint || k.key_id}，这把钥匙现在调用会 401，别的不受影响`,
+    );
+    if (data) reload();
+  }
 
   async function rotate(rec) {
     const data = await run(
@@ -188,7 +218,10 @@ export default function TenantsPanel() {
   }
 
   const [passFor, setPassFor] = useState("");
+  const [newKeyFor, setNewKeyFor] = useState("");
+  const [newKeyLabel, setNewKeyLabel] = useState("");
   const [passValue, setPassValue] = useState("");
+  const [passLogin, setPassLogin] = useState("");
   const items = (snapshot && snapshot.items) || [];
   const un = snapshot && snapshot.unassigned;
   const unTk = tokensText(un);
@@ -340,7 +373,7 @@ export default function TenantsPanel() {
         <thead>
           <tr style={{ textAlign: "left", color: C.dim, fontSize: 12 }}>
             {[
-              "租户", "状态", "钥匙", "管理口令", "调用条数", "成功/失败", "成功率",
+              "租户", "状态", "钥匙（可多把）", "管理口令", "调用条数", "成功/失败", "成功率",
               "执行耗时", "模型用量", "步骤正文", "调的哪个方法", "最后使用", "操作",
             ].map((h) => (
               <th key={h} style={{ padding: "5px 4px", borderBottom: `1px solid ${C.line}`, whiteSpace: "nowrap" }}>
@@ -372,8 +405,44 @@ export default function TenantsPanel() {
                   <td>
                     <Badge color={STATUS_TINT[r.status]}>{STATUS_LABEL[r.status] || r.status}</Badge>
                   </td>
-                  <td style={{ fontFamily: "Consolas, monospace", color: C.dim }} title={r.key_hint}>
-                    {r.key_hint || "—"}
+                  <td style={{ fontFamily: "Consolas, monospace", color: C.dim }}>
+                    {(() => {
+                      const keys = (r.keys || []).filter((k) => k.status === "enabled");
+                      const dead = (r.keys || []).filter((k) => k.status !== "enabled").length;
+                      if (!keys.length) return r.key_hint || "—";
+                      return (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                          {keys.map((k) => (
+                            <span key={k.key_id} style={{ display: "inline-flex", gap: 5, alignItems: "center" }}>
+                              <span title={k.label ? `用途：${k.label}` : "没写用途"}>
+                                {k.key_hint || "—"}
+                              </span>
+                              <span style={{ fontSize: 11, color: C.mute }}>{k.label || ""}</span>
+                              <Btn onClick={() => revokeKey(r, k)} title="只停这一把，别把不受影响">
+                                停用
+                              </Btn>
+                            </span>
+                          ))}
+                          {newKeyFor === r.tenant_id ? (
+                            <span style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+                              <input
+                                type="text"
+                                value={newKeyLabel}
+                                onChange={(e) => setNewKeyLabel(e.target.value)}
+                                placeholder="用途，如「报表任务」"
+                                style={{ width: 130, padding: "2px 6px", border: `1px solid ${C.line}`, borderRadius: 5 }}
+                              />
+                              <Btn tone="primary" onClick={() => addKey(r)}>发一把</Btn>
+                              <Btn onClick={() => setNewKeyFor("")}>取消</Btn>
+                            </span>
+                          ) : (
+                            <Btn onClick={() => { setNewKeyFor(r.tenant_id); setNewKeyLabel(""); }}>
+                              加一把{dead ? `（已停 ${dead}）` : ""}
+                            </Btn>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </td>
                   <td>
                     {(() => {

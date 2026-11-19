@@ -266,10 +266,27 @@ export async function adminSession() {
   return data;
 }
 
-export async function adminLogin(passcode, tenant) {
-  // tenant 空 = 超级管理员（全局口令）；填了就是那家的管理口令，后端按 ID 或名称认
+export async function adminLogin(passcode, username) {
+  // 空 = 超级管理员（全局口令）；填了就是那家的管理员，按登录名认 ——
+  // 后端仍然收旧的 tenant 写法（脚本和已发出去的对接文档在用），界面不再要求人记 ID。
   const { data } = await client.post("/api/admin/login",
-                                     tenant ? { passcode, tenant } : { passcode });
+                                     username ? { passcode, username } : { passcode });
+  return data;
+}
+
+// 一家租户的钥匙：列 / 加一把 / 停一把。明文只在「加一把」那一次返回。
+export async function adminTenantKeys(tenantId) {
+  const { data } = await client.get(`/api/admin/tenants/${tenantId}/keys`);
+  return data;
+}
+
+export async function adminAddTenantKey(tenantId, label) {
+  const { data } = await client.post(`/api/admin/tenants/${tenantId}/keys`, { label });
+  return data;
+}
+
+export async function adminRevokeTenantKey(tenantId, keyId) {
+  const { data } = await client.post(`/api/admin/tenants/${tenantId}/keys/${keyId}/revoke`);
   return data;
 }
 
@@ -345,8 +362,9 @@ export async function adminPatchTenant(tenantId, body) {
   return data;
 }
 
-export async function adminSetTenantPasscode(tenantId, next) {
-  const { data } = await client.post(`/api/admin/tenants/${tenantId}/passcode`, { new: next });
+export async function adminSetTenantPasscode(tenantId, next, username) {
+  const { data } = await client.post(`/api/admin/tenants/${tenantId}/passcode`,
+                                     username ? { new: next, username } : { new: next });
   return data;
 }
 

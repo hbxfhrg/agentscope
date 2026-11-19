@@ -1,16 +1,18 @@
 -- AI 服务后端 数据结构（任务库）
--- 由 scripts/schema_ddl.py --full 从 app/common/task_db.py 的映射类现算，生成于 2026-11-19 17:28
--- 共 17 张表，只建表、不删表、不带数据。
+-- 由 scripts/schema_ddl.py --full 从 app/common/task_db.py 的映射类现算，生成于 2026-11-19 18:39
+-- 共 18 张表，只建表、不删表、不带数据。
 -- 全新库按顺序整份执行即可；库里已有同名表时本脚本的语句会报「表已存在」，补列/补索引请用 python scripts/schema_ddl.py（不带 --full，它只列库里缺的那几句）。
 
 CREATE TABLE flow_admin_accounts (
 	tenant_id VARCHAR(32) NOT NULL COMMENT '租户ID（一家一个管理口令）', 
+	username VARCHAR(64) COMMENT '管理员登录名（全局唯一，可空=只能按租户 ID 登）', 
 	passcode_hash VARCHAR(160) NOT NULL COMMENT 'PBKDF2 加盐哈希，不可回读', 
 	enabled INTEGER NOT NULL COMMENT '1=可登录 0=停用（数据保留）', 
 	updated_by VARCHAR(64) COMMENT '设置人', 
 	created_at DATETIME NOT NULL COMMENT '首次设置时间', 
 	updated_at DATETIME NOT NULL COMMENT '最近一次改口令时间', 
-	PRIMARY KEY (tenant_id)
+	PRIMARY KEY (tenant_id), 
+	CONSTRAINT uq_flow_admin_accounts_username UNIQUE (username)
 )CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='租户管理员账号表' COLLATE utf8mb4_general_ci;
 
 CREATE TABLE flow_admin_sessions (
@@ -186,10 +188,26 @@ CREATE INDEX ix_status_lease ON flow_tasks (status, lease_expires_at);
 CREATE INDEX ix_status_next_retry ON flow_tasks (status, next_retry_at);
 CREATE INDEX ix_tenant_created ON flow_tasks (tenant_id, created_at);
 
+CREATE TABLE flow_tenant_keys (
+	key_id VARCHAR(32) NOT NULL COMMENT '钥匙ID', 
+	tenant_id VARCHAR(32) NOT NULL COMMENT '归属租户', 
+	label VARCHAR(64) COMMENT '用途说明（给谁用的）', 
+	key_hash VARCHAR(64) NOT NULL COMMENT '密钥哈希，认钥匙就靠它', 
+	key_hint VARCHAR(16) COMMENT '前缀，只用于认人', 
+	status VARCHAR(16) NOT NULL COMMENT 'enabled|revoked', 
+	created_by VARCHAR(64) COMMENT '发放人', 
+	created_at DATETIME NOT NULL COMMENT '发放时间', 
+	last_used_at DATETIME COMMENT '最近一次用这把钥匙的时间', 
+	revoked_at DATETIME COMMENT '停用时间（空=还在用）', 
+	PRIMARY KEY (key_id), 
+	UNIQUE (key_hash)
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='租户API Key表（一家多把）' COLLATE utf8mb4_general_ci;
+CREATE INDEX ix_tenant_keys_tenant ON flow_tenant_keys (tenant_id, status);
+
 CREATE TABLE flow_tenants (
 	tenant_id VARCHAR(32) NOT NULL COMMENT '租户ID', 
 	name VARCHAR(64) NOT NULL COMMENT '租户名', 
-	key_hash VARCHAR(64) NOT NULL COMMENT '密钥哈希', 
+	key_hash VARCHAR(64) NOT NULL COMMENT '主密钥哈希（遗留镜像）', 
 	key_hint VARCHAR(16) COMMENT '密钥前缀', 
 	status VARCHAR(16) NOT NULL COMMENT '启用状态', 
 	contact VARCHAR(128) COMMENT '对接人', 

@@ -45,10 +45,15 @@ from common.task_db import (
     FAILED,
     FlowTaskRow,
     FlowTaskStepRow,
+    FlowTenantKeyRow,
     FlowTenantRow,
     SUCCEEDED,
     utcnow,
 )
+
+# 一把钥匙的两种状态。revoked 不删行：老任务上的归属、账单要能一直查下去。
+KEY_ENABLED = "enabled"
+KEY_REVOKED = "revoked"
 
 KEY_PREFIX = "qk-"
 #: 前缀 + 16 字节随机数（32 位十六进制）：够短好贴进对接文档，也够长不用防碰撞。
@@ -115,13 +120,32 @@ def _public(r: FlowTenantRow) -> dict[str, Any]:
 
 
 async def load(force: bool = False) -> dict[str, dict[str, Any]]:
-    """整表读进缓存，返回 ``key_hash -> 公开视图``；TTL 内不重复查库。"""
+    """整表读进缓存，返回 ``key_hash -> 这一家的公开视图 + 这把钥匙的信息``；TTL 内不重复查库。
+
+    11-19 起认钥匙**只读 ``flow_tenant_keys``**：一家可以多把，每把单独停用。
+    ``flow_tenants.key_hash`` 那两列还在写，但只是遗留镜像（列是 NOT NULL + 唯一索引，
+    而开发库账号缺 ALTER，删列要等 DMS 窗口），读它的路径一条都不剩 —— 这样「镜像」
+    不会变成第二份事实：就算镜像漂了，鉴权也不看它。
+    """
     global _loaded_at
     if not force and (time.monotonic() - _loaded_at) < _TTL:
         return _cache
     async with task_db.session() as s:
-        rows = list((await s.scalars(select(FlowTenantRow))).all())
-    rebuilt = {r.key_hash: _public(r) for r in rows}
+        tenants_rows = list((await s.scalars(select(FlowTenantRow))).all())
+        key_rows = list((await s.scalars(select(FlowTenantKeyRow))).all())
+    by_tenant = {r.tenant_id: r for r in tenants_rows}
+    rebuilt: dict[str, dict[str, Any]] = {}
+    for k in key_rows:
+        t = by_tenant.get(k.tenant_id)
+        if t is None:
+            continue          # 钥匙指向一家已被删掉的租户：不认，也不报错
+        view = _public(t)
+        # ``key_hint`` 用这把钥匙自己的前缀，不用租户行上那列：一家多把之后，
+        # 门户上「你手里这把是 qk-xxxx」必须就是这次请求用的那把，否则认人认错。
+        view.update({"key_id": k.key_id, "key_label": k.label or "",
+                     "key_status": k.status, "key_created_at": k.created_at,
+                     "key_hint": k.key_hint or ""})
+        rebuilt[k.key_hash] = view
     # 表本来为空时 rebuilt 也是空 dict；先赋值再置时间戳，别让空缓存被当成没加载过
     _cache.clear()
     _cache.update(rebuilt)
@@ -142,7 +166,10 @@ async def resolve(key: str) -> dict[str, Any] | None:
     rec = (await load()).get(hash_key(key))
     if rec is None or rec["status"] != STATUS_ENABLED:
         return None
+    if rec.get("key_status") != KEY_ENABLED:
+        return None       # 这一家还在，但这把钥匙已被单独停用
     await _touch(rec["tenant_id"])
+    await _touch_key(rec["key_id"])
     return rec
 
 
@@ -160,6 +187,124 @@ async def _touch(tenant_id: str) -> None:
             .values(last_used_at=utcnow())
         )
         await s.commit()
+
+
+async def _touch_key(key_id: str) -> None:
+    """按钥匙记一次使用：哪家在用、哪把在用，是两个问题。"""
+    now = time.monotonic()
+    if now - _touch_at.get("k" + key_id, 0.0) < TOUCH_MIN_SECS:
+        return
+    _touch_at["k" + key_id] = now
+    async with task_db.session() as s:
+        await s.execute(
+            update(FlowTenantKeyRow)
+            .where(FlowTenantKeyRow.key_id == key_id)
+            .values(last_used_at=utcnow())
+        )
+        await s.commit()
+
+
+def _key_public(k: FlowTenantKeyRow) -> dict[str, Any]:
+    return {
+        "key_id": k.key_id,
+        "tenant_id": k.tenant_id,
+        "label": k.label or "",
+        "key_hint": k.key_hint or "",
+        "status": k.status,
+        "created_by": k.created_by or "",
+        "created_at": k.created_at.isoformat(timespec="seconds") if k.created_at else "",
+        "last_used_at": k.last_used_at.isoformat(timespec="seconds") if k.last_used_at else "",
+        "revoked_at": k.revoked_at.isoformat(timespec="seconds") if k.revoked_at else "",
+    }
+
+
+async def list_keys(tenant_id: str) -> list[dict[str, Any]]:
+    async with task_db.session() as s:
+        rows = list((await s.scalars(
+            select(FlowTenantKeyRow).where(FlowTenantKeyRow.tenant_id == tenant_id)
+            .order_by(FlowTenantKeyRow.created_at)
+        )).all())
+    return [_key_public(k) for k in rows]
+
+
+async def list_all_keys() -> dict[str, list[dict[str, Any]]]:
+    """一次查回所有钥匙，按 ``tenant_id`` 分好：租户列表那一屏按家挂钥匙清单。
+
+    为什么不在列表接口里一家查一次：十几家就是十几次往返，而开发库一次往返实测 ~200ms，
+    那一屏会比业务接口还慢 —— 和 ``admin_tasks`` 早先踩过的同一个坑。
+    """
+    async with task_db.session() as s:
+        rows = list((await s.scalars(
+            select(FlowTenantKeyRow).order_by(FlowTenantKeyRow.created_at)
+        )).all())
+    out: dict[str, list[dict[str, Any]]] = {}
+    for k in rows:
+        out.setdefault(k.tenant_id, []).append(_key_public(k))
+    return out
+
+
+async def add_key(tenant_id: str, label: str = "",
+                  created_by: str = "admin") -> tuple[dict[str, Any], str]:
+    """给这一家再加一把钥匙。返回 ``(钥匙公开视图, 明文)``，明文只这一次给出。"""
+    plaintext = new_key()
+    row = FlowTenantKeyRow(
+        key_id=secrets.token_hex(16),
+        tenant_id=tenant_id,
+        label=(label or "")[:MAX_NOTE_CHARS] or None,
+        key_hash=hash_key(plaintext),
+        key_hint=key_hint(plaintext),
+        status=KEY_ENABLED,
+        created_by=created_by,
+        created_at=utcnow(),
+    )
+    async with task_db.session() as s:
+        s.add(row)
+        await s.commit()
+    invalidate()
+    return _key_public(row), plaintext
+
+
+async def revoke_key(key_id: str) -> int:
+    """停用一把钥匙。返回改了几行（0 = 已经不在了或早就停用）。"""
+    async with task_db.session() as s:
+        r = await s.execute(
+            update(FlowTenantKeyRow)
+            .where(FlowTenantKeyRow.key_id == (key_id or "").strip(),
+                   FlowTenantKeyRow.status == KEY_ENABLED)
+            .values(status=KEY_REVOKED, revoked_at=utcnow())
+        )
+        await s.commit()
+    invalidate()
+    return r.rowcount or 0
+
+
+async def migrate_legacy_keys() -> int:
+    """把老列里那把唯一钥匙搬进新表（幂等，启动时跑一次）。
+
+    判据是「这家在新表里一行都没有」而不是「哈希对不上」：搬完之后老列继续被写，
+    按哈希比对会把已经存在的钥匙再搬一遍，撞唯一索引。
+    """
+    moved = 0
+    async with task_db.session() as s:
+        tenants_rows = list((await s.scalars(select(FlowTenantRow))).all())
+        have = {k.tenant_id for k in (await s.scalars(select(FlowTenantKeyRow))).all()}
+        for t in tenants_rows:
+            if t.tenant_id in have or not t.key_hash:
+                continue
+            s.add(FlowTenantKeyRow(
+                key_id=secrets.token_hex(16), tenant_id=t.tenant_id,
+                label="主密钥（迁移）", key_hash=t.key_hash, key_hint=t.key_hint,
+                status=KEY_ENABLED if t.status == STATUS_ENABLED else KEY_REVOKED,
+                created_by=t.created_by or "migration",
+                created_at=t.created_at or utcnow(),
+                last_used_at=t.last_used_at,
+                revoked_at=t.disabled_at,
+            ))
+            moved += 1
+        await s.commit()
+    if moved:
+        invalidate()
+    return moved
 
 
 async def get(tenant_id: str) -> dict[str, Any] | None:
@@ -218,8 +363,14 @@ async def create(name: str, *, contact: str = "", note: str = "",
         created_at=now,
         updated_at=now,
     )
+    primary = FlowTenantKeyRow(
+        key_id=secrets.token_hex(16), tenant_id=row.tenant_id, label="主密钥",
+        key_hash=row.key_hash, key_hint=row.key_hint, status=KEY_ENABLED,
+        created_by=created_by or "admin", created_at=now,
+    )
     async with task_db.session() as s:
         s.add(row)
+        s.add(primary)          # 认钥匙只读这张表，所以建家就必须落一行
         await s.commit()
         await s.refresh(row)
     invalidate()
@@ -290,15 +441,32 @@ async def set_status(tenant_id: str, status: str) -> dict[str, Any]:
 
 
 async def rotate_key(tenant_id: str) -> tuple[dict[str, Any], str]:
-    """换一把新钥匙，旧钥匙当场失效（哈希被覆盖，认不出来）。"""
+    """换主钥匙：**这家所有已停/在用的钥匙一起停用**，再发一把新的。
+
+    老版只覆盖一列哈希，效果就是「旧钥匙当场认不出来」。多把并存之后要保住同一个语义，
+    否则「轮换」在界面上看着做了、手里那把旧钥匙却还能调 —— 轮换的动机恰恰是怀疑泄露。
+    想只停某一把，用 ``revoke_key``；想再加一把，用 ``add_key``。
+    """
     plaintext = new_key()
+    now = utcnow()
     async with task_db.session() as s:
         row = await s.get(FlowTenantRow, tenant_id)
         if row is None:
             raise TenantError(f"没有这家租户：{tenant_id}")
-        row.key_hash = hash_key(plaintext)
+        row.key_hash = hash_key(plaintext)     # 遗留镜像，读路径不看它
         row.key_hint = key_hint(plaintext)
-        row.updated_at = utcnow()
+        row.updated_at = now
+        await s.execute(
+            update(FlowTenantKeyRow)
+            .where(FlowTenantKeyRow.tenant_id == tenant_id,
+                   FlowTenantKeyRow.status == KEY_ENABLED)
+            .values(status=KEY_REVOKED, revoked_at=now)
+        )
+        s.add(FlowTenantKeyRow(
+            key_id=secrets.token_hex(16), tenant_id=tenant_id, label="主密钥（轮换）",
+            key_hash=row.key_hash, key_hint=row.key_hint, status=KEY_ENABLED,
+            created_by="admin", created_at=now,
+        ))
         await s.commit()
         await s.refresh(row)
         out = _public(row)

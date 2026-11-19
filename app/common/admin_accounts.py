@@ -28,10 +28,30 @@ from common.task_db import FlowAdminAccountRow, utcnow
 
 
 class AccountError(ValueError):
-    """账号操作不合格（租户不存在、口令为空）。消息里不带任何口令。"""
+    """账号操作不合格（租户不存在、口令为空、登录名撞重）。消息里不带任何口令。"""
 
 
-async def set_passcode(tenant_id: str, plain: str, updated_by: str = "admin") -> dict[str, Any]:
+def clean_username(value: str) -> str:
+    """登录名的写法闸门：长度 2~64，允许字母数字与 ``. _ - @``，不许有空白。
+
+    为什么要在这一层管而不是前端管：这是唯一会被拿去当键用的用户输入，
+    前后端各判一遍迟早漂；也是在这里挡掉空串和纯空白，免得出现两个「看起来不一样」
+    其实同一个的账号。
+    """
+    v = (value or "").strip()
+    if not v:
+        return ""
+    if len(v) < 2 or len(v) > 64:
+        raise AccountError("登录名长度要在 2~64 之间")
+    if any(c.isspace() for c in v):
+        raise AccountError("登录名不能含空格")
+    if not all(c.isalnum() or c in "._-@" for c in v):
+        raise AccountError("登录名只能用字母、数字和 . _ - @")
+    return v
+
+
+async def set_passcode(tenant_id: str, plain: str, updated_by: str = "admin",
+                       username: str | None = None) -> dict[str, Any]:
     """给这一家设/改管理口令：算完 PBKDF2 再落库，原文不进 DB、不进日志、不返回。
 
     幂等写走方言分支（和 ``settings._upsert``、步骤表同一套做法）：MySQL 是
@@ -45,22 +65,36 @@ async def set_passcode(tenant_id: str, plain: str, updated_by: str = "admin") ->
         raise AccountError("缺少租户 ID")
     if not (plain or "").strip():
         raise AccountError("管理口令不能为空")
+    uname = clean_username(username or "")
+    if username is None:
+        # 没传这一格 = 不动已有登录名（重置口令不该顺手把人家的账号名改了）
+        uname = (await _raw_username(tid)) if (await get(tid)) else ""
+    if uname:
+        holder = await _owner_of_username(uname)
+        if holder and holder != tid:
+            raise AccountError(f"登录名「{uname}」已经属于另一家租户（{holder}）")
     values = {"tenant_id": tid, "passcode_hash": settings.hash_passcode(plain),
               "enabled": 1, "updated_by": updated_by}
+    if uname:
+        values["username"] = uname
     dialect = task_db.dialect_name()
     async with task_db.session() as s:
         if dialect == "mysql":
             stmt = mysql.insert(FlowAdminAccountRow).values(**values)
-            stmt = stmt.on_duplicate_key_update(
-                passcode_hash=stmt.inserted.passcode_hash, enabled=stmt.inserted.enabled,
-                updated_by=stmt.inserted.updated_by)
+            upd = {"passcode_hash": stmt.inserted.passcode_hash,
+                   "enabled": stmt.inserted.enabled,
+                   "updated_by": stmt.inserted.updated_by}
+            if uname:
+                upd["username"] = stmt.inserted.username
+            stmt = stmt.on_duplicate_key_update(**upd)
         elif dialect == "sqlite":
             stmt = sqlite.insert(FlowAdminAccountRow).values(**values)
-            stmt = stmt.on_conflict_do_update(
-                index_elements=["tenant_id"],
-                set_={"passcode_hash": stmt.excluded.passcode_hash,
-                      "enabled": stmt.excluded.enabled,
-                      "updated_by": stmt.excluded.updated_by})
+            upd = {"passcode_hash": stmt.excluded.passcode_hash,
+                   "enabled": stmt.excluded.enabled,
+                   "updated_by": stmt.excluded.updated_by}
+            if uname:
+                upd["username"] = stmt.excluded.username
+            stmt = stmt.on_conflict_do_update(index_elements=["tenant_id"], set_=upd)
         else:
             raise AccountError(f"不支持的数据库方言: {dialect}")
         await s.execute(stmt)
@@ -93,6 +127,51 @@ async def passcode_hash(tenant_id: str) -> str:
     if row is None or not int(row.enabled or 0):
         return ""
     return row.passcode_hash or ""
+
+
+async def _raw_username(tenant_id: str) -> str:
+    async with task_db.session() as s:
+        row = await s.get(FlowAdminAccountRow, (tenant_id or "").strip())
+    return (row.username or "") if row is not None else ""
+
+
+async def _owner_of_username(username: str) -> str:
+    """这个登录名属于哪家租户；没有就回空串。"""
+    async with task_db.session() as s:
+        row = (await s.execute(
+            select(FlowAdminAccountRow).where(
+                FlowAdminAccountRow.username == (username or "").strip())
+        )).scalars().first()
+    return row.tenant_id if row is not None else ""
+
+
+async def resolve_login(username: str) -> dict[str, Any] | None:
+    """按登录名取账号（登录那一步用）。"""
+    uname = (username or "").strip()
+    if not uname:
+        return None
+    async with task_db.session() as s:
+        row = (await s.execute(
+            select(FlowAdminAccountRow).where(FlowAdminAccountRow.username == uname)
+        )).scalars().first()
+    return None if row is None else _public(row)
+
+
+async def passcode_hash_of_username(username: str) -> tuple[str, str]:
+    """``(租户ID, 口令哈希)``；账号不存在或已停用都回 ``("", "")``。
+
+    停用为什么不回哈希：那等于「名字对、口令也对」还能登进来，停用这一格就成了装饰。
+    """
+    uname = (username or "").strip()
+    if not uname:
+        return "", ""
+    async with task_db.session() as s:
+        row = (await s.execute(
+            select(FlowAdminAccountRow).where(FlowAdminAccountRow.username == uname)
+        )).scalars().first()
+    if row is None or not int(row.enabled or 0):
+        return "", ""
+    return row.tenant_id, row.passcode_hash or ""
 
 
 async def get(tenant_id: str) -> dict[str, Any] | None:
@@ -136,6 +215,7 @@ async def remove(tenant_id: str) -> int:
 def _public(r: FlowAdminAccountRow) -> dict[str, Any]:
     return {
         "tenant_id": r.tenant_id,
+        "username": r.username or "",
         "enabled": bool(int(r.enabled or 0)),
         "updated_by": r.updated_by or "",
         "created_at": r.created_at.isoformat(timespec="seconds") if r.created_at else "",

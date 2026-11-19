@@ -32,7 +32,7 @@ if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
 from api import _gate as gate
-from common import admin_sessions, code_stamp, result_refs, retention, settings, task_db, task_repo, worker  # noqa: E402
+from common import admin_sessions, code_stamp, result_refs, retention, settings, task_db, task_repo, tenants, worker  # noqa: E402
 from common.task_db import utcnow  # noqa: E402
 
 API_KEY = "***"
@@ -1049,6 +1049,48 @@ class TenantAdminRoleTest(IsolatedAsyncioTestCase):
         info, _ = await tenants.create("南网测试租户")
         await admin_accounts.set_passcode(info["tenant_id"], self.TENANT)
         return info["tenant_id"]
+
+    async def test_login_by_username_without_tenant_id(self) -> None:
+        """登录名登录：不用填 tn_xxx，也不用填公司名。"""
+        from common import admin_accounts
+
+        tid = await self._make_tenant()
+        await admin_accounts.set_passcode(tid, "login-name-1119", username="nanwang-ops")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://svc",
+            headers={"X-API-Key": API_KEY}, timeout=15) as c:
+            r = await c.post("/api/admin/login",
+                             json={"passcode": "login-name-1119", "username": "nanwang-ops"})
+            self.assertTrue(r.json().get("ok"), r.text[:160])
+            d = r.json()["data"]
+            self.assertEqual(d["role"], "tenant")
+            self.assertEqual(d["tenant_id"], tid)
+            self.assertEqual(d["username"], "nanwang-ops")
+            # 口令错 → 与「登录名不存在」同一句话：不能让人拿这个口枚举哪些登录名存在
+            wrong = await c.post("/api/admin/login",
+                                 json={"passcode": "nope", "username": "nanwang-ops"})
+            ghost = await c.post("/api/admin/login",
+                                 json={"passcode": "nope", "username": "no-such-name"})
+            self.assertEqual(wrong.status_code, 401)
+            self.assertEqual(ghost.status_code, 401)
+            self.assertEqual(wrong.json()["detail"], ghost.json()["detail"])
+
+    async def test_username_is_unique_across_tenants(self) -> None:
+        """两个租户抢同一个登录名要当场拒 —— 抢成功就是「登进甲家读到乙家」。"""
+        from common import admin_accounts
+
+        a = await self._make_tenant()
+        b_info, _ = await tenants.create("第二家")
+        await admin_accounts.set_passcode(a, "shared-pass-1", username="ops-shared")
+        try:
+            await admin_accounts.set_passcode(b_info["tenant_id"], "shared-pass-2",
+                                              username="ops-shared")
+            self.fail("同名登录名不该被两家接受")
+        except admin_accounts.AccountError as exc:
+            self.assertIn("已经属于另一家租户", str(exc))
+        # 重置口令不传 username 时，原来的登录名不能被抹掉
+        view = await admin_accounts.set_passcode(a, "shared-pass-9")
+        self.assertEqual(view["username"], "ops-shared")
 
     async def test_two_identities_and_scoped_lists(self) -> None:
         from common import task_repo

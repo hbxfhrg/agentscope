@@ -219,6 +219,74 @@ class TenantIdentityTest(IsolatedAsyncioTestCase):
             await tenants.set_status(other["tenant_id"], "paused")
 
 
+class TenantMultiKeyTest(IsolatedAsyncioTestCase):
+    """一家多把钥匙：并存、单停一把、轮换全停、老列搬家。"""
+
+    async def asyncSetUp(self) -> None:
+        self.tmp = tempfile.mkdtemp(prefix="tenant_keys_")
+        await task_db.init_db(_url(self.tmp, "k.db"))
+        tenants.invalidate()
+        tenants._touch_at.clear()
+
+    async def asyncTearDown(self) -> None:
+        await task_db.dispose_db()
+        tenants.invalidate()
+
+    async def test_two_keys_coexist_and_revoke_one(self) -> None:
+        rec, oa_key = await tenants.create("宏视")
+        view, report_key = await tenants.add_key(rec["tenant_id"], label="报表任务")
+        self.assertEqual(view["key_hint"], report_key[:11])
+        # 两把都认，且都指到同一家
+        self.assertEqual((await tenants.resolve(oa_key))["tenant_id"], rec["tenant_id"])
+        self.assertEqual((await tenants.resolve(report_key))["tenant_id"], rec["tenant_id"])
+        # 门户显示的是「手里这把」的前缀，不是租户行上那列
+        self.assertEqual((await tenants.resolve(oa_key))["key_hint"], oa_key[:11])
+        self.assertEqual((await tenants.resolve(report_key))["key_hint"], report_key[:11])
+
+        n = await tenants.revoke_key(view["key_id"])
+        self.assertEqual(n, 1)
+        self.assertIsNone(await tenants.resolve(report_key), "停掉的那把必须立刻认不出")
+        self.assertIsNotNone(await tenants.resolve(oa_key), "别把不受影响")
+        listed = await tenants.list_keys(rec["tenant_id"])
+        self.assertEqual([k["status"] for k in listed], [tenants.KEY_ENABLED, tenants.KEY_REVOKED])
+        # 行不删：停用那把还留在清单里，老任务的归属才查得到
+        self.assertEqual(len(listed), 2)
+
+    async def test_rotate_kills_every_previous_key(self) -> None:
+        rec, first = await tenants.create("南网")
+        _, second = await tenants.add_key(rec["tenant_id"], label="外包联调")
+        _view, third = await tenants.rotate_key(rec["tenant_id"])
+        for old in (first, second):
+            self.assertIsNone(await tenants.resolve(old), "轮换后旧钥匙还能调 = 轮换没起作用")
+        self.assertIsNotNone(await tenants.resolve(third))
+
+    async def test_legacy_column_key_migrates_and_still_resolves(self) -> None:
+        """升级前发的那把钥匙：搬进新表后必须仍然认得出，否则现网调用方全线 401。"""
+        from sqlalchemy import delete
+
+        rec, plaintext = await tenants.create("老租户")
+        async with task_db.session() as s:
+            # 假装这行是升级前建的：钥匙只在 flow_tenants.key_hash 上，新表里没行
+            await s.execute(delete(tenants.FlowTenantKeyRow).where(
+                tenants.FlowTenantKeyRow.tenant_id == rec["tenant_id"]))
+            await s.commit()
+        self.assertIsNone(await tenants.resolve(plaintext), "新表没行时不该认（先确认测试前提）")
+        moved = await tenants.migrate_legacy_keys()
+        self.assertEqual(moved, 1)
+        self.assertIsNotNone(await tenants.resolve(plaintext), "搬家后老钥匙要立刻能用")
+        # 幂等：再跑一次不重复插行，也不撞唯一索引
+        self.assertEqual(await tenants.migrate_legacy_keys(), 0)
+        self.assertEqual(len(await tenants.list_keys(rec["tenant_id"])), 1)
+
+    async def test_list_all_keys_groups_by_tenant(self) -> None:
+        a, _ = await tenants.create("甲家")
+        b, _ = await tenants.create("乙家")
+        await tenants.add_key(a["tenant_id"], label="第二把")
+        grouped = await tenants.list_all_keys()
+        self.assertEqual(sorted(grouped), sorted([a["tenant_id"], b["tenant_id"]]))
+        self.assertEqual(len(grouped[a["tenant_id"]]), 2)
+        self.assertEqual(len(grouped[b["tenant_id"]]), 1)
+
 class TenantUsageTest(IsolatedAsyncioTestCase):
     """按家数账：条数 / 成功率 / 耗时 / 模型 token / 步骤字节。"""
 

@@ -40,9 +40,14 @@ _UNASSIGNED = "unassigned"
 # ---------------------------------------------------------------------------
 class LoginBody(BaseModel):
     passcode: str = Field(description="后台口令")
+    username: Optional[str] = Field(
+        default=None, max_length=64,
+        description="租户管理员的登录名。填了它就够了 —— 租户 ID 由账号行反查，"
+                    "不用人记那串 tn_xxx")
     tenant: Optional[str] = Field(
         default=None, max_length=64,
-        description="登哪家租户的管理员（填租户 ID 或名称）；不填 = 超级管理员")
+        description="旧写法：登哪家租户的管理员（租户 ID 或名称）。"
+                    "有 username 时以 username 为准")
 
 
 class SettingsBody(BaseModel):
@@ -67,6 +72,10 @@ class TenantCreateBody(BaseModel):
     name: str = Field(min_length=1, max_length=64, description="租户名（调用方公司/项目）")
     contact: str = Field(default="", max_length=128, description="对接人")
     note: str = Field(default="", max_length=255, description="备注")
+    admin_username: str = Field(default="", max_length=64,
+                               description="可选：同时给这家开一个管理员登录名")
+    admin_passcode: str = Field(default="", max_length=64,
+                                description="配套的管理口令（≥6 位，只写不读）")
 
 
 class TenantPatchBody(BaseModel):
@@ -182,6 +191,25 @@ async def login(request: Request, response: Response, body: LoginBody) -> dict:
     # 两种身份两条路：带了 tenant 就走这一家的管理口令，没带就是超管的全局口令。
     # 为什么要分开而不是「先试全局再试租户」：那样每一次登录都要把全库账号哈希逐个算一遍
     # （PBKDF2 单次 37ms，几十家就是秒级），而且失败原因会含糊。
+    wanted = (body.username or "").strip()
+    if wanted:
+        # 登录名是唯一键，所以不用先问「哪家」；查不到账号和口令错回同一句话 ——
+        # 分开说就等于对外提供一个「哪些登录名存在」的枚举口。
+        tid2, stored2 = await admin_accounts.passcode_hash_of_username(wanted)
+        if not stored2:
+            gate.note_failure(ip)
+            raise HTTPException(status_code=401, detail="登录名或管理口令不正确")
+        ok2 = await asyncio.to_thread(settings.verify_passcode, stored2, body.passcode)
+        if not ok2:
+            gate.note_failure(ip)
+            raise HTTPException(status_code=401, detail="登录名或管理口令不正确")
+        gate.note_success(ip)
+        issued, err = await _issue_session(request, response, role="tenant", tenant_id=tid2)
+        if err:
+            return fail_envelope(err)
+        return ok_envelope({**issued, "role": "tenant", "tenant_id": tid2,
+                            "username": wanted}, valuetype="json")
+
     wanted = (body.tenant or "").strip()
     if wanted:
         row = await tenants.get(wanted)
@@ -626,18 +654,21 @@ async def list_tenants(
     rows = await tenants.list_tenants()
     book = await tenants.usage_by_tenant(**bounds)
     accounts = {a["tenant_id"]: a for a in await admin_accounts.list_all()}
+    all_keys = await tenants.list_all_keys()
     # 停用的租户没有任务行时 book 里根本没有它这一格；补个空账，列表上才是齐的
     items = []
     for r in rows:
         v = _tenant_view(r, book.get(r["tenant_id"]) or tenants.empty_usage())
         # 「设过管理口令没有 + 启没启用」摆在这一行上：超管要能一眼看出哪家还没账号、
         # 哪家被停用了。口令本身永远不出现在这里（只写不读，和超管口令同一口径）。
+        v["keys"] = all_keys.get(r["tenant_id"], [])
         a = accounts.get(r["tenant_id"]) or {}
         v["admin_account"] = {
             "set": bool(a),
             "enabled": bool(a.get("enabled")),
             "updated_at": a.get("updated_at", ""),
             "updated_by": a.get("updated_by", ""),
+            "username": a.get("username", ""),
         }
         items.append(v)
     unassigned = book.get("") or tenants.empty_usage()
@@ -670,8 +701,24 @@ async def create_tenant(body: TenantCreateBody) -> dict:
             body.name, contact=body.contact, note=body.note, created_by="admin")
     except tenants.TenantError as e:
         return fail_envelope(str(e))
+    account = None
+    if body.admin_username.strip() or body.admin_passcode.strip():
+        # 开租户和开管理员账号一起做：分两步的话常见漏第二步，
+        # 而那家就只有一把机器密钥、没人能登后台看自己那家。
+        try:
+            account = await admin_accounts.set_passcode(
+                rec["tenant_id"], body.admin_passcode, updated_by="admin",
+                username=body.admin_username.strip())
+        except admin_accounts.AccountError as e:
+            # 租户已经建出来了，不回滚（密钥可能已被抄走）；把两件事分别说清
+            return ok_envelope({**_tenant_view(rec, tenants.empty_usage()),
+                                "api_key": plaintext,
+                                "account_error": str(e),
+                                "note": "租户已建好，但管理员账号没开：口令至少 6 位、"
+                                        "登录名只能用字母数字和 . _ - @"}, valuetype="json")
     return ok_envelope({
         **_tenant_view(rec, tenants.empty_usage()),
+        "admin_account": account,
         "api_key": plaintext,
         "once": True,
         "usage_note": ("用量目前只有条数/成功率/执行耗时/步骤字节；token 与钱还没进这一屏"
@@ -703,6 +750,9 @@ async def patch_tenant(tenant_id: str, body: TenantPatchBody) -> dict:
 
 class TenantPasscodeBody(BaseModel):
     new: str = Field(min_length=6, max_length=64, description="新的管理口令（≥6 位）")
+    username: Optional[str] = Field(
+        default=None, max_length=64,
+        description="登录名；不传就沿用这家已有的（一家一个，全局唯一）")
 
 
 @router.post("/api/admin/tenants/{tenant_id}/passcode",
@@ -716,7 +766,8 @@ async def set_tenant_passcode(tenant_id: str, body: TenantPasscodeBody) -> dict:
     if await tenants.get(tenant_id) is None:
         return fail_envelope(f"找不到这家租户: {tenant_id}")
     try:
-        view = await admin_accounts.set_passcode(tenant_id, body.new, updated_by="admin")
+        view = await admin_accounts.set_passcode(tenant_id, body.new, updated_by="admin",
+                                                  username=body.username)
     except admin_accounts.AccountError as exc:
         return fail_envelope(str(exc))
     kicked = await admin_sessions.revoke_tenant(tenant_id)
@@ -730,6 +781,44 @@ async def remove_tenant_passcode(tenant_id: str) -> dict:
     n = await admin_accounts.remove(tenant_id)
     kicked = await admin_sessions.revoke_tenant(tenant_id)
     return ok_envelope({"removed": n, "revoked_sessions": kicked}, valuetype="json")
+
+
+class TenantKeyBody(BaseModel):
+    label: str = Field(default="", max_length=64,
+                       description="这把钥匙给谁用（如「OA 对接」「报表任务」）")
+
+
+@router.get("/api/admin/tenants/{tenant_id}/keys",
+            dependencies=[Depends(require_superadmin)])
+async def list_tenant_keys(tenant_id: str) -> dict:
+    """这一家的全部钥匙（含已停用的）。明文不在这里 —— 只有哈希与前缀。"""
+    if await tenants.get(tenant_id) is None:
+        return fail_envelope(f"没有这家租户：{tenant_id}")
+    rows = await tenants.list_keys(tenant_id)
+    return ok_envelope({"items": rows, "total": len(rows),
+                        "enabled": sum(1 for r in rows if r["status"] == tenants.KEY_ENABLED)},
+                       valuetype="json")
+
+
+@router.post("/api/admin/tenants/{tenant_id}/keys",
+             dependencies=[Depends(require_superadmin)])
+async def add_tenant_key(tenant_id: str, body: TenantKeyBody) -> dict:
+    """给这一家再加一把钥匙。**明文只在这一次返回**，和轮换那格同一口径。"""
+    if await tenants.get(tenant_id) is None:
+        return fail_envelope(f"没有这家租户：{tenant_id}")
+    view, plaintext = await tenants.add_key(tenant_id, label=body.label,
+                                           created_by="admin")
+    return ok_envelope({**view, "api_key": plaintext,
+                        "note": "明文只显示这一次，关掉就得再发一把或停用这把"}, valuetype="json")
+
+
+@router.post("/api/admin/tenants/{tenant_id}/keys/{key_id}/revoke",
+             dependencies=[Depends(require_superadmin)])
+async def revoke_tenant_key(tenant_id: str, key_id: str) -> dict:
+    """停用一把钥匙，别的不受影响。行不删：老任务的归属和账单要一直查得到。"""
+    n = await tenants.revoke_key(key_id)
+    return ok_envelope({"revoked": n, "key_id": key_id,
+                        "note": "" if n else "这把已经不在了或早就停用"}, valuetype="json")
 
 
 @router.post("/api/admin/tenants/{tenant_id}/rotate_key",

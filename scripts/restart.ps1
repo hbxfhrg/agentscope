@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   本仓库服务的一键重启（Windows / PowerShell）
 

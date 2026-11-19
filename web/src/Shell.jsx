@@ -82,9 +82,10 @@ function Login({ onDone }) {
         // 读到 null 就是「得先证明自己是自己人」：摆出入口密钥那一格，
         // 填对之后再探一次，那时才拿得到 true/false。
         if (r.data.passcode_set === null || r.data.passcode_set === undefined) {
-          setNeedKey(true);
-          setErr("这台后端要先验一把入口密钥，才告诉你后台口令设过没有");
-          setPasscodeSet(null);
+          // 11-19 收紧后匿名读不到「口令设过没有」。但**登录这一步本来就不需要入口密钥**
+          // （只有首次设置/改口令要），所以这里按「已设置」处理、照常给口令输入框 ——
+          // 上一版把它当成「先填钥匙」，结果没有钥匙的人连口令都没地方输，把自己锁在门外。
+          setPasscodeSet(true);
           return;
         }
         setPasscodeSet(!!r.data.passcode_set);
@@ -116,7 +117,15 @@ function Login({ onDone }) {
         ? await api.adminLogin(pass)
         : await api.adminSetPasscode(null, pass);
       if (!r.ok) {
-        setErr(r.error || (passcodeSet ? "口令不正确" : "设置口令失败"));
+        const why = String(r.error || "");
+        if (/尚未设置/.test(why)) {
+          // 库里还没有口令 = 全新部署：这一串要成为口令，就必须带入口密钥
+          setNeedKey(true);
+          setPasscodeSet(false);
+          setErr("这台后端还没设后台口令。首次设置要带入口密钥：先填钥匙，再定口令。");
+          return;
+        }
+        setErr(why || (passcodeSet ? "口令不正确" : "设置口令失败"));
         return;
       }
       onDone();
@@ -153,8 +162,8 @@ function Login({ onDone }) {
           后台口令一道门。口令换来的会话存在服务端（<code>flow_admin_sessions</code> 里的一行），
           浏览器只拿一枚 HttpOnly cookie —— 登录态不留本机，换台电脑或换个浏览器，
           口令对了就登得进来。谁登着、什么时候踢掉某一台，在「设置 → 后台口令」里。
-          唯一可能留在本机的是上面那格入口密钥：后端设了 <code>API_KEY</code> 才要填，
-          填一次存本机，源码和构建产物里都没有明文。
+          只有首次设置口令、或改口令时才需要多填一把入口密钥（后端设了 <code>API_KEY</code> 才要），
+          到那时这一格才会出现；填一次存本机，源码和构建产物里都没有明文。平时登录只输口令。
         </div>
 
         <div style={{ margin: "0 0 12px", fontSize: 12 }}>
@@ -167,7 +176,10 @@ function Login({ onDone }) {
           )}
         </div>
 
-        {(needKey || keyInput) && (
+        {/* 只在真需要的时候摆这一格（首次设口令，或某一步被要求验入口密钥）。
+             以前「本机存过钥匙」也摆，登录页就多一格可填可不填的框，人人都以为必须填。
+             注意：JSX 子节点里 // 不是注释而是文本，要写注释必须用这种花括号形式。 */}
+        {needKey && (
           <Field label="入口密钥（这台后端设了 API_KEY 才要填，只存这台浏览器）">
             <div style={{ display: "flex", gap: 6 }}>
               <input

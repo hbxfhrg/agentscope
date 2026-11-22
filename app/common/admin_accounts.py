@@ -19,8 +19,10 @@
 登录页改成「登录名 + 密码」两格之后，判定要先知道这个名字属于哪种身份；超管单留在
 设置中心那一格，就得两处各查一次才知道归谁，而且会出现两份口令真相：改了账号里的
 密码，``ADMIN_PASSCODE`` 那串旧哈希不会跟着变，下次有人照着它去猜「哪个才是现役口令」
-就是又一次「换台电脑登不进来」式的排查。迁移时那串哈希被原样搬进这一张表
-（:func:`migrate_legacy`），``flow_settings`` 里那一格随后删掉。
+就是又一次「换台电脑登不进来」式的排查。老库上那串哈希由
+``scripts/migrate_login_accounts.py`` 原样搬进这一张表，``flow_settings`` 里那一格随后
+删掉 —— 2026-11-22 起这一格和 ``ADMIN_USERNAME`` 都已经不在设置中心的清单里了：它们是
+迁移的输入，不是运行期配置。
 
 为什么这一层不建进程缓存
 ----------------------
@@ -36,13 +38,7 @@ from sqlalchemy import select
 
 from common import settings
 from common import task_db
-from common.task_db import (
-    FlowAdminAccountRow,
-    FlowLoginAccountRow,
-    FlowSettingRow,
-    FlowTenantRow,
-    utcnow,
-)
+from common.task_db import FlowLoginAccountRow, FlowTenantRow, utcnow
 
 #: 两种身份，落在 ``role`` 列上；会话行继承同一个值。
 ROLE_ADMIN = "admin"
@@ -51,6 +47,10 @@ ROLES = (ROLE_ADMIN, ROLE_TENANT)
 
 #: 迁移出来的老账号没有登录名时，登录名从哪儿来：优先用租户名，取名不行就退到这里。
 FALLBACK_PREFIX = "t"
+
+#: 全新库里第一个超管账号叫什么：界面首次引导和老库迁移两条路共用这一个常量，
+#: 别让人在两处各数一遍同一个默认值。
+DEFAULT_ADMIN_USERNAME = "admin"
 
 ACCOUNT_ID_PREFIX = "ac_"
 
@@ -258,10 +258,43 @@ async def lookup_for_login(username: str) -> dict[str, Any] | None:
 
 
 # ---------------------------------------------------------------------------
-# 一次性迁移（老库升级，幂等）
+# 一次性迁移（老库升级；由 scripts/migrate_login_accounts.py 调用，不在启动路径上）
 # ---------------------------------------------------------------------------
-async def migrate_legacy() -> dict[str, int]:
-    """把上一版的两份口令真相搬进 ``flow_login_accounts``。
+LEGACY_TABLE = "flow_admin_accounts"
+LEGACY_COLUMNS = ("tenant_id", "username", "passcode_hash", "enabled", "updated_by")
+
+
+async def plan_legacy_migration() -> dict[str, Any]:
+    """只读预演：这台库上 ``migrate_legacy`` 会搬什么。脚本拿它先给人看一眼再动手。"""
+    from sqlalchemy import text
+
+    rows, admins, hash_ = await _legacy_inputs()
+    have_tenant = {a["tenant_id"] for a in await list_all()
+                   if a["role"] == ROLE_TENANT}
+    names = await _tenant_names()
+    taken = {a["username"] for a in await list_all()}
+    todo = []
+    for r in rows:
+        if r["tenant_id"] in have_tenant:
+            continue
+        uname = _safe_username(r["username"]) or suggest_username(
+            names.get(r["tenant_id"], ""), r["tenant_id"])
+        if uname in taken:
+            uname = suggest_username("", r["tenant_id"])
+        if uname in taken:
+            continue
+        todo.append({"tenant_id": r["tenant_id"], "username": uname,
+                     "enabled": int(r["enabled"] or 0), "from": r})
+        taken.add(uname)
+    return {"tenant_accounts": todo,
+            "admin_account": (None if admins or not hash_
+                              else bootstrap_admin_name()),
+            "drop_admin_passcode": bool(hash_),
+            "legacy_rows": len(rows)}
+
+
+async def migrate_legacy(*, dry_run: bool = False) -> dict[str, int]:
+    """把上一版的两份口令真相搬进 ``flow_login_accounts``（幂等）。
 
     搬什么
     ------
@@ -269,81 +302,109 @@ async def migrate_legacy() -> dict[str, int]:
        补一个（优先用租户名，中文也能当登录名；取名不合法就用 ``t`` + 租户 ID 前 8 位），
        否则登录名必填之后那家谁也登不进来。
     2. ``flow_settings.ADMIN_PASSCODE`` 里那串超管哈希 —— 登录名取 ``ADMIN_USERNAME``
-       （默认 ``admin``）。
+       环境变量（默认 ``admin``）。
     3. 搬完之后删掉 ``ADMIN_PASSCODE`` 那一行：留着它就有两份口令真相，改了账号密码而
        设置里那串不动，下一次排查「到底哪个生效」又要重来一遍。
 
-    判据用「已经有没有行」而不是「哈希对不对」：搬完之后老表继续存在，按哈希比对会把
-    已经存在的账号再搬一次撞唯一索引。老表 ``flow_admin_accounts`` 的行**不删**，
-    回滚还要靠它。
+    为什么读老表用裸 SQL 而不是映射类
+    --------------------------------
+    2026-11-22 把 ``FlowAdminAccountRow`` 从映射类里删了：一张已经废弃的表在代码里再留
+    一个名字，就等于给「两份口令真相」留一个还能被重新读起来的入口。这里只按表名列名读，
+    表在就有内容、表不在这一步直接是 0 行。哈希**原样搬**而不是重算 —— 重算的话所有人
+    手里的旧口令当场作废，那不是迁移而是又一次密码重置。
+
+    判据用「这一家在新表里有没有行」而不是「哈希对不对」：按哈希比对会把已经存在的账号
+    再搬一次，撞唯一索引。
     """
-    moved_accounts = 0
-    moved_admin = 0
-    dropped_settings = 0
+    from sqlalchemy import text
+
+    plan = await plan_legacy_migration()
+    if dry_run:
+        return {"tenant_accounts": len(plan["tenant_accounts"]),
+                "admin_accounts": 1 if plan["admin_account"] else 0,
+                "legacy_settings_rows_dropped": 0}
+
+    moved_accounts = moved_admin = dropped_settings = 0
     async with task_db.session() as s:
-        existing = {r.username for r in (await s.scalars(
-            select(FlowLoginAccountRow))).all()}
-        roles = set((await s.scalars(select(FlowLoginAccountRow.role))).all())
-        tenants_with_account = {r.tenant_id for r in (await s.scalars(
-            select(FlowLoginAccountRow).where(
-                FlowLoginAccountRow.role == ROLE_TENANT))).all()}
-        names = {t.tenant_id: (t.name or "") for t in (await s.scalars(
-            select(FlowTenantRow))).all()}
-
-        legacy = list((await s.scalars(select(FlowAdminAccountRow))).all())
-        for old in legacy:
-            if old.tenant_id in tenants_with_account:
-                continue
-            uname = _safe_username(old.username) or suggest_username(
-                names.get(old.tenant_id, ""), old.tenant_id)
-            if uname in existing:
-                # 撞名不能覆盖：老账号行上的哈希是真的，把别人的名字抢过来等于送他一把钥匙
-                uname = suggest_username("", old.tenant_id)
-            if uname in existing:
-                continue
+        for item in plan["tenant_accounts"]:
+            r = item["from"]
             s.add(FlowLoginAccountRow(
-                account_id=new_account_id(), username=uname, role=ROLE_TENANT,
-                tenant_id=old.tenant_id, display_name="（迁移自旧账号表）",
-                passcode_hash=old.passcode_hash, enabled=int(old.enabled or 0),
-                created_by=old.updated_by or "migration",
-                updated_by=old.updated_by or "migration",
-                created_at=old.created_at or utcnow(), updated_at=utcnow(),
+                account_id=new_account_id(), username=item["username"],
+                role=ROLE_TENANT, tenant_id=r["tenant_id"],
+                display_name="（迁移自旧账号表）",
+                passcode_hash=r["passcode_hash"], enabled=int(r["enabled"] or 0),
+                created_by="migration", updated_by="migration",
+                created_at=utcnow(), updated_at=utcnow(),
             ))
-            existing.add(uname)
-            tenants_with_account.add(old.tenant_id)
             moved_accounts += 1
-
-        setting_row = await s.get(FlowSettingRow, "ADMIN_PASSCODE")
-        if setting_row is not None and ROLE_ADMIN not in roles:
-            # 超管登录名：设置中心/env 的 ADMIN_USERNAME，默认 admin。调用方（runtime）
-            # 已经把 settings 读进缓存了，这里不再自己查库拿第二套口径。
-            want = clean_username(settings.get_str("ADMIN_USERNAME")) or "admin"
-            uname = want if want not in existing else f"{want}.1"
-            s.add(FlowLoginAccountRow(
-                account_id=new_account_id(), username=uname, role=ROLE_ADMIN,
-                tenant_id=None, display_name="超级管理员（迁移自设置中心）",
-                passcode_hash=setting_row.cfg_value, enabled=1,
-                created_by=setting_row.updated_by or "migration",
-                updated_by=setting_row.updated_by or "migration",
-                created_at=setting_row.updated_at or utcnow(), updated_at=utcnow(),
-            ))
-            roles.add(ROLE_ADMIN)
-            moved_admin = 1
-
-        # 删掉旧的那一份真相。只在这次已经有超管账号可登时才删：全新库上
-        # ADMIN_PASSCODE 还没落进 ``flow_settings``（引导还没跑），这一格本来就没有值，
-        # 而「搬出账号」这件事由上一段完成，两段各自幂等。
-        if setting_row is not None and ROLE_ADMIN in roles:
-            await s.delete(setting_row)
-            dropped_settings = 1
+        if plan["admin_account"]:
+            stored, by = await _legacy_passcode_hash()
+            if stored:
+                s.add(FlowLoginAccountRow(
+                    account_id=new_account_id(), username=plan["admin_account"],
+                    role=ROLE_ADMIN, tenant_id=None,
+                    display_name="超级管理员（迁移自设置中心）",
+                    passcode_hash=stored, enabled=1,
+                    created_by=by or "migration", updated_by=by or "migration",
+                    created_at=utcnow(), updated_at=utcnow(),
+                ))
+                moved_admin = 1
+        if plan["drop_admin_passcode"]:
+            r = await s.execute(text(
+                "delete from flow_settings where cfg_key='ADMIN_PASSCODE'"))
+            dropped_settings = int(r.rowcount or 0)
         await s.commit()
     if dropped_settings:
-        # 缓存里那一格还留着旧哈希：不刷新的话 ``settings.passcode_hash()`` 会回答
-        # 「口令设过」，而库里已经没有这一行了 —— 两份真相换成了「一份真、一份影」。
+        # 缓存里那一格还留着旧哈希：不刷新的话下一次读设置中心会答「口令还在」，
+        # 而库里已经没有这一行 —— 两份真相换成了「一份真、一份影」。
         settings.invalidate()
         await settings.load(force=True)
     return {"tenant_accounts": moved_accounts, "admin_accounts": moved_admin,
             "legacy_settings_rows_dropped": dropped_settings}
+
+
+async def _legacy_inputs() -> tuple[list[dict], list[dict], str]:
+    """``(老表行, 现有超管, ADMIN_PASSCODE 哈希)`` —— 老表不存在时第一项是空表。"""
+    from sqlalchemy import text
+
+    rows: list[dict] = []
+    async with task_db.session() as s:
+        cols = ", ".join(LEGACY_COLUMNS)
+        try:
+            got = (await s.execute(text(
+                f"select {cols} from {LEGACY_TABLE} order by tenant_id"))).all()
+            rows = [dict(zip(LEGACY_COLUMNS, g)) for g in got]
+        except Exception:  # noqa: BLE001 - 表不存在（新库、或已经 drop）就是没东西可搬
+            rows = []
+        _, hash_ = await _legacy_passcode_hash()
+    return rows, await list_admins(), hash_
+
+
+async def _legacy_passcode_hash() -> tuple[str, str]:
+    from sqlalchemy import text
+
+    async with task_db.session() as s:
+        row = (await s.execute(text(
+            "select cfg_value, updated_by from flow_settings "
+            "where cfg_key='ADMIN_PASSCODE'"))).first()
+    return (row[0] or "", row[1] or "") if row else ("", "")
+
+
+async def _tenant_names() -> dict[str, str]:
+    async with task_db.session() as s:
+        rows = (await s.execute(select(FlowTenantRow.tenant_id, FlowTenantRow.name))).all()
+    return {r[0]: (r[1] or "") for r in rows}
+
+
+def bootstrap_admin_name() -> str:
+    """第一个超管账号叫什么：``ADMIN_USERNAME`` 环境变量 > :data:`DEFAULT_ADMIN_USERNAME`。
+
+    界面首次引导（``api/admin.py`` 的 ``set_passcode``）、老库迁移（:func:`migrate_legacy`）、
+    运维出口（``scripts/reset_passcode.py``）三条路都调这一个函数 —— 这个默认值以前在设置中心
+    SPEC 里也有一份，两处各数一遍迟早漂成两个名字。"""
+    import os
+
+    return _safe_username(os.environ.get("ADMIN_USERNAME") or "") or DEFAULT_ADMIN_USERNAME
 
 
 def _safe_username(value: str | None) -> str:

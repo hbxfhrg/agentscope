@@ -3,7 +3,8 @@
 
 为什么要这一层
 --------------
-口令在库里只有 PBKDF2 哈希（``flow_settings.ADMIN_PASSCODE``），这没问题；出问题的是
+口令在库里只有 PBKDF2 哈希（11-21 之后是 ``flow_login_accounts.passcode_hash``，
+一行一个登录名），这没问题；出问题的是
 「谁登录着」这件事存在哪儿。原先它是 ``admin.<过期时间戳>.<HMAC 签名>`` 这样一串无状态
 token，只待在使用者浏览器的 localStorage 里，于是三个说法都答不上来：
 

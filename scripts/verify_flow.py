@@ -1268,11 +1268,10 @@ def layer_admin(rep: Report) -> bool:
                                or {}).get("override_rows")) or 0)
 
         # 2. 第二道门：拿到管理 token
-        # 登录名 + 密码两格都必填（11-21 起）。名字来自 QC_ADMIN_USERNAME / ADMIN_USERNAME，
-        # 都没设就是引导那一次用的默认值 admin；库里改成别的名字时，跑探针要显式带上。
-        admin_user = next((v.strip() for v in
-                           (os.getenv("QC_ADMIN_USERNAME"), os.getenv("ADMIN_USERNAME"))
-                           if (v or "").strip()), "admin")
+        # 登录名 + 密码两格都必填（11-21 起）。名字探针无从猜：库里可能已经改成别的了，
+        # 所以要跑这一段就显式带 QC_ADMIN_USERNAME，不带就按引导那一次的默认 admin 试。
+        # ADMIN_USERNAME 不再当候选 —— 那一项 11-22 起只在「老库搬家」那一次被读。
+        admin_user = (os.getenv("QC_ADMIN_USERNAME") or "").strip() or "admin"
         if base_passcode:
             rep.check("错密码登录被拒 401",
                       probe.post("/api/admin/login",
@@ -1286,12 +1285,11 @@ def layer_admin(rep: Report) -> bool:
                       ghost.status_code == 401
                       and ghost.json().get("detail") == "登录名或密码不正确",
                       f"{ghost.status_code} {str(ghost.json())[:120]}")
-            # 密码只可能来自进程环境：库里存的是 PBKDF2 哈希，读不出原文。两个变量名
-            # 都当候选试（QC_ADMIN_PASSCODE 是探针专用，ADMIN_PASSCODE 是本机习惯名），
+            # 密码只可能来自进程环境：库里存的是 PBKDF2 哈希（flow_login_accounts 那一行），
+            # 读不出原文。只认 QC_ADMIN_PASSCODE 这一个变量名 —— ADMIN_PASSCODE 已经不是
+            # 任何一格的值了，留着当候选等于让探针去猜一个不存在的东西。
             # 原值一律不进日志 —— 判定只看状态码和 ok 字段。
-            given = next((v.strip() for v in
-                          (os.getenv("QC_ADMIN_PASSCODE"), os.getenv("ADMIN_PASSCODE"))
-                          if (v or "").strip()), "")
+            given = (os.getenv("QC_ADMIN_PASSCODE") or "").strip()
             if given:
                 lr = probe.post("/api/admin/login",
                                 json={"username": admin_user, "passcode": given})
@@ -1314,7 +1312,7 @@ def layer_admin(rep: Report) -> bool:
                     # 写类路径在隔离库里由第 1 层 tests.admin_api_test 全跑过。
                     rep.warn("登录 token 及依赖它的写类判定",
                              f"传入的密码被拒（{lr.status_code}）；"
-                             f"确认 QC_ADMIN_PASSCODE 是那串的当前值、QC_ADMIN_USERNAME 是 {admin_user}")
+                             f"确认 QC_ADMIN_PASSCODE 是 {admin_user} 这一格的当前密码")
                     token = ""
             else:
                 # 没有 token 时写类接口只会拿到 401，那不是被测代码坏了，是没法验。
@@ -1359,7 +1357,9 @@ def layer_admin(rep: Report) -> bool:
             ("越界", {"FLOW_WORKER_CONCURRENCY": 999}, "应在"),
             ("非数字", {"FLOW_WORKER_CONCURRENCY": "abc"}, "要填数字"),
             ("未知键", {"NO_SUCH_KEY_X": "1"}, "未知配置项"),
-            ("口令走专用接口", {"ADMIN_PASSCODE": "x"}, "专用接口"),
+            # ADMIN_PASSCODE / FLOW_DB_URL 都不在 SPEC 里了：一个被搬进账号表后连配置项
+            # 本身都撤了，一个从来不属于「页面可改」。两条都走「未知键」这同一扇门。
+            ("口令项已不存在", {"ADMIN_PASSCODE": "x"}, "未知配置项"),
             # FLOW_DB_URL / FLOW_STORE_BACKEND 根本不在 SPEC 里：连接串不属于「页面可改」
             # 的配置项，走的是未知键这条路，同样写不进去。
             ("DB 连接串不落库", {"FLOW_DB_URL": "mysql://x"}, "未知配置项"),
@@ -1428,10 +1428,6 @@ def layer_admin(rep: Report) -> bool:
                       it.get("masked") is True
                       and (str(it.get("value") or "") == "" or "*" in str(it.get("value"))),
                       {"masked": it.get("masked"), "len": len(str(it.get("value") or ""))})
-        pc = by_key.get("ADMIN_PASSCODE", {})
-        rep.check("口令项不可直接编辑、不可回读",
-                  pc.get("editable") is False and pc.get("masked") is True, pc)
-
         # 默认大模型：这一档以前只读 .env（改一次重启一次），现在进了设置中心。
         # 只验读得到、可编辑、标着热生效；写类路径在第 1 层 tests.llm_client_test 里
         # 对着隔离环境跑全（DB > env > qwen-max 三层、形态校验）。
@@ -1488,8 +1484,8 @@ def layer_admin(rep: Report) -> bool:
         _models_live(rep, c, auth, token)
     finally:
         keys = list(dict.fromkeys(wrote))
-        if bootstrapped:
-            keys.append("ADMIN_PASSCODE")
+        # bootstrapped 不再需要 reset 任何配置项：首次引导写的是 flow_login_accounts 一行，
+        # 不是 flow_settings 一格。那一行的收尾处理见下面「收尾：超管账号状态…」那条判定。
         if keys and token:
             try:
                 c.post("/api/admin/settings/reset",

@@ -1,19 +1,7 @@
 -- AI 服务后端 数据结构（任务库）
--- 由 scripts/schema_ddl.py --full 从 app/common/task_db.py 的映射类现算，生成于 2026-11-22 09:24
--- 共 19 张表，只建表、不删表、不带数据。
+-- 由 scripts/schema_ddl.py --full 从 app/common/task_db.py 的映射类现算，生成于 2026-11-22 10:26
+-- 共 18 张表，只建表、不删表、不带数据。
 -- 全新库按顺序整份执行即可；库里已有同名表时本脚本的语句会报「表已存在」，补列/补索引请用 python scripts/schema_ddl.py（不带 --full，它只列库里缺的那几句）。
-
-CREATE TABLE flow_admin_accounts (
-	tenant_id VARCHAR(32) NOT NULL COMMENT '租户ID（一家一个管理口令）', 
-	username VARCHAR(64) COMMENT '管理员登录名（全局唯一，可空=只能按租户 ID 登）', 
-	passcode_hash VARCHAR(160) NOT NULL COMMENT 'PBKDF2 加盐哈希，不可回读', 
-	enabled INTEGER NOT NULL COMMENT '1=可登录 0=停用（数据保留）', 
-	updated_by VARCHAR(64) COMMENT '设置人', 
-	created_at DATETIME NOT NULL COMMENT '首次设置时间', 
-	updated_at DATETIME NOT NULL COMMENT '最近一次改口令时间', 
-	PRIMARY KEY (tenant_id), 
-	CONSTRAINT uq_flow_admin_accounts_username UNIQUE (username)
-)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='租户管理员账号表' COLLATE utf8mb4_general_ci;
 
 CREATE TABLE flow_admin_sessions (
 	token_hash VARCHAR(64) NOT NULL COMMENT '会话号的 SHA-256', 

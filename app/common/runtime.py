@@ -59,12 +59,13 @@ async def start_runtime() -> Runtime | None:
     #  管理页全部 500 —— 关掉运行时只是不拉 worker，不该把库也关掉。）
     await task_db.init_db()
     await settings.load(force=True)
-    # 引导口令：库里还没有口令时，拿 .env 的 ADMIN_PASSCODE 建一个。
-    # ``settings.ensure_passcode()`` 本来就是为这一步写的，但全仓库没人调用它 ——
-    # 结果是「新库 + .env 明明写了口令」的部署（宏视那台就是这样）打开后台还是
-    # 「首次使用」那一屏。库里已有口令就一概不动：改 env 不该把已设过的口令顶掉。
     # 一家多把钥匙（11-19）：老列里那把先搬进 flow_tenant_keys，否则升级后
     # 现存的调用方一把都认不出来 —— 那不是「结构没对齐」，是全线 401。
+    #
+    # 登录账号的那次搬家（11-21）不在这儿：它读的是已经废弃的 flow_admin_accounts 和
+    # flow_settings.ADMIN_PASSCODE，留在启动路径上就等于让运行期一直认识那两份旧真相。
+    # 2026-11-22 挪进 scripts/migrate_login_accounts.py —— 老库升级时跑一次（先预演、
+    # 可导出、--apply 才写），新库根本碰不到这条。
     from common import tenants as _tenants
 
     moved = await _tenants.migrate_legacy_keys()
@@ -72,24 +73,6 @@ async def start_runtime() -> Runtime | None:
         print(f"[runtime] 已把 {moved} 家租户的老钥匙搬进 flow_tenant_keys（幂等，跑过就不再搬）",
               flush=True)
 
-    bootstrap = (os.environ.get("ADMIN_PASSCODE") or "").strip()
-    # 引导只在「库里还没有超管账号」时跑：11-21 之后超管口令的真相落在
-    # flow_login_accounts 那一行上，拿 env 覆盖它等于让一次重启改掉了别人手动改过的密码。
-    from common import admin_accounts as _accounts
-
-    if bootstrap and not await _accounts.list_admins():
-        if await settings.ensure_passcode(bootstrap):
-            print("[runtime] 后台口令由 .env 引导写入（库里原先没有超管账号）", flush=True)
-
-    # 登录账号（11-21）：老库上的两份口令真相搬进 flow_login_accounts ——
-    # 上一版一家一行的租户管理口令，和设置中心里的超管哈希。不搬的话登录名必填之后
-    # 现存的账号一个都登不进来（那不是「结构没对齐」，是全线锁在门外）。
-    moved = await _accounts.migrate_legacy()
-    if any(moved.values()):
-        print(f"[runtime] 登录账号迁移完成: 租户账号 {moved['tenant_accounts']} 个、"
-              f"超管账号 {moved['admin_accounts']} 个、"
-              f"旧的 flow_settings.ADMIN_PASSCODE 删掉 {moved['legacy_settings_rows_dropped']} 行"
-              f"（幂等，跑过就不再搬）", flush=True)
     # 提示词分段覆盖和设置中心一个节奏：启动读一遍，之后靠 TTL 跟上页面上的改动
     await prompt_overrides.load(force=True)
     from common import models

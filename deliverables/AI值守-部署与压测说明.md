@@ -4,10 +4,13 @@
 `7a98886b87e6`（91 个文件，2026-11-11 量）。压测数字的测量环境与读数边界写在第十一节，
 搬去客户环境之前请先看完那一节的「这一组数字能说明什么」。
 
-随本文一起交付的另外三份产物：仓库根的 `.env.example`（配置项样例）、
-`deliverables/AI值守-数据结构.sql`（建表语句，由映射类现算）、
-`deliverables/openapi.json`（接口文档，由路由签名现算）。这三份都不是手抄的，改代码后
+随本文一起交付的另外两份产物：仓库根的 `.env.example`（配置项样例）、
+`deliverables/AI值守-数据结构.sql`（建表语句，由映射类现算）。这两份都不是手抄的，改代码后
 重新生成即可（命令在第四、五节）。
+
+接口文档（OpenAPI）不再在仓库里放一份：2026-11-22 起它只在要交付的那一刻现生成
+（`python scripts/export_openapi.py`）。留一份在仓库里它就会跟着代码过期，而一份过期的
+接口文档比没有更危险 —— 客户拿它生成客户端，多出来的路径、少掉的字段都会当成契约。
 
 ---
 
@@ -111,23 +114,22 @@ copy .env.example .env    # 然后把尖括号里的占位值换成真值
 `.env` 已被 `.gitignore` 忽略。值里含 `@ : / # % &` 时整段加引号；数据库口令不需要手工做
 URL 编码，代码里已用 `quote_plus` 处理。
 
-必须在交付环境上设起来的四项，留空任何一项都会留下一个不该留的缺口 —— 前三项是安全缺口，
-第四项是容量与可靠性缺口：
+必须在交付环境上设起来的三项，留空任何一项都会留下一个不该留的缺口 —— 前两项是安全缺口，
+第三项是容量与可靠性缺口：
 
 | 项 | 留空的后果 |
 | --- | --- |
 | `API_KEY` | 鉴权直通，全部接口匿名可打。只能存在于开发机 |
-| `ADMIN_PASSCODE` | 后台没有第二道门；看源码、发租户密钥、改判定口径全部裸奔 |
 | `CALLBACK_SIGN_SECRET` | 回调不签名，宏视侧无法验签，也就无法防重放 |
 | `DB_ENABLED` + 五个 `DB_*` | 任务三张表落到本地 SQLite 文件（`data/tasks.db`）：单机自测能跑，并发写会 `database is locked`（见第十二节那一行）；会话主存储同时回退 `localhost:6379` 的 Redis |
 
-`ADMIN_PASSCODE` 和 `ADMIN_USERNAME` 是一对引导项：库里还没有超级管理员账号时，这一串会成为
-那个账号（默认叫 `admin`）的密码，随后 `flow_settings` 里那一格删掉，此后密码只在
-`flow_login_accounts.passcode_hash` 上，存 PBKDF2 加盐哈希、不可回读。改密码在后台
-「设置 → 登录账号」那一屏；对已经引导过的库，改 `.env` 无效（以库里那份为准）。忘了密码的
-出口是 `python scripts/reset_passcode.py --set <新密码>`（要数据库凭证，可同时指定
-`--username`），它会连带撤销全部登录会话。一次登录的有效期由 `SESSION_TTL_SECS` 控制，
-默认 28800 秒（8 小时）。
+后台不再有「口令」这一项配置：`.env` 里的 `ADMIN_PASSCODE` / `ADMIN_USERNAME` 两项已经删掉，
+2026-11-22 起它们既不是运行期配置、也不再由启动读取。全新库的入口在界面上 —— 第一次打开
+`/web` 时登录页那两格就是第一个超级管理员账号（默认名字 `admin`），这一步要带上面那把
+`API_KEY`，因为此刻还没有任何凭证可验。此后密码只存在 `flow_login_accounts.passcode_hash`
+一行一个，PBKDF2 加盐哈希、不可回读；改密码在「设置 → 登录账号」，忘了密码的出口是
+`python scripts/reset_passcode.py --set <新密码>`（要数据库凭证，可用 `--username` 指定改谁），
+它会连带撤销全部登录会话。一次登录的有效期由 `SESSION_TTL_SECS` 控制，默认 28800 秒（8 小时）。
 
 登录形状是「登录名 + 密码」两格，超管和各家的管理员都在同一张账号表里：一家租户可以有多个
 登录名，各自独立密码，停掉某一个只踢那一个人的设备。租户门户（`/web/#/portal`）用的也是这一
@@ -191,11 +193,11 @@ npm run build
 是哪一版，判据是 `app/static/web/assets/` 下有没有多出带新 hash 的文件。开发期可以用
 `npm run dev`（自带代理），那条路不进交付物。
 
-同一目录下的 `openapi.json` 交付件也来自代码，不来自正在跑的服务 —— 活进程可能停在旧提交
-上，而接口文档要能对上源码：
+接口文档同样来自代码，不来自正在跑的服务 —— 活进程可能停在旧提交上，而接口文档要能对上
+源码。仓库里不留这一份（见第一节那段理由），交付前现生成到交付目录：
 
 ```bash
-python scripts/export_openapi.py     # 写 deliverables/openapi.json，不启服务、不连库
+python scripts/export_openapi.py --out deliverables/openapi.json   # 不启服务、不连库
 ```
 
 ## 六、启动、重启、停止
@@ -287,7 +289,7 @@ location /api/ {
 
 ## 九、运行参数：改哪一项要重启
 
-设置中心一共 57 项，分 9 组。47 项标着热生效（最迟 5 秒），**10 项必须重启才认**，它们是
+设置中心一共 55 项，分 9 组。45 项标着热生效（最迟 5 秒），**10 项必须重启才认**，它们是
 「常驻协程在构造时就吃掉的参数」，改了不改进程等于没改。要重启的是这 10 项：
 
 | 组 | 必须重启的项（默认值） |
@@ -295,14 +297,11 @@ location /api/ {
 | 执行 | `FLOW_WORKER_CONCURRENCY`(3)、`FLOW_LEASE_SECS`(120s)、`FLOW_POLL_INTERVAL`(0.5s)、`FLOW_PROGRESS_FLUSH`(0.25s)、`FLOW_SWEEP_INTERVAL`(30s)、`FLOW_SHUTDOWN_DRAIN_SECS`(10s)、`FLOW_RUNTIME`(on) |
 | 回调 | `CALLBACK_TIMEOUT`(10s)、`CALLBACK_POLL_INTERVAL`(2.0s)、`CALLBACK_BATCH`(20 条) |
 
-其余 47 项里，除了本节末那一个例外，都在页面上改完就生效，包括容易以为要重启的那几项：
+其余 45 项里，除了本节末那一个例外，都在页面上改完就生效，包括容易以为要重启的那几项：
 模型档位（`DASHSCOPE_MODEL`、`DASHSCOPE_VL_MODEL`、`TAG_LLM_MODEL`、`PROMPT_PARSE_MODEL`）、
 `API_KEY`、`CALLBACK_SIGN_SECRET`、重试退避表、存储阈值
 （`FLOW_RESULT_INLINE_MAX` 8192 字节等三项）、保留窗口（事件 7 天 / 步骤正文 7 天 / 终态任务
 30 天 —— sweeper 每轮先 `settings.load()` 再清理，所以这三个窗口是真热的）。
-`ADMIN_PASSCODE` 与 `ADMIN_USERNAME` 不在这一串里：它们是引导项，只在库里还没有超级管理员
-账号的那一次被读，之后改这一格没有任何效果 —— 密码的真相已经搬到
-`flow_login_accounts`，改它在「设置 → 登录账号」。
 
 「AI值守」那一组四项都是热的，其中三项**默认不启用**，部署完要按现场口径填：
 `ALARM_TIMEZONE`（留空 = 认 `captured_at` 自带的偏移；宏视统一给 UTC 就必须填设备所在时区，
@@ -484,33 +483,39 @@ MySQL / SQLite 都能跑），核对查询三条都应为 0。带 `--purge` 时�
 都能 `POST /api/admin/settings/reset` 回默认值，提示词的分段覆盖有
 `flow_prompt_override_hist` 记账，编排台上「上一版可回滚 + 生效对照」就是这一层。
 
-**不能回滚的一件事**：`.env` 里改 `ADMIN_PASSCODE` 不会覆盖库里那个超级管理员账号的密码 ——
-引导只在「库里还没有超管账号」那一次被读。这是安全设计，但意味着密码丢了只能重新设置
-（`scripts/reset_passcode.py`），不能靠退回部署包找回。
+**不能靠退回部署包找回的一件事**：超管密码只存在 `flow_login_accounts.passcode_hash` 那一行，
+`.env` 和设置中心都没有可以「覆盖它」的项了 —— 口令没人记得时界面进不去，唯一出口是
+`python scripts/reset_passcode.py`（要数据库凭证）。这一条和上一版一样，只是它现在只有一处
+可写，不再有「改了 `.env` 到底算哪一份」那种事。
 
-**这一批（11-21 登录改「登录名 + 密码」）的切换顺序**：所有连着同一个库的进程都要先换成新
-代码，再逐个重启。原因是这次迁移把 `flow_settings.ADMIN_PASSCODE` 那串哈希搬成
-`flow_login_accounts` 上的超管账号行之后**删掉了那一格** —— 只加表、加列，不改老表，所以
-新代码随时能在老结构上跑；反方向不成立：先启动新代码的话，还在跑旧代码的那个进程下一次登录
-就会读到空的 `ADMIN_PASSCODE`，界面回一句「后台口令尚未设置」，而它没有地方去设。
-按顺序走就是：两台都 `git pull`（或部署包同步）→ 两台各自 `python scripts/schema_ddl.py`
-确认「结构齐全」→ 先起一台（这一台做迁移，启动日志打
-`[runtime] 登录账号迁移完成: 租户账号 N 个、超管账号 M 个、旧的 flow_settings.ADMIN_PASSCODE
-删掉 K 行`）→ 再起重启第二台（同一函数是幂等的，第二台只会打 0 个）。
+**这一批（登录改「登录名 + 密码」+ 一家多个账号）的切换顺序**：连着同一个库的进程都换成新
+代码之后再逐个重启。原因是老的那两份口令真相（`flow_admin_accounts` 一家一行、
+`flow_settings.ADMIN_PASSCODE` 那一格）在新代码里已经不再是运行期依赖：账号表
+`flow_login_accounts` 是唯一那一份。还在跑旧代码的进程读的是老的两处，一旦搬家把它们删掉，
+它下一次登录就会读到空，界面回一句「后台口令尚未设置」而它没有地方去设。
 
-**回滚这一批代码**要按反方向注意：结构只加不减，老代码在新结构上读老表
-`flow_admin_accounts`（行还在、哈希没动）能读到那一份「一家一个管理口令」；但超管登录这一侧
-读的是 `flow_settings.ADMIN_PASSCODE`，那一格已经被删，退回旧代码后超管进不去，要么在界面上
-重新设一次全局口令（会写回那一格，从此两处各是各的），要么先用新代码把登录名登进去再处理。
-所以真要退回旧版本，请把 `ADMIN_PASSCODE` 那一行一起退回去：
+搬家这件事 2026-11-22 起**不在启动路径上**，而是一条要显式跑的命令，所以升级顺序里多一步、
+也少一步意外：
 
-```sql
--- 只在决定退回旧代码时执行；执行前确认新代码已停，避免两边同时写
-INSERT INTO flow_settings (cfg_key, cfg_value, updated_by, updated_at)
-SELECT 'ADMIN_PASSCODE', passcode_hash, 'rollback-1121', NOW()
-FROM flow_login_accounts WHERE role = 'admin' AND enabled = 1
-ORDER BY created_at LIMIT 1;
+```bash
+python scripts/migrate_login_accounts.py                          # 预演：这台库会搬什么，不写
+python scripts/migrate_login_accounts.py --export logs/mig.json   # 预演 + 留一份老行快照
+python scripts/migrate_login_accounts.py --apply --export logs/mig.json --drop-legacy
+powershell scripts/restart.ps1                                    # 最后重启
 ```
 
-除了这一条，其余回滚口径和上面一样：库结构只加列不改删列，配置项都能从设置中心复位，
-提示词分段覆盖有 `flow_prompt_override_hist` 记账。
+预演那一步不是礼节：哈希是原样搬而不是重算，所以搬完所有人手里的旧口令照登；判据是
+「这一家在新表里有没有行」，跑第二遍是 0 个。`--drop-legacy` 是不可逆的那一步，脚本要求它
+必须和 `--export` 同条命令出现 —— 没留快照就不给删。宏视 ECS 那台是独立库，第一次升级同样
+先预演再 `--apply`；已经搬过的库再跑一遍只是打 0 个。
+
+**回滚这一批代码**：新表只做新增，退回旧代码时旧代码读 `flow_admin_accounts` 和
+`ADMIN_PASSCODE` 那两处，所以只要还没执行 `--drop-legacy`，回滚就是把代码退回去重启，
+数据一格没少。已经 drop 了老表，就先用那次 `--export` 的快照把老行建回去（快照文件里
+`flow_admin_accounts` 就是原样的列），否则旧代码那台上「一家一个管理口令」的登录名会全部消失、
+超管也只能重新引导一个新口令。这是这批改动里唯一一处「删了就得靠快照才能回来」的地方，
+所以它被卡在 `--export` 上。
+
+其余回滚口径不变：库结构只加列不改删列，配置项都能从设置中心复位，提示词的分段覆盖有
+`flow_prompt_override_hist` 记账，编排台上「上一版可回滚 + 生效对照」就是这一层。
+

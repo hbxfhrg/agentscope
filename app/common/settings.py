@@ -161,20 +161,6 @@ SPEC: dict[str, dict[str, Any]] = {
         "label": "回调签名密钥", "group": "鉴权", "kind": "secret", "hot": True,
         "desc": "回调体用 HMAC-SHA256 签名的密钥，第三方拿同一个密钥验签。没配置就不签名。",
     },
-    "ADMIN_PASSCODE": {
-        "label": "后台口令（引导用）", "group": "鉴权", "kind": "passcode", "hot": True,
-        "desc": "**只在第一次启动时用来引导超管账号**：库里还没有任何超管登录名时，"
-                ".env 的这串会成为那个账号的密码，哈希随即搬进 flow_login_accounts、"
-                "这一格删掉。之后改密码走「设置 → 后台登录账号」，改这儿没有效果。",
-    },
-    "ADMIN_USERNAME": {
-        "label": "超管登录名", "group": "鉴权", "kind": "text", "default": "admin",
-        "hot": True, "pattern": r"[A-Za-z0-9._@-]{2,64}",
-        "pattern_hint": "只能用字母、数字和 . _ - @，长度 2~64",
-        "desc": "引导出来的那个超级管理员账号叫什么名字（登录页第一格填它）。只在库里"
-                "还没有超管账号、且 .env 写了 ADMIN_PASSCODE 的那一次生效；账号建好之后"
-                "改名走「设置 → 后台登录账号」，还要多个超管也在同一屏加。",
-    },
     "SESSION_TTL_SECS": {
         "label": "后台会话有效期", "group": "鉴权", "kind": "int", "default": 8 * 3600,
         "min": 60, "max": 30 * 86400, "unit": "秒", "hot": True,
@@ -458,7 +444,7 @@ SPEC: dict[str, dict[str, Any]] = {
 # FLOW_DB_URL / FLOW_STORE_BACKEND 现在压根不在 SPEC 里 —— 连接串属于启动环境，
 # 页面既看不到也不接受；这里再减一次是防御，防止以后有人把它们加成只读展示项后
 # 顺手能从设置接口落库。
-WRITABLE = set(SPEC) - {"FLOW_STORE_BACKEND", "FLOW_DB_URL", "ADMIN_USERNAME"}
+WRITABLE = set(SPEC) - {"FLOW_STORE_BACKEND", "FLOW_DB_URL"}
 
 
 class SpecError(ValueError):
@@ -484,7 +470,7 @@ def _env(name: str) -> str | None:
 def _coerce(spec: dict, raw: str) -> Any:
     """把字符串按 kind 转成值；不合法抛 SpecError。"""
     kind = spec["kind"]
-    if kind in ("text", "secret", "passcode", "ints"):
+    if kind in ("text", "secret", "ints"):
         return raw
     if kind == "bool":
         return raw.strip().lower() in ("1", "true", "yes", "y", "on")
@@ -506,8 +492,6 @@ def validate(key: str, raw: str) -> str:
     spec = SPEC.get(key)
     if spec is None:
         raise SpecError(f"未知配置项: {key}")
-    if spec["kind"] == "passcode":
-        raise SpecError(f"{spec['label']} 要走专用接口设置（只存哈希，不接受原文落库）")
     if key not in WRITABLE:
         raise SpecError(f"{spec['label']} 只能在启动环境里配置，页面改了也没人读")
     raw = (raw or "").strip()
@@ -695,38 +679,6 @@ async def _upsert(s, key: str, value: str, updated_by: str) -> None:
     await s.execute(stmt)
 
 
-# ---------------------------------------------------------------------------
-# 后台口令：库里只存哈希
-# ---------------------------------------------------------------------------
-def passcode_hash() -> str:
-    """当前存的口令哈希（只从 DB 取，env 里放哈希没有意义）。"""
-    return _vals.get("ADMIN_PASSCODE") or ""
-
-
-async def set_passcode(plain: str, updated_by: str = "admin") -> None:
-    """设置后台口令：算完 PBKDF2 再落库，原文不进 DB、不进日志、不返回。"""
-    from sqlalchemy import text
-
-    from common import task_db
-
-    if not (plain or "").strip():
-        raise SpecError("后台口令不能为空")
-    async with task_db.session() as s:
-        await _upsert(s, "ADMIN_PASSCODE", hash_passcode(plain), updated_by)
-        await s.commit()
-    invalidate()
-    await load(force=True)
-
-
-async def ensure_passcode(bootstrap: str) -> bool:
-    """库里还没有口令时，用引导口令建一个；已有则不动。返回这次是否新建。"""
-    await load(force=True)
-    if passcode_hash():
-        return False
-    await set_passcode(bootstrap)
-    return True
-
-
 async def reset(keys: list[str]) -> int:
     """删掉 DB 覆盖，回落到 env / 默认值。"""
     from sqlalchemy import text
@@ -768,16 +720,16 @@ def list_all() -> list[dict]:
     for key, spec in SPEC.items():
         raw, src = raw_value(key)
         kind = spec["kind"]
-        if kind in ("secret", "passcode"):
+        if kind == "secret":
             cur = _mask(raw or "")
             dft = _mask(str(spec.get("default", "") or ""))
-            editable = kind == "secret"        # passcode 走专用设置接口
+            editable = True
         else:
             cur = raw if raw is not None else str(spec.get("default", ""))
             dft = str(spec.get("default", ""))
             editable = key in WRITABLE
         cur_typed = dft_typed = None
-        if kind not in ("secret", "passcode"):
+        if kind != "secret":
             try:
                 cur_typed = _coerce(spec, cur) if cur != "" else None
                 dft_typed = spec.get("default")
@@ -797,7 +749,7 @@ def list_all() -> list[dict]:
             "max": spec.get("max"),
             "desc": spec.get("desc", ""),
             "editable": editable,
-            "masked": kind in ("secret", "passcode"),
+            "masked": kind == "secret",
             "has_value": bool(raw),
         })
     return out

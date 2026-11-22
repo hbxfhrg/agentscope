@@ -13,8 +13,8 @@ GET /api/upload/{file_id} 把上传件回给浏览器显示，三条约束都是
     2. 只放图片后缀。PIA 和 ASR 往同一个目录里塞过 xlsx / docx / wav，如果把整个
        uploads/ 静态挂出去，某天传进来的 .html 或 .svg 就会以本服务同源的身份被当页面
        执行 —— 上传即 XSS，而后台管理页把口令存在同源 localStorage 里，一执行就读走了；
-    3. 不进 /openapi.json。对外契约里上传那条只有 POST /api/upload，已交付的
-       deliverables/openapi.json 不该因为模拟页取图多一个口。
+    3. 不进 /openapi.json。对外契约里上传那条只有 POST /api/upload，交付给宏视的那份
+       接口文档（现生成，仓库里不留）不该因为模拟页取图多一个口。
 """
 import asyncio
 import uuid

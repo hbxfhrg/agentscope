@@ -37,7 +37,7 @@ from common.task_db import utcnow  # noqa: E402
 
 API_KEY = "***"
 PASSCODE = "admin-1234"
-#: 引导出来的超管叫什么：没配 ADMIN_USERNAME 时后端取 SPEC 默认值 ``admin``。
+#: 第一个超管叫什么：``admin_accounts.bootstrap_admin_name()`` 没配 env 时给 ``admin``。
 #: 登录名必填之后，每条「拿口令换会话」的用例都要连它一起写，否则只是 422。
 ADMIN_USER = "admin"
 
@@ -215,7 +215,7 @@ class AdminApiTest(IsolatedAsyncioTestCase):
         with self.assertRaises(settings.SpecError):
             settings.validate("FLOW_DB_URL", "sqlite:///x")   # 只读项
         with self.assertRaises(settings.SpecError):
-            settings.validate("ADMIN_PASSCODE", "123456")     # 走专用接口
+            settings.validate("ADMIN_PASSCODE", "123456")     # 已不是配置项：写它=未知项
         with self.assertRaises(settings.SpecError):
             settings.validate("FLOW_WORKER_CONCURRENCY", "999")  # 越界
         with self.assertRaises(settings.SpecError):
@@ -308,7 +308,7 @@ class AdminApiTest(IsolatedAsyncioTestCase):
         acct = await admin_accounts.lookup_for_login(ADMIN_USER)
         self.assertIn("pbkdf2$", acct["passcode_hash"])
         # 超管口令不再留在 flow_settings 那一格：迁移/引导之后只有账号表这一份真相
-        self.assertEqual(settings.passcode_hash(), "")
+        self.assertNotIn("ADMIN_PASSCODE", settings.current_overrides())
         # 会话号是新前缀（旧的是 admin.<exp>.<HMAC> 无状态串，已经删掉了），
         # 浏览器拿的是 HttpOnly cookie，脚本用的是这里回的一次性明文。
         self.assertTrue(token.startswith("as_"), token)
@@ -998,159 +998,25 @@ class LoginGateTest(IsolatedAsyncioTestCase):
         self.assertTrue(keyed["passcode_set"], "带对钥匙的部署侧探针要能读到真值")
 
 
-class PasscodeFromEnvTest(IsolatedAsyncioTestCase):
-    """.env 里的引导口令必须在新库上真的种下去，并且落成一个能登的超管账号。
+class LegacyAccountMigrationTest(IsolatedAsyncioTestCase):
+    """老库那两份口令真相搬进 flow_login_accounts：``scripts/migrate_login_accounts.py`` 走的那段。
 
-    这台机器上踩到的形状：宏视那台是全新库，``.env`` 明明写了 ``ADMIN_PASSCODE``，
-    打开后台却仍是「首次使用」那一屏 —— 因为 ``settings.ensure_passcode()`` 写好了
-    却没人调用。现在 ``runtime.start_runtime()`` 在 ``settings.load`` 之后先引导、
-    再把那串哈希搬成 ``flow_login_accounts`` 上的 ``admin`` 一行，四件事要钉住：
-
-    1. 库里没有超管账号时种下，``passcode_set`` 变 true；
-    2. 搬完之后 ``flow_settings.ADMIN_PASSCODE`` 那一格删掉 —— 两份口令真相迟早对不上；
-    3. env 改动不顶掉库里已有的账号；
-    4. 引导只跑一次：第二次启动不再凭空多出第二个超管。
+    2026-11-22 起这段不在 ``start_runtime`` 里了（运行期不该再认识 ``flow_admin_accounts``
+    和 ``ADMIN_PASSCODE`` 那一格），所以这里直接调 ``admin_accounts.migrate_legacy``，
+    和脚本走的是同一个函数。老表也不再由映射类建 —— 测试里用裸 SQL 造它，
+    正好把「代码里已经没有这个类了」这件事一起钉住。
     """
 
     BOOT = "引导串-abc-1119"
 
     async def asyncSetUp(self) -> None:
-        self.tmpdir = tempfile.mkdtemp(prefix="passcode_env_")
-        db_path = os.path.join(self.tmpdir, "pc.db").replace("\\", "/")
+        self.tmpdir = tempfile.mkdtemp(prefix="mig_accounts_")
+        db_path = os.path.join(self.tmpdir, "mig.db").replace("\\", "/")
         self._saved = {k: os.environ.get(k)
-                       for k in ("FLOW_DB_URL", "API_KEY", "FLOW_RUNTIME",
-                                 "ADMIN_PASSCODE", "ADMIN_USERNAME")}
+                       for k in ("FLOW_DB_URL", "API_KEY", "FLOW_RUNTIME", "ADMIN_USERNAME")}
         os.environ["FLOW_DB_URL"] = f"sqlite+aiosqlite:///{db_path}"
         os.environ["API_KEY"] = API_KEY
-        os.environ["FLOW_RUNTIME"] = "off"       # 引导口令和跑不跑 worker 无关
-        os.environ["ADMIN_PASSCODE"] = self.BOOT
-        await task_db.init_db()
-        await settings.load(force=True)
-        self.app = _build_app()
-
-    async def asyncTearDown(self) -> None:
-        for key, saved in self._saved.items():
-            if saved is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = saved
-        await task_db.dispose_db()
-        settings.invalidate()
-        admin_sessions.forget()
-        shutil.rmtree(self.tmpdir, ignore_errors=True)
-
-    async def _login(self, **body) -> bool:
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=self.app), base_url="http://svc",
-            headers={"X-API-Key": API_KEY}, timeout=10,
-        ) as one:
-            r = await one.post("/api/admin/login", json=body)
-        return bool(r.json().get("ok"))
-
-    async def _flag_session_passcode_set(self) -> bool:
-        return await self._session_flag()
-
-    async def test_env_bootstraps_a_fresh_database(self) -> None:
-        from common import runtime
-
-        self.assertFalse(settings.passcode_hash(), "这套临时库本来就该没口令")
-        self.assertEqual(await admin_accounts.list_admins(), [])
-
-        await runtime.start_runtime()            # 幂等；off 模式也要走完引导 + 迁移
-
-        admins = await admin_accounts.list_admins()
-        self.assertEqual([a["username"] for a in admins], [ADMIN_USER],
-                         "start_runtime 没把 env 引导口令落成超管账号")
-        self.assertTrue(await self._flag_session_passcode_set())
-        # 种下去的是哈希，且那串原文真能登进来
-        self.assertTrue(await self._login(username=ADMIN_USER, passcode=self.BOOT))
-        self.assertFalse(await self._login(username=ADMIN_USER, passcode=self.BOOT + "x"))
-        # 单一事实源：搬完就没有第二份
-        self.assertEqual(settings.passcode_hash(), "")
-        async with task_db.session() as s:
-            from common.task_db import FlowSettingRow
-
-            self.assertIsNone(await s.get(FlowSettingRow, "ADMIN_PASSCODE"))
-
-    async def test_second_startup_does_not_seed_another_admin(self) -> None:
-        from common import runtime
-
-        await runtime.start_runtime()
-        await runtime.start_runtime()
-        self.assertEqual(len(await admin_accounts.list_admins()), 1,
-                         "引导跑第二次就多出一个能进设置中心的账号")
-
-    async def test_env_bootstraps_the_named_admin(self) -> None:
-        """``ADMIN_USERNAME`` 定的是引导那一格的名字，不是改名。"""
-        from common import runtime
-
-        os.environ["ADMIN_USERNAME"] = "qc.bootstrap-admin"
-        await runtime.start_runtime()
-        self.assertEqual([a["username"] for a in await admin_accounts.list_admins()],
-                         ["qc.bootstrap-admin"])
-        self.assertTrue(await self._login(username="qc.bootstrap-admin",
-                                          passcode=self.BOOT))
-
-    async def test_existing_passcode_is_not_overridden_by_env(self) -> None:
-        from common import runtime
-
-        await runtime.start_runtime()
-        first = (await admin_accounts.lookup_for_login(ADMIN_USER))["passcode_hash"]
-        self.assertTrue(first)
-
-        os.environ["ADMIN_PASSCODE"] = "另一串-1119"
-        settings.invalidate()
-        await settings.load(force=True)
-        await runtime.start_runtime()
-
-        self.assertEqual((await admin_accounts.lookup_for_login(ADMIN_USER))["passcode_hash"],
-                         first, "env 改动把已设过的密码顶掉了")
-        self.assertEqual(len(await admin_accounts.list_admins()), 1,
-                         "env 又跑了一遍引导，凭空多出第二个超管")
-        # 旧密码仍然登得进、新写进 env 的那串登不进 —— 这就是「以库里那份为准」
-        self.assertTrue(await self._login(username=ADMIN_USER, passcode=self.BOOT))
-        self.assertFalse(await self._login(username=ADMIN_USER, passcode="另一串-1119"))
-
-    async def test_legacy_tenant_accounts_get_a_login_name(self) -> None:
-        """上一版一家一行的管理口令要搬成带登录名的账号，否则名字必填之后没人登得进。"""
-        from common import runtime
-        from common.task_db import FlowAdminAccountRow
-
-        info, _ = await tenants.create("南网")
-        named = settings.hash_passcode("named-pass-1")
-        async with task_db.session() as s:
-            # 两种老形状都要搬到：有登录名的、和只在老接口上设过口令、名字是空的
-            s.add(FlowAdminAccountRow(tenant_id=info["tenant_id"], username="nanwang-old",
-                                      passcode_hash=named, enabled=1))
-            other, _ = await tenants.create("宏视科技")
-            s.add(FlowAdminAccountRow(tenant_id=other["tenant_id"], username=None,
-                                      passcode_hash=settings.hash_passcode("nameless-pass-1"),
-                                      enabled=1))
-            await s.commit()
-
-        await runtime.start_runtime()
-        moved = await admin_accounts.list_by_tenant(info["tenant_id"])
-        self.assertEqual([a["username"] for a in moved], ["nanwang-old"])
-        by_name = await admin_accounts.list_by_tenant(other["tenant_id"])
-        self.assertEqual(len(by_name), 1, "没名字的那家也要有一个能登的入口")
-        self.assertTrue(by_name[0]["username"], "登录名不能是空串")
-        self.assertTrue(await self._login(username="nanwang-old", passcode="named-pass-1"))
-        # 幂等：再跑一次不多搬一份
-        again = await admin_accounts.list_by_tenant(other["tenant_id"])
-        await admin_accounts.migrate_legacy()
-        self.assertEqual(len(await admin_accounts.list_by_tenant(other["tenant_id"])),
-                         len(again))
-
-    async def asyncSetUp(self) -> None:
-        self.tmpdir = tempfile.mkdtemp(prefix="passcode_env_")
-        db_path = os.path.join(self.tmpdir, "pc.db").replace("\\", "/")
-        self._saved = {k: os.environ.get(k)
-                       for k in ("FLOW_DB_URL", "API_KEY", "FLOW_RUNTIME",
-                                 "ADMIN_PASSCODE", "ADMIN_USERNAME")}
-        os.environ["FLOW_DB_URL"] = f"sqlite+aiosqlite:///{db_path}"
-        os.environ["API_KEY"] = API_KEY
-        os.environ["FLOW_RUNTIME"] = "off"       # 引导口令和跑不跑 worker 无关
-        os.environ["ADMIN_PASSCODE"] = self.BOOT
+        os.environ["FLOW_RUNTIME"] = "off"
         os.environ.pop("ADMIN_USERNAME", None)
         await task_db.init_db()
         await settings.load(force=True)
@@ -1167,13 +1033,135 @@ class PasscodeFromEnvTest(IsolatedAsyncioTestCase):
         admin_sessions.forget()
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
-    async def _session_flag(self) -> bool:
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=self.app), base_url="http://svc",
-            headers={"X-API-Key": API_KEY}, timeout=10,
-        ) as one:
-            r = await one.get("/api/admin/session")
-        return bool((r.json().get("data") or {}).get("passcode_set"))
+    async def _make_legacy_table(self) -> None:
+        from sqlalchemy import text
+
+        async with task_db.session() as s:
+            await s.execute(text(
+                "create table flow_admin_accounts ("
+                "tenant_id varchar(32) not null primary key,"
+                "username varchar(64) null,"
+                "passcode_hash varchar(160) not null,"
+                "enabled integer not null default 1,"
+                "updated_by varchar(64) null)"))
+            await s.commit()
+
+    async def _put_legacy_row(self, tid, username, plain, enabled=1):
+        from sqlalchemy import text
+
+        async with task_db.session() as s:
+            await s.execute(text(
+                "insert into flow_admin_accounts (tenant_id, username, passcode_hash,"
+                " enabled, updated_by) values (:t, :u, :h, :e, 'admin')"),
+                {"t": tid, "u": username, "h": settings.hash_passcode(plain),
+                 "e": enabled})
+            await s.commit()
+
+    async def _put_admin_passcode(self, plain):
+        from sqlalchemy import text
+
+        async with task_db.session() as s:
+            await s.execute(text(
+                "insert into flow_settings (cfg_key, cfg_value, updated_by, updated_at)"
+                " values ('ADMIN_PASSCODE', :h, 'admin', :at)"),
+                {"h": settings.hash_passcode(plain), "at": utcnow()})
+            await s.commit()
+
+    async def _login_ok(self, username, plain):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
+                                     base_url="http://svc",
+                                     headers={"X-API-Key": API_KEY}, timeout=15) as one:
+            r = await one.post("/api/admin/login",
+                               json={"username": username, "passcode": plain})
+        return bool(r.json().get("ok"))
+
+    async def test_legacy_tenant_rows_keep_their_names_and_passwords(self) -> None:
+        """有名字的照名字搬；没名字的现取一个；哈希原样带过去，所以旧口令照样登得进。"""
+        await self._make_legacy_table()
+        a = (await tenants.create("南网"))[0]["tenant_id"]
+        b = (await tenants.create("宏视科技"))[0]["tenant_id"]
+        await self._put_legacy_row(a, "nanwang-old", "named-pass-1")
+        await self._put_legacy_row(b, None, "nameless-pass-1")
+
+        moved = await admin_accounts.migrate_legacy()
+        self.assertEqual(moved["tenant_accounts"], 2, moved)
+        self.assertEqual([x["username"] for x in await admin_accounts.list_by_tenant(a)],
+                         ["nanwang-old"])
+        by_name = await admin_accounts.list_by_tenant(b)
+        self.assertEqual(len(by_name), 1, "没名字的那家也要有一个能登的入口")
+        self.assertTrue(by_name[0]["username"], "登录名不能是空串 —— 空串就是没有入口")
+        self.assertTrue(await self._login_ok("nanwang-old", "named-pass-1"),
+                        "哈希被重算了：迁移不该让别人的旧口令作废")
+        self.assertTrue(await self._login_ok(by_name[0]["username"], "nameless-pass-1"))
+
+        # 幂等：再搬一次是 0 个（判据是「这一家在新表里有没有行」）
+        again = await admin_accounts.migrate_legacy()
+        self.assertEqual(again["tenant_accounts"], 0, again)
+
+    async def test_legacy_disabled_account_stays_disabled(self) -> None:
+        await self._make_legacy_table()
+        tid = (await tenants.create("停用那家"))[0]["tenant_id"]
+        await self._put_legacy_row(tid, "mig.off", "off-pass-1", enabled=0)
+        await admin_accounts.migrate_legacy()
+        acct = await admin_accounts.get_by_username("mig.off")
+        self.assertFalse(acct["enabled"], "停用跟着搬过来，否则「停用」这一格成了装饰")
+        self.assertFalse(await self._login_ok("mig.off", "off-pass-1"))
+
+    async def test_admin_hash_moves_and_the_settings_row_disappears(self) -> None:
+        """超管哈希搬成账号行，flow_settings 那一格随之删掉 —— 不留第二份真相。"""
+        await self._put_admin_passcode(self.BOOT)
+        self.assertEqual(await admin_accounts.list_admins(), [])
+
+        moved = await admin_accounts.migrate_legacy()
+        self.assertEqual(moved["admin_accounts"], 1, moved)
+        self.assertEqual(moved["legacy_settings_rows_dropped"], 1, moved)
+        self.assertEqual([a["username"] for a in await admin_accounts.list_admins()],
+                         ["admin"], "没配 ADMIN_USERNAME 时搬出 admin 这一个名字")
+        self.assertTrue(await self._login_ok("admin", self.BOOT))
+
+        # 缓存也要跟着刷：库里已经没有这一行，进程里还留着旧值就是「一份真、一份影」
+        from sqlalchemy import text
+
+        async with task_db.session() as s:
+            self.assertIsNone((await s.execute(text(
+                "select cfg_value from flow_settings where cfg_key='ADMIN_PASSCODE'"))).first())
+        self.assertNotIn("ADMIN_PASSCODE", settings.current_overrides())
+
+        # 再跑一次不该凭空多出第二个超管
+        again = await admin_accounts.migrate_legacy()
+        self.assertEqual(again["admin_accounts"], 0, again)
+        self.assertEqual(len(await admin_accounts.list_admins()), 1)
+
+    async def test_admin_username_env_names_the_migrated_admin(self) -> None:
+        """``ADMIN_USERNAME`` 定的是搬家那一次的名字，不是改名。"""
+        await self._put_admin_passcode(self.BOOT)
+        os.environ["ADMIN_USERNAME"] = "qc.bootstrap-admin"
+        await admin_accounts.migrate_legacy()
+        self.assertEqual([a["username"] for a in await admin_accounts.list_admins()],
+                         ["qc.bootstrap-admin"])
+        self.assertTrue(await self._login_ok("qc.bootstrap-admin", self.BOOT))
+
+    async def test_ui_bootstrap_uses_the_same_name_source(self) -> None:
+        """界面首次引导和迁移共用 ``bootstrap_admin_name`` —— 两处各自数默认值迟早漂。"""
+        os.environ["ADMIN_USERNAME"] = "qc.ui-admin"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
+                                     base_url="http://svc",
+                                     headers={"X-API-Key": API_KEY}, timeout=15) as one:
+            r = await one.post("/api/admin/passcode", json={"new": "ui-pass-123"})
+        self.assertTrue(r.json().get("ok"), r.text[:160])
+        self.assertEqual(r.json()["data"]["username"], "qc.ui-admin")
+        self.assertEqual([a["username"] for a in await admin_accounts.list_admins()],
+                         ["qc.ui-admin"])
+
+    async def test_no_legacy_table_is_not_an_error(self) -> None:
+        """新库根本没有 flow_admin_accounts（映射类已删，表也不再由代码建）：预演和真搬都得是 0。"""
+        plan = await admin_accounts.plan_legacy_migration()
+        self.assertEqual(plan["tenant_accounts"], [])
+        self.assertEqual(plan["legacy_rows"], 0)
+        self.assertEqual(await admin_accounts.migrate_legacy(),
+                         {"tenant_accounts": 0, "admin_accounts": 0,
+                          "legacy_settings_rows_dropped": 0})
+
 
 class TenantAdminRoleTest(IsolatedAsyncioTestCase):
     """两种身份登进来，看到的接口边界不一样：租户管理员只是一家、且只读。
@@ -1190,7 +1178,7 @@ class TenantAdminRoleTest(IsolatedAsyncioTestCase):
         self.tmpdir = tempfile.mkdtemp(prefix="role_admin_")
         db_path = os.path.join(self.tmpdir, "role.db").replace("\\", "/")
         self._saved = {k: os.environ.get(k) for k in
-                       ("FLOW_DB_URL", "API_KEY", "FLOW_RUNTIME", "ADMIN_PASSCODE")}
+                       ("FLOW_DB_URL", "API_KEY", "FLOW_RUNTIME", "ADMIN_USERNAME")}
         os.environ["FLOW_DB_URL"] = f"sqlite+aiosqlite:///{db_path}"
         os.environ["API_KEY"] = API_KEY
         os.environ["FLOW_RUNTIME"] = "off"

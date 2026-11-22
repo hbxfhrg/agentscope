@@ -353,7 +353,7 @@ async def set_passcode(
 
     1. 库里还没有超管账号 —— 此时既没有密码可验、也不可能存在合法会话，硬要登录会死锁，
        所以只靠入口密钥（API_KEY）保护。没有它的话，公网任何人都能给自己开一个超管。
-       登录名取 ``username``，没填就用 ``ADMIN_USERNAME``（默认 ``admin``）。
+       登录名取 ``username``，没填就用 ``admin_accounts.bootstrap_admin_name()``。
     2. 已经登录（会话里有 account_id）—— 改的就是自己这一格，不用报旧密码。
     3. 没登录 —— 必须带对 ``old``（针对 ``username`` 那一格，不填且只有一个超管时用它）。
 
@@ -372,8 +372,7 @@ async def set_passcode(
             return fail_envelope(
                 "这台后端还没有超管账号。首次设置要带入口密钥（X-API-Key: <API_KEY>）："
                 "不设这一道，公网任何人都能给自己开一个超管。")
-        uname = wanted or admin_accounts.clean_username(
-            settings.get_str("ADMIN_USERNAME")) or "admin"
+        uname = wanted or admin_accounts.bootstrap_admin_name()
         try:
             acct = await admin_accounts.create(uname, body.new,
                                                role=admin_accounts.ROLE_ADMIN,

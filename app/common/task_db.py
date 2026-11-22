@@ -454,56 +454,6 @@ class FlowTenantKeyRow(Base):
     )
 
 
-class FlowAdminAccountRow(Base):
-    """租户管理员的登录账号：一家租户一个管理口令。
-
-    为什么不复用 ``qk-`` 租户密钥当登录凭证：那把钥匙是**机器调用**用的，人和机器共用一把
-    就有两件事躲不掉——轮换密钥会把正在用的管理员一起踢下线，而且没法给同一家开第二个账号。
-    所以这里单独存一份 PBKDF2 哈希，形状和后台口令一致：只写不读、忘了就重置。
-
-    主键是 ``tenant_id``：本期一家一个管理员账号（他要的就是这个粒度）。将来要开多账号，
-    加一列 ``username`` 并把主键换成 ``(tenant_id, username)``，不要在这张表上塞 JSON。
-
-    2026-11-21 更新：多账号这件事落在 :class:`FlowLoginAccountRow` 上了，没有按上面那句
-    改主键 —— 原因是 ``_ensure_schema`` 只发 ``ADD COLUMN`` / ``CREATE INDEX``，主键改不了，
-    而这一步只能人工 SQL；忘跑一次就是老库登录全线报错。这张表现在是**一次性迁移的输入**
-    （:func:`common.admin_accounts.migrate_legacy`），读路径已经全部走新表，别再往它写。
-    """
-
-    __tablename__ = "flow_admin_accounts"
-
-    tenant_id: Mapped[str] = mapped_column(
-        String(32), primary_key=True, comment="租户ID（一家一个管理口令）",
-    )
-    # 登录名：给人记的那个，全局唯一。为什么必须有 —— 上一版登录要填
-    # ``tn_97225ff149ef0a6a`` 这串租户 ID，没人记得住，也没人能从记忆里推出它。
-    # 可空是给这一版之前已经存在的账号行留的（那些行只能按租户 ID 登）。
-    # 唯一性走 __table_args__ 里的**具名约束**，不用列级 ``unique=True``：列级约束在表已经
-    # 存在时不会被 ``_ensure_schema`` 认成待补对象，于是老库上会出现「有列、没唯一索引」——
-    # 两个租户抢同一个登录名，后登进去的那个读的是前一家的数据，这种错只在运行时才露头。
-    username: Mapped[str | None] = mapped_column(
-        String(64), comment="管理员登录名（全局唯一，可空=只能按租户 ID 登）",
-    )
-    passcode_hash: Mapped[str] = mapped_column(
-        String(160), nullable=False, comment="PBKDF2 加盐哈希，不可回读",
-    )
-    enabled: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=1, comment="1=可登录 0=停用（数据保留）",
-    )
-    updated_by: Mapped[str | None] = mapped_column(String(64), comment="设置人")
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=utcnow, comment="首次设置时间",
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=utcnow, onupdate=utcnow, comment="最近一次改口令时间",
-    )
-
-    __table_args__ = (
-        UniqueConstraint("username", name="uq_flow_admin_accounts_username"),
-        {"comment": "租户管理员账号表"},
-    )
-
-
 class FlowLoginAccountRow(Base):
     """登录账号：一行一个**人**，一家租户可以有多行，超级管理员也在同一张表里。
 

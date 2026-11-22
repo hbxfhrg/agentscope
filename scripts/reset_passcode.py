@@ -25,7 +25,7 @@
     python scripts/reset_passcode.py --show                # 只看当前账号与在线设备，不写
 
 库里还没有超管账号时（全新库、或超管被删干净了）这一步会**顺手建出**这一个，登录名取
-``--username`` > ``ADMIN_USERNAME`` > ``admin``。指定了名字但库里已经有超管、而那个名字
+``--username`` > ``ADMIN_USERNAME`` 环境变量 > ``admin``。指定了名字但库里已经有超管、而那个名字
 不存在时直接拒绝：打错一个字母就多出一个能进设置中心的账号，那比重置危险得多。
 
 输出里不出现密码本身，只有哈希前缀、修改时间和会话撤销条数。
@@ -125,8 +125,7 @@ async def _reset(plain: str, username: str) -> int:
                                                  updated_by="reset_passcode.py")
         print(f"「{acct['username']}」的密码已重置。")
     else:
-        new_name = admin_accounts.clean_username(
-            settings.get_str("ADMIN_USERNAME")) or "admin"
+        new_name = admin_accounts.bootstrap_admin_name()
         acct = await _create_admin(new_name, plain)
         print(f"库里没有超管账号，已建出「{acct['username']}」并设好密码。")
 

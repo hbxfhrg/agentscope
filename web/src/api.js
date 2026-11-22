@@ -266,11 +266,13 @@ export async function adminSession() {
   return data;
 }
 
-export async function adminLogin(passcode, username) {
-  // 空 = 超级管理员（全局口令）；填了就是那家的管理员，按登录名认 ——
-  // 后端仍然收旧的 tenant 写法（脚本和已发出去的对接文档在用），界面不再要求人记 ID。
-  const { data } = await client.post("/api/admin/login",
-                                     username ? { passcode, username } : { passcode });
+export async function adminLogin(username, password) {
+  // 登录名必填：超管和租户管理员都是 flow_login_accounts 上的一行，名字背后是谁、归哪家，
+  // 账号行自己说 —— 界面不再要求人记 tn_xxx，也不再留「留空 = 超管」那种猜法。
+  const { data } = await client.post("/api/admin/login", {
+    username,
+    passcode: password,
+  });
   return data;
 }
 
@@ -295,8 +297,35 @@ export async function adminLogout() {
   return data;
 }
 
-export async function adminSetPasscode(old, next) {
-  const { data } = await client.post("/api/admin/passcode", { old, new: next });
+export async function adminSetPasscode(old, next, username) {
+  // 改的是**自己**这个超管账号的密码；没登录时靠旧密码认一次身份（那时 username 指认改谁）。
+  // 重置别人的密码走 adminPatchAccount(id, { password })，在「租户与密钥」那一屏点。
+  const { data } = await client.post("/api/admin/passcode", {
+    old,
+    new: next,
+    username: username || null,
+  });
+  return data;
+}
+
+// 登录账号：超管和各家租户管理员都在这一张表上，一家可以有多个登录名。
+export async function adminAccounts(tenant = "") {
+  const { data } = await client.get("/api/admin/accounts", { params: tenant ? { tenant } : {} });
+  return data;
+}
+
+export async function adminCreateAccount(body) {
+  const { data } = await client.post("/api/admin/accounts", body);
+  return data;
+}
+
+export async function adminPatchAccount(accountId, body) {
+  const { data } = await client.patch(`/api/admin/accounts/${encodeURIComponent(accountId)}`, body);
+  return data;
+}
+
+export async function adminDeleteAccount(accountId) {
+  const { data } = await client.delete(`/api/admin/accounts/${encodeURIComponent(accountId)}`);
   return data;
 }
 
@@ -362,17 +391,8 @@ export async function adminPatchTenant(tenantId, body) {
   return data;
 }
 
-export async function adminSetTenantPasscode(tenantId, next, username) {
-  const { data } = await client.post(`/api/admin/tenants/${tenantId}/passcode`,
-                                     username ? { new: next, username } : { new: next });
-  return data;
-}
-
-export async function adminRemoveTenantPasscode(tenantId) {
-  const { data } = await client.delete(`/api/admin/tenants/${tenantId}/passcode`);
-  return data;
-}
-
+// 这一家的登录账号不再由「租户」这两个接口管：一家有多个登录名之后，动作的对象是
+// 哪个账号，走上面的 adminAccounts / adminCreateAccount / adminPatchAccount。
 export async function adminRotateTenantKey(tenantId) {
   const { data } = await client.post(`/api/admin/tenants/${tenantId}/rotate_key`);
   return data;
@@ -520,7 +540,7 @@ export async function simTimes(start, end) {
 }
 
 // ---------------------------------------------------------------------------
-// 租户门户（/api/tenant/*）—— 另一套凭证，不复用上面那个 client
+// 租户门户（/api/tenant/*）—— 登录名 + 密码，另一套凭证，不复用上面那个 client
 // ---------------------------------------------------------------------------
 //
 // 为什么不搭在 `client` 上：那个实例的请求拦截器会把后台的 API_KEY 和 X-Admin-Token
@@ -528,29 +548,14 @@ export async function simTimes(start, end) {
 // （「这一家有多少量」对它没有答案）；两套凭证塞进同一个请求头，读起来就是「到底哪把
 // 算数」，而 403 那句原因又会被当成「门户坏了」。
 //
-// 这把钥匙只在使用者自己输入后存本机 localStorage，源码和 bundle 里都没有明文。
-const TENANT_KEY_STORE = "qc.tenant_key";
-
-export function getTenantKey() {
-  return localStorage.getItem(TENANT_KEY_STORE) || "";
-}
-
-export function setTenantKey(v) {
-  const val = (v || "").trim();
-  if (val) localStorage.setItem(TENANT_KEY_STORE, val);
-  else localStorage.removeItem(TENANT_KEY_STORE);
-}
-
+// 11-21 起这一屏不再让人粘 ``qk-`` 钥匙：客户用的是后台发的登录名和密码，登录换来的
+// 是那枚 HttpOnly cookie（和后台同一个会话层），本机不留任何凭证。所以这一节没有
+// 「存钥匙 / 取钥匙」，只有「登进来 / 登出去」。钥匙本身没退役 —— 它回到机器调用那一面，
+// 由后台发放、写在对接文档里，只是不再由人往页面上粘。
 export const portalClient = axios.create();
 
-portalClient.interceptors.request.use((cfg) => {
-  const key = getTenantKey();
-  if (key) cfg.headers["X-API-Key"] = key;
-  return cfg;
-});
-
-// 门户这一侧的接口都是 GET，所以只写一个读助手。
-// 错误把响应体里的原因带回来：403「要租户密钥」、404「任务不存在」、401「钥匙不对」
+// 门户这一侧的读接口都是 GET，所以只写一个读助手。
+// 错误把响应体里的原因带回来：403「没有租户身份」、404「任务不存在」、401「没登录」
 // 是三种不同的话，各自要让人看见的那句不一样，只回一个状态码等于让人猜。
 async function portalGet(path, params) {
   try {
@@ -560,6 +565,35 @@ async function portalGet(path, params) {
     const body = e.response && e.response.data;
     const why = (body && (body.detail || body.error)) || e.message;
     return { ok: false, error: why, httpStatus: (e.response && e.response.status) || 0 };
+  }
+}
+
+export async function portalLogin(username, password) {
+  // 后台的登录接口，走门户这个实例：响应里的 Set-Cookie 由浏览器自己收下，
+  // 之后的 /api/tenant/* 每个请求自动带上。密码错时后端回 401 + 那句「登录名或密码不正确」。
+  try {
+    const { data } = await portalClient.post("/api/admin/login", {
+      username,
+      passcode: password,
+    });
+    return data;
+  } catch (e) {
+    const body = e.response && e.response.data;
+    return {
+      ok: false,
+      error: (body && (body.detail || body.error)) || e.message,
+      httpStatus: (e.response && e.response.status) || 0,
+    };
+  }
+}
+
+export async function portalLogout() {
+  try {
+    const { data } = await portalClient.post("/api/admin/logout");
+    return data;
+  } catch (e) {
+    const body = e.response && e.response.data;
+    return { ok: false, error: (body && (body.detail || body.error)) || e.message };
   }
 }
 

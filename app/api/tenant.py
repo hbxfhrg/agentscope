@@ -10,8 +10,9 @@
 
 隔离是怎么保证的
 ----------------
-- ``tenant_id`` 只从 ``request.state.tenant`` 来，也就是**只认请求携带的密钥**（见
-  ``api/_auth.py``）；这一层每个查询都把它钉成过滤条件，页面上没有任何参数能改成
+- ``tenant_id`` 只从 ``request.state.tenant`` 来：门户上那是「你们那家的登录账号登进来之后
+  所属的那一家」（会话行里的 ``tenant_id``，见 ``api/_auth.py``），机器调用则是请求携带的
+  ``qk-`` 密钥认出的那一家。这一层每个查询都把它钉成过滤条件，页面上没有任何参数能改成
   「看别人」。
 - 越权的 ``task_id`` 回 **404** 而不是 403：403 等于替别人确认「这个 ID 确实存在」，
   任务 ID 是 uuid，猜到就撞上一句能区分存在与否的话，等于送一个探测oracle。
@@ -40,8 +41,9 @@ def _require_tenant(request: Request) -> dict:
     if rec is None:
         raise HTTPException(
             status_code=403,
-            detail="这一屏要租户密钥（X-API-Key: qk-…）；后台自己的 API_KEY 没有「哪家」"
-                   "这个概念，任务档案请到运维中心看。",
+            detail="这一屏要「这一家」的身份：门户请用你们自己的登录名和密码进来"
+                   "（POST /api/admin/login），机器调用才带 X-API-Key: qk-…；"
+                   "后台自己的 API_KEY 没有「哪家」这个概念，任务档案请到运维中心看。",
         )
     return rec
 
@@ -107,11 +109,15 @@ async def tenant_me(request: Request) -> dict:
     rec = _require_tenant(request)
     from api.tasks import _iso
 
+    # 谁在看这一屏：门户改成账号密码进来之后，页头顶上要能说得出登录名（客户拿它去对
+    # 「我们这边是谁在用」）。走 ``qk-`` 密钥的机器调用没有名字，那一格留空。
+    session = getattr(request.state, "admin_session", None) or {}
     usage = await tenants.usage_for(rec["tenant_id"])
     return ok_envelope({
         "tenant_id": rec["tenant_id"],
         "name": rec["name"],
         "status": rec["status"],
+        "login_name": session.get("username", ""),
         "key_hint": rec["key_hint"],
         "contact": rec["contact"],
         "note": rec["note"],

@@ -1268,22 +1268,39 @@ def layer_admin(rep: Report) -> bool:
                                or {}).get("override_rows")) or 0)
 
         # 2. 第二道门：拿到管理 token
+        # 登录名 + 密码两格都必填（11-21 起）。名字来自 QC_ADMIN_USERNAME / ADMIN_USERNAME，
+        # 都没设就是引导那一次用的默认值 admin；库里改成别的名字时，跑探针要显式带上。
+        admin_user = next((v.strip() for v in
+                           (os.getenv("QC_ADMIN_USERNAME"), os.getenv("ADMIN_USERNAME"))
+                           if (v or "").strip()), "admin")
         if base_passcode:
-            rep.check("错口令登录被拒 401",
+            rep.check("错密码登录被拒 401",
                       probe.post("/api/admin/login",
-                                 json={"passcode": "definitely-wrong"}).status_code == 401)
-            # 口令只可能来自进程环境：库里存的是 PBKDF2 哈希，读不出原文。两个变量名
+                                 json={"username": admin_user,
+                                       "passcode": "definitely-wrong"}).status_code == 401)
+            # 不存在的登录名也要被拒，而且回同一句话：这一格是「枚举口」的判据。
+            ghost = probe.post("/api/admin/login",
+                               json={"username": "qc-no-such-user-1121",
+                                     "passcode": "definitely-wrong"})
+            rep.check("查无此名与密码错回同一句话（不能拿来枚举登录名）",
+                      ghost.status_code == 401
+                      and ghost.json().get("detail") == "登录名或密码不正确",
+                      f"{ghost.status_code} {str(ghost.json())[:120]}")
+            # 密码只可能来自进程环境：库里存的是 PBKDF2 哈希，读不出原文。两个变量名
             # 都当候选试（QC_ADMIN_PASSCODE 是探针专用，ADMIN_PASSCODE 是本机习惯名），
             # 原值一律不进日志 —— 判定只看状态码和 ok 字段。
             given = next((v.strip() for v in
                           (os.getenv("QC_ADMIN_PASSCODE"), os.getenv("ADMIN_PASSCODE"))
                           if (v or "").strip()), "")
             if given:
-                lr = probe.post("/api/admin/login", json={"passcode": given})
+                lr = probe.post("/api/admin/login",
+                                json={"username": admin_user, "passcode": given})
                 body = lr.json() if "json" in (lr.headers.get("content-type") or "") else {}
                 token = (body.get("data") or {}).get("token") or ""
                 if lr.status_code == 200 and body.get("ok") is True and token:
-                    rep.check("正确口令换到 token", True)
+                    rep.check("正确密码换到 token", True)
+                    rep.note("登录身份", {"username": admin_user,
+                                          "role": (body.get("data") or {}).get("role")})
                     # cookie 这条路是浏览器真正走的那条：只带它、不带 X-API-Key，
                     # 读接口也该放行。名字来自 app/common/admin_sessions.COOKIE_NAME，
                     # 这一层是黑盒探针，不 import 被测代码，所以在这里按字面写死。
@@ -1292,32 +1309,35 @@ def layer_admin(rep: Report) -> bool:
                     rep.check("只带会话 cookie 的后台读接口 200（不要 API Key）",
                               ck.status_code == 200, ck.text[:150])
                 else:
-                    # 接口行为是对的（口令不对就该 401），对不上的是探针拿到的值。
+                    # 接口行为是对的（密码不对就该 401），对不上的是探针拿到的值。
                     # 记 WARN 而不是 FAIL：红的是「这段没验到」，不是「代码坏了」，
                     # 写类路径在隔离库里由第 1 层 tests.admin_api_test 全跑过。
                     rep.warn("登录 token 及依赖它的写类判定",
-                             f"传入的口令被拒（{lr.status_code}）；"
-                             "确认 QC_ADMIN_PASSCODE 是设置页当前那个口令再跑")
+                             f"传入的密码被拒（{lr.status_code}）；"
+                             f"确认 QC_ADMIN_PASSCODE 是那串的当前值、QC_ADMIN_USERNAME 是 {admin_user}")
                     token = ""
             else:
                 # 没有 token 时写类接口只会拿到 401，那不是被测代码坏了，是没法验。
                 # 依赖 token 的判定各自 SKIP（见下面 cleanup / replay_callback），
                 # 同一条写类路径在第 1 层 tests.admin_api_test 里对着隔离库全跑过。
                 rep.skip("登录 token（要 QC_ADMIN_PASSCODE）",
-                         "库里已设口令；要覆盖这段就 export QC_ADMIN_PASSCODE=<口令> 再跑")
+                         "库里已设密码；要覆盖这段就 export QC_ADMIN_PASSCODE=<密码> 再跑")
         else:
-            bp = probe.post("/api/admin/passcode", json={"new": "verify-" + _sec.token_hex(8)})
+            bp = probe.post("/api/admin/passcode",
+                            json={"username": admin_user,
+                                  "new": "verify-" + _sec.token_hex(8)})
             d = bp.json().get("data") or {}
-            rep.check("无口令时首次引导可用（此时只靠 API Key 保护）",
+            rep.check("无账号时首次引导可用（此时只靠 API Key 保护）",
                       bp.status_code == 200 and d.get("bootstrap") is True and d.get("token"),
                       f"{bp.status_code} {bp.text[:120]}")
             token = d.get("token") or ""
             bootstrapped = bool(token)
-            # 设过之后再改，既不带原口令也不带 token，必须被拒 —— 否则拿到 key 的人能提自己
-            rep.check("改口令要原口令或登录态",
+            # 设过之后再改，既不带原密码也不带 token，必须被拒 —— 否则拿到 key 的人能提自己
+            rep.check("改密码要原密码或登录态",
                       c.post("/api/admin/passcode",
-                             json={"new": "another-pass"}).json().get("ok") is False)
-            rep.check("短口令被拒（<6 位）",
+                             json={"username": admin_user,
+                                   "new": "another-pass"}).json().get("ok") is False)
+            rep.check("短密码被拒（<6 位）",
                       c.post("/api/admin/passcode",
                              json={"new": "abc"}).json().get("ok") is not True)
 
@@ -1493,8 +1513,17 @@ def layer_admin(rep: Report) -> bool:
         rep.check("收尾：覆盖行数回到起始值",
                   int(after.get("override_rows") or 0) == base_overrides,
                   after.get("override_rows"))
-        rep.check("收尾：口令状态回到起始值",
-                  bool(after.get("passcode_set")) == base_passcode, after.get("passcode_set"))
+        # 11-21 之后超管密码的真相在 flow_login_accounts 那一行上，探针能引导它、
+        # 不能从 HTTP 侧删掉它（最后一个启用的超管删不掉，那是防锁死的线）。
+        # 所以这一格按「本次跑是否引导过」判，而不是要求回到起始值：全新库第一次
+        # 跑必然留下一个账号，说一句比假装能收回来说得清。
+        expect_set = True if bootstrapped else base_passcode
+        rep.check("收尾：超管账号状态和本次跑的形状一致",
+                  bool(after.get("passcode_set")) == expect_set, after.get("passcode_set"))
+        if bootstrapped:
+            rep.note("本次跑留下的账号",
+                     f"在这台全新库上引导出了一个超级管理员「{admin_user}」（随机密码，只在这一次回显过）；"
+                     "正式上线前用 scripts/reset_passcode.py --set 换成正式密码")
         c.close()
         anon.close()
     return not rep.fail
@@ -1536,9 +1565,14 @@ def _tenant_live(rep: Report, c, auth: dict, token: str) -> None:
        看着像服务坏了 —— 所以这里把「列读得到」和「写得进去」分开钉。
     2. 真库上的按家聚合（``GROUP BY tenant_id``）跑不跑得动。
 
+    3. 门户改成「登录名 + 密码」（11-21）之后，这一面的身份换算接没接上：只带 cookie
+       能不能读回这一家的账、停掉某一个人时这家的机器钥匙是不是照旧能用。
+
     落库那条用 ``passenger_flow``：它一步大模型都不调、挂起在人工确认，是唯一能免费
     往 ``flow_tasks`` 插一行的入口。全程不打印密钥明文，只打印长度和 ``key_hint``。
     """
+    import secrets as _sec
+
     import httpx
 
     d = _get_json(c, "/api/admin/tenants").get("data") or {}
@@ -1627,6 +1661,68 @@ def _tenant_live(rep: Report, c, auth: dict, token: str) -> None:
             usage = _get_json(tc, "/api/tenant/usage").get("data") or {}
             rep.check("门户按家数账在真库上聚得出来",
                       int(((usage.get("usage") or {}).get("tasks")) or 0) >= 1, usage)
+
+        # 5. 门户改成「登录名 + 密码」（11-21）之后，这一面的身份来自会话而不是钥匙。
+        #    这一段验的是接线：会话能不能被换算成「这一家」（换算不了客户登进来就是 403），
+        #    以及钥匙与账号两套凭证是不是互不牵连。
+        uname = f"verify.ops.{int(time.time()) % 100000}"
+        upass = "portal-" + _sec.token_hex(6)
+        cr = c.post("/api/admin/accounts", headers=auth, json={
+            "username": uname, "password": upass, "role": "tenant", "tenant_id": tid,
+            "display_name": "探针：门户登录用"})
+        cb = cr.json() if "json" in (cr.headers.get("content-type") or "") else {}
+        acct_id = str(((cb.get("data") or {}).get("account_id")) or "")
+        if not rep.check("给这家开一个门户登录名 200",
+                         cb.get("ok") is True and acct_id, f"{cr.status_code} {str(cb)[:160]}"):
+            return
+        # 一台「浏览器」：只靠 cookie，不带任何 X-API-Key
+        pc = httpx.Client(base_url=_BASE, timeout=30)
+        try:
+            lr = pc.post("/api/admin/login", json={"username": uname, "passcode": upass})
+            lb = _json_body(lr)
+            rep.check("门户用登录名 + 密码登进来（角色是 tenant、带着这一家）",
+                      lb.get("ok") is True and (lb.get("data") or {}).get("role") == "tenant"
+                      and (lb.get("data") or {}).get("tenant_id") == tid,
+                      f"{lr.status_code} {str(lb)[:160]}")
+            pme = _json_body(pc.get("/api/tenant/me"))
+            rep.check("只带 cookie 读门户 me 200 且是这一家（会话→tenant 那步推导接上了）",
+                      pme.get("ok") is True
+                      and (pme.get("data") or {}).get("tenant_id") == tid,
+                      f"{str(pme)[:160]}")
+            rep.check("门户回参里带着是哪个登录名登的（页头顶上那句话的出处）",
+                      (pme.get("data") or {}).get("login_name") == uname,
+                      (pme.get("data") or {}).get("login_name"))
+            ptasks = _json_body(pc.get("/api/tenant/tasks", params={"limit": 20}))
+            rep.check("门户任务列表按会话钉这一家（只看到自己的）",
+                      ptasks.get("ok") is True
+                      and (not task_id or task_id in {str(it.get("task_id"))
+                                                      for it in ((ptasks.get("data") or {})
+                                                                  .get("items") or [])}),
+                      str(ptasks)[:160])
+            rep.check("门户那个会话调后台控制台 403（登录不等于拿到控制台）",
+                      pc.get("/api/admin/settings").status_code == 403)
+            rep.check("账号密码登进来不泄露钥匙明文，也不反过来给钥匙权限",
+                      key not in pc.get("/api/tenant/me").text)
+            # 停掉这一个登录名：他自己登不进来，这一家的机器钥匙照旧能用
+            sr = c.patch(f"/api/admin/accounts/{acct_id}", headers=auth,
+                         json={"enabled": False})
+            rep.check("停用这一个登录名 200", _json_body(sr).get("ok") is True,
+                      sr.text[:140])
+            rep.check("停用后这个登录名登不进来",
+                      httpx.post(f"{_BASE}/api/admin/login",
+                                 json={"username": uname, "passcode": upass}).status_code == 401)
+            rep.check("停用一个人不影响这一家的机器钥匙",
+                      tc.get("/api/tenant/me").status_code == 200,
+                      tc.get("/api/tenant/me").status_code)
+        finally:
+            # 探针账号自己收掉：按时间戳起名，不收就会每家一轮留一个停用账号在清单上。
+            # 先删账号再看会话 —— 删账号那一步本身就该把那个人的登录撤销。
+            xr = c.delete(f"/api/admin/accounts/{acct_id}", headers=auth)
+            after = pc.get("/api/tenant/me").status_code
+            rep.check("收尾：探针登录名已删除，他手里那次登录同时作废",
+                      _json_body(xr).get("ok") is True and after == 401,
+                      f"删除：{_json_body(xr).get('error') or 'ok'}；门户读回 {after}")
+            pc.close()
     finally:
         # 收尾停用（不删行：删了这条任务的归属就查不到名字）。顺带验停用后钥匙立刻认不出。
         dr = c.patch(f"/api/admin/tenants/{tid}", headers=auth, json={"status": "disabled"})

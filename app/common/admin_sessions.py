@@ -93,6 +93,10 @@ def _public(r: FlowAdminSessionRow) -> dict[str, Any]:
         # 11-19：一次登录属于哪个角色。权限判定要在服务端有出处，不能只靠前端藏菜单。
         "role": getattr(r, "role", None) or "admin",
         "tenant_id": getattr(r, "tenant_id", None) or "",
+        # 11-21：一次登录对应到哪个登录名/哪个账号。一家多个账号之后「谁登着」要能指到人，
+        # 而且改某个人的密码时只能撤销他自己的会话（:func:`revoke_account`）。
+        "username": getattr(r, "username", None) or "",
+        "account_id": getattr(r, "account_id", None) or "",
     }
 
 
@@ -233,7 +237,8 @@ async def verify_request(request: Any) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 async def create(raw: str, *, ua: str = "", ip: str = "",
                  ttl_secs: int = 8 * 3600, role: str = "admin",
-                 tenant_id: str | None = None) -> dict[str, Any]:
+                 tenant_id: str | None = None, username: str | None = None,
+                 account_id: str | None = None) -> dict[str, Any]:
     """登记一次登录，返回公开视图（``ref`` 等，不含会话号）。
 
     顺手清掉过期一天以上的行：登录是低频动作（一天几次），把它当这张表唯一的清理时机，
@@ -251,6 +256,8 @@ async def create(raw: str, *, ua: str = "", ip: str = "",
         expires_at=now + timedelta(seconds=int(ttl_secs)),
         role=role if role in ("admin", "tenant") else "admin",
         tenant_id=(tenant_id or None) if role == "tenant" else None,
+        username=(username or None),
+        account_id=(account_id or None) if role == "tenant" or username else None,
     )
     async with task_db.session() as s:
         s.add(row)
@@ -276,6 +283,30 @@ async def revoke_tenant(tenant_id: str) -> int:
             .where(FlowAdminSessionRow.tenant_id == tid,
                    FlowAdminSessionRow.revoked_at.is_(None))
             .values(revoked_at=utcnow()))
+        await s.commit()
+    invalidate()
+    return r.rowcount or 0
+
+
+async def revoke_account(account_id: str, keep_raw: str = "") -> int:
+    """只撤销某个登录账号的会话（``keep_raw`` 那一次登录留着，改自己密码的人不该被踢下线）。
+
+    为什么不用 revoke_tenant：一家有多个登录名之后，「张三改了密码」和「这家所有人退出」
+    是两件事。范围收到一个人，才敢让人自己改密码。
+    """
+    from sqlalchemy import update
+
+    aid = (account_id or "").strip()
+    if not aid:
+        return 0
+    stmt = (update(FlowAdminSessionRow)
+            .where(FlowAdminSessionRow.account_id == aid,
+                   FlowAdminSessionRow.revoked_at.is_(None))
+            .values(revoked_at=utcnow()))
+    if keep_raw:
+        stmt = stmt.where(FlowAdminSessionRow.token_hash != hash_token(keep_raw))
+    async with task_db.session() as s:
+        r = await s.execute(stmt)
         await s.commit()
     invalidate()
     return r.rowcount or 0

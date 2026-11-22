@@ -3,15 +3,15 @@
 挂载方式沿用 ``api/__init__.py`` 的自动发现 —— 本文件里的 ``router`` 会被自动包进
 带 ``verify_api_key`` 的父路由，所以这些接口**先要过第一道门，再要过管理会话**。
 
-管理口令为什么和 API Key 分开：API Key 是「服务对服务」的凭证，谁拿到它谁就能调业务
+登录为什么要和 API Key 分开：API Key 是「服务对服务」的凭证，谁拿到它谁就能调业务
 接口；它挡得住外网乱调，挡不住拿着 key 的人改配置。所以写类接口一律再要一次登录，
-由 ``/api/admin/login`` 用后台口令换发。
+由 ``/api/admin/login`` 用**登录名 + 密码**换发。
 
-口令本身只存 PBKDF2 哈希（``flow_settings.ADMIN_PASSCODE``），不可回读。登录换来的
-不是本机自己算得出的一串，而是 ``flow_admin_sessions`` 里的一行（见
-``common/admin_sessions.py``）：浏览器拿 HttpOnly cookie，脚本拿响应里那一次性的
-``token`` 走 ``X-Admin-Token``。于是「谁登着」列得出来、某一台能单独踢掉，换浏览器
-或换电脑也不再需要本机留着什么秘密 —— 只要口令对，就登得进来。
+密码本身只存 PBKDF2 哈希（``flow_login_accounts.passcode_hash``，超管和各家账号同一形状、
+同一张表），不可回读。登录换来的不是本机自己算得出的一串，而是 ``flow_admin_sessions``
+里的一行（见 ``common/admin_sessions.py``）：浏览器拿 HttpOnly cookie，脚本拿响应里那一次
+性的 ``token`` 走 ``X-Admin-Token``。于是「谁登着、哪个名字登的」列得出来、某一台能单独
+踢掉、某一个人能被停用，换浏览器或换电脑也不再需要本机留着什么秘密 —— 只要账号和密码对。
 """
 from __future__ import annotations
 
@@ -39,15 +39,10 @@ _UNASSIGNED = "unassigned"
 # 请求模型
 # ---------------------------------------------------------------------------
 class LoginBody(BaseModel):
-    passcode: str = Field(description="后台口令")
-    username: Optional[str] = Field(
-        default=None, max_length=64,
-        description="租户管理员的登录名。填了它就够了 —— 租户 ID 由账号行反查，"
-                    "不用人记那串 tn_xxx")
-    tenant: Optional[str] = Field(
-        default=None, max_length=64,
-        description="旧写法：登哪家租户的管理员（租户 ID 或名称）。"
-                    "有 username 时以 username 为准")
+    username: str = Field(min_length=1, max_length=64,
+                          description="登录名。超管和租户管理员都填自己那一个，"
+                                      "不区分大小写；由超管在「后台登录账号」或「租户与密钥」里开")
+    passcode: str = Field(min_length=1, max_length=128, description="密码")
 
 
 class SettingsBody(BaseModel):
@@ -60,8 +55,12 @@ class ResetBody(BaseModel):
 
 
 class PasscodeBody(BaseModel):
-    old: Optional[str] = Field(default=None, description="已设过口令时必填")
-    new: str = Field(min_length=6, description="新口令，至少 6 位")
+    old: Optional[str] = Field(default=None, description="已设过密码且没登录时必填")
+    new: str = Field(min_length=6, description="新密码，至少 6 位")
+    username: Optional[str] = Field(
+        default=None, max_length=64,
+        description="改哪个超管账号：首次引导时用来定名字；没登录时用来指认旧密码属于谁。"
+                    "已登录就不用填 —— 改的永远是自己那一格")
 
 
 class CleanupBody(BaseModel):
@@ -72,10 +71,12 @@ class TenantCreateBody(BaseModel):
     name: str = Field(min_length=1, max_length=64, description="租户名（调用方公司/项目）")
     contact: str = Field(default="", max_length=128, description="对接人")
     note: str = Field(default="", max_length=255, description="备注")
-    admin_username: str = Field(default="", max_length=64,
-                               description="可选：同时给这家开一个管理员登录名")
+    admin_username: str = Field(
+        default="", max_length=64,
+        description="可选：同时给这家开第一个登录账号的名字。留空时按租户名现取一个，"
+                    "后面再加第二个、第三个在「租户与密钥」那一屏点「加登录名」")
     admin_passcode: str = Field(default="", max_length=64,
-                                description="配套的管理口令（≥6 位，只写不读）")
+                                description="配套密码（≥6 位，只写不读；忘了只能重置）")
 
 
 class TenantPatchBody(BaseModel):
@@ -137,13 +138,15 @@ async def require_admin(request: Request) -> None:
     if await admin_sessions.verify_request(request) is None:
         raise HTTPException(
             status_code=401,
-            detail="需要后台登录（先 POST /api/admin/login 用口令换会话）",
+            detail="需要后台登录（先 POST /api/admin/login 用登录名和密码换会话）",
         )
 
 
 async def _issue_session(request: Request, response: Response, *,
                          role: str = "admin",
-                         tenant_id: str | None = None) -> tuple[dict, str]:
+                         tenant_id: str | None = None,
+                         username: str = "",
+                         account_id: str = "") -> tuple[dict, str]:
     """发一次登录：库里落一行 + 下 cookie，返回 ``(会话视图, 错误说明)``。
 
     ``flow_admin_sessions`` 是新加的表，DDL 在实例侧跑之前服务不该因为有人登录就 500：
@@ -159,6 +162,8 @@ async def _issue_session(request: Request, response: Response, *,
             ttl_secs=ttl,
             role=role,
             tenant_id=tenant_id,
+            username=username,
+            account_id=account_id,
         )
     except Exception as exc:  # noqa: BLE001 - 表缺失/无权限都换成一句能照着办的话
         return {}, (f"后台会话表写不进去（{type(exc).__name__}）："
@@ -180,90 +185,86 @@ def _presents_api_key(request) -> bool:
     expected = _settings.get_str("API_KEY")
     return bool(raw) and bool(expected) and raw == expected
 
+
+_DUMMY: str = ""
+
+
+def _dummy_hash() -> str:
+    """一串真实的 PBKDF2 哈希，只用来给「登录名查不到」那次补足等量的 CPU 时间。
+
+    第一次用时才算（一次 ~40ms），之后进程内复用。它对应的明文不存在于任何地方，
+    比对永远返回 False。
+    """
+    global _DUMMY
+    if not _DUMMY:
+        _DUMMY = settings.hash_passcode("qc-不存在-的这一串")
+    return _DUMMY
+
+
 @router.post("/api/admin/login")
 async def login(request: Request, response: Response, body: LoginBody) -> dict:
-    """口令换一次登录：库里落一行会话，浏览器拿 HttpOnly cookie。
+    """登录名 + 密码换一次登录：库里落一行会话，浏览器拿 HttpOnly cookie。
 
-    首次使用（库里还没有口令）时不认任何口令，请先调 set_passcode。
+    两种身份一张表：超管和租户管理员都是 ``flow_login_accounts`` 上的一行，登录名全局唯一，
+    所以不用先问「登哪家」—— 名字背后是谁、归哪家，账号行自己说。
+    首次使用（库里还没有超管账号）时不认任何密码，请先调 ``POST /api/admin/passcode``
+    那一步引导（它要带入口密钥，登录这一步不算开账号的口子）。
     """
     await settings.load()
     ip = gate.client_ip(request)
-    # 两种身份两条路：带了 tenant 就走这一家的管理口令，没带就是超管的全局口令。
-    # 为什么要分开而不是「先试全局再试租户」：那样每一次登录都要把全库账号哈希逐个算一遍
-    # （PBKDF2 单次 37ms，几十家就是秒级），而且失败原因会含糊。
-    wanted = (body.username or "").strip()
-    if wanted:
-        # 登录名是唯一键，所以不用先问「哪家」；查不到账号和口令错回同一句话 ——
-        # 分开说就等于对外提供一个「哪些登录名存在」的枚举口。
-        tid2, stored2 = await admin_accounts.passcode_hash_of_username(wanted)
-        if not stored2:
-            gate.note_failure(ip)
-            raise HTTPException(status_code=401, detail="登录名或管理口令不正确")
-        ok2 = await asyncio.to_thread(settings.verify_passcode, stored2, body.passcode)
-        if not ok2:
-            gate.note_failure(ip)
-            raise HTTPException(status_code=401, detail="登录名或管理口令不正确")
-        gate.note_success(ip)
-        issued, err = await _issue_session(request, response, role="tenant", tenant_id=tid2)
-        if err:
-            return fail_envelope(err)
-        return ok_envelope({**issued, "role": "tenant", "tenant_id": tid2,
-                            "username": wanted}, valuetype="json")
-
-    wanted = (body.tenant or "").strip()
-    if wanted:
-        row = await tenants.get(wanted)
-        if row is None:
-            # 名称也算一次：管理员记不住 32 位 ID，但一定记得住自己公司叫什么
-            low = wanted.lower()
-            row = next((t for t in await tenants.list_tenants()
-                        if str(t.get("name", "")).strip().lower() == low), None)
-        if row is None:
-            return fail_envelope(f"找不到这家租户：{wanted}（填租户 ID 或名称都行）")
-        tid = row["tenant_id"]
-        if str(row.get("status") or "") not in ("", "enabled", "active"):
-            return fail_envelope(f"这家租户已停用（{row.get('status')}），管理口令同样登不进来")
-        stored_tenant = await admin_accounts.passcode_hash(tid)
-        if not stored_tenant:
-            return fail_envelope(
-                "这家租户还没设管理口令，请用超级管理员口令登录后在「租户与密钥」里设置")
-        ok = await asyncio.to_thread(
-            settings.verify_passcode, stored_tenant, body.passcode)
-        if not ok:
-            gate.note_failure(ip)
-            raise HTTPException(status_code=401, detail="该租户的管理口令不正确")
-        gate.note_success(ip)
-        issued, err = await _issue_session(request, response, role="tenant", tenant_id=tid)
-        if err:
-            return fail_envelope(err)
-        return ok_envelope({**issued, "role": "tenant", "tenant_id": tid}, valuetype="json")
-
-    stored = settings.passcode_hash()
-    if not stored:
-        return fail_envelope(
-            "后台口令尚未设置：请先到设置页设一个（POST /api/admin/passcode）")
     wait = gate.gate(ip)
     if wait:
         # 这一句回的是「等多久」而不是「你被拉黑了多久」：限流按来源 IP 计，
         # 同一出口 NAT 后面换个人也会被这段挡住，所以要说清是暂时的。
+        # 上一版这条只挂在超管那条路上，登租户名的失败次数根本不进账 —— 现在两种身份
+        # 走同一段代码，限流也就天然覆盖两边了。
         # 这里必须自己构造响应而不是 raise HTTPException：异常处理器会新建一份响应，
         # 中间件与 ``response.headers`` 里塞的 ``Retry-After`` 都会被绕掉（测线撞过一次）。
         return JSONResponse(
             status_code=429,
             headers={"Retry-After": str(wait)},
-            content={"detail": f"口令连续失败次数过多，请 {wait} 秒后再试"})
-    # PBKDF2 那 12 万次迭代是 CPU 活（实测单次 37~600ms）。放在事件循环里算，
-    # 几个人同时输错口令就能把整台服务的其它请求一起拖住 —— 挪到线程里去。
-    ok = await asyncio.to_thread(settings.verify_passcode, stored, body.passcode)
+            content={"detail": f"密码连续失败次数过多，请 {wait} 秒后再试"})
+
+    # 查不到账号、账号停用、密码错回同一句话 —— 分开说就等于对外提供一个
+    # 「哪些登录名存在」的枚举口，而限流只放慢试的次数，不消除它。
+    # PBKDF2 那 12 万次迭代是 CPU 活（实测单次 37~600ms），放在事件循环里算的话几个人同时
+    # 输错就能把整台服务的其它请求一起拖住 —— 挪到线程里去。查行本身要用 DB 会话，连接池
+    # 按事件循环分配，不能整段丢线程，所以拆成「await 查行 + to_thread 比对」两步。
+    found = await admin_accounts.lookup_for_login(body.username)
+    if found is None:
+        # 名字查不到也要把哈希比一次：否则「查不到」比「密码错」快几十毫秒，
+        # 而延时差本身就是那扇枚举口。拿一串固定假哈希凑等长工作量。
+        await asyncio.to_thread(settings.verify_passcode, _dummy_hash(), body.passcode)
+        gate.note_failure(ip)
+        raise HTTPException(status_code=401, detail="登录名或密码不正确")
+    ok = await asyncio.to_thread(settings.verify_passcode,
+                                 found["passcode_hash"], body.passcode)
     if not ok:
         gate.note_failure(ip)
-        raise HTTPException(status_code=401, detail="口令不正确")
+        raise HTTPException(status_code=401, detail="登录名或密码不正确")
+    acct = found
+
+    if acct["role"] == admin_accounts.ROLE_TENANT:
+        # 停一家租户要连带停掉这家的登录：账号行自己没表态，但这一家整体不做了。
+        row = await tenants.get(acct["tenant_id"])
+        if row is None:
+            gate.note_failure(ip)
+            raise HTTPException(status_code=401, detail="登录名或密码不正确")
+        if str(row.get("status") or "") not in ("", "enabled", "active"):
+            gate.note_failure(ip)
+            raise HTTPException(
+                status_code=403,
+                detail=f"这家租户已停用（{row.get('status')}），登录账号同样登不进来")
+
     gate.note_success(ip)
-    issued, err = await _issue_session(request, response, role="admin")
+    issued, err = await _issue_session(
+        request, response, role=acct["role"],
+        tenant_id=acct["tenant_id"] or None,
+        username=acct["username"], account_id=acct["account_id"])
     if err:
         return fail_envelope(err)
-    issued["role"] = "admin"
-    issued["tenant_id"] = ""
+    issued.update({"role": acct["role"], "tenant_id": acct["tenant_id"],
+                   "username": acct["username"]})
     # ``token`` 是这一次登录的凭证本身：浏览器用不到它（cookie 已经带上），
     # 但 curl / 探针 / 脚本没有 cookie 罐，靠它继续走 ``X-Admin-Token``。
     return ok_envelope(issued, valuetype="json")
@@ -279,11 +280,16 @@ async def session_info(request: Request) -> dict:
     # 说的就是这一格原先对公网无条件回答「口令已设置/未设置」，等于替扫描器
     # 判断这台机器是不是还没设口令（还没设 = 可以直接去 POST 引导一个）。
     identified = rec is not None or _presents_api_key(request)
+    # ``passcode_set`` 问的还是那句「这台机器的后台口令设过没有」，只是出处从
+    # flow_settings 那一格换成了「有没有一个能登进来的超管账号」。答案对匿名调用照样
+    # 藏着（渗透报告第 10 条），因为「还没设 = 可以直接去引导一个」这件事本身是情报。
+    admin_ready = bool(await admin_accounts.list_admins())
     return ok_envelope({
-        "passcode_set": bool(settings.passcode_hash()) if identified else None,
+        "passcode_set": admin_ready if identified else None,
         "logged_in": rec is not None,
         "role": (rec or {}).get("role", ""),
         "tenant_id": (rec or {}).get("tenant_id", ""),
+        "username": (rec or {}).get("username", ""),
         "ref": (rec or {}).get("ref", ""),
         "expires_at": _utc_iso((rec or {}).get("expires_at")),
     }, valuetype="json")
@@ -300,7 +306,11 @@ async def logout(request: Request, response: Response) -> dict:
 
 @router.get("/api/admin/sessions", dependencies=[Depends(require_superadmin)])
 async def list_sessions(request: Request) -> dict:
-    """现在有哪些浏览器/机器登录着后台，以及哪一行是「我自己」。"""
+    """现在有哪些浏览器/机器登录着后台、分别是哪个登录名，以及哪一行是「我自己」。
+
+    名字这一格是多家多账号之后才有的：只显示角色会把「张三在开会那台」和「李四的笔记本」
+    画成同一个人，而踢错人比不踢更难解释。上一版留下的会话行没有记名字，那一格就是空串。
+    """
     recs = await admin_sessions.list_active()
     mine = getattr(request.state, "admin_session", None) or {}
     ttl = int(settings.get_int("SESSION_TTL_SECS"))
@@ -309,6 +319,9 @@ async def list_sessions(request: Request) -> dict:
             "ref": r["ref"],
             "ua": r["ua"],
             "ip": r["ip"],
+            "username": r.get("username", ""),
+            "role": r.get("role", "admin"),
+            "tenant_id": r.get("tenant_id", ""),
             "created_at": _utc_iso(r["created_at"]),
             "last_seen_at": _utc_iso(r["last_seen_at"]),
             "expires_at": _utc_iso(r["expires_at"]),
@@ -334,38 +347,96 @@ async def set_passcode(
     response: Response,
     body: PasscodeBody,
 ) -> dict:
-    """设置/修改后台口令。
+    """改**自己**这个超管账号的密码；库里还没有超管账号时（首次引导）用它建出第一个。
 
-    库里还没有口令时（首次引导）只靠 API Key 保护 —— 此时既没有口令可验，也不可能存在
-    合法会话，硬要 require_admin 会死锁。设过之后，必须「带对原口令」或「已登录」
-    二选一，否则拿到 API Key 的人就能把自己提上来。
+    三条路，判据只有一个问题：「你凭什么改」。
+
+    1. 库里还没有超管账号 —— 此时既没有密码可验、也不可能存在合法会话，硬要登录会死锁，
+       所以只靠入口密钥（API_KEY）保护。没有它的话，公网任何人都能给自己开一个超管。
+       登录名取 ``username``，没填就用 ``ADMIN_USERNAME``（默认 ``admin``）。
+    2. 已经登录（会话里有 account_id）—— 改的就是自己这一格，不用报旧密码。
+    3. 没登录 —— 必须带对 ``old``（针对 ``username`` 那一格，不填且只有一个超管时用它）。
+
+    上一版这里是「改了全局那一格 = 所有人一起踢」。现在一家有多个登录名、超管也可能有好几个，
+    把范围收到**这个账号自己的会话**：张三改密码不该把李四的笔记本踢下线，也不该把客户那边
+    正在看门户的人赶走。只有首次引导那一步例外（那时还没有别人）。
     """
     await settings.load()
-    stored = settings.passcode_hash()
+    admins = await admin_accounts.list_admins()
     current_raw = admin_sessions.raw_from_request(request)
     current = await admin_sessions.verify(current_raw) if current_raw else None
-    if stored and not settings.verify_passcode(stored, body.old or ""):
-        if current is None:
-            return fail_envelope("原口令不正确（或未登录），拒绝修改")
-    await settings.set_passcode(body.new, updated_by="admin")
-    # 换口令 = 换钥匙。别人手里那把旧钥匙不该还能开门，所以除了正在操作的这一台，
-    # 其余会话当场撤销；正在操作的人留在里面，否则改完立刻掉回登录页，看不出改成功了。
-    try:
-        kicked = await admin_sessions.revoke_all_except(
-            current_raw if current else "")
-    except Exception:  # noqa: BLE001 - 会话表还没建出来时，口令本身已经改成功了
+    wanted = admin_accounts.clean_username(body.username or "")
+
+    if not admins:
+        if not _presents_api_key(request):
+            return fail_envelope(
+                "这台后端还没有超管账号。首次设置要带入口密钥（X-API-Key: <API_KEY>）："
+                "不设这一道，公网任何人都能给自己开一个超管。")
+        uname = wanted or admin_accounts.clean_username(
+            settings.get_str("ADMIN_USERNAME")) or "admin"
+        try:
+            acct = await admin_accounts.create(uname, body.new,
+                                               role=admin_accounts.ROLE_ADMIN,
+                                               display_name="超级管理员",
+                                               created_by="bootstrap")
+        except admin_accounts.AccountError as exc:
+            return fail_envelope(str(exc))
         kicked = 0
+        issued, err = await _issue_session(
+            request, response, role=admin_accounts.ROLE_ADMIN,
+            username=acct["username"], account_id=acct["account_id"])
+        if err:
+            return fail_envelope(err)
+        issued.update({"ok": True, "bootstrap": True, "revoked_others": kicked,
+                       "username": acct["username"], "role": acct["role"],
+                       "tenant_id": ""})
+        return ok_envelope(issued, valuetype="json")
+
+    target = None
+    if current and current.get("account_id"):
+        target = await admin_accounts.get(current["account_id"])
+        if target is None or target["role"] != admin_accounts.ROLE_ADMIN:
+            return fail_envelope(
+                "这一格改的是超级管理员账号的密码；租户管理员的密码请找超管在"
+                "「租户与密钥」那一屏重置")
+    if target is None:
+        # 没登录，或登进来的是升级前那批没记 account_id 的老会话：认旧密码。
+        uname = wanted or (admins[0]["username"] if len(admins) == 1 else "")
+        if not uname:
+            return fail_envelope(
+                f"这台上有 {len(admins)} 个超级管理员账号，请带上要改哪一个（username）")
+        found = await admin_accounts.lookup_for_login(uname)
+        if found is None:
+            return fail_envelope(f"没有这个超级管理员账号，或它已被停用：{uname}")
+        if not await asyncio.to_thread(settings.verify_passcode,
+                                       found["passcode_hash"], body.old or ""):
+            return fail_envelope("原密码不正确（或未登录），拒绝修改")
+        target = found
+        kicked = await admin_sessions.revoke_account(target["account_id"])
+    else:
+        kicked = await admin_sessions.revoke_account(
+            target["account_id"], keep_raw=current_raw)
+    try:
+        await admin_accounts.set_password(target["account_id"], body.new,
+                                          updated_by=target["username"])
+    except admin_accounts.AccountError as exc:
+        return fail_envelope(str(exc))
     if current:
         return ok_envelope({
             "ok": True, "bootstrap": False, "revoked_others": kicked,
-            "ref": current["ref"], "expires_at": _utc_iso(current["expires_at"]),
+            "username": target["username"], "ref": current["ref"],
+            "expires_at": _utc_iso(current["expires_at"]),
         }, valuetype="json")
-    # 没有会话的两条路（首次引导、只带对原口令）：顺手发一次登录，
-    # 省掉「设口令 → 又没登录 → 还要再登一次」的绕路
-    issued, err = await _issue_session(request, response)
+    # 没登录的那两条路（首次引导、只带对原密码）：顺手发一次登录，
+    # 省掉「设密码 → 又没登录 → 还要再登一次」的绕路
+    issued, err = await _issue_session(
+        request, response, role=target["role"], tenant_id=target["tenant_id"] or None,
+        username=target["username"], account_id=target["account_id"])
     if err:
         return fail_envelope(err)
-    issued.update({"ok": True, "bootstrap": not stored, "revoked_others": kicked})
+    issued.update({"ok": True, "bootstrap": False, "revoked_others": kicked,
+                   "username": target["username"], "role": target["role"],
+                   "tenant_id": target["tenant_id"]})
     return ok_envelope(issued, valuetype="json")
 
 
@@ -653,23 +724,19 @@ async def list_tenants(
         return fail_envelope(str(exc))
     rows = await tenants.list_tenants()
     book = await tenants.usage_by_tenant(**bounds)
-    accounts = {a["tenant_id"]: a for a in await admin_accounts.list_all()}
+    grouped: dict[str, list[dict]] = {}
+    for a in await admin_accounts.list_all():
+        if a["role"] == admin_accounts.ROLE_TENANT and a["tenant_id"]:
+            grouped.setdefault(a["tenant_id"], []).append(a)
     all_keys = await tenants.list_all_keys()
     # 停用的租户没有任务行时 book 里根本没有它这一格；补个空账，列表上才是齐的
     items = []
     for r in rows:
         v = _tenant_view(r, book.get(r["tenant_id"]) or tenants.empty_usage())
-        # 「设过管理口令没有 + 启没启用」摆在这一行上：超管要能一眼看出哪家还没账号、
-        # 哪家被停用了。口令本身永远不出现在这里（只写不读，和超管口令同一口径）。
+        # 「这一家有哪几个登录名、启没启用」摆在这一行上：超管要能一眼看出哪家还没账号、
+        # 哪家被停用了。密码本身永远不出现在这里（只写不读，和超管口令同一口径）。
         v["keys"] = all_keys.get(r["tenant_id"], [])
-        a = accounts.get(r["tenant_id"]) or {}
-        v["admin_account"] = {
-            "set": bool(a),
-            "enabled": bool(a.get("enabled")),
-            "updated_at": a.get("updated_at", ""),
-            "updated_by": a.get("updated_by", ""),
-            "username": a.get("username", ""),
-        }
+        v["accounts"] = grouped.get(r["tenant_id"], [])
         items.append(v)
     unassigned = book.get("") or tenants.empty_usage()
     from api.tenant import _usage_view
@@ -704,21 +771,24 @@ async def create_tenant(body: TenantCreateBody) -> dict:
     account = None
     if body.admin_username.strip() or body.admin_passcode.strip():
         # 开租户和开管理员账号一起做：分两步的话常见漏第二步，
-        # 而那家就只有一把机器密钥、没人能登后台看自己那家。
+        # 而那家就只有一把机器密钥、没人能登后台或门户看自己那家。
+        uname = body.admin_username.strip() or admin_accounts.suggest_username(
+            rec["name"], rec["tenant_id"])
         try:
-            account = await admin_accounts.set_passcode(
-                rec["tenant_id"], body.admin_passcode, updated_by="admin",
-                username=body.admin_username.strip())
+            account = await admin_accounts.create(
+                uname, body.admin_passcode, role=admin_accounts.ROLE_TENANT,
+                tenant_id=rec["tenant_id"], created_by="admin")
         except admin_accounts.AccountError as e:
             # 租户已经建出来了，不回滚（密钥可能已被抄走）；把两件事分别说清
             return ok_envelope({**_tenant_view(rec, tenants.empty_usage()),
                                 "api_key": plaintext,
+                                "accounts": [],
                                 "account_error": str(e),
-                                "note": "租户已建好，但管理员账号没开：口令至少 6 位、"
+                                "note": "租户已建好，但登录账号没开：密码至少 6 位、"
                                         "登录名只能用字母数字和 . _ - @"}, valuetype="json")
     return ok_envelope({
         **_tenant_view(rec, tenants.empty_usage()),
-        "admin_account": account,
+        "accounts": [account] if account else [],
         "api_key": plaintext,
         "once": True,
         "usage_note": ("用量目前只有条数/成功率/执行耗时/步骤字节；token 与钱还没进这一屏"
@@ -733,6 +803,7 @@ async def patch_tenant(tenant_id: str, body: TenantPatchBody) -> dict:
     if not changed:
         return fail_envelope("没说要改什么：name / contact / note / status 至少给一个")
     status = changed.pop("status", None)
+    kicked = 0
     try:
         if changed:
             rec = await tenants.update_info(tenant_id, **changed)
@@ -742,44 +813,153 @@ async def patch_tenant(tenant_id: str, body: TenantPatchBody) -> dict:
                 raise tenants.TenantError(f"没有这家租户：{tenant_id}")
         if status is not None:
             rec = await tenants.set_status(tenant_id, status)
+            # 停用一家要连带踢掉这家的登录会话。账号行本身不用改（登录时还会再查一次
+            # 租户状态并拒掉，见 ``login``），但已经登进来的那些浏览器不该继续读：
+            # 会话行只认「没撤销 + 没过期」，而机器密钥那边 ``tenants.resolve`` 已经认不出了。
+            if str(status) != "enabled":
+                kicked = await admin_sessions.revoke_tenant(rec["tenant_id"])
     except tenants.TenantError as e:
         return fail_envelope(str(e))
-    return ok_envelope(_tenant_view(rec, await tenants.usage_for(rec["tenant_id"])),
-                       valuetype="json")
+    return ok_envelope({**_tenant_view(rec, await tenants.usage_for(rec["tenant_id"])),
+                        "revoked_sessions": kicked}, valuetype="json")
 
 
-class TenantPasscodeBody(BaseModel):
-    new: str = Field(min_length=6, max_length=64, description="新的管理口令（≥6 位）")
-    username: Optional[str] = Field(
-        default=None, max_length=64,
-        description="登录名；不传就沿用这家已有的（一家一个，全局唯一）")
+# ---------------------------------------------------------------------------
+# 登录账号（超管与租户管理员同一张表，一家可以多个）
+# ---------------------------------------------------------------------------
+#: 这一节替代上一版的 ``/api/admin/tenants/{id}/passcode`` 那两个接口：一家只有一个
+#: 管理口令时，「给这家设口令」是个说得通的动作；一家有多个登录名之后，动作的对象变成
+#: 「哪个账号」，再留那两个接口等于同一件事两套寻址。
+class AccountCreateBody(BaseModel):
+    username: str = Field(min_length=1, max_length=64, description="登录名（全局唯一，不区分大小写）")
+    password: str = Field(min_length=6, max_length=64, description="密码（≥6 位，只写不读）")
+    role: str = Field(default=admin_accounts.ROLE_TENANT,
+                      description="tenant=某家的登录账号 / admin=超级管理员")
+    tenant_id: str = Field(default="", max_length=64,
+                           description="归属租户（role=tenant 时必填）")
+    display_name: str = Field(default="", max_length=64,
+                              description="这个账号给谁用，如「运维-张三」「报表只读」")
 
 
-@router.post("/api/admin/tenants/{tenant_id}/passcode",
-             dependencies=[Depends(require_superadmin)])
-async def set_tenant_passcode(tenant_id: str, body: TenantPasscodeBody) -> dict:
-    """给这一家设/重置管理口令：只有超管能做，且改完当场撤销这家所有登录会话。
+class AccountPatchBody(BaseModel):
+    """没带的字段保持原样。``password`` 是重置密码，``enabled`` 是启停用。"""
+    username: Optional[str] = Field(default=None, max_length=64)
+    display_name: Optional[str] = Field(default=None, max_length=64)
+    enabled: Optional[bool] = Field(default=None, description="false=停用（数据保留，可再启用）")
+    password: Optional[str] = Field(default=None, min_length=6, max_length=64)
 
-    为什么要连带撤销：重置口令最常见的动机就是「这个人不该再进来了」。留着旧会话等于
-    重置了但没踢人，而旧会话还能继续读这家的任务与用量。
-    """
-    if await tenants.get(tenant_id) is None:
-        return fail_envelope(f"找不到这家租户: {tenant_id}")
+
+async def _accounts_view(*, tenant_id: str = "") -> list[dict]:
+    """账号列表 + 每个人现在登着几台（不额外查库：会话那层本来就有 5 秒缓存）。"""
+    online = await admin_sessions.list_active()
+    counts: dict[str, int] = {}
+    for rec in online:
+        aid = rec.get("account_id") or ""
+        if aid:
+            counts[aid] = counts.get(aid, 0) + 1
+    out = []
+    for a in await admin_accounts.list_all():
+        if tenant_id and a["tenant_id"] != tenant_id:
+            continue
+        out.append({**a, "active_sessions": counts.get(a["account_id"], 0)})
+    return out
+
+
+@router.get("/api/admin/accounts", dependencies=[Depends(require_superadmin)])
+async def list_accounts(tenant: str = Query(default="", description="只看这一家")) -> dict:
+    """登录账号清单。**永远不含密码哈希** —— 只写不读，和密钥、口令同一口径。"""
+    items = await _accounts_view(tenant_id=tenant.strip())
+    return ok_envelope({
+        "items": items, "total": len(items),
+        "roles": list(admin_accounts.ROLES),
+        "note": ("一家可以有多个登录名，各自独立密码；停用一个只踢掉他自己那些设备，"
+                 "这家的 ``qk-`` 机器密钥和别人的登录都不受影响。忘了密码只能重置，读不回来。"),
+    }, valuetype="json")
+
+
+@router.post("/api/admin/accounts", dependencies=[Depends(require_superadmin)])
+async def create_account(request: Request, body: AccountCreateBody) -> dict:
+    """开一个登录账号。密码原文只在这一次经过这里，库里落的是 PBKDF2 哈希。"""
     try:
-        view = await admin_accounts.set_passcode(tenant_id, body.new, updated_by="admin",
-                                                  username=body.username)
+        acct = await admin_accounts.create(
+            body.username, body.password, role=body.role, tenant_id=body.tenant_id,
+            display_name=body.display_name,
+            created_by=(getattr(request.state, "admin_session", None) or {}).get(
+                "username") or "admin")
     except admin_accounts.AccountError as exc:
         return fail_envelope(str(exc))
-    kicked = await admin_sessions.revoke_tenant(tenant_id)
-    return ok_envelope({**(view or {}), "revoked_sessions": kicked}, valuetype="json")
+    return ok_envelope({**acct, "active_sessions": 0}, valuetype="json")
 
 
-@router.delete("/api/admin/tenants/{tenant_id}/passcode",
+@router.patch("/api/admin/accounts/{account_id}",
+              dependencies=[Depends(require_superadmin)])
+async def patch_account(request: Request, account_id: str, body: AccountPatchBody) -> dict:
+    """改登录名 / 说明 / 启停用 / 重置密码。停用与重置都当场撤销这个账号的会话。"""
+    current = getattr(request.state, "admin_session", None) or {}
+    existing = await admin_accounts.get(account_id)
+    if existing is None:
+        return fail_envelope(f"没有这个登录账号：{account_id}")
+    changed = body.model_dump(exclude_unset=True)
+    if not changed:
+        return fail_envelope("没说要改什么：username / display_name / enabled / password 至少给一个")
+
+    # 两条「别把自己锁死」的硬线，先说更根本的那条：这台上一个启用的超管都没有的话，
+    # 界面上就再没人能进设置中心，唯一出口变成 scripts/reset_passcode.py（要数据库凭证）。
+    # 第二条是「别把自己这一台停掉/删掉」——同一次事故，只是范围收到操作者自己。
+    if existing["role"] == admin_accounts.ROLE_ADMIN and changed.get("enabled") is False:
+        others = [a for a in await admin_accounts.list_admins()
+                  if a["account_id"] != account_id and a["enabled"]]
+        if not others:
+            return fail_envelope("这是最后一个启用中的超级管理员账号，停掉之后没人能进设置中心")
+    if account_id == (current.get("account_id") or "") and changed.get("enabled") is False:
+        return fail_envelope("不能停用你自己正在登录的这个账号 —— 换台机器就没人能进设置了")
+    if account_id == (current.get("account_id") or "") and "password" in changed:
+        # 改自己的密码走 /api/admin/passcode 那一格，那里会顺手保住当前会话
+        return fail_envelope("改自己的密码请走「设置 → 登录账号」上面那一屏；这一格是用来重置别人的")
+
+    kicked = 0
+    try:
+        if any(k in changed for k in ("username", "display_name", "enabled")):
+            view = await admin_accounts.update(
+                account_id, username=changed.get("username"),
+                display_name=changed.get("display_name"),
+                enabled=changed.get("enabled"),
+                updated_by=current.get("username") or "admin")
+        else:
+            view = existing
+        if "password" in changed:
+            view = await admin_accounts.set_password(
+                account_id, changed["password"],
+                updated_by=current.get("username") or "admin")
+        # 「重置密码」最常见的动机就是这个人不该再进来了；只改哈希不清会话等于重置了但没踢
+        if "password" in changed or changed.get("enabled") is False:
+            kicked = await admin_sessions.revoke_account(account_id)
+    except admin_accounts.AccountError as exc:
+        return fail_envelope(str(exc))
+    if view is None:
+        return fail_envelope(f"没有这个登录账号：{account_id}")
+    return ok_envelope({**view, "revoked_sessions": kicked}, valuetype="json")
+
+
+@router.delete("/api/admin/accounts/{account_id}",
                dependencies=[Depends(require_superadmin)])
-async def remove_tenant_passcode(tenant_id: str) -> dict:
-    """收掉这一家的管理员账号：登不进来，但租户和 ``qk-`` 密钥照旧能用。"""
-    n = await admin_accounts.remove(tenant_id)
-    kicked = await admin_sessions.revoke_tenant(tenant_id)
+async def delete_account(request: Request, account_id: str) -> dict:
+    """删账号：登不进来，但这家租户和 ``qk-`` 密钥照旧能用。"""
+    current = getattr(request.state, "admin_session", None) or {}
+    existing = await admin_accounts.get(account_id)
+    if existing is None:
+        return fail_envelope(f"没有这个登录账号：{account_id}")
+    # 先拒「删自己」：这一条永远成立，而下面那条只在只剩一个超管时成立。反过来写的话，
+    # 一个人试着删自己时会收到一句「这是最后一个账号」，看不出真正挡住的是哪一条。
+    if account_id == (current.get("account_id") or ""):
+        return fail_envelope("不能删掉自己正在用的这个账号")
+    if existing["role"] == admin_accounts.ROLE_ADMIN:
+        others = [a for a in await admin_accounts.list_admins()
+                  if a["account_id"] != account_id and a["enabled"]]
+        if not others:
+            return fail_envelope("这是最后一个超级管理员账号，删掉之后没人能进设置中心")
+    kicked = await admin_sessions.revoke_account(account_id)
+    n = await admin_accounts.remove(account_id)
     return ok_envelope({"removed": n, "revoked_sessions": kicked}, valuetype="json")
 
 
@@ -981,7 +1161,10 @@ async def health() -> dict:
         "runtime": runtime.get_runtime().status() if runtime.get_runtime() else None,
         "dialect": task_db.dialect_name(),
         "db": task_db._masked_url(task_db.db_url()),
-        "passcode_set": bool(settings.passcode_hash()),
+        # 和 /api/admin/session 那一格同一判据：有没有一个能登进来的超管账号。
+        # 老的 ``settings.passcode_hash()`` 在迁移之后恒为空，留着这格就会在真机上永远说
+        # 「口令没设」，而屏幕上明明登得进去 —— 排查的人会被这句带偏。
+        "passcode_set": bool(await admin_accounts.list_admins()),
         "callback_max_attempts": settings.get_int("CALLBACK_MAX_ATTEMPTS"),
         # 入口在 Windows 上不开 reload，所以「改了 .py」不等于「服务在跑新代码」。
         # 指纹在这里出来，探针和排查的人一比就知道差的是哪一块（详见 common/code_stamp.py）。

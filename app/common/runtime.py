@@ -73,8 +73,23 @@ async def start_runtime() -> Runtime | None:
               flush=True)
 
     bootstrap = (os.environ.get("ADMIN_PASSCODE") or "").strip()
-    if bootstrap and await settings.ensure_passcode(bootstrap):
-        print("[runtime] 后台口令由 .env 引导写入（库里原先没有这一格）", flush=True)
+    # 引导只在「库里还没有超管账号」时跑：11-21 之后超管口令的真相落在
+    # flow_login_accounts 那一行上，拿 env 覆盖它等于让一次重启改掉了别人手动改过的密码。
+    from common import admin_accounts as _accounts
+
+    if bootstrap and not await _accounts.list_admins():
+        if await settings.ensure_passcode(bootstrap):
+            print("[runtime] 后台口令由 .env 引导写入（库里原先没有超管账号）", flush=True)
+
+    # 登录账号（11-21）：老库上的两份口令真相搬进 flow_login_accounts ——
+    # 上一版一家一行的租户管理口令，和设置中心里的超管哈希。不搬的话登录名必填之后
+    # 现存的账号一个都登不进来（那不是「结构没对齐」，是全线锁在门外）。
+    moved = await _accounts.migrate_legacy()
+    if any(moved.values()):
+        print(f"[runtime] 登录账号迁移完成: 租户账号 {moved['tenant_accounts']} 个、"
+              f"超管账号 {moved['admin_accounts']} 个、"
+              f"旧的 flow_settings.ADMIN_PASSCODE 删掉 {moved['legacy_settings_rows_dropped']} 行"
+              f"（幂等，跑过就不再搬）", flush=True)
     # 提示词分段覆盖和设置中心一个节奏：启动读一遍，之后靠 TTL 跟上页面上的改动
     await prompt_overrides.load(force=True)
     from common import models

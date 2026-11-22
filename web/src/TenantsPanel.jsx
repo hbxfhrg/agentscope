@@ -65,7 +65,7 @@ export default function TenantsPanel() {
   const [snapshot, setSnapshot] = useState(null);
   const [range, setRange] = useState({ created_from: "", created_to: "" });
   const [creating, setCreating] = useState(false);
-  const [form, setForm] = useState({ name: "", contact: "", note: "" });
+  const [form, setForm] = useState({ name: "", contact: "", note: "", login: "", pass: "" });
   // 刚发出去/换出来的那把钥匙：只在页面上摊着，点「我已保存」才收走
   const [issued, setIssued] = useState(null);
   const [editing, setEditing] = useState("");
@@ -125,8 +125,18 @@ export default function TenantsPanel() {
       setMsg({ tone: "err", text: "名字不能空着：列表上认的就是这一格" });
       return;
     }
+    if (form.pass.trim() && form.pass.trim().length < 6) {
+      setMsg({ tone: "err", text: "首个密码至少 6 位，或留空只发钥匙" });
+      return;
+    }
     const data = await run(
-      () => api.adminCreateTenant({ name, contact: form.contact.trim(), note: form.note.trim() }),
+      () => api.adminCreateTenant({
+        name,
+        contact: form.contact.trim(),
+        note: form.note.trim(),
+        admin_username: form.login.trim(),
+        admin_passcode: form.pass.trim(),
+      }),
       `${name} 已登记`,
     );
     if (!data) return;
@@ -137,7 +147,10 @@ export default function TenantsPanel() {
       once: data.once,
       usage_note: data.usage_note,
     });
-    setForm({ name: "", contact: "", note: "" });
+    if (data.account_error) {
+      setMsg({ tone: "err", text: `${data.account_error}（钥匙已经发出去了，登录名可在列表里补开）` });
+    }
+    setForm({ name: "", contact: "", note: "", login: "", pass: "" });
     setCreating(false);
     reload();
   }
@@ -147,22 +160,58 @@ export default function TenantsPanel() {
     if (data) reload();
   }
 
-  // 管理口令：只写不读 —— 这一屏永远拿不到也显示不出那串字符，只能重置。
-  // 和超管口令、租户密钥同一口径，理由也一样：能读出来就等于把哈希换成了明文仓库。
-  async function savePasscode() {
-    const tid = passFor;
-    const value = (passValue || "").trim();
-    if (!tid || value.length < 6) {
-      setMsg("管理口令至少 6 位");
+  // 登录账号：密码只写不读 —— 这一屏永远拿不到也显示不出那串字符，只能重置。
+  // 和密钥、超管口令同一口径，理由也一样：能读出来就等于把哈希换成了明文仓库。
+  // 一家可以有多个登录名，动作的对象因此是「哪个账号」而不是「哪一家」。
+  async function addAccount(rec) {
+    const name = accName.trim();
+    const value = (accPass || "").trim();
+    if (!name || value.length < 6) {
+      setMsg({ tone: "err", text: "登录名要填，密码至少 6 位" });
       return;
     }
     const data = await run(
-      () => api.adminSetTenantPasscode(tid, value, passLogin.trim()),
-      `${tidName(tid)} 的管理口令已设置，这家原来的登录会话已当场撤销`,
+      () => api.adminCreateAccount({
+        username: name, password: value, role: "tenant", tenant_id: rec.tenant_id,
+      }),
+      `${rec.name} 多了登录名「${name}」，门户和后台都用它登`,
     );
-    setPassFor("");
-    setPassValue("");
-    setPassLogin("");
+    setAccFor("");
+    setAccName("");
+    setAccPass("");
+    if (data) reload();
+  }
+
+  async function resetAccountPassword() {
+    const value = (accPass || "").trim();
+    if (value.length < 6) {
+      setMsg({ tone: "err", text: "密码至少 6 位" });
+      return;
+    }
+    const data = await run(
+      () => api.adminPatchAccount(accForId, { password: value }),
+      `「${accNameOf(accForId)}」的密码已重置，他那边要重新登一次（这家的钥匙和别人的账号都不受影响）`,
+    );
+    setAccForId("");
+    setAccPass("");
+    if (data) reload();
+  }
+
+  async function toggleAccount(a) {
+    const data = await run(
+      () => api.adminPatchAccount(a.account_id, { enabled: !a.enabled }),
+      a.enabled
+        ? `「${a.username}」已停用：登不进来，已经登着的那几台当场退出；密码留着，重新启用就能登`
+        : `「${a.username}」已重新启用`,
+    );
+    if (data) reload();
+  }
+
+  async function dropAccount(a) {
+    const data = await run(
+      () => api.adminDeleteAccount(a.account_id),
+      `「${a.username}」已删除；这一家的密钥和别的登录名照旧能用`,
+    );
     if (data) reload();
   }
 
@@ -217,12 +266,19 @@ export default function TenantsPanel() {
     reload();
   }
 
-  const [passFor, setPassFor] = useState("");
+  const [accFor, setAccFor] = useState("");
+  const [accForId, setAccForId] = useState("");
+  const [accName, setAccName] = useState("");
+  const [accPass, setAccPass] = useState("");
   const [newKeyFor, setNewKeyFor] = useState("");
   const [newKeyLabel, setNewKeyLabel] = useState("");
-  const [passValue, setPassValue] = useState("");
-  const [passLogin, setPassLogin] = useState("");
   const items = (snapshot && snapshot.items) || [];
+  // 账号编号 -> 登录名：那句「重置了谁的密码」要说得出名字，不能只报 ac_xxx
+  const allAccounts = items.flatMap((r) => r.accounts || []);
+  const accNameOf = (id) => {
+    const hit = allAccounts.find((a) => a.account_id === id);
+    return hit ? hit.username : id;
+  };
   const un = snapshot && snapshot.unassigned;
   const unTk = tokensText(un);
   const enabledCount = items.filter((r) => r.status === "enabled").length;
@@ -263,7 +319,7 @@ export default function TenantsPanel() {
               padding: "5px 10px",
               textDecoration: "none",
             }}
-            title="用刚发的这把钥匙进租户门户走一遍：那一屏只看得到这一家的数据"
+            title="用刚开的登录名进租户门户走一遍：那一屏只看得到这一家的数据"
           >
             打开租户门户
           </a>
@@ -363,6 +419,23 @@ export default function TenantsPanel() {
               style={{ ...inputStyle, width: 220 }}
             />
           </Field>
+          <Field label="首个登录名（可选，留空按租户名现取一个）">
+            <input
+              value={form.login}
+              onChange={(e) => setForm((f) => ({ ...f, login: e.target.value }))}
+              placeholder="如 hongshi.ops"
+              style={{ ...inputStyle, width: 160 }}
+            />
+          </Field>
+          <Field label="首个密码（可选，≥6 位；只写不读）">
+            <input
+              type="password"
+              value={form.pass}
+              onChange={(e) => setForm((f) => ({ ...f, pass: e.target.value }))}
+              placeholder="留空就只发钥匙，不开登录名"
+              style={{ ...inputStyle, width: 180 }}
+            />
+          </Field>
           <Btn tone="primary" onClick={create} disabled={busy}>
             {busy ? "处理中…" : "登记并发钥匙"}
           </Btn>
@@ -373,7 +446,7 @@ export default function TenantsPanel() {
         <thead>
           <tr style={{ textAlign: "left", color: C.dim, fontSize: 12 }}>
             {[
-              "租户", "状态", "钥匙（可多把）", "管理口令", "调用条数", "成功/失败", "成功率",
+              "租户", "状态", "钥匙（可多把）", "登录账号（可多个）", "调用条数", "成功/失败", "成功率",
               "执行耗时", "模型用量", "步骤正文", "调的哪个方法", "最后使用", "操作",
             ].map((h) => (
               <th key={h} style={{ padding: "5px 4px", borderBottom: `1px solid ${C.line}`, whiteSpace: "nowrap" }}>
@@ -446,22 +519,61 @@ export default function TenantsPanel() {
                   </td>
                   <td>
                     {(() => {
-                      // 三种状态都要有动作。上一版只在「已设」时给按钮，结果没设过的
-                      // 这家（宏视科技）屏幕上只有一个「未设」徽章 —— 想设置的人没有入口，
+                      // 每一个状态都要有动作，包括「一个都还没开」：上一版只在已设时给按钮，
+                      // 结果宏视那家屏幕上只有一个「未设」徽章 —— 想设置的人没有入口，
                       // 只能去 curl，而这一格本来就是给超管在界面上办的。
-                      const a = r.admin_account || {};
-                      const state = !a.set
-                        ? { label: "未设", tint: C.mute, action: "设置" }
-                        : !a.enabled
-                          ? { label: "已停用", tint: C.red, action: "重设并启用" }
-                          : { label: "已设", tint: C.green, action: "重置" };
+                      const accs = r.accounts || [];
                       return (
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                          <Badge color={state.tint}>{state.label}</Badge>
-                          <Btn onClick={() => { setPassFor(r.tenant_id); setPassValue(""); }}>
-                            {state.action}
-                          </Btn>
-                        </span>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                          {!accs.length && (
+                            <span style={{ fontSize: 11, color: C.mute }}>还没开登录名</span>
+                          )}
+                          {accs.map((a) => (
+                            <span key={a.account_id} style={{ display: "inline-flex", gap: 5, alignItems: "center" }}>
+                              <code title={a.display_name || ""}>{a.username}</code>
+                              <Badge color={a.enabled ? C.green : C.red}>
+                                {a.enabled ? "在用" : "已停用"}
+                              </Badge>
+                              {a.active_sessions > 0 && (
+                                <span style={{ fontSize: 11, color: C.mute }}
+                                      title="这个人现在登着几台设备（含门户）">
+                                  登着 {a.active_sessions} 台
+                                </span>
+                              )}
+                              <Btn onClick={() => { setAccForId(a.account_id); setAccPass(""); }}>
+                                重置密码
+                              </Btn>
+                              <Btn onClick={() => toggleAccount(a)}>{a.enabled ? "停用" : "启用"}</Btn>
+                              <Btn onClick={() => dropAccount(a)} title="只删这个登录名；这家的钥匙和别的账号不受影响">
+                                删
+                              </Btn>
+                            </span>
+                          ))}
+                          {accFor === r.tenant_id ? (
+                            <span style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+                              <input
+                                type="text"
+                                value={accName}
+                                onChange={(e) => setAccName(e.target.value)}
+                                placeholder="登录名，如 hongshi.ops"
+                                style={{ width: 140, padding: "2px 6px", border: `1px solid ${C.line}`, borderRadius: 5 }}
+                              />
+                              <input
+                                type="password"
+                                value={accPass}
+                                onChange={(e) => setAccPass(e.target.value)}
+                                placeholder="密码 ≥6 位"
+                                style={{ width: 120, padding: "2px 6px", border: `1px solid ${C.line}`, borderRadius: 5 }}
+                              />
+                              <Btn tone="primary" onClick={() => addAccount(r)} disabled={busy}>开一个</Btn>
+                              <Btn onClick={() => { setAccFor(""); setAccName(""); setAccPass(""); }}>取消</Btn>
+                            </span>
+                          ) : (
+                            <Btn onClick={() => { setAccFor(r.tenant_id); setAccName(""); setAccPass(""); }}>
+                              加登录名
+                            </Btn>
+                          )}
+                        </div>
                       );
                     })()}
                   </td>
@@ -530,21 +642,21 @@ export default function TenantsPanel() {
                     </div>
                   </td>
                 </tr>
-                {passFor === r.tenant_id && (
+                {accForId && (r.accounts || []).some((a) => a.account_id === accForId) && (
                   <tr>
                     <td colSpan={13} style={{ padding: "6px 8px", background: "#f7fbff" }}>
                       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                         <input
                           type="password"
-                          value={passValue}
-                          onChange={(e) => setPassValue(e.target.value)}
-                          placeholder={`给「${r.name}」设管理口令（≥6 位，只写不读；保存后这家的旧会话全部失效）`}
+                          value={accPass}
+                          onChange={(e) => setAccPass(e.target.value)}
+                          placeholder={`给「${accNameOf(accForId)}」设新密码（≥6 位，只写不读）`}
                           style={{ flex: 1, padding: "5px 8px", border: `1px solid ${C.line}`, borderRadius: 6 }}
                         />
-                        <Btn tone="primary" onClick={savePasscode}>保存</Btn>
-                        <Btn onClick={() => setPassFor("")}>取消</Btn>
+                        <Btn tone="primary" onClick={resetAccountPassword}>保存</Btn>
+                        <Btn onClick={() => { setAccForId(""); setAccPass(""); }}>取消</Btn>
                         <span style={{ fontSize: 11, color: C.mute }}>
-                          保存后这家已有的登录会话当场失效；对方用「租户 = {r.tenant_id}」+ 这串口令登录
+                          保存后这一个登录名的登录会话当场失效；这一家的 qk- 钥匙和别人的账号都不受影响
                         </span>
                       </div>
                     </td>

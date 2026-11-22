@@ -35,14 +35,15 @@ const NAV = [
   {
     hash: "#/settings",
     label: "设置",
-    hint: "配置项 / 大模型 / 租户与密钥 / 后台口令 / 配置自检 —— 五屏已拆开，用下面那条二级菜单切",
+    hint: "配置项 / 大模型 / 租户与密钥 / 登录账号 / 配置自检 —— 五屏已拆开，用下面那条二级菜单切",
     subs: SETTINGS_SUBS,
   },
 ];
 
-// 租户门户不在 NAV 里：那一屏是给客户看的，凭证是他们自己那把 qk- 钥匙，和后台的
-// API_KEY + 管理口令两套都不搭。挂在导航条上会变成「客户点开链接先撞见后台菜单」，
-// 所以它走自己的一条路由，入口在「设置 → 租户与密钥」那一屏右上角。
+// 租户门户不在 NAV 里：那一屏是给客户看的，凭证是他们自己那一个登录名，和后台的
+// API_KEY + 超管账号两套都不搭（虽然走同一个登录接口，登出来的角色不一样）。
+// 挂在导航条上会变成「客户点开链接先撞见后台菜单」，所以它走自己的一条路由，
+// 入口在「设置 → 租户与密钥」那一屏右上角。
 const PORTAL = "#/portal";
 
 // 一级 + 二级一起算：`#/settings/tenants` 落在设置那一格的 tenants 屏，
@@ -56,14 +57,15 @@ function currentNav() {
 
 
 // ---------------------------------------------------------------------------
-// 登录：只输后台口令。会话是服务端 flow_admin_sessions 里的一行，浏览器拿 HttpOnly cookie
+// 登录：登录名 + 密码两格，都必填。会话是服务端 flow_admin_sessions 里的一行，
+// 浏览器拿 HttpOnly cookie；登录名背后是谁（超管还是哪家的人）由 flow_login_accounts 认。
 // ---------------------------------------------------------------------------
 function Login({ onDone }) {
-  // null = 还没读到后端状态。把「没读到」当成「没设置」会在已有口令的机器上摆出
-  // 一个「设置并进入」按钮，点下去只会拿到一句「口令不正确」，让人以为口令错了。
+  // null = 还没读到后端状态。把「没读到」当成「没设置」会在已有账号的机器上摆出
+  // 一个「设置并进入」按钮，点下去只会拿到一句「原口令不正确」，让人以为密码错了。
   const [passcodeSet, setPasscodeSet] = useState(null);
+  const [user, setUser] = useState("");
   const [pass, setPass] = useState("");
-  const [tenantName, setTenantName] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   // 后端设了 API_KEY 时，浏览器必须先带这把入口密钥才摸得到 /api/*（包括读状态和
@@ -71,17 +73,17 @@ function Login({ onDone }) {
   const [needKey, setNeedKey] = useState(false);
   const [keyInput, setKeyInput] = useState(api.getEntryKey());
 
-  // 401 有两种完全不同的原因：入口密钥没带对，和口令不对。合成一句「口令不正确」
-  // 会让人反复重输口令 —— 那台测试 ECS 第一次打开就是这么卡住的。
+  // 401 有两种完全不同的原因：入口密钥没带对，和密码不对。合成一句「密码不正确」
+  // 会让人反复重输密码 —— 那台测试 ECS 第一次打开就是这么卡住的。
   function whyFailed(e) {
     const st = e.response && e.response.status;
     const body = (e.response && e.response.data) || {};
     const why = `${body.error || ""} ${body.detail || ""}`;
     if (st === 401 && /api.?key|入口密钥|api key/i.test(why)) {
       setNeedKey(true);
-      return "这台后端设了入口密钥（API_KEY）：先把它填进来，才谈得上输口令";
+      return "这台后端设了入口密钥（API_KEY）：先把它填进来，才谈得上输密码";
     }
-    if (st === 401) return "口令不正确";
+    if (st === 401) return "登录名或密码不正确";
     return `连不上后端：${e.message}`;
   }
 
@@ -120,38 +122,44 @@ function Login({ onDone }) {
     await probe();
   }
 
-  // 填了租户名/ID 就是登那家的管理员：这时「口令已设置」那格不该再拦着，
-  // 因为这一家的管理口令和超管口令是两串，登录页得让人说清登哪个身份。
-  const asTenant = !!tenantName.trim();
+  // 库里还没有超管账号（全新部署）时，这两格成为第一个超级管理员；填别人的名字登不进来，
+  // 那时要先由超管在「租户与密钥」里把账号开出来。
+  const firstUse = passcodeSet === false;
   async function enter() {
+    const name = user.trim();
+    if (!name || pass.length < 6) {
+      setErr("登录名和密码都要填：密码至少 6 位");
+      return;
+    }
     setBusy(true);
     setErr("");
     try {
-      // 库里没口令 = 第一次部署：这一串直接成为口令并顺手登录（后端只在首次引导时允许）。
-      const r = passcodeSet
-        ? await api.adminLogin(pass, tenantName.trim())
-        : await api.adminSetPasscode(null, pass);
+      // 库里没账号 = 第一次部署：这一串直接成为第一个超管账号的密码并顺手登录
+      // （后端只在首次引导时允许，且要带入口密钥）。
+      const r = firstUse
+        ? await api.adminSetPasscode(null, pass, name)
+        : await api.adminLogin(name, pass);
       if (!r.ok) {
         const why = String(r.error || "");
-        if (/尚未设置/.test(why)) {
-          // 库里还没有口令 = 全新部署：这一串要成为口令，就必须带入口密钥
+        if (/首次设置要带入口密钥/.test(why)) {
+          // 库里还没有账号 = 全新部署：这一串要成为密码，就必须带入口密钥
           setNeedKey(true);
-          setPasscodeSet(false);
-          setErr("这台后端还没设后台口令。首次设置要带入口密钥：先填钥匙，再定口令。");
+          setErr("这台后端还没有超管账号。首次设置要带入口密钥：先填钥匙，再定登录名和密码。");
           return;
         }
-        setErr(why || (passcodeSet ? "口令不正确" : "设置口令失败"));
+        setErr(why || (firstUse ? "设置账号失败" : "登录名或密码不正确"));
         return;
       }
       // 身份从这次登录的返回值里取，不靠上层再问一次：登录后菜单要立刻按角色画，
       // 而上一版只在页面挂载时读过一次 /api/admin/session，结果用租户口令登进来
       // 还是按超管画六格菜单（11-19 公网实测撞出来的）。
       onDone({
-        role: r.data.role || (asTenant ? "tenant" : "admin"),
+        role: r.data.role || "admin",
         tenantId: r.data.tenant_id || "",
+        username: r.data.username || name,
       });
     } catch (e) {
-      // 后端那句人话原样显示；口令错才回「口令不正确」。
+      // 后端那句人话原样显示；密码错才回「登录名或密码不正确」。
       setErr(whyFailed(e));
     } finally {
       setBusy(false);
@@ -180,20 +188,24 @@ function Login({ onDone }) {
       >
         <div style={{ fontSize: 17, fontWeight: 600, marginBottom: 4 }}>流程后台</div>
         <div style={{ fontSize: 12, color: C.mute, marginBottom: 16, lineHeight: 1.7 }}>
-          后台口令一道门。口令换来的会话存在服务端（<code>flow_admin_sessions</code> 里的一行），
+          登录名 + 密码一道门。登录换来的会话存在服务端（<code>flow_admin_sessions</code> 里的一行），
           浏览器只拿一枚 HttpOnly cookie —— 登录态不留本机，换台电脑或换个浏览器，
-          口令对了就登得进来。谁登着、什么时候踢掉某一台，在「设置 → 后台口令」里。
-          只有首次设置口令、或改口令时才需要多填一把入口密钥（后端设了 <code>API_KEY</code> 才要），
-          到那时这一格才会出现；填一次存本机，源码和构建产物里都没有明文。平时登录只输口令。
+          密码对了就登得进来。谁登着、什么时候踢掉某一台，在「设置 → 后台登录账号」里。
+          超管的名字由引导或 .env 定（默认 <code>admin</code>），各家的登录名由超管在
+          「设置 → 租户与密钥」里开，一家可以有多个。
+          只有首次设置账号、或改密码时才需要多填一把入口密钥（后端设了 <code>API_KEY</code> 才要），
+          到那时这一格才会出现；填一次存本机，源码和构建产物里都没有明文。
         </div>
 
         <div style={{ margin: "0 0 12px", fontSize: 12 }}>
           {passcodeSet === null ? (
             <span style={{ color: C.mute }}>正在读后台状态…</span>
           ) : passcodeSet ? (
-            <Badge color={C.green}>后台口令已设置</Badge>
+            <Badge color={C.green}>后台已就绪</Badge>
           ) : (
-            <Badge color={C.amber}>首次使用：接下来输入的这串会成为后台口令</Badge>
+            <Badge color={C.amber}>
+              首次使用：接下来填的这个登录名和密码会成为第一个超级管理员账号
+            </Badge>
           )}
         </div>
 
@@ -217,32 +229,32 @@ function Login({ onDone }) {
           </Field>
         )}
 
-        <Field label="登录名（不填 = 超级管理员）">
+        <Field label="登录名">
           <input
             type="text"
-            value={tenantName}
-            onChange={(e) => setTenantName(e.target.value)}
-            placeholder="租户管理员的登录名，由超管在「租户与密钥」里设置"
+            autoFocus
+            value={user}
+            onChange={(e) => setUser(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && pass.length >= 6 && enter()}
+            placeholder="超管填自己的名字（默认 admin）；租户管理员填超管发的那个"
             style={{ ...inputStyle, width: "100%" }}
           />
         </Field>
 
-        {passcodeSet !== null && (
-          <Field label={passcodeSet ? "后台口令" : "设置后台口令（≥6 位）"}>
-            <div style={{ display: "flex", gap: 6 }}>
-              <input
-                type="password"
-                value={pass}
-                onChange={(e) => setPass(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && pass.length >= 6 && enter()}
-                style={{ ...inputStyle, flex: 1 }}
-              />
-              <Btn tone="primary" onClick={enter} disabled={busy || pass.length < 6}>
-                {busy ? "…" : passcodeSet ? "登录" : "设置并进入"}
-              </Btn>
-            </div>
-          </Field>
-        )}
+        <Field label={firstUse ? "设置密码（≥6 位）" : "密码"}>
+          <div style={{ display: "flex", gap: 6 }}>
+            <input
+              type="password"
+              value={pass}
+              onChange={(e) => setPass(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && enter()}
+              style={{ ...inputStyle, flex: 1 }}
+            />
+            <Btn tone="primary" onClick={enter} disabled={busy || !user.trim() || pass.length < 6}>
+              {busy ? "…" : firstUse ? "设置并进入" : "登录"}
+            </Btn>
+          </div>
+        </Field>
 
         {err && (
           <div style={{ marginTop: 12, fontSize: 12, color: C.red }}>{err}</div>
@@ -259,9 +271,9 @@ export default function Shell() {
   const [nav, setNav] = useState(() => currentNav());
   const [authed, setAuthed] = useState(false);
   const [checked, setChecked] = useState(false);
-  // 这次登录是谁：role=admin（超管）或 role=tenant（那家的管理员）+ tenantId。
+  // 这次登录是谁：role=admin（超管）或 role=tenant（那家的账号）+ tenantId + 登录名。
   // 值来自服务端 /api/admin/session，不是本机自己记的 —— 菜单只是照它画，收权在后端。
-  const [who, setWho] = useState({ role: "admin", tenantId: "" });
+  const [who, setWho] = useState({ role: "admin", tenantId: "", username: "" });
 
   useEffect(() => {
     const onHash = () => setNav(currentNav());
@@ -277,7 +289,13 @@ export default function Shell() {
         const r = await api.adminSession();
         const ok = !!(r && r.ok && r.data.logged_in);
         setAuthed(ok);
-        if (ok) setWho({ role: r.data.role || "admin", tenantId: r.data.tenant_id || "" });
+        if (ok) {
+          setWho({
+            role: r.data.role || "admin",
+            tenantId: r.data.tenant_id || "",
+            username: r.data.username || "",
+          });
+        }
       } catch {
         setAuthed(false);
       }
@@ -285,8 +303,8 @@ export default function Shell() {
     })();
   }, []);
 
-  // 门户在口令门**之前**判：它自己有一道门（租户那把 qk- 钥匙），后台口令与它无关。
-  // 顺序放反了会这样：客户拿着钥匙点开链接，先撞见「后台口令」输入框。
+  // 门户在后台登录门**之前**判：它自己有一道门（那一家自己的登录名），超管账号与它无关。
+  // 顺序放反了会这样：客户拿着账号点开链接，先撞见「后台登录」输入框。
   if (nav.top === PORTAL) return <PortalPage />;
 
   if (!checked) return null;
@@ -356,6 +374,7 @@ export default function Shell() {
               不写清楚就会发生「我刚才还能看到设置，现在没了」这种互相说不清的排查。 */}
           <span style={{ fontSize: 12, color: role === "tenant" ? C.amber : C.mute }}>
             {role === "tenant" ? "租户管理员" : "超级管理员"}
+            {who.username ? ` · ${who.username}` : ""}
           </span>
           <span style={{ fontSize: 12, color: C.mute }}>{hintText}</span>
           <Btn

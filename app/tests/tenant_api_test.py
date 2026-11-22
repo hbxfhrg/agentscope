@@ -81,12 +81,15 @@ class TenantApiTest(IsolatedAsyncioTestCase):
 
         ``/api/admin/passcode`` 首次引导会顺手发一次登录：cookie 进了 self.client 的
         jar，之后每个请求都是「已登录的浏览器」，「不带钥匙就该 401」那类判据就测不到了。
+        引导出来的登录名跟着返回值一起记在 ``self.admin_user`` 上 —— 那格由
+        ``ADMIN_USERNAME`` 定，测试进程里 env 有没有设过都不该影响判据。
         """
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
                                     base_url="http://svc", timeout=30) as one:
             resp = await one.post("/api/admin/passcode",
                                   json={"new": PASSCODE}, headers=self.admin)
             self.assertEqual(resp.status_code, 200, resp.text)
+            self.admin_user = resp.json()["data"].get("username") or "admin"
             return resp.json()["data"]["token"]
 
     async def _tenant(self, name: str) -> dict:
@@ -325,6 +328,58 @@ class TenantApiTest(IsolatedAsyncioTestCase):
         # 后台的钥匙没有「哪家」这个概念：明确拒，不给一份看着像答案的空表
         self.assertEqual((await self.client.get("/api/tenant/me",
                                                 headers=self.admin)).status_code, 403)
+
+    async def test_portal_reads_through_a_login_session(self) -> None:
+        """门户改成「登录名 + 密码」之后，这一面的身份来自会话，不再要人粘 qk- 钥匙。
+
+        钉三件事：租户会话能填上 ``request.state.tenant``（填不上就是 403「要租户密钥」，
+        客户会登进来却看不到任何东西）；超管会话填不上（那没有「哪家」这个概念）；
+        同一家的机器钥匙照旧能用（对接代码不会因为界面改了而全线断）。
+        """
+        from common import admin_accounts
+
+        tid = await self._submit(self.a, biz_key="a-11", priority=1)
+        await self._drive(tid, outcome="succeeded")
+        acct = await admin_accounts.create("hongshi.portal", "portal-pass-1",
+                                           role=admin_accounts.ROLE_TENANT,
+                                           tenant_id=self.a["tenant_id"])
+
+        # 用一次性的客户端登进来：cookie 落到 self.client 的罐子里会把后面几条
+        # 「没带钥匙就该 401」的判据污染掉（这个文件开头那条规矩）。
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
+                                     base_url="http://svc", timeout=30) as portal:
+            r = await portal.post("/api/admin/login",
+                                  json={"username": acct["username"],
+                                        "passcode": "portal-pass-1"})
+            self.assertTrue(r.json().get("ok"), r.text[:160])
+            me = (await portal.get("/api/tenant/me")).json()
+            self.assertTrue(me.get("ok"), str(me)[:200])
+            self.assertEqual(me["data"]["tenant_id"], self.a["tenant_id"])
+            self.assertEqual(me["data"]["login_name"], acct["username"])
+            rows = (await portal.get("/api/tenant/tasks")).json()["data"]
+            self.assertEqual([i["biz_key"] for i in rows["items"]], ["a-11"])
+            # 登进来的是这一家，不是整台机器：后台那几面照样不放开
+            self.assertEqual((await portal.get("/api/admin/settings")).status_code, 403)
+            # 门户那个「退出」按钮走的是同一枚 cookie：撤掉之后这一家什么都读不到
+            out = await portal.post("/api/admin/logout")
+            self.assertTrue(out.json().get("ok"), out.text[:120])
+            self.assertEqual((await portal.get("/api/tenant/me")).status_code, 401,
+                             "退出后这一台连第一道门都过不了（它没有后台密钥可带）")
+
+        # 超管会话没有「哪家」这个概念：门户那一面对它永远是 403
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
+                                     base_url="http://svc", timeout=30) as sup_portal:
+            r = await sup_portal.post("/api/admin/login",
+                                      json={"username": self.admin_user,
+                                            "passcode": PASSCODE})
+            self.assertTrue(r.json().get("ok"), r.text[:160])
+            self.assertEqual((await sup_portal.get("/api/tenant/me")).status_code, 403)
+
+        # 机器钥匙那条路一点没动
+        me_keyed = (await self.client.get("/api/tenant/me",
+                                          headers=self.a["headers"])).json()["data"]
+        self.assertEqual(me_keyed["tenant_id"], self.a["tenant_id"])
+        self.assertEqual(me_keyed["login_name"], "", "钥匙调用没有登录名")
 
     async def test_portal_detail_has_no_step_bodies(self) -> None:
         tid = await self._submit(self.a, biz_key="a-6", priority=1)

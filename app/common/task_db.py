@@ -400,10 +400,16 @@ class FlowAdminSessionRow(Base):
         String(16), nullable=False, default="admin", comment="会话角色 admin|tenant",
     )
     tenant_id: Mapped[str | None] = mapped_column(String(32), comment="所属租户（仅 tenant 角色）")
+    # 11-21 加：一次登录对应到**哪个人**。只有 role/tenant_id 时，一家开第二个登录名之后
+    # 「谁登着」和「踢掉他」都指不出对象，改某个人的密码也没法只撤销他自己的会话。
+    # 可空是给这两列之前已经存在的会话行留的（它们照旧按角色判定，只是说不出名字）。
+    username: Mapped[str | None] = mapped_column(String(64), comment="登录名（这次登录用的名字）")
+    account_id: Mapped[str | None] = mapped_column(String(32), comment="登录账号ID（按人撤销会话用）")
 
     __table_args__ = (
         Index("ix_admin_sessions_expires", "expires_at"),
         Index("ix_admin_sessions_tenant", "tenant_id"),
+        Index("ix_admin_sessions_account", "account_id"),
         {"comment": "后台登录会话表"},
     )
 
@@ -457,6 +463,11 @@ class FlowAdminAccountRow(Base):
 
     主键是 ``tenant_id``：本期一家一个管理员账号（他要的就是这个粒度）。将来要开多账号，
     加一列 ``username`` 并把主键换成 ``(tenant_id, username)``，不要在这张表上塞 JSON。
+
+    2026-11-21 更新：多账号这件事落在 :class:`FlowLoginAccountRow` 上了，没有按上面那句
+    改主键 —— 原因是 ``_ensure_schema`` 只发 ``ADD COLUMN`` / ``CREATE INDEX``，主键改不了，
+    而这一步只能人工 SQL；忘跑一次就是老库登录全线报错。这张表现在是**一次性迁移的输入**
+    （:func:`common.admin_accounts.migrate_legacy`），读路径已经全部走新表，别再往它写。
     """
 
     __tablename__ = "flow_admin_accounts"
@@ -490,6 +501,61 @@ class FlowAdminAccountRow(Base):
     __table_args__ = (
         UniqueConstraint("username", name="uq_flow_admin_accounts_username"),
         {"comment": "租户管理员账号表"},
+    )
+
+
+class FlowLoginAccountRow(Base):
+    """登录账号：一行一个**人**，一家租户可以有多行，超级管理员也在同一张表里。
+
+    为什么超管和租户账号同表：登录页现在是「登录名 + 密码」两格，判定要先知道这个名字
+    属于哪种身份。分开两张表的话，同一个登录名要在两处各查一次才知道归谁，而
+    ``flow_settings.ADMIN_PASSCODE`` 那一格还会继续当第二份口令真相 —— 改了账号里的密码，
+    设置里那串哈希不会跟着变，两处迟早对不上（「换台电脑就登不进来」就是这么来的）。
+
+    为什么不复用 ``flow_tenant_keys``：那把 ``qk-`` 钥匙是**机器调用**的凭证，只存哈希、
+    只在发放时回显一次，不能像密码那样「输错再试」，轮换它还会把正在跑的对接一起打断。
+    人和机器各有各的凭证这件事，从上一版继承下来没动。
+
+    ``role``：``admin`` = 超级管理员（``tenant_id`` 为空，能进编排台与设置中心）；
+    ``tenant`` = 某家的登录账号（``tenant_id`` 必填，只读自己那家 + 门户）。
+    登录名全局唯一、不区分大小写（:func:`common.admin_accounts.clean_username` 落小写）。
+    """
+
+    __tablename__ = "flow_login_accounts"
+
+    account_id: Mapped[str] = mapped_column(
+        String(32), primary_key=True, comment="账号ID（ac_ + 十六进制）",
+    )
+    username: Mapped[str] = mapped_column(
+        String(64), nullable=False, comment="登录名（全局唯一，登录页第一格填的就是它）",
+    )
+    role: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="tenant", comment="admin=超管 tenant=租户账号",
+    )
+    tenant_id: Mapped[str | None] = mapped_column(String(32), comment="归属租户（仅 tenant 角色）")
+    display_name: Mapped[str | None] = mapped_column(
+        String(64), comment="这个账号给谁用（如「运维-张三」「报表只读」）",
+    )
+    passcode_hash: Mapped[str] = mapped_column(
+        String(160), nullable=False, comment="PBKDF2 加盐哈希，不可回读",
+    )
+    enabled: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, comment="1=可登录 0=停用（数据保留）",
+    )
+    created_by: Mapped[str | None] = mapped_column(String(64), comment="创建人")
+    updated_by: Mapped[str | None] = mapped_column(String(64), comment="最近改动人")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, comment="创建时间",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, comment="最近改密/改名时间",
+    )
+
+    __table_args__ = (
+        UniqueConstraint("username", name="uq_flow_login_accounts_username"),
+        Index("ix_login_accounts_tenant", "tenant_id", "enabled"),
+        Index("ix_login_accounts_role", "role", "enabled"),
+        {"comment": "登录账号表（一家多个，超管也在里面）"},
     )
 
 

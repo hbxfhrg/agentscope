@@ -261,7 +261,13 @@ export default function SettingsConfig() {
                     </div>
                   ) : (
                     <span style={{ color: C.mute }}>
-                      {it.kind === "passcode" ? "这一项在上面的「后台口令」那一屏改" : `只读（${it.value}）`}
+                      {it.key === "ADMIN_PASSCODE"
+                        ? "超管密码在「登录账号」那一屏改；这儿这串只在第一次启动时引导用"
+                        : it.key === "ADMIN_USERNAME"
+                          ? "引导出来的超管叫什么。登录后加名字、停旧名字都在「登录账号」那一屏"
+                          : it.kind === "passcode"
+                            ? "这一项在「登录账号」那一屏改"
+                            : `只读（${it.value}）`}
                     </span>
                   )}
                 </td>

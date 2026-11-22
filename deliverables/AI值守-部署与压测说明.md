@@ -117,13 +117,22 @@ URL 编码，代码里已用 `quote_plus` 处理。
 | 项 | 留空的后果 |
 | --- | --- |
 | `API_KEY` | 鉴权直通，全部接口匿名可打。只能存在于开发机 |
-| `ADMIN_PASSCODE` | 后台没有第二道门；改口令、看源码、发租户密钥全部裸奔 |
+| `ADMIN_PASSCODE` | 后台没有第二道门；看源码、发租户密钥、改判定口径全部裸奔 |
 | `CALLBACK_SIGN_SECRET` | 回调不签名，宏视侧无法验签，也就无法防重放 |
 | `DB_ENABLED` + 五个 `DB_*` | 任务三张表落到本地 SQLite 文件（`data/tasks.db`）：单机自测能跑，并发写会 `database is locked`（见第十二节那一行）；会话主存储同时回退 `localhost:6379` 的 Redis |
 
-`ADMIN_PASSCODE` 特殊：库里只存 PBKDF2 加盐哈希、不可回读。忘了只能重新设置覆盖，改 `.env`
-对已经设过口令的库无效（以库里那份为准）。后台口令换 token 的有效期由
-`SESSION_TTL_SECS` 控制，默认 28800 秒（8 小时）。
+`ADMIN_PASSCODE` 和 `ADMIN_USERNAME` 是一对引导项：库里还没有超级管理员账号时，这一串会成为
+那个账号（默认叫 `admin`）的密码，随后 `flow_settings` 里那一格删掉，此后密码只在
+`flow_login_accounts.passcode_hash` 上，存 PBKDF2 加盐哈希、不可回读。改密码在后台
+「设置 → 登录账号」那一屏；对已经引导过的库，改 `.env` 无效（以库里那份为准）。忘了密码的
+出口是 `python scripts/reset_passcode.py --set <新密码>`（要数据库凭证，可同时指定
+`--username`），它会连带撤销全部登录会话。一次登录的有效期由 `SESSION_TTL_SECS` 控制，
+默认 28800 秒（8 小时）。
+
+登录形状是「登录名 + 密码」两格，超管和各家的管理员都在同一张账号表里：一家租户可以有多个
+登录名，各自独立密码，停掉某一个只踢那一个人的设备。租户门户（`/web/#/portal`）用的也是这一
+套账号，不再要求客户粘 `qk-` 密钥；那把密钥回到机器调用那一面，发放和轮换照旧在
+「设置 → 租户与密钥」。
 
 租户密钥不是配置文件里的东西：在后台「设置 → 租户与密钥」里发，`qk-` 开头，一把对应一家；
 携带方式和全局密钥相同（`X-API-Key` 头，或 `?api_key=` 查询串）。查询串那条是给
@@ -153,6 +162,18 @@ python scripts/schema_ddl.py --full --out deliverables/AI值守-数据结构.sql
 
 交付环境的账号建议直接给到 DDL 权限，把这条差异路径整个消掉；只给 DML 的话，每次版本
 升级都可能撞一次 `SchemaBlocked`，而那次升级是停机窗口里的事。
+
+开发库这台 2026-11-22 已经按这个口径换了服务账号，过程中实测确认了一件事，值得记下来：
+`SHOW GRANTS` 显示 `ALL PRIVILEGES` 也不代表这个账号能改结构 —— 原来那把 `dl` 在**自己刚建
+出来的表**上执行 `ALTER` 仍然回 `1142 ALTER command denied`，管控在 RDS 的账号体系那一层，
+不在 MySQL 的权限表里；用更高权限的账号补一条 `GRANT ALTER ON <库>.*` 之后实测照旧被拒。
+判断一个账号能不能补列，只能真跑一次 `ALTER`，不能读 `SHOW GRANTS`。
+
+换过之后（`.env` 的 `DB_USER`/`DB_PASSWORD`，这一对只在开发库用）实测 `ALTER ADD COLUMN`、
+`CREATE INDEX`、`MODIFY`、`DROP COLUMN` 全部通过，`_ensure_schema` 于是能在启动时自己把新列
+补上，`SchemaBlocked` 那条停机路径在这台机器上消掉了。两件事跟着变：以后升级不再需要人工
+贴 DDL；但服务账号拿到的是同实例多库的全权限，所以**交付环境不要照抄这一把**，请让 DBA 建
+一个只在交付库上有 `CREATE/ALTER/INDEX/DROP` 的账号 —— 业务接口只读写自己的表，用不到跨库权限。
 
 ## 五、前端构建
 
@@ -266,7 +287,7 @@ location /api/ {
 
 ## 九、运行参数：改哪一项要重启
 
-设置中心一共 48 项，分 9 组。38 项标着热生效（最迟 5 秒），**10 项必须重启才认**，它们是
+设置中心一共 57 项，分 9 组。47 项标着热生效（最迟 5 秒），**10 项必须重启才认**，它们是
 「常驻协程在构造时就吃掉的参数」，改了不改进程等于没改。要重启的是这 10 项：
 
 | 组 | 必须重启的项（默认值） |
@@ -274,11 +295,14 @@ location /api/ {
 | 执行 | `FLOW_WORKER_CONCURRENCY`(3)、`FLOW_LEASE_SECS`(120s)、`FLOW_POLL_INTERVAL`(0.5s)、`FLOW_PROGRESS_FLUSH`(0.25s)、`FLOW_SWEEP_INTERVAL`(30s)、`FLOW_SHUTDOWN_DRAIN_SECS`(10s)、`FLOW_RUNTIME`(on) |
 | 回调 | `CALLBACK_TIMEOUT`(10s)、`CALLBACK_POLL_INTERVAL`(2.0s)、`CALLBACK_BATCH`(20 条) |
 
-其余 38 项里，除了本节末那一个例外，都在页面上改完就生效，包括容易以为要重启的那几项：
+其余 47 项里，除了本节末那一个例外，都在页面上改完就生效，包括容易以为要重启的那几项：
 模型档位（`DASHSCOPE_MODEL`、`DASHSCOPE_VL_MODEL`、`TAG_LLM_MODEL`、`PROMPT_PARSE_MODEL`）、
-`API_KEY`、`ADMIN_PASSCODE`、`CALLBACK_SIGN_SECRET`、重试退避表、存储阈值
+`API_KEY`、`CALLBACK_SIGN_SECRET`、重试退避表、存储阈值
 （`FLOW_RESULT_INLINE_MAX` 8192 字节等三项）、保留窗口（事件 7 天 / 步骤正文 7 天 / 终态任务
 30 天 —— sweeper 每轮先 `settings.load()` 再清理，所以这三个窗口是真热的）。
+`ADMIN_PASSCODE` 与 `ADMIN_USERNAME` 不在这一串里：它们是引导项，只在库里还没有超级管理员
+账号的那一次被读，之后改这一格没有任何效果 —— 密码的真相已经搬到
+`flow_login_accounts`，改它在「设置 → 登录账号」。
 
 「AI值守」那一组四项都是热的，其中三项**默认不启用**，部署完要按现场口径填：
 `ALARM_TIMEZONE`（留空 = 认 `captured_at` 自带的偏移；宏视统一给 UTC 就必须填设备所在时区，
@@ -460,5 +484,33 @@ MySQL / SQLite 都能跑），核对查询三条都应为 0。带 `--purge` 时�
 都能 `POST /api/admin/settings/reset` 回默认值，提示词的分段覆盖有
 `flow_prompt_override_hist` 记账，编排台上「上一版可回滚 + 生效对照」就是这一层。
 
-**不能回滚的一件事**：`.env` 里改了 `ADMIN_PASSCODE` 不会覆盖库里那份哈希。这是安全设计，
-但意味着口令丢了只能重新设置，不能靠退回部署包找回。
+**不能回滚的一件事**：`.env` 里改 `ADMIN_PASSCODE` 不会覆盖库里那个超级管理员账号的密码 ——
+引导只在「库里还没有超管账号」那一次被读。这是安全设计，但意味着密码丢了只能重新设置
+（`scripts/reset_passcode.py`），不能靠退回部署包找回。
+
+**这一批（11-21 登录改「登录名 + 密码」）的切换顺序**：所有连着同一个库的进程都要先换成新
+代码，再逐个重启。原因是这次迁移把 `flow_settings.ADMIN_PASSCODE` 那串哈希搬成
+`flow_login_accounts` 上的超管账号行之后**删掉了那一格** —— 只加表、加列，不改老表，所以
+新代码随时能在老结构上跑；反方向不成立：先启动新代码的话，还在跑旧代码的那个进程下一次登录
+就会读到空的 `ADMIN_PASSCODE`，界面回一句「后台口令尚未设置」，而它没有地方去设。
+按顺序走就是：两台都 `git pull`（或部署包同步）→ 两台各自 `python scripts/schema_ddl.py`
+确认「结构齐全」→ 先起一台（这一台做迁移，启动日志打
+`[runtime] 登录账号迁移完成: 租户账号 N 个、超管账号 M 个、旧的 flow_settings.ADMIN_PASSCODE
+删掉 K 行`）→ 再起重启第二台（同一函数是幂等的，第二台只会打 0 个）。
+
+**回滚这一批代码**要按反方向注意：结构只加不减，老代码在新结构上读老表
+`flow_admin_accounts`（行还在、哈希没动）能读到那一份「一家一个管理口令」；但超管登录这一侧
+读的是 `flow_settings.ADMIN_PASSCODE`，那一格已经被删，退回旧代码后超管进不去，要么在界面上
+重新设一次全局口令（会写回那一格，从此两处各是各的），要么先用新代码把登录名登进去再处理。
+所以真要退回旧版本，请把 `ADMIN_PASSCODE` 那一行一起退回去：
+
+```sql
+-- 只在决定退回旧代码时执行；执行前确认新代码已停，避免两边同时写
+INSERT INTO flow_settings (cfg_key, cfg_value, updated_by, updated_at)
+SELECT 'ADMIN_PASSCODE', passcode_hash, 'rollback-1121', NOW()
+FROM flow_login_accounts WHERE role = 'admin' AND enabled = 1
+ORDER BY created_at LIMIT 1;
+```
+
+除了这一条，其余回滚口径和上面一样：库结构只加列不改删列，配置项都能从设置中心复位，
+提示词分段覆盖有 `flow_prompt_override_hist` 记账。

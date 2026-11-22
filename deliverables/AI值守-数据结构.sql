@@ -1,6 +1,6 @@
 -- AI 服务后端 数据结构（任务库）
--- 由 scripts/schema_ddl.py --full 从 app/common/task_db.py 的映射类现算，生成于 2026-11-19 18:39
--- 共 18 张表，只建表、不删表、不带数据。
+-- 由 scripts/schema_ddl.py --full 从 app/common/task_db.py 的映射类现算，生成于 2026-11-22 09:24
+-- 共 19 张表，只建表、不删表、不带数据。
 -- 全新库按顺序整份执行即可；库里已有同名表时本脚本的语句会报「表已存在」，补列/补索引请用 python scripts/schema_ddl.py（不带 --full，它只列库里缺的那几句）。
 
 CREATE TABLE flow_admin_accounts (
@@ -26,11 +26,32 @@ CREATE TABLE flow_admin_sessions (
 	revoked_at DATETIME COMMENT '撤销时间（空=还在登录状态）', 
 	`role` VARCHAR(16) NOT NULL COMMENT '会话角色 admin|tenant', 
 	tenant_id VARCHAR(32) COMMENT '所属租户（仅 tenant 角色）', 
+	username VARCHAR(64) COMMENT '登录名（这次登录用的名字）', 
+	account_id VARCHAR(32) COMMENT '登录账号ID（按人撤销会话用）', 
 	PRIMARY KEY (token_hash), 
 	UNIQUE (ref)
 )CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='后台登录会话表' COLLATE utf8mb4_general_ci;
+CREATE INDEX ix_admin_sessions_account ON flow_admin_sessions (account_id);
 CREATE INDEX ix_admin_sessions_expires ON flow_admin_sessions (expires_at);
 CREATE INDEX ix_admin_sessions_tenant ON flow_admin_sessions (tenant_id);
+
+CREATE TABLE flow_login_accounts (
+	account_id VARCHAR(32) NOT NULL COMMENT '账号ID（ac_ + 十六进制）', 
+	username VARCHAR(64) NOT NULL COMMENT '登录名（全局唯一，登录页第一格填的就是它）', 
+	`role` VARCHAR(16) NOT NULL COMMENT 'admin=超管 tenant=租户账号', 
+	tenant_id VARCHAR(32) COMMENT '归属租户（仅 tenant 角色）', 
+	display_name VARCHAR(64) COMMENT '这个账号给谁用（如「运维-张三」「报表只读」）', 
+	passcode_hash VARCHAR(160) NOT NULL COMMENT 'PBKDF2 加盐哈希，不可回读', 
+	enabled INTEGER NOT NULL COMMENT '1=可登录 0=停用（数据保留）', 
+	created_by VARCHAR(64) COMMENT '创建人', 
+	updated_by VARCHAR(64) COMMENT '最近改动人', 
+	created_at DATETIME NOT NULL COMMENT '创建时间', 
+	updated_at DATETIME NOT NULL COMMENT '最近改密/改名时间', 
+	PRIMARY KEY (account_id), 
+	CONSTRAINT uq_flow_login_accounts_username UNIQUE (username)
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='登录账号表（一家多个，超管也在里面）' COLLATE utf8mb4_general_ci;
+CREATE INDEX ix_login_accounts_role ON flow_login_accounts (`role`, enabled);
+CREATE INDEX ix_login_accounts_tenant ON flow_login_accounts (tenant_id, enabled);
 
 CREATE TABLE flow_models (
 	name VARCHAR(64) NOT NULL COMMENT '模型名', 

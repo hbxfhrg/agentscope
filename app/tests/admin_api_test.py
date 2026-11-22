@@ -32,11 +32,14 @@ if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
 from api import _gate as gate
-from common import admin_sessions, code_stamp, result_refs, retention, settings, task_db, task_repo, tenants, worker  # noqa: E402
+from common import admin_accounts, admin_sessions, code_stamp, result_refs, retention, settings, task_db, task_repo, tenants, worker  # noqa: E402
 from common.task_db import utcnow  # noqa: E402
 
 API_KEY = "***"
 PASSCODE = "admin-1234"
+#: 引导出来的超管叫什么：没配 ADMIN_USERNAME 时后端取 SPEC 默认值 ``admin``。
+#: 登录名必填之后，每条「拿口令换会话」的用例都要连它一起写，否则只是 422。
+ADMIN_USER = "admin"
 
 # 这些 env 会干扰「默认值」断言，测试里统一清掉
 _ENV_NOISE = (
@@ -73,6 +76,9 @@ class AdminApiTest(IsolatedAsyncioTestCase):
 
         await task_db.init_db()
         await settings.load(force=True)          # 空表 → 缓存清空，回到 env/默认
+        # 登录失败按来源 IP 记账（进程内），这套里几条「故意登错」的用例不清零的话，
+        # 同一进程里后面的用例会在毫不知情的情况下撞上 429。
+        gate.reset()
         self.app = _build_app()
         transport = httpx.ASGITransport(app=self.app)
         self.client = httpx.AsyncClient(
@@ -271,35 +277,51 @@ class AdminApiTest(IsolatedAsyncioTestCase):
             self.assertEqual(resp.status_code, 200, "SSE 兜底的 query 传 key 也要能用")
 
     async def test_login_flow(self) -> None:
-        # 口令没设之前，登录接口只提示去设置，不接受任何口令
+        # 还没有超管账号时，登录这一格不认任何密码（也不说「为什么」：那是一扇枚举口）
         resp = await self.api("GET", "/api/admin/session")
         self.assertFalse(resp.json()["data"]["passcode_set"])
         resp = await self.api("POST", "/api/admin/login",
-                              json_body={"passcode": "whatever"})
-        self.assertEqual(resp.status_code, 200)
-        self.assertFalse(resp.json()["ok"])
+                              json_body={"username": ADMIN_USER, "passcode": "whatever"})
+        self.assertEqual(resp.status_code, 401, resp.text)
+        # 登录名必填：只剩口令那一格的旧写法不再被接受，界面也没有那一格
+        resp = await self.api("POST", "/api/admin/login", json_body={"passcode": "whatever"})
+        self.assertEqual(resp.status_code, 422, "缺 username 就该当场拒，不进门再猜")
 
         token = await self.bootstrapped()
         resp = await self.api("GET", "/api/admin/session")
         self.assertTrue(resp.json()["data"]["passcode_set"])
 
         resp = await self.api("POST", "/api/admin/login",
-                              json_body={"passcode": "wrong-pass"})
+                              json_body={"username": ADMIN_USER, "passcode": "wrong-pass"})
         self.assertEqual(resp.status_code, 401)
         resp = await self.api("POST", "/api/admin/login",
-                              json_body={"passcode": PASSCODE})
+                              json_body={"username": ADMIN_USER, "passcode": PASSCODE})
         self.assertTrue(resp.json()["ok"], resp.text)
         self.assertTrue(resp.json()["data"]["token"])
+        # 登进来的那个人落在会话行上（一家多个账号之后「谁登着」要能指到人）
+        self.assertEqual(resp.json()["data"]["username"], ADMIN_USER)
+        self.assertEqual(resp.json()["data"]["role"], "admin")
 
-        # 库里只有哈希，明文口令不能以任何形式出现在响应里
+        # 库里只有哈希，明文密码不能以任何形式出现在响应里
         body = resp.text
         self.assertNotIn(PASSCODE, body)
-        self.assertIn("pbkdf2$", settings.passcode_hash())
+        acct = await admin_accounts.lookup_for_login(ADMIN_USER)
+        self.assertIn("pbkdf2$", acct["passcode_hash"])
+        # 超管口令不再留在 flow_settings 那一格：迁移/引导之后只有账号表这一份真相
+        self.assertEqual(settings.passcode_hash(), "")
         # 会话号是新前缀（旧的是 admin.<exp>.<HMAC> 无状态串，已经删掉了），
         # 浏览器拿的是 HttpOnly cookie，脚本用的是这里回的一次性明文。
         self.assertTrue(token.startswith("as_"), token)
         again = resp.json()["data"]["token"]
         self.assertEqual(resp.cookies.get(admin_sessions.COOKIE_NAME), again)
+
+    async def test_login_name_is_case_insensitive(self) -> None:
+        """登录名在人脑子里不区分大小写：``Admin`` 和 ``admin`` 是同一个账号。"""
+        await self.bootstrapped()
+        for typed in ("ADMIN", "Admin", "  admin  "):
+            resp = await self.api("POST", "/api/admin/login",
+                                  json_body={"username": typed, "passcode": PASSCODE})
+            self.assertTrue(resp.json()["ok"], f"{typed!r}: {resp.text[:120]}")
 
     async def test_cookie_session_without_api_key_header(self) -> None:
         """登录过的浏览器不该再被要求粘一把全局密钥 —— 每个请求都自动带 cookie。"""
@@ -375,24 +397,66 @@ class AdminApiTest(IsolatedAsyncioTestCase):
         self.assertEqual(resp.status_code, 200, "别人的会话不受这台退出影响")
 
     async def test_passcode_change_revokes_others_keeps_operator(self) -> None:
-        """换口令 = 换钥匙：除正在操作的这一台，其余登录当场失效。"""
+        """换密码 = 换钥匙：同一个人的其余设备当场失效，别人（别家、别的超管）不受影响。"""
         await self.bootstrapped()
+        acct = await admin_accounts.get_by_username(ADMIN_USER)
         bystander = "as-still-on-old-passcode"
-        await admin_sessions.create(bystander)
-        # 用「已登录」这条路改口令，且不带上别人手里那把旧钥匙
+        # 「同一账号的另一台设备」要带 account_id：真人登录那一次就是这么落的行
+        await admin_sessions.create(bystander, role="admin", username=ADMIN_USER,
+                                    account_id=acct["account_id"])
+        # 另一个超管账号的会话：改张三的密码不该把李四踢下线
+        other_acc = await admin_accounts.create("ops-other-1121", "other-1234",
+                                                role=admin_accounts.ROLE_ADMIN)
+        other_box = "as-another-admin"
+        await admin_sessions.create(other_box, role="admin",
+                                    username=other_acc["username"],
+                                    account_id=other_acc["account_id"])
+        # 用「已登录」这条路改密码，且不带上别人手里那把旧钥匙
         resp = await self.api("POST", "/api/admin/passcode", token=self.token,
                               json_body={"new": "second-4567"})
         self.assertTrue(resp.json()["ok"], resp.text)
         self.assertGreaterEqual(resp.json()["data"]["revoked_others"], 1)
 
-        # 旧会话在换过口令之后还能用 = 这条改动没起作用
+        # 旧会话在换过密码之后还能用 = 这条改动没起作用
         resp = await self.api("GET", "/api/admin/sessions", token=bystander)
         self.assertEqual(resp.status_code, 401, resp.text)
+        resp = await self.api("GET", "/api/admin/sessions", token=other_box)
+        self.assertEqual(resp.status_code, 200, "别人的密码没改，别人的登录就不该断")
 
         # 正在操作的那一台被留在里面，否则改完立刻掉回登录页，看不出改成功了
         resp = await self.api("GET", "/api/admin/session", token=self.token)
         self.assertTrue(resp.json()["data"]["logged_in"], resp.text)
-        resp = await self.api("POST", "/api/admin/login", json_body={"passcode": "second-4567"})
+        resp = await self.api("POST", "/api/admin/login",
+                              json_body={"username": ADMIN_USER, "passcode": "second-4567"})
+        self.assertTrue(resp.json()["ok"], resp.text)
+
+    async def test_an_admin_cannot_lock_everyone_out(self) -> None:
+        """最后一个启用的超管停不掉、正在用的这个删不掉 —— 否则下一次只能靠库凭证进。"""
+        await self.bootstrapped()
+        acct = await admin_accounts.get_by_username(ADMIN_USER)
+        aid = acct["account_id"]
+
+        resp = await self.api("PATCH", f"/api/admin/accounts/{aid}", token=self.token,
+                              json_body={"enabled": False})
+        self.assertFalse(resp.json()["ok"], resp.text)
+        self.assertIn("最后一个", resp.json()["error"])
+
+        resp = await self.api("DELETE", f"/api/admin/accounts/{aid}", token=self.token,
+                              json_body=None)
+        self.assertFalse(resp.json()["ok"], "不能删掉自己正在用的这个账号")
+        self.assertIn("自己", resp.json()["error"])
+
+        # 有了第二个超管，停掉第一个就允许了（但仍在用的那台不能被自己停）
+        second = await admin_accounts.create("ops-second-1121", "second123",
+                                             role=admin_accounts.ROLE_ADMIN)
+        resp = await self.api("PATCH", f"/api/admin/accounts/{aid}", token=self.token,
+                              json_body={"enabled": False})
+        self.assertFalse(resp.json()["ok"], "正在登录的这一台还是不能自己停自己")
+        resp = await self.api("PATCH", f"/api/admin/accounts/{second['account_id']}",
+                              token=self.token, json_body={"enabled": False})
+        self.assertTrue(resp.json()["ok"], resp.text)
+        resp = await self.api("DELETE", f"/api/admin/accounts/{second['account_id']}",
+                              token=self.token)
         self.assertTrue(resp.json()["ok"], resp.text)
 
     async def test_token_gates_writes(self) -> None:
@@ -440,14 +504,15 @@ class AdminApiTest(IsolatedAsyncioTestCase):
                               json_body={"old": "bad", "new": "another-123"})
         self.assertEqual(resp.status_code, 200)
         self.assertFalse(resp.json()["ok"])
-        # 旧口令仍然可用，说明没有改成功
+        # 旧密码仍然可用，说明没有改成功
         resp = await self.api("POST", "/api/admin/login",
-                              json_body={"passcode": PASSCODE})
+                              json_body={"username": ADMIN_USER, "passcode": PASSCODE})
         self.assertTrue(resp.json()["ok"], resp.text)
 
-        # 带对原口令可以改
+        # 带对原密码可以改（没登录时 username 指认改的是哪个名字）
         resp = await self.api("POST", "/api/admin/passcode",
-                              json_body={"old": PASSCODE, "new": "second-4567"})
+                              json_body={"old": PASSCODE, "new": "second-4567",
+                                         "username": ADMIN_USER})
         self.assertTrue(resp.json()["ok"], resp.text)
         # 只带 API_KEY、没有会话也没带原口令：这条是首次引导那扇门，口令已经设过了，
         # 所以要拒 —— 否则拿到密钥的人能直接把口令提走。
@@ -875,11 +940,13 @@ class LoginGateTest(IsolatedAsyncioTestCase):
         await self._set_passcode("right-123456")
         codes = []
         for i in range(gate.FAIL_LIMIT):
-            r = await self.client.post("/api/admin/login", json={"passcode": f"nope-{i}"})
+            r = await self.client.post("/api/admin/login",
+                                       json={"username": ADMIN_USER, "passcode": f"nope-{i}"})
             codes.append(r.status_code)
         self.assertEqual(codes, [401] * gate.FAIL_LIMIT, "锁之前每次都该是 401")
 
-        r = await self.client.post("/api/admin/login", json={"passcode": "right-123456"})
+        r = await self.client.post("/api/admin/login",
+                                   json={"username": ADMIN_USER, "passcode": "right-123456"})
         self.assertEqual(r.status_code, 429, r.text)
         self.assertIn("Retry-After", r.headers, "要说清是暂时的、等多久")
         self.assertLessEqual(int(r.headers["Retry-After"]), gate.LOCK_SECS)
@@ -887,11 +954,35 @@ class LoginGateTest(IsolatedAsyncioTestCase):
     async def test_a_success_clears_the_counter(self) -> None:
         await self._set_passcode("right-123456")
         for i in range(gate.FAIL_LIMIT - 1):
-            await self.client.post("/api/admin/login", json={"passcode": f"nope-{i}"})
-        ok = await self.client.post("/api/admin/login", json={"passcode": "right-123456"})
+            await self.client.post("/api/admin/login",
+                                   json={"username": ADMIN_USER, "passcode": f"nope-{i}"})
+        ok = await self.client.post("/api/admin/login",
+                                    json={"username": ADMIN_USER, "passcode": "right-123456"})
         self.assertTrue(ok.json()["ok"], "差一次就锁，中间登成过一次就该清零")
-        again = await self.client.post("/api/admin/login", json={"passcode": "wrong-again"})
+        again = await self.client.post("/api/admin/login",
+                                       json={"username": ADMIN_USER, "passcode": "wrong-again"})
         self.assertEqual(again.status_code, 401, "清零后不该接着把下一轮直接判锁")
+
+    async def test_login_by_tenant_name_is_counted_too(self) -> None:
+        """限流这一账不再只算超管那条路：拿各家登录名慢慢试同样会被锁。"""
+        from common import tenants as _t
+
+        await self._set_passcode("right-123456")
+        info, _ = await _t.create("限流那家")
+        await admin_accounts.create("gate.ops-1121", "ops-pass-123",
+                                    role=admin_accounts.ROLE_TENANT,
+                                    tenant_id=info["tenant_id"])
+        codes = []
+        for i in range(gate.FAIL_LIMIT):
+            r = await self.client.post("/api/admin/login",
+                                       json={"username": "gate.ops-1121",
+                                             "passcode": f"nope-{i}"})
+            codes.append(r.status_code)
+        self.assertEqual(codes, [401] * gate.FAIL_LIMIT)
+        r = await self.client.post("/api/admin/login",
+                                   json={"username": "gate.ops-1121",
+                                         "passcode": "ops-pass-123"})
+        self.assertEqual(r.status_code, 429, "对的路也被上一条锁住了才对")
 
     async def test_anonymous_cannot_read_passcode_state(self) -> None:
         """没带钥匙也没会话时，只看得到自己没登进来，看不到「口令设过没有」。"""
@@ -908,13 +999,17 @@ class LoginGateTest(IsolatedAsyncioTestCase):
 
 
 class PasscodeFromEnvTest(IsolatedAsyncioTestCase):
-    """.env 里的引导口令必须在新库上真的种下去。
+    """.env 里的引导口令必须在新库上真的种下去，并且落成一个能登的超管账号。
 
     这台机器上踩到的形状：宏视那台是全新库，``.env`` 明明写了 ``ADMIN_PASSCODE``，
     打开后台却仍是「首次使用」那一屏 —— 因为 ``settings.ensure_passcode()`` 写好了
-    却没人调用。现在由 ``runtime.start_runtime()`` 在 ``settings.load`` 之后调它，
-    两条规矩要钉住：库里没有口令时种下并让 ``passcode_set`` 变 true；
-    库里已有口令时 env 一概不动（改了 ``.env`` 不该把已设过的口令顶掉）。
+    却没人调用。现在 ``runtime.start_runtime()`` 在 ``settings.load`` 之后先引导、
+    再把那串哈希搬成 ``flow_login_accounts`` 上的 ``admin`` 一行，四件事要钉住：
+
+    1. 库里没有超管账号时种下，``passcode_set`` 变 true；
+    2. 搬完之后 ``flow_settings.ADMIN_PASSCODE`` 那一格删掉 —— 两份口令真相迟早对不上；
+    3. env 改动不顶掉库里已有的账号；
+    4. 引导只跑一次：第二次启动不再凭空多出第二个超管。
     """
 
     BOOT = "引导串-abc-1119"
@@ -923,11 +1018,140 @@ class PasscodeFromEnvTest(IsolatedAsyncioTestCase):
         self.tmpdir = tempfile.mkdtemp(prefix="passcode_env_")
         db_path = os.path.join(self.tmpdir, "pc.db").replace("\\", "/")
         self._saved = {k: os.environ.get(k)
-                       for k in ("FLOW_DB_URL", "API_KEY", "FLOW_RUNTIME", "ADMIN_PASSCODE")}
+                       for k in ("FLOW_DB_URL", "API_KEY", "FLOW_RUNTIME",
+                                 "ADMIN_PASSCODE", "ADMIN_USERNAME")}
         os.environ["FLOW_DB_URL"] = f"sqlite+aiosqlite:///{db_path}"
         os.environ["API_KEY"] = API_KEY
         os.environ["FLOW_RUNTIME"] = "off"       # 引导口令和跑不跑 worker 无关
         os.environ["ADMIN_PASSCODE"] = self.BOOT
+        await task_db.init_db()
+        await settings.load(force=True)
+        self.app = _build_app()
+
+    async def asyncTearDown(self) -> None:
+        for key, saved in self._saved.items():
+            if saved is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = saved
+        await task_db.dispose_db()
+        settings.invalidate()
+        admin_sessions.forget()
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    async def _login(self, **body) -> bool:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://svc",
+            headers={"X-API-Key": API_KEY}, timeout=10,
+        ) as one:
+            r = await one.post("/api/admin/login", json=body)
+        return bool(r.json().get("ok"))
+
+    async def _flag_session_passcode_set(self) -> bool:
+        return await self._session_flag()
+
+    async def test_env_bootstraps_a_fresh_database(self) -> None:
+        from common import runtime
+
+        self.assertFalse(settings.passcode_hash(), "这套临时库本来就该没口令")
+        self.assertEqual(await admin_accounts.list_admins(), [])
+
+        await runtime.start_runtime()            # 幂等；off 模式也要走完引导 + 迁移
+
+        admins = await admin_accounts.list_admins()
+        self.assertEqual([a["username"] for a in admins], [ADMIN_USER],
+                         "start_runtime 没把 env 引导口令落成超管账号")
+        self.assertTrue(await self._flag_session_passcode_set())
+        # 种下去的是哈希，且那串原文真能登进来
+        self.assertTrue(await self._login(username=ADMIN_USER, passcode=self.BOOT))
+        self.assertFalse(await self._login(username=ADMIN_USER, passcode=self.BOOT + "x"))
+        # 单一事实源：搬完就没有第二份
+        self.assertEqual(settings.passcode_hash(), "")
+        async with task_db.session() as s:
+            from common.task_db import FlowSettingRow
+
+            self.assertIsNone(await s.get(FlowSettingRow, "ADMIN_PASSCODE"))
+
+    async def test_second_startup_does_not_seed_another_admin(self) -> None:
+        from common import runtime
+
+        await runtime.start_runtime()
+        await runtime.start_runtime()
+        self.assertEqual(len(await admin_accounts.list_admins()), 1,
+                         "引导跑第二次就多出一个能进设置中心的账号")
+
+    async def test_env_bootstraps_the_named_admin(self) -> None:
+        """``ADMIN_USERNAME`` 定的是引导那一格的名字，不是改名。"""
+        from common import runtime
+
+        os.environ["ADMIN_USERNAME"] = "qc.bootstrap-admin"
+        await runtime.start_runtime()
+        self.assertEqual([a["username"] for a in await admin_accounts.list_admins()],
+                         ["qc.bootstrap-admin"])
+        self.assertTrue(await self._login(username="qc.bootstrap-admin",
+                                          passcode=self.BOOT))
+
+    async def test_existing_passcode_is_not_overridden_by_env(self) -> None:
+        from common import runtime
+
+        await runtime.start_runtime()
+        first = (await admin_accounts.lookup_for_login(ADMIN_USER))["passcode_hash"]
+        self.assertTrue(first)
+
+        os.environ["ADMIN_PASSCODE"] = "另一串-1119"
+        settings.invalidate()
+        await settings.load(force=True)
+        await runtime.start_runtime()
+
+        self.assertEqual((await admin_accounts.lookup_for_login(ADMIN_USER))["passcode_hash"],
+                         first, "env 改动把已设过的密码顶掉了")
+        self.assertEqual(len(await admin_accounts.list_admins()), 1,
+                         "env 又跑了一遍引导，凭空多出第二个超管")
+        # 旧密码仍然登得进、新写进 env 的那串登不进 —— 这就是「以库里那份为准」
+        self.assertTrue(await self._login(username=ADMIN_USER, passcode=self.BOOT))
+        self.assertFalse(await self._login(username=ADMIN_USER, passcode="另一串-1119"))
+
+    async def test_legacy_tenant_accounts_get_a_login_name(self) -> None:
+        """上一版一家一行的管理口令要搬成带登录名的账号，否则名字必填之后没人登得进。"""
+        from common import runtime
+        from common.task_db import FlowAdminAccountRow
+
+        info, _ = await tenants.create("南网")
+        named = settings.hash_passcode("named-pass-1")
+        async with task_db.session() as s:
+            # 两种老形状都要搬到：有登录名的、和只在老接口上设过口令、名字是空的
+            s.add(FlowAdminAccountRow(tenant_id=info["tenant_id"], username="nanwang-old",
+                                      passcode_hash=named, enabled=1))
+            other, _ = await tenants.create("宏视科技")
+            s.add(FlowAdminAccountRow(tenant_id=other["tenant_id"], username=None,
+                                      passcode_hash=settings.hash_passcode("nameless-pass-1"),
+                                      enabled=1))
+            await s.commit()
+
+        await runtime.start_runtime()
+        moved = await admin_accounts.list_by_tenant(info["tenant_id"])
+        self.assertEqual([a["username"] for a in moved], ["nanwang-old"])
+        by_name = await admin_accounts.list_by_tenant(other["tenant_id"])
+        self.assertEqual(len(by_name), 1, "没名字的那家也要有一个能登的入口")
+        self.assertTrue(by_name[0]["username"], "登录名不能是空串")
+        self.assertTrue(await self._login(username="nanwang-old", passcode="named-pass-1"))
+        # 幂等：再跑一次不多搬一份
+        again = await admin_accounts.list_by_tenant(other["tenant_id"])
+        await admin_accounts.migrate_legacy()
+        self.assertEqual(len(await admin_accounts.list_by_tenant(other["tenant_id"])),
+                         len(again))
+
+    async def asyncSetUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp(prefix="passcode_env_")
+        db_path = os.path.join(self.tmpdir, "pc.db").replace("\\", "/")
+        self._saved = {k: os.environ.get(k)
+                       for k in ("FLOW_DB_URL", "API_KEY", "FLOW_RUNTIME",
+                                 "ADMIN_PASSCODE", "ADMIN_USERNAME")}
+        os.environ["FLOW_DB_URL"] = f"sqlite+aiosqlite:///{db_path}"
+        os.environ["API_KEY"] = API_KEY
+        os.environ["FLOW_RUNTIME"] = "off"       # 引导口令和跑不跑 worker 无关
+        os.environ["ADMIN_PASSCODE"] = self.BOOT
+        os.environ.pop("ADMIN_USERNAME", None)
         await task_db.init_db()
         await settings.load(force=True)
         self.app = _build_app()
@@ -951,50 +1175,6 @@ class PasscodeFromEnvTest(IsolatedAsyncioTestCase):
             r = await one.get("/api/admin/session")
         return bool((r.json().get("data") or {}).get("passcode_set"))
 
-    async def test_env_bootstraps_a_fresh_database(self) -> None:
-        from common import runtime
-
-        self.assertFalse(settings.passcode_hash(), "这套临时库本来就该没口令")
-        self.assertFalse(await self._session_flag())
-
-        await runtime.start_runtime()            # 幂等；off 模式也要走完引导
-
-        self.assertTrue(settings.passcode_hash(), "start_runtime 没把 env 引导口令种进库")
-        self.assertTrue(await self._session_flag(), "登录页该摆「后台口令」而不是「首次使用」")
-        # 种下去的是哈希，且那串原文真能登进来
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=self.app), base_url="http://svc",
-            headers={"X-API-Key": API_KEY}, timeout=10,
-        ) as one:
-            r = await one.post("/api/admin/login", json={"passcode": self.BOOT})
-            self.assertTrue(r.json().get("ok"), r.text[:120])
-            wrong = await one.post("/api/admin/login", json={"passcode": self.BOOT + "x"})
-            self.assertFalse(wrong.json().get("ok"))
-
-    async def test_existing_passcode_is_not_overridden_by_env(self) -> None:
-        from common import runtime
-
-        await runtime.start_runtime()
-        first = settings.passcode_hash()
-        self.assertTrue(first)
-
-        os.environ["ADMIN_PASSCODE"] = "另一串-1119"
-        settings.invalidate()
-        await settings.load(force=True)
-        await runtime.start_runtime()
-
-        self.assertEqual(settings.passcode_hash(), first, "env 改动把已设过的口令顶掉了")
-        # 旧口令仍然登得进、新写进 env 的那串登不进 —— 这就是「以库里那份为准」
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=self.app), base_url="http://svc",
-            headers={"X-API-Key": API_KEY}, timeout=10,
-        ) as one:
-            self.assertTrue((await one.post("/api/admin/login",
-                                            json={"passcode": self.BOOT})).json().get("ok"))
-            self.assertFalse((await one.post("/api/admin/login",
-                                             json={"passcode": "另一串-1119"})).json().get("ok"))
-
-
 class TenantAdminRoleTest(IsolatedAsyncioTestCase):
     """两种身份登进来，看到的接口边界不一样：租户管理员只是一家、且只读。
 
@@ -1003,6 +1183,8 @@ class TenantAdminRoleTest(IsolatedAsyncioTestCase):
 
     SUPER = "super-role-1119"
     TENANT = "tenant-role-1119"
+    SUPER_USER = "role-admin-1121"
+    TENANT_USER = "nanwang-ops"
 
     async def asyncSetUp(self) -> None:
         self.tmpdir = tempfile.mkdtemp(prefix="role_admin_")
@@ -1013,7 +1195,10 @@ class TenantAdminRoleTest(IsolatedAsyncioTestCase):
         os.environ["API_KEY"] = API_KEY
         os.environ["FLOW_RUNTIME"] = "off"
         await task_db.init_db()
-        await settings.set_passcode(self.SUPER)
+        gate.reset()
+        # 超管现在也是 flow_login_accounts 上的一行，不再是 flow_settings 里那一格哈希
+        await admin_accounts.create(self.SUPER_USER, self.SUPER,
+                                    role=admin_accounts.ROLE_ADMIN)
         self.app = _build_app()
         # 每次登录用一次性客户端：cookie 罐会把最后一次登录的会话带到后面所有请求上，
         # 那样「超管带着租户会话」测出来的 403 会被读成「超管也没权限」。
@@ -1044,53 +1229,104 @@ class TenantAdminRoleTest(IsolatedAsyncioTestCase):
             headers={"X-API-Key": API_KEY}, timeout=15)
 
     async def _make_tenant(self) -> str:
-        from common import admin_accounts, tenants
-
         info, _ = await tenants.create("南网测试租户")
-        await admin_accounts.set_passcode(info["tenant_id"], self.TENANT)
+        await admin_accounts.create(self.TENANT_USER, self.TENANT,
+                                    role=admin_accounts.ROLE_TENANT,
+                                    tenant_id=info["tenant_id"])
         return info["tenant_id"]
 
     async def test_login_by_username_without_tenant_id(self) -> None:
-        """登录名登录：不用填 tn_xxx，也不用填公司名。"""
-        from common import admin_accounts
-
+        """登录名登录：不用填 tn_xxx，也不用填公司名 —— 名字背后归谁由账号行说。"""
         tid = await self._make_tenant()
-        await admin_accounts.set_passcode(tid, "login-name-1119", username="nanwang-ops")
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=self.app), base_url="http://svc",
             headers={"X-API-Key": API_KEY}, timeout=15) as c:
             r = await c.post("/api/admin/login",
-                             json={"passcode": "login-name-1119", "username": "nanwang-ops"})
+                             json={"passcode": self.TENANT, "username": self.TENANT_USER})
             self.assertTrue(r.json().get("ok"), r.text[:160])
             d = r.json()["data"]
             self.assertEqual(d["role"], "tenant")
             self.assertEqual(d["tenant_id"], tid)
-            self.assertEqual(d["username"], "nanwang-ops")
+            self.assertEqual(d["username"], self.TENANT_USER)
+            # 登录名记进会话行：一家多人之后「谁登着」和「踢掉他」都要有个对象
+            rec = await admin_sessions.verify(d["token"])
+            self.assertEqual(rec["username"], self.TENANT_USER)
+            self.assertEqual(rec["account_id"],
+                             (await admin_accounts.get_by_username(self.TENANT_USER))["account_id"])
             # 口令错 → 与「登录名不存在」同一句话：不能让人拿这个口枚举哪些登录名存在
             wrong = await c.post("/api/admin/login",
-                                 json={"passcode": "nope", "username": "nanwang-ops"})
+                                 json={"passcode": "nope", "username": self.TENANT_USER})
             ghost = await c.post("/api/admin/login",
                                  json={"passcode": "nope", "username": "no-such-name"})
             self.assertEqual(wrong.status_code, 401)
             self.assertEqual(ghost.status_code, 401)
             self.assertEqual(wrong.json()["detail"], ghost.json()["detail"])
 
+    async def test_one_tenant_can_have_several_login_names(self) -> None:
+        """一家多个登录名：各自独立密码，停一个不影响另一个，机器密钥完全不受影响。"""
+        tid = await self._make_tenant()
+        second = await admin_accounts.create("nanwang.bi", "bi-pass-123",
+                                             role=admin_accounts.ROLE_TENANT,
+                                             tenant_id=tid)
+        # 每个身份一个不带 cookie 罐的客户端：cookie 的优先级在 X-Admin-Token 之上
+        # （``admin_sessions.raw_from_request``），复用同一个客户端时上一个登录留下的
+        # cookie 会把这次显式带的那把 token 盖掉，测出来的 403 就不是它要测的那件事。
+        async with await self._client() as ops, await self._client() as bi, \
+                await self._client() as sup_c:
+            tok_ops = await self._login({"username": self.TENANT_USER, "passcode": self.TENANT})
+            tok_bi = await self._login({"username": "nanwang.bi", "passcode": "bi-pass-123"})
+            sup = await self._login({"username": self.SUPER_USER, "passcode": self.SUPER})
+
+            # 门户那一面：两个名字各自登得进，读到的都是这一家
+            for tok in (tok_ops, tok_bi):
+                me = (await ops.get("/api/tenant/me",
+                                    headers={"X-Admin-Token": tok})).json()
+                self.assertTrue(me.get("ok"), str(me)[:160])
+                self.assertEqual(me["data"]["tenant_id"], tid)
+
+            # 超管停掉 bi 那一个：ops 那个照常登得进
+            r = await sup_c.patch(f"/api/admin/accounts/{second['account_id']}",
+                                  json={"enabled": False},
+                                  headers={"X-Admin-Token": sup})
+            self.assertTrue(r.json().get("ok"), r.text[:160])
+            self.assertEqual(r.json()["data"]["revoked_sessions"], 1,
+                             "只踢掉被停的那一个人的设备")
+            off = await bi.post("/api/admin/login",
+                                json={"username": "nanwang.bi", "passcode": "bi-pass-123"})
+            self.assertEqual(off.status_code, 401, "停用的账号不该还能登进来")
+            gone = await bi.get("/api/tenant/me", headers={"X-Admin-Token": tok_bi})
+            # 403 而不是 401：那把 X-API-Key 仍然是合法凭证（第一道门过），丢的是
+            # 「哪一家」这个身份 —— 会话被撤销后没人能替它填上租户，正是这一屏要的回答。
+            self.assertEqual(gone.status_code, 403, gone.text[:160])
+            self.assertIn("登录", gone.json()["detail"])
+            on = await ops.post("/api/admin/login",
+                                json={"username": self.TENANT_USER, "passcode": self.TENANT})
+            self.assertTrue(on.json().get("ok"), "同家另一个不受影响")
+            still = await ops.get("/api/tenant/tasks", headers={"X-Admin-Token": tok_ops})
+            self.assertTrue(still.json().get("ok"), still.text[:160])
+            # 停用/启用都不动这一家本身：租户还在、状态还是启用
+            info = await tenants.get(tid)
+            self.assertIsNotNone(info)
+            self.assertEqual(info["status"], "enabled")
+
     async def test_username_is_unique_across_tenants(self) -> None:
         """两个租户抢同一个登录名要当场拒 —— 抢成功就是「登进甲家读到乙家」。"""
-        from common import admin_accounts
-
         a = await self._make_tenant()
         b_info, _ = await tenants.create("第二家")
-        await admin_accounts.set_passcode(a, "shared-pass-1", username="ops-shared")
         try:
-            await admin_accounts.set_passcode(b_info["tenant_id"], "shared-pass-2",
-                                              username="ops-shared")
+            await admin_accounts.create(self.TENANT_USER, "shared-pass-2",
+                                        role=admin_accounts.ROLE_TENANT,
+                                        tenant_id=b_info["tenant_id"])
             self.fail("同名登录名不该被两家接受")
         except admin_accounts.AccountError as exc:
-            self.assertIn("已经属于另一家租户", str(exc))
-        # 重置口令不传 username 时，原来的登录名不能被抹掉
-        view = await admin_accounts.set_passcode(a, "shared-pass-9")
-        self.assertEqual(view["username"], "ops-shared")
+            self.assertIn("已经存在", str(exc))
+        # 撞名被拒之后，原来那家的账号还在、密码没动
+        view = await admin_accounts.get_by_username(self.TENANT_USER)
+        self.assertEqual(view["tenant_id"], a)
+        # 改名要能改，且改完旧名字立刻不再认
+        renamed = await admin_accounts.update(view["account_id"], username="nanwang.ops2")
+        self.assertEqual(renamed["username"], "nanwang.ops2")
+        self.assertIsNone(await admin_accounts.get_by_username(self.TENANT_USER))
 
     async def test_two_identities_and_scoped_lists(self) -> None:
         from common import task_repo
@@ -1102,10 +1338,8 @@ class TenantAdminRoleTest(IsolatedAsyncioTestCase):
         # biz_key 必须按看板那套 ``{流程}:{flow_id}`` 拼，否则查不到行、测不到判定。
         await task_repo.submit("alarm_config", input={"text": "y"},
                                biz_key="alarm_config:TC-OTHER-TENANT", tenant_id="tn_other")
-        sup = await self._login({"passcode": self.SUPER})
-        ten = await self._login({"passcode": self.TENANT, "tenant": tid})
-        # 按名称登和按 ID 登必须是同一个身份，否则「记住公司名」这条路会登进另一个会话
-        by_name = await self._login({"passcode": self.TENANT, "tenant": "南网测试租户"}); del by_name
+        sup = await self._login({"username": self.SUPER_USER, "passcode": self.SUPER})
+        ten = await self._login({"username": self.TENANT_USER, "passcode": self.TENANT})
         async with await self._client() as c:
             hs = {"X-Admin-Token": sup}
             ht = {"X-Admin-Token": ten}
@@ -1116,6 +1350,16 @@ class TenantAdminRoleTest(IsolatedAsyncioTestCase):
                          "/api/flow/config/nodes?type=tag_extract", "/api/flow/dag?type=tag_extract"):
                 self.assertEqual((await c.get(path, headers=hs)).status_code, 200, path)
                 self.assertEqual((await c.get(path, headers=ht)).status_code, 403, path)
+            # 门户那一面反过来：租户会话就是「这一家」，能读；超管会话没有「哪家」这个概念，拒
+            me = await c.get("/api/tenant/me", headers=ht)
+            self.assertEqual(me.status_code, 200, me.text[:160])
+            self.assertEqual(me.json()["data"]["tenant_id"], tid)
+            self.assertEqual(me.json()["data"]["login_name"], self.TENANT_USER,
+                             "门户头顶要能说出是哪个登录名在看")
+            self.assertEqual((await c.get("/api/tenant/me", headers=hs)).status_code, 403)
+            # 列表是账号绑定的：不带任何参数也只回这一家
+            rows = (await c.get("/api/tenant/tasks", headers=ht)).json()["data"]
+            self.assertEqual(rows["total"], 1)
             # 流程清单：超管全量，租户只有跑过的那一条
             n_sup = len((await c.get("/api/flow/list", headers=hs)).json()["data"])
             rows = (await c.get("/api/flow/list", headers=ht)).json()["data"]

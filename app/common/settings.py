@@ -162,10 +162,18 @@ SPEC: dict[str, dict[str, Any]] = {
         "desc": "回调体用 HMAC-SHA256 签名的密钥，第三方拿同一个密钥验签。没配置就不签名。",
     },
     "ADMIN_PASSCODE": {
-        "label": "后台口令", "group": "鉴权", "kind": "passcode", "hot": True,
-        "desc": "管理接口在 API Key 之外的第二道门。库里只存加盐哈希（PBKDF2），"
-                "不存明文、不可回读；忘了就重新设一个覆盖掉，改完除本机外所有人的"
-                "登录会话当场失效。",
+        "label": "后台口令（引导用）", "group": "鉴权", "kind": "passcode", "hot": True,
+        "desc": "**只在第一次启动时用来引导超管账号**：库里还没有任何超管登录名时，"
+                ".env 的这串会成为那个账号的密码，哈希随即搬进 flow_login_accounts、"
+                "这一格删掉。之后改密码走「设置 → 后台登录账号」，改这儿没有效果。",
+    },
+    "ADMIN_USERNAME": {
+        "label": "超管登录名", "group": "鉴权", "kind": "text", "default": "admin",
+        "hot": True, "pattern": r"[A-Za-z0-9._@-]{2,64}",
+        "pattern_hint": "只能用字母、数字和 . _ - @，长度 2~64",
+        "desc": "引导出来的那个超级管理员账号叫什么名字（登录页第一格填它）。只在库里"
+                "还没有超管账号、且 .env 写了 ADMIN_PASSCODE 的那一次生效；账号建好之后"
+                "改名走「设置 → 后台登录账号」，还要多个超管也在同一屏加。",
     },
     "SESSION_TTL_SECS": {
         "label": "后台会话有效期", "group": "鉴权", "kind": "int", "default": 8 * 3600,
@@ -450,7 +458,7 @@ SPEC: dict[str, dict[str, Any]] = {
 # FLOW_DB_URL / FLOW_STORE_BACKEND 现在压根不在 SPEC 里 —— 连接串属于启动环境，
 # 页面既看不到也不接受；这里再减一次是防御，防止以后有人把它们加成只读展示项后
 # 顺手能从设置接口落库。
-WRITABLE = set(SPEC) - {"FLOW_STORE_BACKEND", "FLOW_DB_URL"}
+WRITABLE = set(SPEC) - {"FLOW_STORE_BACKEND", "FLOW_DB_URL", "ADMIN_USERNAME"}
 
 
 class SpecError(ValueError):

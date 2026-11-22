@@ -10,7 +10,11 @@
 - 后台会话（``common/admin_sessions.py``：浏览器放 HttpOnly cookie，脚本放
   ``X-Admin-Token``）也是这一道门的合法凭证。这一条是给「换台电脑就登不进来」补的：
   配了 API_KEY 的部署里，浏览器不该先被要求粘一把只存在于本机 localStorage 的密钥 ——
-  口令登录换来的会话就够，第二道门验的还是同一串。
+  登录换来的会话就够，第二道门验的还是同一串。
+  11-21 起登录是「登录名 + 密码」（账号在 ``common/admin_accounts.py`` 的
+  ``flow_login_accounts``，超管和租户管理员同一张表），会话带着角色与归属：租户角色的
+  会话在 ``/api/tenant/*`` 那一面前会被换算成 ``request.state.tenant``，所以门户不再需要
+  人粘 ``qk-`` 钥匙；密钥退回它本来的用途 —— 机器调用。
 - 携带方式二选一：``X-API-Key: <key>``（常规调用）/ ``?api_key=<key>``
   （EventSource 不能自定义请求头时的兜底）。
 - ``/api/admin/login``、``/api/admin/session``、``/api/admin/logout`` 不受全局密钥约束：
@@ -90,6 +94,19 @@ async def verify_api_key(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="后台会话 cookie 不接受跨站写请求（Origin 对不上）。",
             )
+        # 门户那一侧的接口认的是「这一家」，而这个身份原先只有 ``qk-`` 钥匙能填。
+        # 门户改成登录名 + 密码进来之后，会话行里的 tenant_id 就是同一个人，这里补上
+        # 这一步推导，否则客户登进来照样撞 403「这一屏要租户密钥」。
+        # 只管 ``/api/tenant`` 前缀：控制台那几面靠 require_superadmin / reject_tenant_admin
+        # 收权，把 request.state.tenant 顺带填上反而会让任务归属那套判定多一条来源。
+        if (session.get("role") == "tenant"
+                and request.url.path.startswith("/api/tenant")):
+            rec = await tenants.get(session.get("tenant_id") or "")
+            if rec is None or str(rec.get("status") or "") not in ("", "enabled", "active"):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="这个登录账号所属的租户已停用或查不到，门户先不放开（找对接人确认状态）。")
+            request.state.tenant = rec
         return
     if not expected:  # 未配置 -> 开发模式放行
         return
@@ -135,12 +152,12 @@ async def require_superadmin(request: Request) -> None:
     if rec is None:
         raise HTTPException(
             status_code=401,
-            detail="需要后台登录（先 POST /api/admin/login 用口令换会话）")
+            detail="需要后台登录（先 POST /api/admin/login 用登录名和密码换会话）")
     if (rec.get("role") or "admin") != "admin":
         raise HTTPException(
             status_code=403,
             detail="这一屏是超级管理员范围（配置项、租户与密钥、模型清单、保留窗口清理、"
-                   "健康检查、会话管理、全局口令）；租户管理员请只看任务与用量")
+                   "健康检查、会话管理、超管登录账号）；租户管理员请只看任务与用量")
 
 
 async def reject_tenant_admin(request: Request) -> None:

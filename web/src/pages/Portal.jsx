@@ -10,10 +10,11 @@
 //
 // 凭证是另一套
 // ------------
-// 这一屏用租户自己的 `qk-` 钥匙（后台在「设置 → 租户与密钥」发），和后台的 API_KEY、
-// 管理口令都无关；它单独存本机（`qc.tenant_key`），源码和打包产物里没有明文。
-// 隔离由后端保证：每一屏的查询都把 tenant_id 钉成过滤条件，页面上没有任何参数能改成
-// 「看别人」；越权的 task_id 回 404 而不是 403。
+// 这一屏用后台发的**登录名 + 密码**进来（和后台同一个 /api/admin/login、同一枚
+// HttpOnly cookie），换来的是「这一家」的身份；`qk-` 钥匙退回机器调用那一面，不再要求
+// 人往页面上粘 66 个字符。它单独走一个 axios 实例（不带后台的 API_KEY），本机不留任何凭证。
+// 隔离由后端保证：每一屏的查询都把 tenant_id 钉成过滤条件（从会话行或钥匙反查），页面上
+// 没有任何参数能改成「看别人」；越权的 task_id 回 404 而不是 403。
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../api.js";
 import Layer from "../Layer.jsx";
@@ -64,33 +65,42 @@ function Stat({ label, value, sub, color }) {
   );
 }
 
-// 一把钥匙进来：门户的第一屏没有「账号密码」可言，钥匙本身就是身份。
-// 输错的形态要分开说：401 是这把钥匙认不出（打错/被轮换过/这家被停用），403 是拿成了
-// 后台自己的 API_KEY —— 那句原因后端已经写好，原样显示比在这儿猜一套话更准。
-function KeyGate({ onDone, reason }) {
-  const [value, setValue] = useState("");
+// 一个登录名进来：门户的第一屏要的是后台发给你们的那个账号（不是 qk- 开头的机器密钥）。
+// 输错的形态要分开说：401 是名字或密码不对，403 是这一家被停用了，500 一类才是门户坏了。
+function LoginGate({ onDone, reason }) {
+  const [user, setUser] = useState("");
+  const [pass, setPass] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
-  async function enter(raw) {
-    const key = (raw || value).trim();
-    if (!key) {
-      setErr("钥匙不能空着。");
+  async function enter() {
+    const name = user.trim();
+    if (!name || pass.length < 6) {
+      setErr("登录名和密码都要填：密码至少 6 位");
       return;
     }
     setBusy(true);
-    api.setTenantKey(key);
-    const r = await api.tenantMe();
+    const r = await api.portalLogin(name, pass);
     if (!r.ok) {
-      api.setTenantKey("");
-      setErr(r.httpStatus === 401
-        ? "这把钥匙认不出：多半是打漏了字符，或者后台已经把它轮换/停用。"
-        : r.error || "门户读不回来");
+      setErr(
+        r.httpStatus === 401
+          ? "登录名或密码不正确。名字由我们这边在「租户与密钥」里开，忘了报一声给你重设。"
+          : r.httpStatus === 403
+            ? r.error || "这一家当前不放开门户"
+            : r.error || "门户登录失败",
+      );
       setBusy(false);
       return;
     }
     setBusy(false);
-    onDone(r.data);
+    // 登进来之后读一份身份，和「本机已有会话、直接进门」那条路拿的是同一份数据，
+    // 页面下半部分不用区分两种来源。
+    const me = await api.tenantMe();
+    if (!me.ok) {
+      setErr(me.error || "登进来了但这一家的账读不回来，请把这段话报给我们");
+      return;
+    }
+    onDone(me.data);
   }
 
   return (
@@ -115,29 +125,39 @@ function KeyGate({ onDone, reason }) {
       >
         <div style={{ fontSize: 17, fontWeight: 600, marginBottom: 4 }}>租户门户</div>
         <div style={{ fontSize: 12, color: C.mute, marginBottom: 16, lineHeight: 1.7 }}>
-          用后台发给你们的那把钥匙（<code>qk-</code> 开头）进来。这里只看得到你们这一家的
-          调用量和任务结论，看不到别家，也看不到中间步骤的正文。
+          用我们发给你们那边的登录名和密码进来。这里只看得到你们这一家的调用量和任务结论，
+          看不到别家，也看不到中间步骤的正文。
         </div>
-        <div style={{ display: "flex", gap: 6 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <input
-            type="password"
-            value={value}
+            type="text"
+            value={user}
             autoFocus
-            onChange={(e) => setValue(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && enter()}
-            placeholder="粘贴你们的 API Key"
-            style={{ ...inputStyle, flex: 1, fontFamily: "Consolas, monospace" }}
+            onChange={(e) => setUser(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && pass.length >= 6 && enter()}
+            placeholder="登录名"
+            style={{ ...inputStyle, width: "100%" }}
           />
-          <Btn tone="primary" onClick={() => enter()} disabled={busy}>
-            {busy ? "校验中…" : "进入"}
-          </Btn>
+          <div style={{ display: "flex", gap: 6 }}>
+            <input
+              type="password"
+              value={pass}
+              onChange={(e) => setPass(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && enter()}
+              placeholder="密码（至少 6 位）"
+              style={{ ...inputStyle, flex: 1 }}
+            />
+            <Btn tone="primary" onClick={enter} disabled={busy || !user.trim() || pass.length < 6}>
+              {busy ? "校验中…" : "进入"}
+            </Btn>
+          </div>
         </div>
         {err || reason ? (
           <div style={{ marginTop: 12, fontSize: 12, color: C.red }}>{err || reason}</div>
         ) : null}
         <div style={{ marginTop: 14, fontSize: 11, color: C.mute, lineHeight: 1.8 }}>
-          钥匙只存在这台浏览器的 localStorage，不会写进前端源码；换台电脑要重新粘一次。
-          忘了或怀疑泄漏，找后台轮换 —— 旧钥匙会当场失效。
+          登录态存在服务端（一枚 HttpOnly cookie），这台机器上不留密码；换台电脑重输一次就行。
+          一个人一个登录名，谁看过什么在后台列得出来；同事离职找我们停掉他那一个，别家不受影响。
         </div>
       </div>
     </div>
@@ -264,9 +284,9 @@ function TaskLayer({ detail, err, onClose }) {
 
 export default function PortalPage() {
   const [me, setMe] = useState(null);
-  // 只有本机真存过钥匙才需要先校验一次。写反了会停在「正在校验…」那一屏出不来：
-  // 下面那个 effect 对「没钥匙」是直接 return 的，没人再把 checking 落回去。
-  const [checking, setChecking] = useState(() => !!api.getTenantKey());
+  // 挂载时先问一次：这台浏览器要是已经登过（后台或门户），那枚 cookie 就是凭证，
+  // 不必再让人输一遍。初始值必须是 true —— 写死 false 会先闪一下登录页再跳进来。
+  const [checking, setChecking] = useState(true);
   const [gateErr, setGateErr] = useState("");
   // 用量按时间段看（默认全部）；任务列表另一套筛选，两者不共用，改日期不该把列表翻页状态也带走
   const [usageRange, setUsageRange] = useState({ created_from: "", created_to: "" });
@@ -282,22 +302,18 @@ export default function PortalPage() {
   const [detail, setDetail] = useState(null);
   const [detailErr, setDetailErr] = useState("");
 
-  // 本机存过钥匙就先进来一次：401/403 说明这把已经不算数了，退回输入屏并说明原因，
-  // 不能停在一屏空白上让人以为门户坏了。
+  // 已经登过就直接进门；读不回来分两种：401/403 是「没登录或这家不放开」，落到登录屏；
+  // 其它（后端没起来）也落到登录屏，但原因那句话要留在上面，不能停在一屏空白上让人以为门户坏了。
   useEffect(() => {
-    if (!api.getTenantKey()) return;
     api.tenantMe().then((r) => {
       if (r.ok) {
         setMe(r.data);
         setChecking(false);
         return;
       }
-      api.setTenantKey("");
-      setGateErr(
-        r.httpStatus === 401
-          ? "本机存的那把钥匙已经认不出（多半是后台轮换过或这一家被停用了），请重新粘贴。"
-          : r.error || "门户读不回来",
-      );
+      if (r.httpStatus !== 401 && r.httpStatus !== 403) {
+        setGateErr(r.error || "门户读不回来");
+      }
       setChecking(false);
     });
   }, []);
@@ -364,14 +380,14 @@ export default function PortalPage() {
   if (checking) {
     return (
       <div style={{ height: "100vh", display: "flex", alignItems: "center", justifyContent: "center", color: C.mute, fontSize: 13, background: C.bg }}>
-        正在校验本机那把钥匙…
+        正在确认登录状态…
       </div>
     );
   }
   if (!me) {
-    // 被后台轮换/停用踢回来的那一次，原因要写在输入屏上：这一屏只有 KeyGate 会见到人，
+    // 被停用/会话过期踢回来的那一次，原因要写在输入屏上：这一屏只有 LoginGate 会见到人，
     // 把 gateErr 摆在下面那个「已进门」的布局里等于永远显示不出来。
-    return <KeyGate onDone={setMe} reason={gateErr} />;
+    return <LoginGate onDone={setMe} reason={gateErr} />;
   }
 
   const u = usage || me.usage || {};
@@ -412,15 +428,19 @@ export default function PortalPage() {
           {me.status === "enabled" ? "正常在用" : "已停用"}
         </Badge>
         <span style={{ fontSize: 11, color: C.mute, fontFamily: "Consolas, monospace" }} title={me.tenant_id}>
-          {`钥匙 ${me.key_hint || "—"} · ${me.tenant_id}`}
+          {`登录 ${me.login_name || "（机器密钥调用，没有名字）"} · ${me.tenant_id}`}
         </span>
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10 }}>
           <span style={{ fontSize: 11, color: C.mute }}>
             这里只显示你们这一家的数据
           </span>
           <Btn
-            onClick={() => {
-              api.setTenantKey("");
+            onClick={async () => {
+              // 先问服务端：撤销失败（后端没起来）就别把人说成已退出，
+              // 那台设备在服务端还登着，界面上却显示「退出登录」。
+              const r = await api.portalLogout();
+              if (!r.ok) return;
+              setMe(null);
               window.location.reload();
             }}
           >

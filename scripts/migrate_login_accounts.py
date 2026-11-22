@@ -75,6 +75,16 @@ async def _export(rows: list[dict], hash_: str, path: Path) -> None:
     print(f"  已导出 {len(payload['flow_admin_accounts'])} 行 -> {path}")
 
 
+async def _close() -> None:
+    """每条退出路径都主动关连接池。
+
+    aiomysql 的连接被 ``__del__`` 兜底关闭时是在解释器退出阶段做的，那时事件循环已经关了，
+    于是 stderr 喷出一串 ``RuntimeError: Event loop is closed`` 的 traceback —— 内容一次没写错，
+    看上去却像跑挂了。预演那条路尤其容易撞上：它不写库、只读，输出本该是「什么都没动」。
+    """
+    await task_db.dispose_db()
+
+
 async def run(apply: bool, export: str, drop_legacy: bool) -> int:
     _read_env_file()
     await task_db.init_db()
@@ -99,6 +109,7 @@ async def run(apply: bool, export: str, drop_legacy: bool) -> int:
 
     if not apply:
         print("\n这是预演，什么都没写。要真搬加 --apply。")
+        await _close()
         return 0
 
     moved = await admin_accounts.migrate_legacy()
@@ -111,12 +122,11 @@ async def run(apply: bool, export: str, drop_legacy: bool) -> int:
     if drop_legacy:
         if not export:
             print("--drop-legacy 要配合 --export（先留快照才准删表）。没删。")
+            await _close()
             return 2
         await _drop_legacy_table()
         print(f"已 drop table {admin_accounts.LEGACY_TABLE}。这一步不可逆。")
-    # 连接池要主动关：aiomysql 在 Windows 的事件循环里被 __del__ 兜底关闭时，解释器退出
-    # 阶段会喷一串「Event loop is closed」的无害 traceback —— 一次成功的操作不该长成一失败的样子。
-    await task_db.dispose_db()
+    await _close()
     return 0
 
 

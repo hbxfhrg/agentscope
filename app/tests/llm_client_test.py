@@ -77,6 +77,40 @@ def _patch_client(sink):
                              lambda **kw: _FakeClient(sink, **kw))
 
 
+class GzipBodyWithoutHeaderTest(IsolatedAsyncioTestCase):
+    """上游偶发：体是 gzip，但没写 Content-Encoding —— 这句不能变成「不支持」。"""
+
+    async def test_gzipped_body_is_read_back_when_the_header_is_missing(self):
+        import gzip
+        body = gzip.compress(b'{"choices": [{"message": {"content": "ok"}}]}')
+
+        class _R:
+            content = body
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                raise UnicodeDecodeError("utf-8", body, 1, 2, "invalid start byte")
+
+        async def fake_post(*a, **kw):
+            return _R()
+
+        class _C:
+            def __init__(self, *a, **kw):
+                pass
+
+            async def __aenter__(self):
+                return type("X", (), {"post": staticmethod(fake_post)})()
+
+            async def __aexit__(self, *exc):
+                return False
+
+        with mock.patch.object(ll.httpx, "AsyncClient", _C),              mock.patch.object(ll, "get_api_key", lambda: "k"):
+            got = await ll.chat_completion("sys", "user", model="qwen-max")
+        self.assertEqual(got, "ok")
+
+
 class ThinkingSwitchTest(unittest.TestCase):
     """``enable_thinking`` 只对认这个参数的模型族下发。"""
 

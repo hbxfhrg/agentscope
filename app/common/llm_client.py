@@ -11,6 +11,7 @@
 """
 import asyncio
 import contextvars
+import gzip
 import json
 import os
 import re
@@ -259,13 +260,30 @@ async def chat_completion(
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
+        "Accept-Encoding": "identity",
     }
     async with httpx.AsyncClient(timeout=_request_timeout(timeout, sent_thinking)) as client:
         resp = await client.post(DASHSCOPE_BASE_URL, json=payload, headers=headers)
         resp.raise_for_status()
-        data = resp.json()
+        data = _json_body(resp)
     add_usage(usage_out, data)
     return data["choices"][0]["message"]["content"]
+
+
+def _json_body(resp: httpx.Response) -> dict:
+    """读响应体，兜住上游一种偶发形态：体是 gzip，头里却没写 Content-Encoding。
+
+    11-20 本机实测：撞到这个形态时 ``resp.json()`` 直接报 UnicodeDecodeError，
+    配置链路就把它当成「这句需求不支持」回了业务结论 —— 传输层少一个头，不该
+    变成对用户的答案。请求侧同时带 ``Accept-Encoding: identity``，少撞几次。
+    """
+    try:
+        return resp.json()
+    except UnicodeDecodeError:
+        raw = resp.content
+        if raw[:2] == bytes([31, 139]):   # gzip 的两个魔数
+            raw = gzip.decompress(raw)
+        return json.loads(raw.decode("utf-8"))
 
 
 def _safe_json(text: str) -> Any:
@@ -493,10 +511,11 @@ async def vl_completion(
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
+        "Accept-Encoding": "identity",
     }
     async with httpx.AsyncClient(timeout=_request_timeout(thinking=sent_thinking)) as client:
         resp = await client.post(DASHSCOPE_BASE_URL, json=payload, headers=headers)
         resp.raise_for_status()
-        data = resp.json()
+        data = _json_body(resp)
     add_usage(usage_out, data)
     return data["choices"][0]["message"]["content"]

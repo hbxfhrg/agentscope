@@ -740,6 +740,20 @@ def validate_perception(d) -> dict:
     return d
 
 
+async def inline_image(image_url: str) -> str:
+    """把要送模型的图统一变成 data URL：已经是 data URL 的原样返回，否则我方下载再转。
+
+    取图口单独放一个函数，是为了让测线能只打桩这一层：视觉替身今天不看图、只看调用次数，
+    真下载会让所有报警测线去连一个假地址。
+    """
+    from common import alarm_tiles
+
+    url = str(image_url or "")
+    if url.startswith("data:") or not url:
+        return url
+    return alarm_tiles.data_url(await alarm_tiles.frame_bytes(url))
+
+
 async def perceive(image_url: str, region: str | None = None,
                    model: str | None = None,
                    lang: str = "",
@@ -774,6 +788,12 @@ async def perceive(image_url: str, region: str | None = None,
         note = ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "region_note", region=region)
         if note:
             user += "\n" + note
+    # 取图统一在我方这一侧完成：甲方给的是 OSS 内网端点的预签名地址，阿里云的抓取服务
+    # 不在他们的 VPC 里，把地址原样递过去必然取不到（11-20 实测：同地域 ECS 0.006 秒拿到
+    # 403、公网侧连接超时）。下载只做一次，回灌重试与换备用档都复用这一份字节。
+    # 下载失败保持 frame_bytes 给的 IMAGE_UNAVAILABLE，不套 classify_exc —— 那会把取图问题
+    # 报成「模型调用失败」，宏视按码分支就去查模型侧了。
+    image_url = await inline_image(image_url)
     usage: dict = usage_out if usage_out is not None else {}
     last: ec.AlarmError | None = None
     for _ in range(3):

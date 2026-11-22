@@ -252,6 +252,11 @@ class LangApiTest(IsolatedAsyncioTestCase):
         os.environ.pop("FLOW_RUNTIME", None)
         await runtime.start_runtime()
 
+        # 取图口打桩：这一条测的是 display 的接线，不是下载；假地址真下载会先死在取图上。
+        self._fetch = mock.patch("common.alarm_core.inline_image", new=_no_fetch)
+        self._fetch.start()
+        self.addCleanup(self._fetch.stop)
+
         from fastapi import FastAPI
 
         from api import intent as intent_api
@@ -384,6 +389,11 @@ class LangApiTest(IsolatedAsyncioTestCase):
         second = (await self._intent("就盯着人进来", session_id=sid))["data"]
         self.assertEqual(second["lang"], "en", "第二轮没带 lang，生效值必须从上一行取回来")
         self.assertIn(LANG_LINE, calls[-1], "发给模型的那份也必须还是英文口径")
+
+
+async def _no_fetch(url: str) -> str:
+    """取图口桩：原样递回，不真下载。"""
+    return url
 
 
 class RecognizeDisplayApiTest(IsolatedAsyncioTestCase):

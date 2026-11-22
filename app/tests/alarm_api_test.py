@@ -192,6 +192,14 @@ def _build_app():
     return app
 
 
+async def _no_fetch(url: str) -> str:
+    """取图口的默认桩：用例里的 ``image_url`` 是假地址，真下载会让每条用例去连一个不存在的域名。
+
+    要测「我方到底下没下这张图」的那几条，自己把这层换回真函数（见 ``alarm_tiles_test``）。
+    """
+    return url
+
+
 class _AlarmBase(IsolatedAsyncioTestCase):
     """三条接口共用的壳：临时 sqlite + 起 worker + ASGI 直连，不打网络不打模型。"""
 
@@ -214,6 +222,9 @@ class _AlarmBase(IsolatedAsyncioTestCase):
             timeout=30,
         )
         self._patches = []
+        p = mock.patch("common.alarm_core.inline_image", new=_no_fetch)
+        p.start()
+        self._patches.append(p)
 
     async def asyncTearDown(self) -> None:
         for p in self._patches:

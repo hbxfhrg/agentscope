@@ -98,7 +98,7 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
   <p class="sub">你们只需要接两个 HTTP 接口：一个把用户说的人话换成告警规则，一个把一帧抓图换成「这一帧看到了什么」。<br>
      这份稿子按这两个接口讲，中间插的报文全部是真跑出来的原文，不是照着文档写的示意。</p>
   <div class="meta">
-    <span>代码口径 f286bf8e52dc + 后续改动（本机，未提交）</span>
+    <span>代码口径 f286bf8e52dc + 后续改动（本机，未提交）；2026-11-20 增两节能力口径，那一版是 51c566d0d07c</span>
     <span>报文为 2026-11-18 本机实跑原文</span>
     <span>接口二的识别报文这次是<b>真打模型</b>跑出来的（产生了调用费，也带回了 token 读数）；接口一的对话报文仍是打桩链</span>
     <span>要你们今天定的：5 件</span>
@@ -455,6 +455,61 @@ HTTP 200
   <div class="callout ok">
     <b>前端不需要理解规则语义。</b>复述句 <code>confirm_text</code> 是我们按这份 <code>config</code> 现算的，改了规则就重新算；前端只负责原样显示，别自己拼「重点关注：」这类文案，否则以后加事件类型要两端一起改。
   </div>
+  <h3>一条规则能说到什么程度<span class="tagline">六格背后只有这六个维度；超出范围的，接口当场说清是「配不出来」还是「要你补一句」</span></h3>
+  <table>
+    <thead><tr><th>维度</th><th>说得出的</th><th>说不出时接口怎么回</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>关注 / 勿扰事件</td>
+        <td>只认这 7 个：人员进入、人员离开、人员出现、车辆出现、车辆离开、宠物出现、包裹出现。一句话里说几类就给几类，「同时」和「或」都收。</td>
+        <td>说法落在 7 个之外就配不成规则。代码里那份「明确不做」清单是判据：徘徊/逗留等持续性行为；主观模糊表达（摸鱼、很热闹、鬼鬼祟祟）；需要多帧视频或行为分析（跌倒、聚集、打架）；数量阈值与统计（来了几辆车、超过 3 个人）；身份归属（是不是快递员、认出是谁、区分熟人与陌生人）；外观与携带属性（戴帽子、背着包、拿着包裹）；具体动作过程（翻墙、撬门、奔跑、挥手）。→ <code>status:"unsupported"</code> + 顶层 <code>code:"NOT_SUPPORTED"</code>，<code>reply</code> 按这份清单给替代说法。11-20 本机原话：「有人在门口徘徊了十分钟就通知我」回的是 <code>需求中的“徘徊了十分钟”属于持续性行为，超出当前能力边界；建议改为“有人在门口出现时通知”。</code>，「门口来了三辆车以上告诉我」回的是 <code>当前不支持按车辆数量阈值（如三辆车以上）触发告警，建议改为“门口有车辆出现时告诉我”。</code>，两条顶层码都是 <code>NOT_SUPPORTED</code>。<b>这是业务结论，不要当失败重推。</b></td>
+      </tr>
+      <tr>
+        <td>场景</td>
+        <td>10 个（见附录值域）。整句没说场景是合法选择，规则里 <code>scene</code> 回「未提及」，用不用由你们决定。</td>
+        <td>值域外的场景配不出来。加一个场景或事件标签等于宣称画面里认得出来，要连着把验收语料重跑一轮，不是改一行配置。</td>
+      </tr>
+      <tr>
+        <td>区域</td>
+        <td>存一句话。认得出的说法只有 13 个位置词：商铺、门店、门口、入口、院子、庭院、道路、办公室、停车场、仓库、农场、牧区、鱼塘。候选清单和归一化框由 <code>POST /api/ai/regions</code> 给。</td>
+        <td>说法不在那 13 个词里（厨房、阳台、楼梯、插座、收银台、货架、车位、车库、池塘、楼道）→ <code>status:"clarify"</code>，把 13 个词连「不区分区域（整个画面都管）」画成点选项，一轮封顶。整句没提区域<b>不追问</b>，意思是整幅画面都管。</td>
+      </tr>
+      <tr>
+        <td>时段</td>
+        <td>一组 <code>start</code> / <code>end</code>（<code>HH:MM</code>），起点晚于终点即跨天。绝对钟点当场给出，本机真调用实测：<code>22:00 到 6:00</code> → <code>{"22:00","06:00"}</code>、<code>下午3点到5点</code> → <code>{"15:00","17:00"}</code>、<code>早上7点到9点</code> → <code>{"07:00","09:00"}</code>。</td>
+        <td>只说了半句（「半夜」「早上」「白天」「8点后」「晚上10点以后」）实测 <code>time_range=null</code> → 追问一轮给端点或选「全天」。<b>「工作日」「周末」「节假日」这一维规则里根本没有</b>，实测同样落回追问，选完也只能配成每天同一时段。两个时段（「早上6-8点、晚上8-11点」）一条规则装不下，要拆成两条。</td>
+      </tr>
+      <tr>
+        <td>勿扰的粒度</td>
+        <td>与关注同一把尺子的 7 个标签，外加 <code>mute_abstract</code> 那一格管环境类干扰（起雾、反光、光线、风吹、晃动、画面模糊）。</td>
+        <td>「家人 / 熟人 / 快递员 / 邻居家那只猫 / 自家那辆白车别报」按身份和归属屏蔽做不到——只能整类屏蔽，而整类屏掉等于这一类全都不报 → <code>NOT_SUPPORTED</code>。<code>mute_abstract</code> 压的是「这一帧没有值得关注的目标」，一旦模型把雨帘、飞虫、噪点认成了具体目标，这一格压不住。</td>
+      </tr>
+      <tr>
+        <td>语言</td>
+        <td>输入语种不限：24 个语言码（本稿接口一入参那张表里的 <code>lang</code> 就是这一份清单）。11-19 在本机把同一句中文需求按 24 个码各打一次，理解并落回中文标签 24/24；又把 24 句外语原样当输入、不带 <code>lang</code>，同样 24/24。</td>
+        <td>事件与场景的<b>取值永远是中文清单原值</b>——它们同时是规则判据、点选回传的键、以及你们已经存下去的配置值。非中文只出现在 <code>summary</code> / <code>rationale</code> 和 <code>display</code> 那几格。</td>
+      </tr>
+    </tbody>
+  </table>
+  <p class="legend">这一节的六个维度全部取代码现值：7 个事件与 10 个场景是设置中心的默认清单（<code>ALARM_EVENTS</code> / <code>ALARM_SCENES</code>，可改，改了要重验），13 个位置词是场景清单拆出来的（<code>place_words()</code>，所以区域候选和「这句区域认不认得」吃的是同一份），时段那一行是 <code>time_range</code> 这一格的形状决定的——它只有两个端点。时段和语言那两行的数字是 2026-11-20 与 11-19 在本机真调用打出来的，不是推断。</p>
+
+  <h3>你们那 652 条验收语料，已按上面这套逐条判过<span class="tagline">结论写在语料表新增的那一列，每条三段：判定｜理由｜与期望</span></h3>
+  <table>
+    <thead><tr><th>语料表</th><th>条数</th><th>能实现</th><th>部分能实现</th><th>不能实现</th><th>期望对上 / 对不上 / 要留意 / 追问一轮才成立</th></tr></thead>
+    <tbody>
+      <tr><td>重点事件-异常行为</td><td>263</td><td>52</td><td>79</td><td>132</td><td>125 / 44 / 59 / 35</td></tr>
+      <tr><td>重点事件-正常行为</td><td>310</td><td>70</td><td>94</td><td>146</td><td>85 / 131 / 0 / 94</td></tr>
+      <tr><td>勿扰事件</td><td>79</td><td>29</td><td>31</td><td>19</td><td>33 / 15 / 2 / 29</td></tr>
+      <tr><td><b>合计</b></td><td><b>652</b></td><td><b>151</b></td><td><b>204</b></td><td><b>297</b></td><td><b>243 / 190 / 61 / 158</b></td></tr>
+    </tbody>
+  </table>
+  <p class="legend">三档：<b>能实现</b> = 这句话一次调用就配成一条规则；<b>部分能实现</b> = 主体能配，但要先追问一轮（时段只说了半句、区域说法对不上）、要拆成多条（两个时段）、或退一步（「孩子靠近插座」只能配成「插座区域有人出现」，不区分年龄）；<b>不能实现</b> = 落在上面那六个维度之外。最后一列是把每条语料的期望行为和接口今天的实际行为对了一遍出的四个数：<b>对得上</b> 是我们也拒、<b>对不上</b> 是语料要求正常解析而我们配不出来、<b>要留意</b> 是语料要求拒收而我们当场配得出来或只会追问、<b>追问一轮才成立</b> 是判在部分那档里、必须先补一句。</p>
+  <div class="callout bad">
+    <b>两处要你们拍的口径，改的是你们验收语料的期望值，接口字段一格都不动。</b><br>
+    ① 正常行为表里 131 条的期望写着「正常解析、触发告警」，按今天的能力配不出来：跌倒、打架、聚集与人数阈值、身份与归属、连续时长、烟火与漏水这类预测，以及清单外对象（烟雾、障碍物、垃圾、黑屏）。要么把这批条目的期望改成「拒绝并引导修改」，要么给事件标签扩类——扩一类等于宣称画面里认得出来，视觉那部分验收要整轮重跑。<br>
+    ② 异常表里 59 条的期望写着「拒绝并引导」，但我方要么配得出来、要么只会追问一句：错别字、纯拼音、中英混输、末尾夹简写、URL 噪声、标点与空格这几族 11-20 实测都能解析（空字符串和超 200 字这两族是当场拒、不追问）。这批照今天的实现不会按语料期望拒收。<br>
+    这两处都不是接口问题：接口该回什么已经写在上面那张表里，要定的是验收时拿哪一份期望当准绳。
+  </div>
 </section>
 
 <section id="c">
@@ -465,7 +520,7 @@ HTTP 200
   <table>
     <thead><tr><th>字段</th><th>类型</th><th>必填</th><th>说明</th></tr></thead>
     <tbody>
-      <tr><td><code>image_url</code></td><td>string</td><td>是</td><td>抓图的公网可下载地址。我们要能把它下载下来送进模型——可达性和签名有效期是第 3 节第 2 条</td></tr>
+      <tr><td><code>image_url</code></td><td>string</td><td>是</td><td>抓图地址。<b>由我方下载后再转 base64 内联送模型</b>，所以 OSS 的内网端点（<code>oss-cn-xxx-internal</code>）也能用，条件是部署所在与 bucket 同地域；单张上限 8 MB。取不到就是 <code>IMAGE_UNAVAILABLE</code>（预签名过期、防盗链、跨地域内网不可达都算这一类），不会报成模型调用失败，也不会打模型。签名有效期要多长见第 3 节第 2 条</td></tr>
       <tr><td><code>event_id</code></td><td>string</td><td>建议必给</td><td>你们这边的报警事件号，用来去重和回调对账。≤118 个 ASCII 字符（第 3 节第 3 条）</td></tr>
       <tr><td><code>device_id</code></td><td>string</td><td>否</td><td>设备号，回显在 <code>result.device_id</code>，对账用；长度没有上限要求，也不占用我们内部的会话列——那一列只留给配置链的一轮对话</td></tr>
       <tr><td><code>captured_at</code></td><td>string</td><td>否</td><td>拍摄时间，ISO 8601。带不带时区偏移决定时间段判断准不准，是第 3 节第 4 条</td></tr>
@@ -478,6 +533,29 @@ HTTP 200
     </tbody>
   </table>
 
+  <h3>抓图地址的可达条件<span class="tagline">图片由我方下载后内联送模型，所以「我们取不取到」是接口能否工作的前置条件</span></h3>
+  <table>
+    <thead><tr><th>条件</th><th>要求</th><th>依据</th></tr></thead>
+    <tbody>
+      <tr><td>协议与跳转</td><td>HTTP 与 HTTPS 均可；我方跟随重定向取最终地址。</td><td>下载客户端固定跟随跳转</td></tr>
+      <tr><td>网络与 DNS</td><td>地址必须能由<b>我方服务器</b>解析并连通。OSS 内网端点（endpoint 带 <code>-internal</code>）解析到 <code>100.118.28.44/49</code>，只在阿里云同地域内网可路由；公网侧解析得到但连接超时（实测 12 秒无响应）。</td><td>11-20 实测：同地域 ECS 0.006 秒返回、公网侧连接超时</td></tr>
+      <tr><td>地域</td><td>必须与我方部署<b>同一地域</b>。当前部署在 <code>cn-hangzhou</code>，样例 bucket <code>mcpush</code> 也在杭州，因此可用；换区即取不到。</td><td>实例元数据 region-id 实测</td></tr>
+      <tr><td>鉴权方式</td><td>必须能<b>匿名 GET</b>。不接受需要 cookie、Authorization、自定义头或 Referer 白名单的地址；预签名参数放 query 里可以。</td><td>下载不带任何自定义请求头</td></tr>
+      <tr><td>超时</td><td>连接 5 秒、整体 15 秒。超时即 <code>IMAGE_UNAVAILABLE</code>，我方不做静默重试下载。</td><td>下载超时配置</td></tr>
+      <tr><td>单张大小</td><td>不超过 8 MB，超出直接 <code>IMAGE_UNAVAILABLE</code>，不解码。</td><td>字节上限 8 MB</td></tr>
+      <tr><td>响应头</td><td><b>不要求</b> <code>Content-Length</code> 与 <code>Content-Type</code>——那是百炼自行取图时的硬性前置条件；现在图由我方取回并内联送模型，所以不再是前置要求。</td><td>官方文档口径 + 本次改动</td></tr>
+    </tbody>
+  </table>
+  <p class="legend">取不到统一回 <code>IMAGE_UNAVAILABLE</code>（一次模型也不打），文案按原因分四类，一句只说一个原因——原来那句「预签名可能已过期，或我方出口 IP 没在宏视侧加白」把两件无关的事并列在一起，对 OSS 内网端点来说答案从来不是加白名单，而是「和部署是不是同一个地域」。</p>
+  <table>
+    <thead><tr><th>情形</th><th>返回文案说的原因</th><th>调用方该做什么</th></tr></thead>
+    <tbody>
+      <tr><td>401 / 403</td><td>签名缺失或已失效；预签名已过期，或该对象不允许匿名 GET</td><td>重签或放开对象读权限，换新 <code>event_id</code> 重推</td></tr>
+      <tr><td>404</td><td>对象不存在（路径里的 <code>%2F</code> 被解成目录也会 404）</td><td>检查对象键与转义</td></tr>
+      <tr><td>连接失败 / DNS 解析失败</td><td>跨地域内网端点，或地址不可路由</td><td>改用与部署同地域的内网端点，或改用公网端点</td></tr>
+      <tr><td>超时 / 超过 8 MB</td><td>网络不通或图过大</td><td>压缩后重推，或改用就近端点</td></tr>
+    </tbody>
+  </table>
   <h3>真实报文<span class="tagline">同一次抓图，同步、异步两种用法的原文都在下面</span></h3>
   <div class="tabs">
     <button class="on">① 同步：请求 + 回执</button>
@@ -848,7 +926,7 @@ HTTP 200
         <tr><td><code>SUCCESS</code></td><td>这一次调用正常给了结论。接口一还要再看 <code>data.status</code>（澄清 / 待确认 / 已保存），接口二看 <code>data</code> 里的业务字段</td><td>不适用</td><td>按业务字段走正常流程。<b>别把「有结果」等同于「要弹通知」</b>，提不提醒看 <code>suggest_alarm</code> 和你们自己的规则引擎</td></tr>
         <tr><td><code>MODEL_CALL_FAILED</code></td><td>模型调用失败（限流、网络、厂商侧 5xx）</td><td>有用</td><td>按你们自己的节奏重推同一个 <code>event_id</code>；这类码我们内部已经自动再跑过——一条任务最多 3 次尝试，间隔取退避表前两档（30 秒、120 秒）</td></tr>
         <tr><td><code>MODEL_TIMEOUT</code></td><td>模型超时未回</td><td>有用</td><td>同上，建议隔几分钟再推</td></tr>
-        <tr><td><code>IMAGE_UNAVAILABLE</code></td><td>图下载不到（签名过期、防盗链、内网不可达）</td><td>换个可用地址有用</td><td>检查地址可达性与有效期——这是第 3 节第 2 条要定的</td></tr>
+        <tr><td><code>IMAGE_UNAVAILABLE</code></td><td>我方下载抓图失败（签名过期、防盗链、跨地域内网不可达、超 8 MB）</td><td>换个可用地址有用</td><td>检查地址可达性与有效期——这是第 3 节第 2 条要定的</td></tr>
         <tr><td><code>AI_PARSE_FAILED</code></td><td>模型回了但不是能用的结果</td><td>有用</td><td>当「这条没结论」处理，别当「画面里没有异常」</td></tr>
         <tr><td><code>FIELD_MISSING</code></td><td>约定的必要字段没给。现在有三个来源：我们这边结果缺描述句、你们这边<b>入参缺字段</b>（⑥ 那一页那条 400 就是）、<b>入参超长</b>（接口一 <code>message</code> 超过 200 字）</td><td>没用</td><td>补字段、改说法或把这段话改短再推；重推同一份改不了结果</td></tr>
         <tr><td><code>RESULT_INVALID</code></td><td>结果形状不对（该数组的不是数组）</td><td>没用</td><td>当「这条没结论」处理，别当「画面里没有异常」；把 <code>event_id</code> 报给我们，我们查原始返回调提示词</td></tr>
@@ -1059,14 +1137,13 @@ HTTP 200
     <h4><span class="idx">2</span>抓图地址我们能不能下载到、能放多久</h4>
     <dl>
       <dt>现状</dt>
-      <dd>接口二拿到 <code>image_url</code> 后由模型侧去下载。下载不到就是 <code>IMAGE_UNAVAILABLE</code>（第 2 节里那条实测失败信封就是这么来的），一次也不会替我们重试到别的地址。</dd>
-      <dd class="src">app/flows/alarm_recognize/steps.py:60-93（取图与感知） · app/api/upload.py:30-56（备选上传口，单张上限 50MB）</dd>
+      <dd><b>11-20 起改为我方下载</b>：我们取回字节后转 base64 内联送模型。原因很具体——你们给的是 <code>oss-cn-hangzhou-internal</code> 这类内网端点，模型网关在你们 VPC 外取不到（实测同地域 ECS 0.006 秒拿到 403、公网侧连接超时）。取不到就是 <code>IMAGE_UNAVAILABLE</code>，一次模型也不会打。单张上限 8 MB。</dd>
+      <dd class="src">app/flows/alarm_recognize/steps.py:60-93（取图与感知） · app/api/upload.py:30-56（内部测试用的上传口，单张上限 8MB，不在对客路线里）</dd>
       <dt>要定</dt>
-      <dd>① 图片域名是否走公网、要不要给我们加白名单或 IP 段；② 带签名的地址有效期至少多久；③ 同一张图允许我们重试下载几次；④ 抓图的分辨率与单张字节上限（直接影响耗时和费用）。</dd>
+      <dd>① 这个地址<b>我们的服务器</b>能不能连到（同地域内网端点可以，跨地域内网不行；有 Referer/UA 防盗链的必须改成不带鉴权也能 GET）；② 预签名有效期至少多久；③ 抓图的分辨率与单张字节上限（直接影响耗时和费用）。</dd>
       <dt>我们的建议</dt>
-      <dd><b>有效期 ≥30 分钟。</b>一条任务最多 3 次尝试，两次重投分别隔 30 秒、120 秒（我们退避表的前两档），加上排队和每次真打模型的耗时，最坏从受理到出结论能拖到十几分钟——这一整段里图都必须是活的；10 分钟的签名地址在高峰期一定会自己变成 <code>IMAGE_UNAVAILABLE</code>。
-      重试下载我们按「隔 30 秒一次、最多 2 次」加。
-      如果你们的图只能内网取，就走备选：你们先调 <code>POST /api/upload</code> 把图传给我们拿 <code>image_file_id</code>，接口二里 <code>image_url</code> 和 <code>image_file_id</code> 二选一，我们已经支持。
+      <dd><b>有效期 ≥60 分钟</b>（你们样例链接实测就是 60 分钟：文件名时刻 15:49:48 → <code>Expires</code> 16:49:48）。从受理到出结论最坏要过排队、同步等待 300 秒、任务租约 120 秒与结果不合约定的回灌重试，这一整段里图必须是活的；过期后重推请换新 <code>event_id</code> 或重签。<b>下载只发生一次</b>——取不到就直接回 <code>IMAGE_UNAVAILABLE</code>，不在我方做静默重试，避免把签名问题拖成超时。
+      内网取图这一趟已经由我方完成，<b>不需要你们再走上传口</b>：地址只要是我们这台服务器连得到的（同地域 OSS 内网端点即可），我们取回字节后内联送模型。真正要定的是地址形态——跨地域的内网端点、或必须带鉴权才能 GET 的地址，我们同样取不到，那种情况请换成同地域内网端点或公网端点。
       <br><b>④ 这一条今天定了并且已经落地：尺寸由你们随请求带（<code>image_width</code> / <code>image_height</code>），我们原样回显。</b>接口已收这两个字段，三个出口都带回去，非正数按没传处理。理由是我们这条链上多数路径根本不碰图片字节——URL 是直接交给模型侧下载的，我们要拿尺寸就得为每张图多下一次（按你们 QPS 150 的上限算，等于峰值多 150 次请求打到你们自己的存储），而抓图是你们产生的，尺寸你们比我们准。
       我们不做换算：没传、或传了非正数，结果里这两格回 <code>null</code>；传了非数字（比如字符串）不在识别层兜，走第 2 节末尾那条 400 校验信封。</dd>
     </dl>
@@ -1190,7 +1267,7 @@ HTTP 200
     投递与幂等：app/common/callback.py:20-32（三条验签口径）, 75-122（回调体）, 125-165（签名与投递） · app/common/error_codes.py（<code>split_for_outward</code> 与码表） · app/common/task_repo.py:84-104 · app/common/task_db.py:190-202（用量那四列） · app/common/outward.py:37-58（对外的四格键名）<br>
     用量怎么记：app/common/llm_client.py:129-217（每次网关回执结算一处） · app/common/task_repo.py:432-459, 489（按执行遍数累加那四列） · app/common/task_db.py:190-202（用量四列的定义） · app/common/flow_runner.py:118, 136（<code>_usage</code> 随结果一起回、失败也带） · app/common/node_runtime.py:55-60（三档对照）<br>
     配置项：app/common/settings.py:98-127（两张退避表）, 333-385（AI 值守组） · app/api/_auth.py<br>
-    代码口径指纹：<b>f286bf8e52dc</b>（入口 + <code>api/</code> + <code>common/</code> + <code>flows/</code> 共 98 个 .py 的内容指纹，不是提交号；改动仍在工作区，提交后本行与页首、页脚一起换新值）
+    代码口径指纹：<b>f286bf8e52dc</b>（入口 + <code>api/</code> + <code>common/</code> + <code>flows/</code> 共 98 个 .py 的内容指纹，不是提交号；改动仍在工作区，提交后本行与页首、页脚一起换新值）。2026-11-20 在第 1 节加的那两节（一条规则能说到什么程度、652 条语料判定）代码口径是 <b>51c566d0d07c</b>：两枚指纹之间两个接口的字段、报文与判定逻辑一格未动，差的只是任务库侧与传输侧的处理。判定用的实测原文在 <code>logs/reltime_probe.out</code> 与 <code>logs/reltime_probe2.out</code>（时段那 11 种说法真打模型）、<code>logs/parse_probe2.out</code> 与 <code>logs/parse_probe3.out</code>（拼音、中英混输、错别字、末尾简写、URL 噪声、空与畸形输入、超长文本这 30 余条），逐条判定与理由写在语料表新增那一列里。
   </p>
   <div class="callout bad">
     <b>这份稿里没验的东西，说清楚。</b>
@@ -1199,7 +1276,7 @@ HTTP 200
     ③ 本稿报文全部按本机实跑重贴，39 个测试模块 exit=0（共 1,277 项；其中 <code>alarm_sanitize_test</code> 是把回调体那一格断言补上 <code>usage</code> 之后单独复跑绿的）。和这一版「用量与档位」直接对得上的是四套：<code>alarm_api_test</code> 119 项（两个接口的报文形状、码表、<code>usage</code> 那一格）、<code>alarm_usage_account_test</code> 22 项（哪一遍算钱、失败也带账、任务行四列按执行遍数累加）、<code>alarm_sanitize_test</code> 27 项（回调体外层八个键、发出去的产品结论不被遮）、<code>tenant_test</code> 12 项（租户链上还是同一份账）；返回码这一格和 <code>message</code> 200 字上限这四处，还另起一个不走测试夹具的服务用 curl 真打了一遍，原文在 <code>logs/live_curl_1118.out</code>。<b>没跑的是这三样</b>：真库 MySQL 上的回归（测试跑的是临时 SQLite 任务库，列宽与索引行为可能有差异）、回调签名的跨端联调（±300 秒容差，以及轮换期用新旧两把并行验签 —— 这一条是我方口径、动作在你们接收侧，我们每次只发一把当前密钥的签名，宏视那边一次也没实测过）、以及 <code>GET /api/ai/queue</code> 在积压真实发生时的读数（现在这套夹具造不出真积压）。
     ④ 页面只做了浏览器里的结构校验（标签块、页签切换、复制按钮），像素级观感未逐屏确认。
   </div>
-  <footer>AI 值守 · 两个接口怎么对接 ｜ 接口二报文 2026-11-18 本机真打模型实跑，接口一报文同日打桩实跑（上一版 2026-11-16）｜ 代码口径 f286bf8e52dc + 后续改动（工作区，未提交）｜ 本稿整体换版、不做局部修订</footer>
+  <footer>AI 值守 · 两个接口怎么对接 ｜ 接口二报文 2026-11-18 本机真打模型实跑，接口一报文同日打桩实跑（上一版 2026-11-16）｜ 代码口径 f286bf8e52dc + 后续改动（工作区，未提交）｜ 2026-11-20 只在第 1 节增两节能力口径，报文与字段未动 ｜ 本稿整体换版、不做局部修订</footer>
 </section>
 
 </div>

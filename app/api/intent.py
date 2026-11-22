@@ -56,8 +56,10 @@ class IntentRequest(BaseModel):
                              description="同步等待秒数，超时返回 running + task_id")
     lang: Optional[str] = Field(
         default=None, max_length=8,
-        description="给人看的文案用哪种语言（en/ja/ko/ru/es/fr/de/pt/id/th/vi/ar；"
-                    "不传或 zh = 中文）。不认的值按「这次没带」处理，实际生效值看响应里的 lang")
+        description="给人看的文案用哪种语言：按甲方系统的 24 个语言码（cn、cht、en、ja、ko、de、fr、"
+                    "ita、es、pt、ru、ar、th、vi、fa、tr、hu、ro、id、cs、sk、uk、pl、kd），"
+                    "另接受 zh/zh-cn→cn、zh-tw/zh-hant→cht、it→ita、da→kd、in→id、pt-br→pt、"
+                    "es-mx→es。不传或 cn/zh = 中文；不认的值按「这次没带」处理，实际生效值看响应里的 lang")
 
 
 def _options_display(options: list, lang: str) -> list:

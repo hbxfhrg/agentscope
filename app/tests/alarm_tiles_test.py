@@ -40,6 +40,10 @@ _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
+from common import alarm_core as core            # noqa: E402
+# 基类的取图桩在 setUp 里已经把 core.inline_image 换掉了，这里必须在打桩之前
+# 就把真函数绑住，否则「换回真函数」换到的还是那个桩。
+from common.alarm_core import inline_image as real_inline_image  # noqa: E402
 from common import alarm_tiles as tiles          # noqa: E402
 from common import error_codes as ec             # noqa: E402
 from common import task_db, task_repo, uploads   # noqa: E402
@@ -346,6 +350,32 @@ class FrameBytesTest(unittest.IsolatedAsyncioTestCase):
                 got = await self._expect(tiles.frame_bytes("http://img/x.jpg"))
                 self.assertIn(ec.IMAGE_UNAVAILABLE, got.as_text())
 
+    async def test_each_fetch_failure_names_its_own_cause(self):
+        """失败文案一句只说一个原因：宏视按文案就能判断该改签名、改地址还是改大小。
+
+        原来 403 与「出口 IP 没加白」并列写在同一句里，而 OSS 内网端点根本不是靠
+        公网 IP 白名单解决的 —— 并列的那半句会让人去查一件与本问题无关的事。
+        """
+        import httpx
+
+        cases = [
+            (_FakeResp(b"x", 403), "预签名已过期"),
+            (_FakeResp(b"x", 401), "签名缺失或已失效"),
+            (_FakeResp(b"x", 404), "对象不存在"),
+            (_FakeResp(b"x", 503), "回 HTTP 503"),
+            (_FakeClient(exc=httpx.ConnectError("no route to host")), "同地域"),
+            (_FakeClient(exc=httpx.ReadTimeout("read timed out")), "超时"),
+        ]
+        for item, want in cases:
+            client = item if isinstance(item, _FakeClient) else _FakeClient(item)
+            with self.subTest(case=want), \
+                    mock.patch.object(tiles.httpx, "AsyncClient", lambda *a, **kw: client):
+                got = await self._expect(tiles.frame_bytes("http://img/x.jpg"))
+                text = got.as_text()
+                self.assertIn(ec.IMAGE_UNAVAILABLE, text)
+                self.assertIn(want, text)
+                self.assertNotIn("加白", text, f"文案还在并列两个原因：{text}")
+
     async def test_a_frame_bigger_than_the_budget_is_refused_not_decoded(self):
         """切片要先解像素，超大图在解码那一步就把 worker 线程占住几秒，不如当场说清超限。"""
         with mock.patch.object(tiles, "MAX_FRAME_BYTES", 2):
@@ -546,23 +576,43 @@ class TilesContractTest(_AlarmBase):
         patch = mock.patch.object(tiles.httpx, "AsyncClient", lambda *a, **kw: self.dl)
         patch.start()
         self._patches.append(patch)
+        # 这一组测的就是「谁去取这张图」，所以把基类那层取图桩换回真函数；
+        # 下载本身仍由 _FakeClient 接管，不出网、也数得清下了几次。
+        back = mock.patch("common.alarm_core.inline_image", new=real_inline_image)
+        back.start()
+        self._patches.append(back)
 
     async def _recognize(self, body: dict) -> dict:
         return self.data(await self.client.post("/api/ai/recognize", json=body))
 
-    async def test_without_frame_layout_the_old_path_is_untouched(self):
-        """一次调用、一次账、字段一个不多，我方一次下载都不做 —— 新增的入参不能把老路径
-        变成另一条链路（多下载一次就等于把「网关能不能取图」悄悄换成「我们能不能」）。"""
+    async def test_without_frame_layout_we_fetch_and_inline_once(self):
+        """单画面也由我方取图：甲方给的是 OSS 内网端点的预签名地址，视觉网关在他们的 VPC 外
+        取不到（11-20 实测：同地域 ECS 0.006 秒拿到 403、公网侧连接超时），所以地址先由我们
+        下载、再转 base64 内联送模型。对外字段、调用次数与账都不变，变的只有「谁去取图」。"""
         vl = self.script_vl(_perception_json(detected_events=["人员进入"]))
         data = await self._recognize({"image_url": "http://img/plain.jpg",
                                       "event_id": "ev-plain",
                                       "config": {"focus_events": ["人员进入"]}})
         self.assertEqual(vl.n, 1)
-        self.assertEqual(self.dl.urls, [], "单画面不该由我方下载整图")
-        self.assertEqual(vl.calls[0][0][2], "http://img/plain.jpg", "URL 原样交给网关")
+        self.assertEqual(self.dl.urls, ["http://img/plain.jpg"], "整图由我方下载一次")
+        sent = vl.calls[0][0][2]
+        self.assertTrue(sent.startswith("data:image/"),
+                        f"送模型的必须是内联字节，不是那个内网地址：{sent[:48]}")
+        self.assertNotIn("http://img/plain.jpg", sent)
         self.assertEqual(data["targets"][0]["bbox"], [0.1, 0.2, 0.3, 0.6])
         self.assertEqual(data["summary"], "一名人员进入店内")
         self.assertNotIn("tiles", data)
+
+    async def test_a_retry_reuses_the_bytes_it_already_downloaded(self):
+        """回灌重试与换备用档都不重新取图：一次报警只下载一次，重试多的是模型调用。"""
+        vl = self.script_vl("不是 JSON", "还不是 JSON",
+                            _perception_json(detected_events=["人员进入"]))
+        data = await self._recognize({"image_url": "http://img/retry.jpg",
+                                      "event_id": "ev-retry",
+                                      "config": {"focus_events": ["人员进入"]}})
+        self.assertEqual(data["detected_events"], ["人员进入"])
+        self.assertEqual(len(self.dl.urls), 1, f"下载应只做一次，实际 {self.dl.urls}")
+        self.assertGreaterEqual(vl.n, 3, "内容不合约定的回灌照样打满三遍")
 
     async def test_a_stereo_frame_costs_two_calls_and_keeps_the_same_fields(self):
         from flows import FLOW_REGISTRY
@@ -596,7 +646,7 @@ class TilesContractTest(_AlarmBase):
             "frame_layout": {"rows": 2, "cols": 1}}))
         self.assertFalse(body["ok"], body)
         self.assertEqual(body["code"], ec.IMAGE_UNAVAILABLE, body["error"])
-        self.assertIn("HTTP 403", body["error"])
+        self.assertIn("预签名已过期", body["error"])
         self.assertEqual(vl.n, 0, "取图失败不该惊动模型")
         row = await task_repo.get_by_biz_key("alarm_recognize", "ev-403")
         self.assertEqual(row.status, task_db.FAILED, row.error)

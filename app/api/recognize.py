@@ -71,7 +71,11 @@ class AlarmConfig(BaseModel):
 
 class RecognizeRequest(BaseModel):
     """宏视报警服务器 -> AI 识别服务的入参。"""
-    image_url: str = Field(description="报警抓图 URL（预签名，需可公网访问）")
+    image_url: str = Field(
+        description="报警抓图地址。由**我方**下载后转 base64 内联送模型，所以内网端点"
+        "（如 oss-cn-xxx-internal）也可用，前提是部署所在与 bucket 同地域；单张上限 8 MB。"
+        "取不到就是 IMAGE_UNAVAILABLE（预签名过期、防盗链、跨地域内网不可达都算这一类），"
+        "不会报成模型调用失败。")
     event_id: Optional[str] = None
     device_id: Optional[str] = None
     captured_at: Optional[str] = Field(default=None,
@@ -89,10 +93,12 @@ class RecognizeRequest(BaseModel):
     lang: Optional[str] = Field(
         default=None, max_length=8,
         description="这一次识别里给人看的文字（summary、rationale）用哪种语言："
-                    "zh/en/ja/ko/ru/es/fr/de/pt/id/th/vi/ar。不传或 zh = 中文，不认的值按"
-                    "「这次没带」处理并在回执的 lang 里回显生效值 —— 和接口一口径一致，"
-                    "不因为一个文案参数把整条识别判成入参错误。"
-                    "事件标签、场景名、坐标、code 不受这一格影响，永远是中文规范值/数字。")
+                    "按甲方系统的 24 个语言码（cn、cht、en、ja、ko、de、fr、ita、es、pt、ru、"
+                    "ar、th、vi、fa、tr、hu、ro、id、cs、sk、uk、pl、kd），另接受 zh/zh-cn→cn、"
+                    "zh-tw/zh-hant→cht、it→ita、da→kd、in→id、pt-br→pt、es-mx→es。"
+                    "不传或 cn/zh = 中文；不认的值按「这次没带」处理，不因为一个文案参数把整条"
+                    "识别判成入参错误。事件标签、场景名、坐标、code 不受这一格影响，永远是"
+                    "中文规范值/数字；带这一格时结果里多一个 display。")
     config: AlarmConfig = Field(default_factory=AlarmConfig)
     frame_layout: Optional[FrameLayout] = Field(
         default=None,

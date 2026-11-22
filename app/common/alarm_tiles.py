@@ -119,11 +119,28 @@ async def frame_bytes(image_url: str, image_file_id: str = "") -> bytes:
     except httpx.HTTPStatusError as e:
         # 取图失败的码写在下载这一步，不交给 ``classify_exc``：那一套是给模型网关的异常
         # 归类的，拿它判我方自己的下载，403 会变成「模型调用失败」，宏视按码分支就去查
-        # 模型侧了，而这里该查的是取图（预签名有效期、出口 IP 白名单）。
+        # 模型侧了，而这里该查的是取图。文案按状态码分四类，一句里不混两种原因——
+        # 「或出口 IP 没加白」那种并列表述会让人去查一个与本问题无关的东西。
+        code = e.response.status_code
+        why = {401: "签名缺失或已失效",
+               403: "预签名已过期，或该对象不允许匿名 GET",
+               404: "对象不存在（路径里的 %2F 之类转义被解掉了也会 404）"}.get(
+            code, f"回 HTTP {code}")
+        raise ec.AlarmError(
+            ec.IMAGE_UNAVAILABLE, f"我方下载抓图失败：{why}") from e
+    except httpx.TimeoutException as e:
         raise ec.AlarmError(
             ec.IMAGE_UNAVAILABLE,
-            f"我方下载抓图回 HTTP {e.response.status_code}"
-            "（预签名可能已过期，或我方出口 IP 没在宏视侧加白）") from e
+            f"我方下载抓图超时（连接 {DOWNLOAD_TIMEOUT.connect:.0f} 秒、"
+            f"整体 {DOWNLOAD_TIMEOUT.read:.0f} 秒）") from e
+    except httpx.RequestError as e:
+        # 连不上和 DNS 解析失败都归这一类：对 OSS 内网端点来说，答案不是「加白名单」，
+        # 而是「我方这台机器和 bucket 是不是同一个地域」。
+        raise ec.AlarmError(
+            ec.IMAGE_UNAVAILABLE,
+            f"我方连不到这个地址（{type(e).__name__}）：内网端点只在同地域内网可路由"
+            "（本部署在 cn-hangzhou）；跨地域内网端点、或必须带鉴权头才给图的地址，"
+            "请改用同地域内网端点或公网端点") from e
     except Exception as e:  # noqa: BLE001
         raise ec.AlarmError(ec.IMAGE_UNAVAILABLE,
                             f"我方下载抓图失败（{type(e).__name__}: {e}）") from e

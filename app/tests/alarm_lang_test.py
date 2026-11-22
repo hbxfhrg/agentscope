@@ -428,6 +428,12 @@ class RecognizeDisplayApiTest(IsolatedAsyncioTestCase):
             transport=httpx.ASGITransport(app=app), base_url="http://svc",
             headers={"X-API-Key": API_KEY}, timeout=30)
         self._patches = []
+        # 取图口打桩：这一条验的是 display 的接线，不是下载。11-22 起 perceive 先在我方
+        # 下载抓图，这里那个 http://img/1.jpg 是假地址，不桩住就先死在 IMAGE_UNAVAILABLE 上，
+        # 于是出口里没有 display，报错长成 KeyError —— 看着像 display 没实现，其实是取图。
+        p = mock.patch("common.alarm_core.inline_image", new=_no_fetch)
+        p.start()
+        self._patches.append(p)
 
     async def asyncTearDown(self) -> None:
         for p in self._patches:

@@ -313,6 +313,17 @@ class ValidateTest(_Clean):
 # 4. 覆盖真的进请求
 # ---------------------------------------------------------------------------
 
+async def _no_fetch(url: str) -> str:
+    """取图口桩：原样递回，不真下载。
+
+    这一类验的是「页面上改的那段提示词进没进请求体」，看图是 ``vl_completion`` 的事，
+    而那里已经桩掉了。11-22 起 ``perceive`` 会先在我方下载抓图，用例里那个
+    ``https://x/y.jpg`` 是假地址，不打这一层就是每条白等 5 秒连接，然后死在
+    ``IMAGE_UNAVAILABLE`` —— 红的是测线没桩住，不是代码坏了。
+    """
+    return url
+
+
 class ReachesTheRequestTest(_Clean):
     def _vl(self, replies):
         """替掉视觉接口：像真 ``vl_completion`` 一样只回文本，逐次记录 (system, user)。"""
@@ -329,7 +340,8 @@ class ReachesTheRequestTest(_Clean):
     def _perceive(self, fake, **kw):
         import asyncio
 
-        with mock.patch.object(ac, "vl_completion", fake), \
+        with mock.patch.object(ac, "inline_image", new=_no_fetch), \
+                mock.patch.object(ac, "vl_completion", fake), \
                 mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": "k"}):
             return asyncio.run(ac.perceive("https://x/y.jpg", **kw))
 

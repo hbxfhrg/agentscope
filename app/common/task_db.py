@@ -672,13 +672,13 @@ class FlowTenantRow(Base):
 
     tenant_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment="租户ID")
     name: Mapped[str] = mapped_column(String(64), nullable=False, comment="租户名")
-    # 11-19 起：一家可以有多把钥匙，**认钥匙只读 flow_tenant_keys**。这两列留着只因为
-    # 它们是 NOT NULL + 唯一索引，而开发库那个账号没有 ALTER 权限 —— 当场改列会让本机
-    # 启动直接抛 SchemaBlocked。所以现在的写法是「主钥匙同步写在这里 + 全部钥匙写在新表」，
-    # 读路径一律走新表。等 DMS 有窗口时跑这两句收尾（顺序：先删索引再删列）：
+    # 11-19 起：一家可以有多把钥匙，**认钥匙只读 flow_tenant_keys**。这两列还留着，是因为
+    # 当时删列要人工 ALTER、而那时连的开发库账号发不出 ALTER（现在换成了能 DDL 的账号，
+    # 这件事不再是障碍）。收口还是那两句，等有窗口时跑（顺序：先删索引再删列）：
     #   ALTER TABLE flow_tenants DROP INDEX uq_flow_tenants_key_hash;
     #   ALTER TABLE flow_tenants DROP COLUMN key_hash, DROP COLUMN key_hint;
-    # 然后把 tenants.py 里 _mirror_primary_key 那一步删掉。
+    # 然后把 tenants.py 里 _mirror_primary_key 那一步删掉。跑之前先确认没有旧进程还在读
+    # 这两列 —— 库结构删掉而代码还认，那就是一次停机，不是清理。
     key_hash: Mapped[str] = mapped_column(String(64), nullable=False, comment="主密钥哈希（遗留镜像）")
     key_hint: Mapped[str | None] = mapped_column(String(16), comment="密钥前缀")
     # enabled / disabled：只有 enabled 的密钥能用。
@@ -686,6 +686,16 @@ class FlowTenantRow(Base):
                                         comment="启用状态")
     contact: Mapped[str | None] = mapped_column(String(128), comment="对接人")
     note: Mapped[str | None] = mapped_column(String(255), comment="备注")
+    # 11-22 加：**这一家能用哪些控制台功能**，逗号分隔的功能位（如 ``sim``）。
+    # 为什么是一列而不是每格一个 bool 列：位会变多（下一个大概率是「上传替身图」「看运行台」），
+    # 一列一位意味着每加一格都要动表结构、动映射类、动启动时的补列；逗号列表加一格只动
+    # ``common/tenant_features.py`` 那份注册表。为什么不用 JSON：这一列唯一的读法是
+    # 「这一格在不在里面」，一次 split 就够，塞 JSON 会让「这一家开了哪些」在库里一眼看不穿，
+    # 上一版给老表写的「别在这张表上塞 JSON」那条理由在这儿一样成立。
+    # 收权在服务端（``api/_auth.require_feature``），前端菜单只是照这份位画。
+    capabilities: Mapped[str] = mapped_column(
+        String(255), nullable=False, default="", comment="已开放的功能位，逗号分隔",
+    )
     created_by: Mapped[str | None] = mapped_column(String(64), comment="发放人")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, comment="创建时间")
     updated_at: Mapped[datetime] = mapped_column(

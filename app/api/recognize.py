@@ -20,7 +20,7 @@ import json
 import time
 from typing import Optional
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, field_validator
 from pydantic_core import PydanticCustomError
 
@@ -32,7 +32,7 @@ from common import outward, runtime, settings, task_db, task_repo
 from common.flow_runner import FlowFailed, FlowTimeout, run_flow
 from common.result import billed
 
-from ._auth import tenant_id_of, tenant_of
+from ._auth import require_feature, tenant_id_of, tenant_of
 
 router = APIRouter()
 
@@ -219,7 +219,7 @@ async def _receipt(row) -> dict:
     }, valuetype="json")
 
 
-@router.post("/api/ai/recognize")
+@router.post("/api/ai/recognize", dependencies=[Depends(require_feature("sim"))])
 async def ai_recognize(request: Request, req: RecognizeRequest) -> dict:
     """报警图片识别：登记任务 → worker 执行；可同步等结果，也可回调通知。"""
     await runtime.ensure_runtime()
@@ -270,7 +270,8 @@ async def ai_recognize(request: Request, req: RecognizeRequest) -> dict:
     return ec.ok_envelope({**data, **await _congestion()}, valuetype="json")
 
 
-@router.get("/api/ai/recognize/{event_id}")
+@router.get("/api/ai/recognize/{event_id}",
+         dependencies=[Depends(require_feature("sim"))])
 async def recognize_result(request: Request, event_id: str) -> dict:
     """按 event_id 取识别结果（异步模式下用这个，或自己订阅回调）。"""
     row = await task_repo.get_by_biz_key(_RECOGNIZE_FLOW, event_id)

@@ -215,6 +215,22 @@ export default function TenantsPanel() {
     if (data) reload();
   }
 
+  // 勾一格功能位 = PATCH 这一家的 capabilities（整串重发，后端负责规范化与丢弃未知位）。
+  // 为什么不是「一位一次请求」：位是一列逗号串，一次只改一格会写出两次覆盖同一列的竞态。
+  async function toggleFeature(rec, key, onNow) {
+    const defs = (snapshot && snapshot.feature_defs) || [];
+    const cur = new Set((rec.capabilities || "").split(",").map((x) => x.trim()).filter(Boolean));
+    if (onNow) cur.add(key); else cur.delete(key);
+    const next = defs.filter((f) => cur.has(f.key)).map((f) => f.key).join(",");
+    const data = await run(
+      () => api.adminPatchTenant(rec.tenant_id, { capabilities: next }),
+      onNow
+        ? `「${rec.name}」已开放 ${key}：他们的登录名刷新后能看到那一格菜单`
+        : `「${rec.name}」的 ${key} 已收回：那一格菜单与会口的收权同时关掉`,
+    );
+    if (data) reload();
+  }
+
   const tidName = (tid) => {
     const hit = ((snapshot && snapshot.items) || []).find((r) => r.tenant_id === tid);
     return hit ? hit.name : tid;
@@ -446,7 +462,7 @@ export default function TenantsPanel() {
         <thead>
           <tr style={{ textAlign: "left", color: C.dim, fontSize: 12 }}>
             {[
-              "租户", "状态", "钥匙（可多把）", "登录账号（可多个）", "调用条数", "成功/失败", "成功率",
+              "租户", "状态", "钥匙（可多把）", "登录账号（可多个）", "功能位", "调用条数", "成功/失败", "成功率",
               "执行耗时", "模型用量", "步骤正文", "调的哪个方法", "最后使用", "操作",
             ].map((h) => (
               <th key={h} style={{ padding: "5px 4px", borderBottom: `1px solid ${C.line}`, whiteSpace: "nowrap" }}>
@@ -577,6 +593,33 @@ export default function TenantsPanel() {
                       );
                     })()}
                   </td>
+                  <td>
+                    {(() => {
+                      // 功能位：这一家能用哪几格控制台。清单和已勾状态都由后端给
+                      // （feature_defs / capabilities），前端一份 key 表都不抄 —— 抄的那份
+                      // 迟早和 common/tenant_features.py 漂开，出现「界面上有这一格、
+                      // 后端不认识」那种勾了也没用的位。
+                      const defs = (snapshot && snapshot.feature_defs) || [];
+                      const on = new Set((r.capabilities || "").split(",").map((x) => x.trim()).filter(Boolean));
+                      if (!defs.length) return <span style={{ fontSize: 11, color: C.mute }}>—</span>;
+                      return (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                          {defs.map((f) => (
+                            <label key={f.key} title={f.hint}
+                                   style={{ display: "inline-flex", gap: 5, alignItems: "center", fontSize: 12 }}>
+                              <input
+                                type="checkbox"
+                                checked={on.has(f.key)}
+                                disabled={busy}
+                                onChange={(e) => toggleFeature(r, f.key, e.target.checked)}
+                              />
+                              <span style={{ color: on.has(f.key) ? C.text : C.mute }}>{f.label}</span>
+                            </label>
+                          ))}
+                        </div>
+                      );
+                    })()}
+                  </td>
                   <td style={{ fontVariantNumeric: "tabular-nums" }}>{u.tasks ?? 0}</td>
                   <td style={{ fontVariantNumeric: "tabular-nums" }}>
                     <span style={{ color: C.green }}>{u.succeeded ?? 0}</span>
@@ -644,7 +687,7 @@ export default function TenantsPanel() {
                 </tr>
                 {accForId && (r.accounts || []).some((a) => a.account_id === accForId) && (
                   <tr>
-                    <td colSpan={13} style={{ padding: "6px 8px", background: "#f7fbff" }}>
+                    <td colSpan={14} style={{ padding: "6px 8px", background: "#f7fbff" }}>
                       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                         <input
                           type="password"
@@ -665,7 +708,7 @@ export default function TenantsPanel() {
 
                 {isEditing && (
                   <tr style={{ background: "#f6f8fa" }}>
-                    <td colSpan={13} style={{ padding: "8px 6px" }}>
+                    <td colSpan={14} style={{ padding: "8px 6px" }}>
                       <div style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
                         <Field label="名称">
                           <input
@@ -715,7 +758,7 @@ export default function TenantsPanel() {
                 )}
                 {confirmRotate === r.tenant_id && (
                   <tr style={{ background: "#fff8e6" }}>
-                    <td colSpan={13} style={{ padding: "8px 6px", fontSize: 12 }}>
+                    <td colSpan={14} style={{ padding: "8px 6px", fontSize: 12 }}>
                       <b style={{ color: C.red }}>轮换会把这把钥匙立刻打失效。</b>
                       {" 对方还在用旧钥匙的那段请求会全 401；新明文只在点完之后显示一次。"}
                       <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
@@ -732,7 +775,7 @@ export default function TenantsPanel() {
           })}
           {!items.length && (
             <tr>
-              <td colSpan={13} style={{ padding: 14, color: C.mute, textAlign: "center" }}>
+              <td colSpan={14} style={{ padding: 14, color: C.mute, textAlign: "center" }}>
                 还没有登记任何租户。现在所有任务都在下面那一档「后台/未登记」里。
               </td>
             </tr>

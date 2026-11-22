@@ -6,8 +6,9 @@
 
 /common/alarm_sim.py 里写清了替身为什么不算第二条判定链。
 """
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from ._auth import require_feature
 from common import alarm_core as core
 from common import alarm_sim as sim
 from common import uploads
@@ -16,7 +17,7 @@ from common.result import fail_envelope, ok_envelope
 router = APIRouter()
 
 
-@router.get("/api/ai/sim/scripts")
+@router.get("/api/ai/sim/scripts", dependencies=[Depends(require_feature("sim"))])
 async def sim_scripts(scene: str | None = None) -> dict:
     """剧本清单 + 可选场景。给了不支持的 scene 就退回默认场景，不报错。
 
@@ -35,7 +36,7 @@ async def sim_scripts(scene: str | None = None) -> dict:
     }, valuetype="json")
 
 
-@router.get("/api/ai/sim/times")
+@router.get("/api/ai/sim/times", dependencies=[Depends(require_feature("sim"))])
 async def sim_times(start: str | None = None, end: str | None = None) -> dict:
     """按时间段给出「时段内」「时段外」两个可点的时间戳（判定用的还是 core 那把尺子）。
 

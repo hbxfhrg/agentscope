@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from . import _gate as gate
 from ._auth import reject_tenant_admin, require_superadmin
-from common import admin_accounts, admin_sessions, code_stamp, models, retention, runtime, settings, task_db, task_repo, tenants
+from common import admin_accounts, admin_sessions, code_stamp, models, retention, runtime, settings, task_db, task_repo, tenant_features, tenants
 from common.result import fail_envelope, ok_envelope
 
 router = APIRouter()
@@ -84,6 +84,10 @@ class TenantPatchBody(BaseModel):
     name: Optional[str] = Field(default=None, max_length=64)
     contact: Optional[str] = Field(default=None, max_length=128)
     note: Optional[str] = Field(default=None, max_length=255)
+    capabilities: Optional[str] = Field(
+        default=None, max_length=255,
+        description="已开放的功能位，逗号分隔（如 \"sim\"；空串 = 一格都不开）。"
+                    "清单见 GET /api/admin/tenants 的 feature_defs；代码不认识的位会被丢掉")
     status: Optional[str] = Field(default=None,
                                   description="enabled=启用 / disabled=停用（钥匙立刻认不出）")
 
@@ -264,10 +268,29 @@ async def login(request: Request, response: Response, body: LoginBody) -> dict:
     if err:
         return fail_envelope(err)
     issued.update({"role": acct["role"], "tenant_id": acct["tenant_id"],
-                   "username": acct["username"]})
+                   "username": acct["username"],
+                   # 菜单在登录那一下就要画对。只挂在 /api/admin/session 上的话，
+                   # 登进来那一屏还得刷新一次才看得到被开放的那一格。
+                   "features": await _session_features({"role": acct["role"],
+                                                        "tenant_id": acct["tenant_id"]})})
     # ``token`` 是这一次登录的凭证本身：浏览器用不到它（cookie 已经带上），
     # 但 curl / 探针 / 脚本没有 cookie 罐，靠它继续走 ``X-Admin-Token``。
     return ok_envelope(issued, valuetype="json")
+
+
+async def _session_features(rec: dict) -> list[dict]:
+    """这次登录能进哪几格控制台。
+
+    超管全给 —— 那些界面本来就是我们的；租户只给这家勾上的位。前端照这份画菜单，
+    服务端 ``require_feature`` 读的是同一份注册表，所以不会出现「条上画了、点进去 403」。
+    """
+    from common import tenant_features
+
+    if (rec.get("role") or "admin") == "admin":
+        return [dict(v, key=k, enabled=True) for k, v in tenant_features.FEATURES.items()]
+    row = await tenants.get(rec.get("tenant_id") or "")
+    return [f for f in tenant_features.views((row or {}).get("capabilities", ""))
+            if f["enabled"]]
 
 
 @router.get("/api/admin/session")
@@ -290,6 +313,9 @@ async def session_info(request: Request) -> dict:
         "role": (rec or {}).get("role", ""),
         "tenant_id": (rec or {}).get("tenant_id", ""),
         "username": (rec or {}).get("username", ""),
+        # 这一家能进哪几格控制台。菜单照它画，收权在 require_feature —— 两处读同一份，
+        # 不会出现「条上画了、点进去 403」或者反过来。
+        "features": await _session_features(rec) if rec else [],
         "ref": (rec or {}).get("ref", ""),
         "expires_at": _utc_iso((rec or {}).get("expires_at")),
     }, valuetype="json")
@@ -752,6 +778,9 @@ async def list_tenants(
         "range": {"created_from": _utc_iso(bounds.get("created_from")),
                   "created_to": _utc_iso(bounds.get("created_to"))},
         "key_shape": f"{tenants.KEY_PREFIX} + {tenants.KEY_HEX_CHARS} 位十六进制",
+        # 功能位清单由后端现算：前端只照这份画勾，别再抄一份 key 表（抄的那份迟早和
+        # common/tenant_features.py 漂开，出现「界面上有这一格、后端不认识」）。
+        "feature_defs": tenant_features.views(),
     }, valuetype="json")
 
 
@@ -800,7 +829,8 @@ async def patch_tenant(tenant_id: str, body: TenantPatchBody) -> dict:
     """改名 / 对接人 / 备注 / 启停用。停用不等于删行：老任务的归属还要查得到名字。"""
     changed = body.model_dump(exclude_unset=True)
     if not changed:
-        return fail_envelope("没说要改什么：name / contact / note / status 至少给一个")
+        return fail_envelope("没说要改什么：name / contact / note / status / "
+                                   "capabilities 至少给一个")
     status = changed.pop("status", None)
     kicked = 0
     try:

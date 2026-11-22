@@ -20,8 +20,9 @@ import asyncio
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, File, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Response, UploadFile
 
+from ._auth import require_feature
 from common import uploads
 from common.result import ok_envelope, fail_envelope
 
@@ -30,7 +31,7 @@ router = APIRouter()
 MAX_SIZE = 50 * 1024 * 1024  # 50MB 上限
 
 
-@router.post("/api/upload")
+@router.post("/api/upload", dependencies=[Depends(require_feature("sim"))])
 async def upload(file: UploadFile = File(...)) -> dict:
     uploads.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 

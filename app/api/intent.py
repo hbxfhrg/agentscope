@@ -25,7 +25,7 @@ import time
 import uuid
 from typing import Optional
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
 from common import alarm_core as core
@@ -33,7 +33,7 @@ from common import error_codes as ec
 from common import task_db, task_repo
 from common.flow_runner import FlowTimeout, run_flow
 
-from ._auth import tenant_id_of
+from ._auth import require_feature, tenant_id_of
 
 router = APIRouter()
 
@@ -97,7 +97,7 @@ def _strip_engine_prefix(msg: str) -> str:
     return msg.split("仍失败: ", 1)[1] if "仍失败: " in msg else msg
 
 
-@router.post("/api/ai/intent")
+@router.post("/api/ai/intent", dependencies=[Depends(require_feature("sim"))])
 async def ai_intent(request: Request, req: IntentRequest) -> dict:
     start = time.time()
     # 归属按请求携带的密钥记，body 里没有这个字段，也不许有

@@ -1389,5 +1389,212 @@ class TenantAdminRoleTest(IsolatedAsyncioTestCase):
             self.assertEqual((await c.put("/api/admin/settings", json={"values": {"API_KEY": "z"}},
                                           headers=ht)).status_code, 403)
 
+class TenantFeatureTest(IsolatedAsyncioTestCase):
+    """功能位：一家能用控制台的哪几格，收权在服务端而不是菜单上。
+
+    三条规矩各钉一组：
+
+    1. **只约束人的会话**。``qk-`` 钥匙那一路是已经写进对接文档、在客户生产代码里跑着的
+       机器调用，勾一下开关把它打挂不是「配置」，是事故。
+    2. **没开就是 403**，而且话说清「找我方开」，不让人对着空白页猜。
+    3. **租户会话读业务面只看得到自己家**（11-22 之前这条是漏的：``/api/ai/tasks`` 按
+       ``tenant_of`` 过滤，而那时租户会话推不出归属，于是能列出全平台、再拿列出的 ID
+       读详情；同一漏法也让他们的任务落进「后台/未登记」那一档，账少一笔）。
+    """
+
+    SUPER = "feat-admin-1122"
+    OPS = "feat.ops"
+    OPS_PASS = "feat-ops-pass-1"
+
+    async def asyncSetUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp(prefix="tenant_feature_")
+        db_path = os.path.join(self.tmpdir, "feat.db").replace("\\", "/")
+        self._saved = {k: os.environ.get(k) for k in
+                       ("FLOW_DB_URL", "API_KEY", "FLOW_RUNTIME")}
+        os.environ["FLOW_DB_URL"] = f"sqlite+aiosqlite:///{db_path}"
+        os.environ["API_KEY"] = API_KEY
+        os.environ["FLOW_RUNTIME"] = "off"
+        await task_db.init_db()
+        await settings.load(force=True)
+        gate.reset()
+        await admin_accounts.create("feat.admin", self.SUPER,
+                                    role=admin_accounts.ROLE_ADMIN)
+        self.app = _build_app()
+        a = await self._tenant("甲科技", self.OPS, "ops-pass-1")
+        b = await self._tenant("乙科技", "other.ops", "other-pass-1")
+        self.a, self.b = a, b
+        # 三家各一条 + 后台自己一条：越权读与归属两条判据都要有对比对象
+        for tid, key in ((a["tenant_id"], "a-1"), (a["tenant_id"], "a-2"),
+                         (b["tenant_id"], "b-1"), (None, "ops-1")):
+            await task_repo.submit("tag_extract", input={"text": "x"},
+                                   biz_key=f"tag_extract:{key}", tenant_id=tid)
+
+    async def asyncTearDown(self) -> None:
+        for key, saved in self._saved.items():
+            if saved is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = saved
+        await task_db.dispose_db()
+        settings.invalidate()
+        admin_sessions.forget()
+        tenants.invalidate()
+        gate.reset()
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    async def _tenant(self, name, username, password):
+        info, key = await tenants.create(name)
+        await admin_accounts.create(username, password, role=admin_accounts.ROLE_TENANT,
+                                    tenant_id=info["tenant_id"])
+        return {"tenant_id": info["tenant_id"], "key": key, "username": username}
+
+    async def _login(self, username, password):
+        """一个身份一个客户端：cookie 的优先级在 X-Admin-Token 之上，
+        共用一个客户端时后一次登录会把前一次的判定污染掉（上一版就是这么读错身份的）。"""
+        c = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
+                              base_url="http://svc", headers={"X-API-Key": API_KEY},
+                              timeout=20)
+        r = (await c.post("/api/admin/login",
+                          json={"username": username, "passcode": password})).json()
+        assert r.get("ok"), r
+        return c
+
+    async def _open(self, tid, caps):
+        """超管在界面上勾那一格，走的就是 PATCH /api/admin/tenants 这条路。"""
+        c = await self._login("feat.admin", self.SUPER)
+        return c, (await c.patch(f"/api/admin/tenants/{tid}",
+                                 json={"capabilities": caps})).json()
+
+    async def test_sim_paths_are_closed_until_the_bit_is_on(self) -> None:
+        from common import tenant_features
+
+        ops = await self._login(self.a["username"], "ops-pass-1")
+        try:
+            for path in ("/api/ai/sim/scripts", "/api/ai/sim/times", "/api/ai/intent",
+                         "/api/ai/recognize", "/api/upload"):
+                key = tenant_features.path_key(path)
+                self.assertEqual(key, "sim", f"{path} 该归 sim 这一格，注册表漏了")
+                r = await (ops.get(path) if path.endswith("times") or path.endswith("scripts")
+                           else ops.post(path))
+                self.assertEqual(r.status_code, 403, f"{path} 没开位就该 403：{r.text[:120]}")
+                self.assertIn("还没对", r.json()["detail"])
+        finally:
+            await ops.aclose()
+
+    async def test_opening_the_bit_lets_the_tenant_in(self) -> None:
+        admin, res = await self._open(self.a["tenant_id"], "sim")
+        try:
+            self.assertTrue(res.get("ok"), res)
+            self.assertEqual(res["data"]["capabilities"], "sim")
+            tenants.invalidate()          # 钥匙与功能位的缓存都要立刻跟上
+            await admin.aclose()
+            ops = await self._login(self.a["username"], "ops-pass-1")
+            try:
+                r = await ops.get("/api/ai/sim/scripts")
+                self.assertEqual(r.status_code, 200, r.text[:120])
+                # 花钱口：过了鉴权门、停在入参校验（空 body 422），说明门是开的而钱没花
+                r = await ops.post("/api/ai/recognize", json={})
+                self.assertNotEqual(r.status_code, 403, "这一格开完了还 403 = 收权没跟着放")
+                self.assertEqual(r.status_code, 422, r.text[:120])
+            finally:
+                await ops.aclose()
+        finally:
+            await admin.aclose()
+
+    async def test_machine_keys_are_never_gated(self) -> None:
+        """``qk-`` 钥匙不看功能位：勾一下开关就把客户线上打挂不是配置，是事故。"""
+        other = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
+                                  base_url="http://svc", timeout=20)
+        try:
+            r = await other.get("/api/ai/sim/scripts", headers={"X-API-Key": self.b["key"]})
+            self.assertEqual(r.status_code, 200, r.text[:160])
+            r = await other.post("/api/ai/intent", headers={"X-API-Key": self.b["key"]},
+                                 json={})
+            self.assertNotEqual(r.status_code, 403, "乙家钥匙没开任何位，也不该被功能位拦")
+        finally:
+            await other.aclose()
+
+    async def test_superadmin_is_not_gated(self) -> None:
+        admin = await self._login("feat.admin", self.SUPER)
+        try:
+            self.assertEqual((await admin.get("/api/ai/sim/scripts")).status_code, 200)
+            self.assertEqual((await admin.get("/api/admin/session")).json()["data"]["features"]
+                             [0]["key"], "sim", "超管那份 features 要给全量")
+        finally:
+            await admin.aclose()
+
+    async def test_tenant_session_sees_only_its_own_tasks(self) -> None:
+        """这条是 11-22 补的洞：租户会话读业务面时推不出归属，于是一口气看到全平台。"""
+        ops = await self._login(self.a["username"], "ops-pass-1")
+        try:
+            rows = (await ops.get("/api/ai/tasks", params={"limit": 50})).json()["data"]
+            self.assertEqual(rows["total"], 2, "甲家会话只该看到自己那两条")
+            self.assertEqual({i["biz_key"] for i in rows["items"]},
+                             {"tag_extract:a-1", "tag_extract:a-2"})
+            # 列表筛干净了，按 ID 硬读也要 404（不是 403：不替别人确认这个 ID 存在）
+            other_id = await self._task_id_of(self.b["tenant_id"])
+            for path in (f"/api/ai/tasks/{other_id}", f"/api/ai/tasks/{other_id}/result",
+                         f"/api/ai/tasks/{other_id}/steps"):
+                r = await ops.get(path)
+                self.assertEqual(r.status_code, 404, f"{path} 读到了别家的东西")
+            mine = await self._task_id_of(self.a["tenant_id"])
+            self.assertEqual((await ops.get(f"/api/ai/tasks/{mine}")).status_code, 200)
+        finally:
+            await ops.aclose()
+
+    async def test_tenant_session_submissions_land_on_their_own_row(self) -> None:
+        """归属：租户账号在控制台里起的任务要落进这家，不再混进「后台/未登记」。"""
+        ops = await self._login(self.a["username"], "ops-pass-1")
+        try:
+            r = (await ops.post("/api/ai/tasks", json={
+                "type": "tag_extract", "biz_key": "tag_extract:by-session",
+                "priority": 100})).json()
+            self.assertTrue(r.get("ok"), r)
+            tid = r["data"]["task_id"]
+            row = await task_repo.get(tid)
+            self.assertEqual(row.tenant_id, self.a["tenant_id"],
+                             "落 NULL 就等于这家的账少一笔、后台那档多一笔")
+            listed = (await ops.get("/api/ai/tasks", params={"limit": 50})).json()["data"]
+            self.assertEqual(listed["total"], 3)
+        finally:
+            await ops.aclose()
+
+    async def test_capabilities_are_normalised(self) -> None:
+        """未知位丢掉、大小写不敏感、空串是「一格都不开」。"""
+        admin, res = await self._open(self.a["tenant_id"], " SIM , no-such-bit , SIM ")
+        try:
+            self.assertTrue(res.get("ok"), res)
+            self.assertEqual(res["data"]["capabilities"], "sim",
+                             "未知位要静默丢掉：库里不能躺着一行代码不认识的权限")
+            res2 = (await admin.patch(f"/api/admin/tenants/{self.a['tenant_id']}",
+                                      json={"capabilities": ""})).json()
+            self.assertEqual(res2["data"]["capabilities"], "")
+        finally:
+            await admin.aclose()
+
+    async def test_tenant_list_carries_the_feature_defs(self) -> None:
+        """清单由后端给：前端不再抄一份 key 表，抄的那份迟早和注册表漂开。"""
+        admin = await self._login("feat.admin", self.SUPER)
+        try:
+            d = (await admin.get("/api/admin/tenants")).json()["data"]
+            self.assertEqual([f["key"] for f in d["feature_defs"]], ["sim"])
+            self.assertIn("label", d["feature_defs"][0])
+            hit = next(i for i in d["items"] if i["tenant_id"] == self.a["tenant_id"])
+            self.assertEqual(hit["capabilities"], "")
+        finally:
+            await admin.aclose()
+
+    async def _task_id_of(self, tenant_id: str) -> str:
+        """取这一家的一条任务 ID，用来试「按 ID 硬读别家」。"""
+        from sqlalchemy import select
+
+        from common.task_db import FlowTaskRow
+
+        async with task_db.session() as s:
+            row = (await s.execute(select(FlowTaskRow)
+                                   .where(FlowTaskRow.tenant_id == tenant_id)
+                                   .limit(1))).scalars().first()
+        return row.task_id
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -15,15 +15,24 @@ import { SETTINGS_SUBS, pickSub } from "./settingsSubs.js";
 // 配置自检，实测 10,660px ≈ 13.8 个视口，「租户的维护界面在哪」在界面上问不出来 ——
 // 二级菜单是这件事的解。
 // subs 的清单在 settingsSubs.js：那一屏自己按同一份选屏，这里只画条，两边不各写一遍。
-// 角色决定菜单：租户管理员只有「任务运维中心」，而且那一屏的写操作在后端也是 403。
+// 角色决定菜单：租户管理员默认只有「任务运维中心」，而且那一屏的写操作在后端也是 403。
 // 这里藏菜单是为了让人**看得见**自己能用什么，不是为了收权 —— 收权在服务端
-// （`api/_auth.require_superadmin`），直接敲 #/settings 或 curl 都拦得住。
+// （`api/_auth.require_superadmin` 与 `require_feature`），直接敲 #/settings 或 curl 都拦得住。
+// 名单里的 #/sim 是例外：那一格按**功能位**放开（超管在「设置 → 租户与密钥」勾），
+// 勾了才画，位从 /api/admin/login 与 /api/admin/session 的 features 里来。
 const NAV_ADMIN_ONLY = new Set(["#/run", "#/edit", "#/sim", "#/asr", "#/settings"]);
 
 const NAV = [
   { hash: "#/run", label: "业务流程台", hint: "上传/输入 → 运行一次 → 实时看进度和结果" },
   { hash: "#/edit", label: "流程编排台", hint: "看 DAG、改步骤源码、热重载" },
-  { hash: "#/sim", label: "AI 值守模拟", hint: "说需求 → 确认配置 → 推一条设备报警，整条链在浏览器里跑一遍" },
+  {
+    hash: "#/sim",
+    label: "AI 值守模拟",
+    hint: "说需求 → 确认配置 → 推一条设备报警，整条链在浏览器里跑一遍",
+    // 这一格是按功能位开放给某一家的那一屏：提示语要跟着角色说清「真跑、算在这家头上」，
+    // 否则客户以为自己点的是个不涉及模型额度的演示。
+    hintTenant: "说需求 → 确认配置 → 推一条设备报警（真跑一次，用量计入你们这一家）",
+  },
   { hash: "#/asr", label: "ASR 验证台", hint: "上传一段录音 → 选厂商跑转写 → 看角色分离和热词替换各做成了什么" },
   {
     hash: "#/ops",
@@ -157,6 +166,7 @@ function Login({ onDone }) {
         role: r.data.role || "admin",
         tenantId: r.data.tenant_id || "",
         username: r.data.username || name,
+        features: r.data.features || [],
       });
     } catch (e) {
       // 后端那句人话原样显示；密码错才回「登录名或密码不正确」。
@@ -273,7 +283,7 @@ export default function Shell() {
   const [checked, setChecked] = useState(false);
   // 这次登录是谁：role=admin（超管）或 role=tenant（那家的账号）+ tenantId + 登录名。
   // 值来自服务端 /api/admin/session，不是本机自己记的 —— 菜单只是照它画，收权在后端。
-  const [who, setWho] = useState({ role: "admin", tenantId: "", username: "" });
+  const [who, setWho] = useState({ role: "admin", tenantId: "", username: "", features: [] });
 
   useEffect(() => {
     const onHash = () => setNav(currentNav());
@@ -294,6 +304,7 @@ export default function Shell() {
             role: r.data.role || "admin",
             tenantId: r.data.tenant_id || "",
             username: r.data.username || "",
+            features: r.data.features || [],
           });
         }
       } catch {
@@ -320,12 +331,17 @@ export default function Shell() {
   }
 
   const role = who.role;
-  const navs = role === "tenant" ? NAV.filter((n) => !NAV_ADMIN_ONLY.has(n.hash)) : NAV;
+  // 这一家被开放的功能位对应哪些入口（entry 由后端注册表给，前端不写死 key）
+  const granted = new Set((who.features || []).map((f) => f.entry));
+  const navs = role === "tenant"
+    ? NAV.filter((n) => !NAV_ADMIN_ONLY.has(n.hash) || granted.has(n.hash))
+    : NAV;
 
   // 租户管理员敲 #/settings 这类地址：菜单里没有它，这里直接落到第一格，
   // 而不是留一个空白屏 —— 后端那道 403 才是真拦，这一层只是不让人卡在空页上。
   const allowed = navs.some((n) => n.hash === nav.top);
   const shown = allowed ? nav : { top: (navs[0] || NAV[0]).hash, sub: "" };
+  // 位被关掉时人可能正停在那一屏：上面那行已经把他落回清单里的第一格，不留空白页。
   const active = navs.find((n) => n.hash === shown.top);
   const subs = (active && active.subs) || [];
   // 二级清单只在有第二级的那一格出现；右边那句话跟着当前屏走，比模块级那句更管用。

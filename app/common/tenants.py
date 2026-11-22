@@ -111,6 +111,9 @@ def _public(r: FlowTenantRow) -> dict[str, Any]:
         "key_hint": r.key_hint or "",
         "contact": r.contact or "",
         "note": r.note or "",
+        # 功能位原样带出（逗号串）：鉴权那一道要按它判，界面那份清单由
+        # common/tenant_features.py 现算，不在这里再拼一遍。
+        "capabilities": r.capabilities or "",
         "created_by": r.created_by or "",
         "created_at": r.created_at,
         "updated_at": r.updated_at,
@@ -389,8 +392,9 @@ async def _name_taken(name: str, *, except_id: str = "") -> bool:
 
 async def update_info(tenant_id: str, *, name: str | None = None,
                       contact: str | None = None, note: str | None = None,
+                      capabilities: str | None = None,
                       ) -> dict[str, Any]:
-    """改名 / 对接人 / 备注。不传的字段保持原样（传空串是「清空」，是明确意图）。"""
+    """改名 / 对接人 / 备注 / 功能位。不传的字段保持原样（传空串是「清空」，是明确意图）。"""
     if name is not None:
         name = _clean(name, MAX_NAME_CHARS, "租户名")
         if not name:
@@ -402,6 +406,11 @@ async def update_info(tenant_id: str, *, name: str | None = None,
         contact = _clean(contact, MAX_CONTACT_CHARS, "对接人")
     if note is not None:
         note = _clean(note, MAX_NOTE_CHARS, "备注")
+    if capabilities is not None:
+        # 未知位在这里就被丢掉（见 tenant_features.clean）：勾错一格不该让整次保存失败，
+        # 但也不能让一行「代码不认识的权限」留在库里。空串是合法的「一格都不开」。
+        from common import tenant_features
+        capabilities = tenant_features.clean(capabilities)
     async with task_db.session() as s:
         row = await s.get(FlowTenantRow, tenant_id)
         if row is None:
@@ -412,6 +421,8 @@ async def update_info(tenant_id: str, *, name: str | None = None,
             row.contact = contact or None
         if note is not None:
             row.note = note or None
+        if capabilities is not None:
+            row.capabilities = capabilities
         row.updated_at = utcnow()
         await s.commit()
         await s.refresh(row)

@@ -12,9 +12,14 @@
   配了 API_KEY 的部署里，浏览器不该先被要求粘一把只存在于本机 localStorage 的密钥 ——
   登录换来的会话就够，第二道门验的还是同一串。
   11-21 起登录是「登录名 + 密码」（账号在 ``common/admin_accounts.py`` 的
-  ``flow_login_accounts``，超管和租户管理员同一张表），会话带着角色与归属：租户角色的
-  会话在 ``/api/tenant/*`` 那一面前会被换算成 ``request.state.tenant``，所以门户不再需要
-  人粘 ``qk-`` 钥匙；密钥退回它本来的用途 —— 机器调用。
+  ``flow_login_accounts``，超管和租户管理员同一张表），会话带着角色与归属。11-22 起
+  **租户角色的会话在任何口前都被换算成 ``request.state.tenant``**（登录类那三条除外，
+  那时还没有归属可推）：门户因此不再需要人粘 ``qk-`` 钥匙，业务面 ``/api/ai/*`` 的按家
+  过滤与任务归属也一起吃这一个值。换算不了的那一年是条实测到的跨家读 —— 见
+  ``verify_api_key`` 里那段注释。
+- 功能位（``common/tenant_features.py``）：一家能用控制台的哪几格，存在
+  ``flow_tenants.capabilities`` 上，收权在 :func:`require_feature`。**只约束人的会话，
+  不约束 ``qk-`` 钥匙** —— 钥匙那一路是已经写进对接文档、在客户生产代码里跑着的机器调用。
 - 携带方式二选一：``X-API-Key: <key>``（常规调用）/ ``?api_key=<key>``
   （EventSource 不能自定义请求头时的兜底）。
 - ``/api/admin/login``、``/api/admin/session``、``/api/admin/logout`` 不受全局密钥约束：
@@ -69,9 +74,11 @@ async def verify_api_key(
     if rec is not None:
         _deny_internal(request, rec)
         request.state.tenant = rec
+        request.state.tenant_source = "key"
         return
 
     request.state.tenant = None
+    request.state.tenant_source = ""
     # 认不出来的租户钥匙不许降级成「匿名开发模式」：停用的那把如果不拦，就会顺着
     # 下面 `not expected` 那条放行，等于换了一把作废凭证反而拿到内部面的访问权
     # （_deny_internal 只在认出租户时才拦）。
@@ -94,19 +101,23 @@ async def verify_api_key(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="后台会话 cookie 不接受跨站写请求（Origin 对不上）。",
             )
-        # 门户那一侧的接口认的是「这一家」，而这个身份原先只有 ``qk-`` 钥匙能填。
-        # 门户改成登录名 + 密码进来之后，会话行里的 tenant_id 就是同一个人，这里补上
-        # 这一步推导，否则客户登进来照样撞 403「这一屏要租户密钥」。
-        # 只管 ``/api/tenant`` 前缀：控制台那几面靠 require_superadmin / reject_tenant_admin
-        # 收权，把 request.state.tenant 顺带填上反而会让任务归属那套判定多一条来源。
-        if (session.get("role") == "tenant"
-                and request.url.path.startswith("/api/tenant")):
+        # 租户管理员登进来之后，「这一家」的身份要从会话行推出来，和 ``qk-`` 钥匙同一个值。
+        # 11-22 之前这段只管 ``/api/tenant`` 前缀，于是留下一条实测到的跨家读：门户那面按
+        # 会话钉死了，业务面（``/api/ai/tasks``、``/api/ai/tasks/{id}``）读的是
+        # ``tenant_of(request)`` —— 那时它还是空，所以租户账号能列出**所有家**的任务，
+        # 拿着列出来的 task_id 再读详情、结果和步骤正文也不拦。同一件事还有第二半：那面
+        # 提交的任务 ``tenant_id`` 落 NULL，全混进「后台/未登记」那一档，这家的账少了这一笔。
+        # 现在除登录类那三个口（还没登进来时本来就没有归属可推）之外一律推导出来。
+        if session.get("role") == "tenant":
+            if request.url.path in _LOGIN_PATHS:
+                return
             rec = await tenants.get(session.get("tenant_id") or "")
             if rec is None or str(rec.get("status") or "") not in ("", "enabled", "active"):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail="这个登录账号所属的租户已停用或查不到，门户先不放开（找对接人确认状态）。")
+                    detail="这个登录账号所属的租户已停用或查不到，先不放开（找对接人确认状态）。")
             request.state.tenant = rec
+            request.state.tenant_source = "session"
         return
     if not expected:  # 未配置 -> 开发模式放行
         return
@@ -174,3 +185,33 @@ async def reject_tenant_admin(request: Request) -> None:
             status_code=403,
             detail="这些只读数字是整台机器的（配置项、租户清单、模型清单、保留窗口、"
                    "健康检查）；租户管理员请只看任务与用量")
+
+
+def require_feature(key: str):
+    """按**功能位**收权的一道门：这一格有没有开放给这一家。
+
+    只管人不管机器
+    --------------
+    只有「租户登录会话」受这一格约束。``qk-`` 钥匙不受 —— 那是已经写进对接文档、
+    在他们生产代码里跑着的机器调用，拿一个「控制台界面给不给看」的开关去拦它，
+    等于我们这边勾一下就把客户的线上打挂。超管会话和没配归属的开发模式同样直接放行。
+
+    为什么不能只靠前端不画那一格菜单
+    --------------------------------
+    和 ``require_superadmin`` 一个理由：直接敲 ``#/sim`` 或者 curl 那五个口照样打得到。
+    而这一格背后是真花钱的模型调用（``intent`` 一次 + 视觉一次），漏一次就是一次额度。
+    """
+    from common import tenant_features
+
+    async def _dep(request: Request) -> None:
+        if getattr(request.state, "tenant_source", "") != "session":
+            return
+        rec = tenant_of(request) or {}
+        if tenant_features.has(rec.get("capabilities", ""), key):
+            return
+        spec = tenant_features.FEATURES.get(key) or {}
+        raise HTTPException(
+            status_code=403,
+            detail=f"「{spec.get('label', key)}」这一格还没对「{rec.get('name', '这一家')}」"
+                   f"开放 —— 需要我方在「设置 → 租户与密钥」里勾上这一位。")
+    return _dep

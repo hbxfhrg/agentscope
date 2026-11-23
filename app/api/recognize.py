@@ -113,10 +113,15 @@ class AlarmConfig(BaseModel):
     """用户自定义告警配置（意图理解确认保存后的结构化规则）。"""
     focus_events: list[str] = Field(
         default_factory=list,
+        json_schema_extra={"x-item-max-chars": core.EVENT_LABEL_MAX_CHARS,
+                           "x-max-items": core.EVENT_MAX_COUNT},
         description="重点关注事件。标签不限于我方常见清单（人员进入/车辆出现等 7 条只是写法"
-                    "示例）——画面里识别得出的对象都能关注，如「火焰出现」「叉车进场」。")
+                    "示例）——画面里识别得出的对象都能关注，如「火焰出现」「叉车进场」。"
+                    "每条不超过 12 字、一条规则最多 20 条，这是形状闸门不是值域。")
     mute_events: list[str] = Field(
         default_factory=list,
+        json_schema_extra={"x-item-max-chars": core.EVENT_LABEL_MAX_CHARS,
+                           "x-max-items": core.EVENT_MAX_COUNT},
         description="勿扰事件。同上不限清单，树叶晃动、光影变化、镜头起雾这类写法都合法；"
                     "整类环境干扰也可以直接勾 mute_abstract。")
     # 环境/画面质量类干扰（镜头起雾、光线反光、风吹晃动）：不列具体事件，整类勿扰。

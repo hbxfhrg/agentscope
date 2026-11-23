@@ -71,13 +71,21 @@
   /* 设备预览 */
   .devbar{display:flex; flex-wrap:wrap; align-items:center; gap:7px; margin-bottom:8px;}
   .devbar .grow{flex:1;}
-  .shot{position:relative; border-radius:10px; overflow:hidden; background:#000; line-height:0;}
+  .shot{
+    position:relative; border-radius:10px; overflow:hidden; background:#000; line-height:0;
+    /* 空白处按住就是拉新框：这一下必须是横向拖动而不是滚页面。pointerdown 里的
+       preventDefault 管不住滚动，只有 touch-action 管得住 —— 代价是画面这一块本身
+       不再参与页面滚动，滚动请从卡片其余区域走（这份稿子是一屏卡片式布局，可接受）。
+       crosshair 配框上的 grab：光标按位置说出「在这儿按会动什么」。 */
+    touch-action:none; cursor:crosshair;
+    -webkit-touch-callout:none; user-select:none;
+  }
   .shot img{width:100%; display:block; user-select:none; -webkit-user-drag:none;}
-  .shot.draw{cursor:crosshair;}
   .rbox{
     position:absolute; border:2px dashed rgba(255,255,255,.75); border-radius:6px;
-    background:rgba(255,255,255,.06); cursor:pointer; touch-action:none;
+    background:rgba(255,255,255,.06); cursor:grab; touch-action:none;
   }
+  .rbox.drag{cursor:grabbing; border-style:solid;}
   .rbox.on{border:2px solid #14b8a6; background:rgba(20,184,166,.20);}
   .rbox .tag{
     position:absolute; left:-2px; top:-2px; transform:translateY(-100%);
@@ -86,10 +94,15 @@
   }
   .rbox.on .tag{background:#0f766e;}
   .rbox.tmp{border:2px solid #f59e0b; background:rgba(245,158,11,.18);}
-  /* 调整模式下的拉伸把手：四角 + 四边，白底深绿边，在抓图上看得清 */
+  /* 拉伸把手：只有四角。八个把手在手机上会打架 —— 30px 的透明热区要框宽 ≥ 60px 才不重叠，
+     而 375px 的画面里归一化 0.13 的区域只有 49px。角能表达全部四个自由度，边中点不做。
+     白点保持 12px 看得清，::before 撑出 28px 的命中区（按下时手指接触面直径约 30px）。 */
   .rbox .hd{
     position:absolute; width:12px; height:12px; box-sizing:border-box;
     background:#fff; border:2px solid #0f766e; border-radius:3px; touch-action:none;
+  }
+  .rbox .hd::before{
+    content:""; position:absolute; left:-8px; top:-8px; width:28px; height:28px;
   }
   .shotcap{display:flex; justify-content:space-between; gap:8px; font-size:11px; color:var(--ink3); margin-top:6px; line-height:1.5;}
   /* 推荐卡 */
@@ -218,7 +231,7 @@
   <aside class="side">
     <h1>AI 值守 · 告警设置模拟页</h1>
     <p>按《202609-AI服务-AI值守-项目需求及技术对接说明（委外）》§3.3 的两条用户配置链路做的移动端模拟界面：场景化配置（§3.3.1）与自然语言配置（§3.3.2，含 A/B/C 三种判断后处理）。</p>
-    <p>画面为宏视提供的真实抓图（双目 / 三目拼接图），候选区域框为演示值，可点选、拖动、手动框选。</p>
+    <p>画面为宏视提供的真实抓图（双目 / 三目拼接图），候选区域框为演示值，可以直接点选、拖动、拉角改大小，也可以在空白处拉出一个新框。</p>
     <p>值域与推荐模板优先读本机服务 <code>/api/ai/sim/scripts</code>、<code>/api/ai/recommend</code>；读不到时用代码默认值并标注「演示值域」。自然语言页签可切换「演示脚本 / 真实接口」。</p>
     <p>本页不写库、不下发设备；保存动作只展示将写入的契约字段。</p>
   </aside>
@@ -247,9 +260,6 @@
           <button class="chip small" id="devB" aria-pressed="false">三目 · 路口</button>
           <button class="chip small" id="devLocal" aria-pressed="false" title="选一张本机图片来测试画框：传得进本机服务就落到 uploads/ 目录（刷新不丢、可拿去推报警），传不进只在浏览器内存显示">本地图片</button>
           <input type="file" id="fileImg" accept="image/*" hidden>
-          <span class="grow"></span>
-          <button class="chip small" id="btnAdjust" aria-pressed="false">调整区域</button>
-          <button class="chip small" id="btnDraw" aria-pressed="false">手动框选</button>
         </div>
         <div class="shot" id="shot">
           <img id="shotImg" src="assets/双目-门店广场.jpeg" alt="设备抓图">
@@ -257,13 +267,14 @@
         </div>
         <div class="shotcap">
           <span id="shotCap">真实抓图 · 2025-06-06 12:12:55 · 宏视提供</span>
-          <span id="shotMode">点框 = 选中 / 取消</span>
+          <span id="shotMode">拖框 = 移动 · 拖角 = 改大小 · 空白处拉 = 新框 · 按住不动 = 改名</span>
         </div>
-        <p class="hint" id="regionHint">候选区域需你确认或调整后才生效；「调整区域」可拖动框，「手动框选」可在画面上拉一个新框。</p>
+        <p class="hint" id="regionHint">候选区域需你确认或调整后才生效。框随时可以直接拖、直接拉角改大小，不用先开任何开关。</p>
         <div class="chips" id="regionChips" style="margin-top:8px"></div>
         <div style="margin-top:8px; display:flex; gap:8px;">
           <button class="btn gray sm" id="btnRegionReset">重置候选区域</button>
           <button class="btn gray sm" id="btnRegionNone">全不选（整幅画面）</button>
+          <button class="btn gray sm" id="btnUndo" hidden>撤销上一次调整</button>
         </div>
       </section>
 
@@ -459,7 +470,7 @@ const S = {
   unsupported: DEFAULT_UNSUPPORTED.slice(), recommend: JSON.parse(JSON.stringify(DEFAULT_RECOMMEND)),
   valueSrc: "演示值域（代码默认）", live: false, mode: "demo",
   device: "a", regions: JSON.parse(JSON.stringify(DEVICES.a.regions)),
-  adjust: false, draw: false, customSeq: 0, renaming: null,
+  customSeq: 0, renaming: null, hist: [],
   local: {img: "", name: ""}, aiNote: "", aiBusy: false,
   scene: "商铺/门店",
   ev: {}, abstract: false, allDay: true, tStart: "22:00", tEnd: "08:00",
@@ -482,7 +493,8 @@ const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp
 function draft() {
   const focus = S.events.filter(e => S.ev[e] === "focus");
   const mute = S.events.filter(e => S.ev[e] === "mute");
-  const names = S.regions.filter(r => r.on).map(r => r.name);
+  const on = S.regions.filter(r => r.on);
+  const names = on.map(r => r.name);
   return {
     scene: S.scene,
     focus_events: focus,
@@ -490,6 +502,12 @@ function draft() {
     mute_abstract: S.abstract,
     time_range: S.allDay ? null : {start: S.tStart, end: S.tEnd},
     region: names.length ? names.join("、") : null,
+    /* 几何框跟着名字一起出去：后端 config.regions 收的是「拼接整图」的 0~1 归一化 bbox，
+       与 targets[].bbox 同一把尺子。页面只存百分比这一份，这里现算现换，不落第二份事实。
+       没勾选任何框时给 null —— 那一格在后端契约里就是「结果里不多 in_region，老形状零变化」。 */
+    regions: names.length ? on.map(r => ({name: r.name,
+      bbox: [r.x / 100, r.y / 100, (r.x + r.w) / 100, (r.y + r.h) / 100]
+        .map(v => +v.toFixed(4))})) : null,
   };
 }
 function trText(tr) {
@@ -520,18 +538,21 @@ document.addEventListener("click", e => {
 
 /* ---------- 设备预览与区域 ---------- */
 /* 拉伸把手：cx/cy 是把手在框上的位置（0~1），mx/my 指哪条边跟着动
-   （-1 左/上边动，+1 右/下边动，0 该轴不动）。对角锚定就靠这两个符号。 */
+   （-1 左/上边动，+1 右/下边动）。只留四角 —— 理由写在 .hd::before 那段样式里。 */
 const HANDLES = [
   {k: "nw", cx: 0, cy: 0, mx: -1, my: -1, cur: "nwse-resize"},
-  {k: "n", cx: .5, cy: 0, mx: 0, my: -1, cur: "ns-resize"},
   {k: "ne", cx: 1, cy: 0, mx: 1, my: -1, cur: "nesw-resize"},
-  {k: "e", cx: 1, cy: .5, mx: 1, my: 0, cur: "ew-resize"},
   {k: "se", cx: 1, cy: 1, mx: 1, my: 1, cur: "nwse-resize"},
-  {k: "s", cx: .5, cy: 1, mx: 0, my: 1, cur: "ns-resize"},
   {k: "sw", cx: 0, cy: 1, mx: -1, my: 1, cur: "nesw-resize"},
-  {k: "w", cx: 0, cy: .5, mx: -1, my: 0, cur: "ew-resize"},
 ];
 const MIN_REGION = 4; // 百分比下限：再小就点不中了
+/* 区域块数上限。这个数在后端只有一处定义（common/alarm_core.REGION_LIMIT），
+   接口按它拒、模型切候选按它截；这里必须同值，否则用户能拉出第 9 块再被保存打回。 */
+const MAX_REGION = 8;
+/* 一次按下到底是「点」还是「拖」：按位移判，不按时间判。手指接触面直径约 30 CSS px，
+   抬起时中心抖动常见 4~8 px —— 6 px 会把点选读成微移 1~2%，12 px 又让慢拖被读成点。 */
+const MOVE_TOL = 8;
+const HOLD_MS = 500;   // 按住不动这么久 = 改名（和拖动互斥：位移超过阈值就取消）
 /* 画面描述：双目/三目取预置；local 取用户选的图 —— 上传模式给服务里的地址，内存模式给 data URL */
 function deviceInfo() {
   if (S.device === "local") {
@@ -541,7 +562,7 @@ function deviceInfo() {
       : "只在浏览器内存 · 刷新会丢" + (L.why ? "（传不进服务：" + L.why + "）" : "");
     return {name: "本地图片", img: L.img,
       cap: "本地测试图 · " + L.name + (L.size ? " · " + L.size + " KB" : "") + " · " + where
-        + (L.uploaded ? " · 可让大模型认一次候选区域" : " · 用「手动框选」在图上拉框")};
+        + (L.uploaded ? " · 可让大模型认一次候选区域" : " · 在画面空白处拉框自己标")};
   }
   const d = DEVICES[S.device];
   return {name: d.name, img: d.img, cap: d.cap};
@@ -555,10 +576,6 @@ function renderShot() {
   $("devA").setAttribute("aria-pressed", String(S.device === "a"));
   $("devB").setAttribute("aria-pressed", String(S.device === "b"));
   $("devLocal").setAttribute("aria-pressed", String(S.device === "local"));
-  $("btnAdjust").setAttribute("aria-pressed", String(S.adjust));
-  $("btnDraw").setAttribute("aria-pressed", String(S.draw));
-  $("shot").classList.toggle("draw", S.draw);
-  $("shotMode").textContent = S.draw ? "在画面上按住拖动 = 新框" : (S.adjust ? "拖框 = 移动 · 拖白点 = 改大小" : "点框 = 选中 / 取消");
   renderRegionHint();
   const box = $("boxes");
   box.innerHTML = "";
@@ -569,21 +586,21 @@ function renderShot() {
     el.style.width = r.w + "%"; el.style.height = r.h + "%";
     el.dataset.id = r.id;
     el.innerHTML = '<span class="tag">' + esc(r.name) + (r.on ? " ✓" : "") + "</span>";
-    if (S.adjust) {
-      HANDLES.forEach(h => {
-        const hd = document.createElement("div");
-        hd.className = "hd";
-        hd.dataset.hd = h.k;
-        hd.style.left = "calc(" + (h.cx * 100) + "% - 6px)";
-        hd.style.top = "calc(" + (h.cy * 100) + "% - 6px)";
-        hd.style.cursor = h.cur;
-        el.appendChild(hd);
-      });
-    }
+    // 把手一直在：能不能动由「按在哪」决定，不再由一个开关决定
+    HANDLES.forEach(h => {
+      const hd = document.createElement("div");
+      hd.className = "hd";
+      hd.dataset.hd = h.k;
+      hd.style.left = "calc(" + (h.cx * 100) + "% - 6px)";
+      hd.style.top = "calc(" + (h.cy * 100) + "% - 6px)";
+      hd.style.cursor = h.cur;
+      el.appendChild(hd);
+    });
     box.appendChild(el);
   });
   renderRegionChips();
   rememberRegions();
+  $("btnUndo").hidden = !S.hist.length;
   renderSaveBar();
 }
 /* 候选区域这一栏的口径跟着图走：预置机位上那 5 个框是手工标的演示值，本地图片那一格
@@ -598,7 +615,7 @@ function renderRegionHint() {
   if (local) {
     $("regionHint").textContent = S.aiNote
       || "这张图还没有候选区域：按下面「识别候选区域」让大模型看一次（真的打一次视觉调用，实测约 7 秒），"
-         + "或用「手动框选」自己在图上拉框。";
+         + "或者在画面空白处按住拉一个框，自己标。";
     return;
   }
   $("regionHint").textContent = "预置机位的候选区域是演示值（宏视抓图上手工标的框）。要试真实识别：按「本地图片」"
@@ -661,14 +678,12 @@ function switchDevice(k) {
   if (S.device === k) return;
   S.device = k; S.customSeq = 0; S.renaming = null;
   S.regions = JSON.parse(JSON.stringify(DEVICES[k].regions));
-  S.adjust = false; S.draw = false; S.aiNote = ""; S.aiBusy = false;
+  S.aiNote = ""; S.aiBusy = false; S.hist = [];   // 撤销栈不跨机位
   if (k !== "local") { lsDel(LS_IMG); lsDel(LS_REG); }   // 他后来选了预置机位，重开就该停在预置机位上
   renderShot();
 }
 $("devA").addEventListener("click", () => switchDevice("a"));
 $("devB").addEventListener("click", () => switchDevice("b"));
-$("btnAdjust").addEventListener("click", () => { S.adjust = !S.adjust; if (S.adjust) S.draw = false; renderShot(); });
-$("btnDraw").addEventListener("click", () => { S.draw = !S.draw; if (S.draw) S.adjust = false; renderShot(); });
 /* 选本地图片测试，两条路，差别只在传不传得进本机服务：
    - 传得进：POST /api/upload 落到服务的 uploads/ 目录，画面走 GET /api/upload/<id>。
      file_id 记在 localStorage 里，所以刷新、重开、标签页被浏览器丢掉再捡回来还是那张图；
@@ -730,9 +745,9 @@ function useLocalImg(rec, wantAi) {
   const kept = readRegions(rec.id);
   S.regions = kept ? kept.regions : [];
   if (kept) S.customSeq = kept.seq || 0;
-  S.adjust = false; S.draw = false; S.aiBusy = false;
+  S.aiBusy = false; S.hist = [];
   S.aiNote = kept ? ("这些是这张图上一次框好的候选区域（图没变，没有再调一次大模型）。"
-      + "确认到想要的为止：点框选中/取消、拖框挪位置、✎ 改名、× 删除。") : "";
+      + "确认到想要的为止：点一下选中/取消、拖着框挪位置、拖角改大小、空白处拉新框、✎ 改名、× 删除。") : "";
   renderShot();
   // 只在「刚选完图」这一趟认一次：刷新页面 restores 同一张图时不能再默默烧一次视觉调用
   if (wantAi) recognizeRegions(rec);
@@ -741,9 +756,9 @@ function useMemoryImg(dataUrl, name, kb, why) {
   S.local = {img: dataUrl, name, size: kb, uploaded: false, why: why || ""};
   S.device = "local"; S.customSeq = 0; S.renaming = null;
   S.regions = [];
-  S.adjust = false; S.draw = false; S.aiBusy = false;
+  S.aiBusy = false; S.hist = [];
   S.aiNote = "这张只在浏览器内存里、没进服务的 uploads/，送不去识别区域（"
-    + (why ? "传不进服务：" + why : "离线打开且本机服务没起") + "）；可以用「手动框选」自己在图上拉框。";
+    + (why ? "传不进服务：" + why : "离线打开且本机服务没起") + "）；可以在画面空白处按住拉一个框，自己标。";
   renderShot();
   markPick({name, kb, type: "只在浏览器内存"});
 }
@@ -756,7 +771,7 @@ async function recognizeRegions(rec) {
   const run = ++aiRun;
   if (!rec || !rec.id) {
     S.aiNote = "";
-    shotFail("这张没传进服务的 uploads/，没法送去识别区域：用「手动框选」自己在图上拉框。");
+    shotFail("这张没传进服务的 uploads/，没法送去识别区域：在画面空白处按住拉一个框自己标。");
     return;
   }
   S.aiBusy = true;
@@ -776,7 +791,7 @@ async function recognizeRegions(rec) {
   if (run !== aiRun) return;        // 这一趟等的时候又换了一张图：旧结果不许盖上去
   if (!data) {
     S.aiNote = "";
-    shotFail("区域识别没成：" + why + "；框可以用「手动框选」自己在图上拉，或者再点一次「识别候选区域」。");
+    shotFail("区域识别没成：" + why + "；框可以在画面空白处自己拉，或者再点一次「识别候选区域」。");
     return;
   }
   const secs = (data.elapsed_ms / 1000).toFixed(1);
@@ -789,7 +804,7 @@ async function recognizeRegions(rec) {
   S.aiNote = S.regions.length
     ? "大模型看这张图给出 " + S.regions.length + " 个候选区域（真实调用，用时 " + secs
       + " 秒）。这是 AI 认的，不是你画的 —— 确认到想要的为止：点框选中/取消、拖框挪位置、✎ 改名、× 删除。"
-    : "大模型说这张图切不出可勾选的功能区（用时 " + secs + " 秒）：画面太平整或认不出来。用「手动框选」自己拉框。";
+    : "大模型说这张图切不出可勾选的功能区（用时 " + secs + " 秒）：画面太平整或认不出来。在画面空白处按住自己拉一个框。";
   renderShot();
 }
 async function uploadImg(f) {
@@ -844,7 +859,11 @@ $("btnRegionReset").addEventListener("click", () => {
 });
 $("btnRegionNone").addEventListener("click", () => { S.regions.forEach(r => r.on = false); renderShot(); });
 
-/* 框的交互：点选 / 拖动 / 拉新框 */
+/* 框的交互：按在哪就动什么。框内拖 = 移动，框角拖 = 改大小，空白处拖 = 新框，
+   按下没动就抬起 = 选中/取消，按住不动到 HOLD_MS = 改名。
+   以前「拖」和「拉新框」绑在两个开关上，开关本身才是歧义的来源：命中目标已经能分出
+   该动什么，剩下的只有「点还是拖」这一对歧义，那交给 8px 位移阈值判（手指抬起时的
+   中心抖动通常 4~8px），不需要用户先表达意图。 */
 (function () {
   const shot = $("shot");
   let drag = null;
@@ -852,72 +871,116 @@ $("btnRegionNone").addEventListener("click", () => { S.regions.forEach(r => r.on
     const r = shot.getBoundingClientRect();
     return {x: (e.clientX - r.left) / r.width * 100, y: (e.clientY - r.top) / r.height * 100};
   };
+  const paint = r => {
+    const el = $("boxes").querySelector('[data-id="' + r.id + '"]');
+    if (el) Object.assign(el.style, {left: r.x + "%", top: r.y + "%",
+                                     width: r.w + "%", height: r.h + "%"});
+  };
+  /* 每一笔真的动了之前先存一份：拖动只改本地状态（保存才生效、不打模型），
+     但手机上手指抖一下就把框挪走 3% 是常事，没有撤销入口会让人不敢直接拖。 */
+  const snapshot = () => {
+    S.hist.push(JSON.parse(JSON.stringify(S.regions)));
+    if (S.hist.length > 20) S.hist.shift();
+  };
+
   shot.addEventListener("pointerdown", e => {
     const p = pct(e);
     const boxEl = e.target.closest(".rbox");
-    if (S.draw) {
-      drag = {kind: "new", x0: p.x, y0: p.y, el: document.createElement("div")};
-      drag.el.className = "rbox tmp";
-      $("boxes").appendChild(drag.el);
+    const hdEl = e.target.closest(".hd");
+    drag = {sx: e.clientX, sy: e.clientY, px: p.x, py: p.y, moved: false, done: false, timer: null};
+    if (hdEl && boxEl) {
+      const r = S.regions.find(x => x.id === boxEl.dataset.id);
+      if (!r) { drag = null; return; }
+      drag.kind = "resize"; drag.r = r; drag.el = boxEl;
+      drag.h = HANDLES.find(x => x.k === hdEl.dataset.hd);
+      drag.start = {x: r.x, y: r.y, w: r.w, h: r.h};
     } else if (boxEl) {
       const r = S.regions.find(x => x.id === boxEl.dataset.id);
-      if (!r) return;
-      const hdEl = e.target.closest(".hd");
-      if (S.adjust && hdEl) {
-        drag = {kind: "resize", r, h: HANDLES.find(x => x.k === hdEl.dataset.hd),
-                x0: p.x, y0: p.y, start: {x: r.x, y: r.y, w: r.w, h: r.h}};
-      } else if (S.adjust) drag = {kind: "move", r, dx: p.x - r.x, dy: p.y - r.y, moved: false};
-      else drag = {kind: "tap", r, moved: false};
-    } else return;
+      if (!r) { drag = null; return; }
+      drag.kind = "box"; drag.r = r; drag.el = boxEl;
+      drag.dx = p.x - r.x; drag.dy = p.y - r.y;
+      drag.timer = setTimeout(() => {
+        if (drag && !drag.moved) { drag.done = true; S.renaming = r.id; renderShot(); }
+      }, HOLD_MS);
+    } else {
+      if (S.regions.length >= MAX_REGION) {
+        // 到顶了就在按下这一下说清楚，不让人白拉一个框再等保存打回
+        shotFail("最多 " + MAX_REGION + " 块区域（与后端同一处定义）：先删掉一块再拉新框。");
+        drag = null; return;
+      }
+      drag.kind = "new"; drag.rect = null;
+      drag.el = document.createElement("div");
+      drag.el.className = "rbox tmp";
+      $("boxes").appendChild(drag.el);
+    }
     try { shot.setPointerCapture(e.pointerId); } catch (err) { /* 合成指针事件无活跃指针 */ }
     e.preventDefault();
   });
   shot.addEventListener("pointermove", e => {
-    if (!drag) return;
+    if (!drag || drag.done) return;
+    if (!drag.moved) {
+      if (Math.abs(e.clientX - drag.sx) + Math.abs(e.clientY - drag.sy) <= MOVE_TOL) return;
+      drag.moved = true;
+      if (drag.timer) clearTimeout(drag.timer);   // 动过就不算长按
+      if (drag.kind !== "new") { snapshot(); drag.el.classList.add("drag"); }
+    }
     const p = pct(e);
     if (drag.kind === "new") {
-      const x = Math.min(drag.x0, p.x), y = Math.min(drag.y0, p.y);
-      const w = Math.abs(p.x - drag.x0), h = Math.abs(p.y - drag.y0);
+      const x = Math.min(drag.px, p.x), y = Math.min(drag.py, p.y);
+      const w = Math.abs(p.x - drag.px), h = Math.abs(p.y - drag.py);
       Object.assign(drag.el.style, {left: x + "%", top: y + "%", width: w + "%", height: h + "%"});
       drag.rect = {x, y, w, h};
     } else if (drag.kind === "resize") {
-      const s = drag.start, m = drag.h;
-      const dx = p.x - drag.x0, dy = p.y - drag.y0;
+      const s = drag.start, m = drag.h, r = drag.r;
       const cl = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-      if (m.mx === -1) { drag.r.x = cl(s.x + dx, 0, s.x + s.w - MIN_REGION); drag.r.w = s.x + s.w - drag.r.x; }
-      if (m.mx === 1) { drag.r.w = cl(s.w + dx, MIN_REGION, 100 - s.x); }
-      if (m.my === -1) { drag.r.y = cl(s.y + dy, 0, s.y + s.h - MIN_REGION); drag.r.h = s.y + s.h - drag.r.y; }
-      if (m.my === 1) { drag.r.h = cl(s.h + dy, MIN_REGION, 100 - s.y); }
-      const el = $("boxes").querySelector('[data-id="' + drag.r.id + '"]');
-      if (el) Object.assign(el.style, {left: drag.r.x + "%", top: drag.r.y + "%",
-                                      width: drag.r.w + "%", height: drag.r.h + "%"});
-    } else if (drag.kind === "move") {
-      drag.moved = true;
-      drag.r.x = Math.max(0, Math.min(100 - drag.r.w, p.x - drag.dx));
-      drag.r.y = Math.max(0, Math.min(100 - drag.r.h, p.y - drag.dy));
-      const el = $("boxes").querySelector('[data-id="' + drag.r.id + '"]');
-      if (el) { el.style.left = drag.r.x + "%"; el.style.top = drag.r.y + "%"; }
-    } else if (Math.abs(p.x - drag.x0 || 0) > 1) drag.moved = true;
+      const ddx = p.x - drag.px, ddy = p.y - drag.py;
+      if (m.mx === -1) { r.x = cl(s.x + ddx, 0, s.x + s.w - MIN_REGION); r.w = s.x + s.w - r.x; }
+      if (m.mx === 1) { r.w = cl(s.w + ddx, MIN_REGION, 100 - s.x); }
+      if (m.my === -1) { r.y = cl(s.y + ddy, 0, s.y + s.h - MIN_REGION); r.h = s.y + s.h - r.y; }
+      if (m.my === 1) { r.h = cl(s.h + ddy, MIN_REGION, 100 - s.y); }
+      paint(r);
+    } else {
+      const r = drag.r;
+      r.x = Math.max(0, Math.min(100 - r.w, p.x - drag.dx));
+      r.y = Math.max(0, Math.min(100 - r.h, p.y - drag.dy));
+      paint(r);
+    }
   });
   shot.addEventListener("pointerup", e => {
     if (!drag) return;
+    if (drag.timer) clearTimeout(drag.timer);
+    if (drag.done) { drag = null; return; }          // 长按已经把改名打开了
     if (drag.kind === "new") {
       drag.el.remove();
-      const r = drag.rect;
-      if (r && r.w > 3 && r.h > 3) {
+      const rc = drag.rect;
+      if (drag.moved && rc && rc.w > 3 && rc.h > 3) {
+        snapshot();
         S.customSeq += 1;
         S.regions.push({id: "c" + S.customSeq, name: "自定义区域" + S.customSeq,
-          x: +r.x.toFixed(1), y: +r.y.toFixed(1), w: +r.w.toFixed(1), h: +r.h.toFixed(1), on: true, custom: true});
+          x: +rc.x.toFixed(1), y: +rc.y.toFixed(1), w: +rc.w.toFixed(1), h: +rc.h.toFixed(1),
+          on: true, custom: true});
       }
-    } else if (drag.kind === "tap" && !drag.moved) {
-      drag.r.on = !drag.r.on;
-    } else if (drag.kind === "resize") {
+    } else if (!drag.moved) {
+      drag.r.on = !drag.r.on;                        // 点一下 = 选中/取消，一个像素都不挪
+    } else {
       ["x", "y", "w", "h"].forEach(k => { drag.r[k] = +drag.r[k].toFixed(1); });
     }
     drag = null;
     renderShot();
   });
-  shot.addEventListener("pointercancel", () => { if (drag && drag.el) drag.el.remove(); drag = null; renderShot(); });
+  shot.addEventListener("pointercancel", () => {
+    if (!drag) return;
+    if (drag.timer) clearTimeout(drag.timer);
+    if (drag.kind === "new" && drag.el) drag.el.remove();
+    drag = null;
+    renderShot();
+  });
+  $("btnUndo").addEventListener("click", () => {
+    if (!S.hist.length) return;
+    S.regions = S.hist.pop();
+    if (S.renaming && !S.regions.some(r => r.id === S.renaming)) S.renaming = null;
+    renderShot();
+  });
 })();
 
 /* ---------- 场景 / 推荐 / 事件 / 时间 ---------- */
@@ -1010,7 +1073,7 @@ $("btnSave").addEventListener("click", () => {
   $("layerSaved").querySelector("header b").textContent = "已保存";
   $("saveRestate").textContent = restate(d);
   $("saveJson").textContent = JSON.stringify(d, null, 2);
-  $("saveNote").textContent = "模拟保存：场景化配置的写库接口在需求文档 §7.1 的嵌入表格中，尚未拿到；此处只展示将写入的契约字段（scene / focus_events / mute_events / mute_abstract / time_range / region）。time_range 只填 start / end 两个钟点：跨天由「起点晚于终点」表示，我方在返回里补一格 cross_day 供界面直接渲染（true = 跨到次日），APP 不必填、回传了也不参与判定。";
+  $("saveNote").textContent = "模拟保存：场景化配置的写库接口在需求文档 §7.1 的嵌入表格中，尚未拿到；此处只展示将写入的契约字段（scene / focus_events / mute_events / mute_abstract / time_range / region / regions）。time_range 只填 start / end 两个钟点，且两位小时、两位分钟都要写满（跨天由「起点晚于终点」表示，我方在返回里补一格 cross_day 供界面直接渲染，APP 不必填、回传了也不参与判定）。region 与 regions 是同一件事的两种写法：前者是一句话提示，后者是勾选区域的几何框（bbox = [x1,y1,x2,y2]，按拼接整图 0~1 归一化，最多 8 块）；regions 只用来告诉我们每个目标落在哪块区域里，不参与任何过滤，是否推送由宏视规则引擎判断。";
   openLayer("layerSave");
 });
 $("btnConfirmSave").addEventListener("click", () => {

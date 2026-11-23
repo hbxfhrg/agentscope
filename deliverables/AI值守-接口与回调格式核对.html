@@ -440,7 +440,7 @@ HTTP 200
     <p class="legend">清单里只有 3 个场景，是因为目前只配了这 3 份推荐值；值域里的 10 个场景其余 7 个的推荐配置在你们那边（第 4 节要的材料第 2 份）。这几份推荐值现在是设置中心的热配置项 <code>ALARM_SCENES</code>，你们给口径后我们改配置，不用发版。</p>
   </div>
 
-  <h3><code>config</code> 就这六格<span class="tagline">接口一产出的规则 = 接口二入参里的 <code>config</code>，同一份结构</span></h3>
+  <h3><code>config</code> 就这七格<span class="tagline">接口一产出的规则 = 接口二入参里的 <code>config</code>，同一份结构；只有 <code>regions</code> 是例外——那一格由你们在告警请求里带，接口一不产出</span></h3>
   <table>
     <thead><tr><th>字段</th><th>类型</th><th>空值</th><th>口径</th></tr></thead>
     <tbody>
@@ -449,13 +449,14 @@ HTTP 200
       <tr><td><code>mute_events</code></td><td>string[]</td><td>空数组</td><td>勿扰事件，同一把尺子。允许和 <code>focus_events</code> 重合，重合时接口二会把两边命中都回给你并说明冲突</td></tr>
       <tr><td><code>mute_abstract</code></td><td>bool</td><td>false</td><td>用户说「起雾、反光、有人就不提醒」这类不带事件名的勿扰意图时置 true</td></tr>
       <tr><td><code>time_range</code></td><td>{start,end,cross_day}</td><td>null</td><td>「HH:MM」两个时刻；<b>start &gt; end 表示跨天</b>（<code>cross_day:true</code> 就是这个）。<b>你们推报警时只填 start / end</b>；<code>cross_day</code> 是我们在配置返回里补的展示格，随 start / end 现算，回传了也一律不看、不参与判定。全天不限制时整格为 null</td></tr>
-      <tr><td><code>region</code></td><td>string</td><td>null</td><td>现在只存得下一句话，识别时作为提示附加给模型。是「框」还是「一句话」是第 3 节第 5 条</td></tr>
+      <tr><td><code>region</code></td><td>string</td><td>null</td><td>一句话的区域描述，识别时作为提示附加给模型（原话是「优先关注该区域，但不局限于该区域」）。<b>它不过滤任何东西</b>；几何框在下面 <code>regions</code> 那一格，两者可以同时给</td></tr>
+      <tr><td><code>regions</code></td><td>{name,bbox}[]</td><td>null</td><td>区域的<b>几何框</b>，最多 8 块。<code>bbox = [x1,y1,x2,y2]</code>，<b>按报警图片整张算</b>（双目、三目这类多路画面拼接后的那一张）、0~1 归一化、左上角为原点，与我们返回的 <code>targets[].bbox</code> 同一把尺子，也收 0~1000 的相对坐标。<b>这一格只用来算「目标落在哪块区域里」，不参与任何过滤</b>：区域外的目标照样进 <code>detected_events</code>、照样可能命中关注事件，是否推送由你们判断。不传时结果里不出现 <code>in_region</code>，你们现有调用方读到的字段集合零变化；<code>bbox</code> 形状不合法（例如 x1 ≥ x2）直接回 <code>FIELD_MISSING</code> 并指出是第几块，不静默忽略——静默忽略会让所有目标都回「不在区域内」，那是一条错误结论</td></tr>
     </tbody>
   </table>
   <div class="callout ok">
     <b>前端不需要理解规则语义。</b>复述句 <code>confirm_text</code> 是我们按这份 <code>config</code> 现算的，改了规则就重新算；前端只负责原样显示，别自己拼「重点关注：」这类文案，否则以后加事件类型要两端一起改。
   </div>
-  <h3>一条规则能说到什么程度<span class="tagline">六格背后只有这六个维度；超出范围的，接口当场说清是「配不出来」还是「要你补一句」</span></h3>
+  <h3>一条规则能说到什么程度<span class="tagline">七格背后仍是那六个维度（<code>region</code> 与 <code>regions</code> 是同一件事的两种写法：一句话和一个框）；超出范围的，接口当场说清是「配不出来」还是「要你补一句」</span></h3>
   <table>
     <thead><tr><th>维度</th><th>说得出的</th><th>说不出时接口怎么回</th></tr></thead>
     <tbody>
@@ -1036,7 +1037,7 @@ HTTP 200
       <tr><td><code>dropped_events</code></td><td>string[]</td><td>模型认出来了、但不在我们值域内因而被削掉的标签。<b>正常情况是空数组</b>；非空就说明你们的标签表和我们的值域对不上，这是一个口径信号，不是「画面里什么都没发生」</td></tr>
       <tr><td><code>focus_hit</code></td><td>string[]</td><td><code>detected_events</code> 与请求 <code>config.focus_events</code> 的交集。没带 config 就是空数组</td></tr>
       <tr><td><code>mute_hit</code></td><td>string[]</td><td>同上，对 <code>mute_events</code> 取交集。允许和 <code>focus_hit</code> 同时非空</td></tr>
-      <tr><td><code>targets</code></td><td>object[]</td><td>每个目标三格，各管一件事：<code>label</code> 是什么、<code>bbox</code> 在画面哪儿、<code>confidence</code> 有多大把握。<b><code>bbox</code> 是位置，<code>confidence</code> 是把握度，两者都落在 0~1 但没有任何换算关系</b>。<code>bbox</code> = <code>[x1,y1,x2,y2]</code> 四个比例值（左上角 0,0、右下角 1,1，4 位小数），乘上你们自己的显示宽/高就是像素框</td></tr>
+      <tr><td><code>targets</code></td><td>object[]</td><td>每个目标三格，各管一件事：<code>label</code> 是什么、<code>bbox</code> 在画面哪儿、<code>confidence</code> 有多大把握。<b><code>bbox</code> 是位置，<code>confidence</code> 是把握度，两者都落在 0~1 但没有任何换算关系</b>。<code>bbox</code> = <code>[x1,y1,x2,y2]</code> 四个比例值（左上角 0,0、右下角 1,1，4 位小数），乘上你们自己的显示宽/高就是像素框。请求里带了 <code>config.regions</code> 时，每个目标再多两格：<code>in_region</code>（布尔，中心点是否落在任一区域内）与 <code>in_region_names</code>（命中的区域名，按你们配置区域的顺序，没命中就是空数组）；没带 <code>regions</code> 时这两格不出现</td></tr>
       <tr><td><code>summary</code></td><td>string</td><td>一句话描述这一帧。缺了会直接判失败（<code>FIELD_MISSING</code>），不会出现空串糊过去</td></tr>
       <tr><td><code>rationale</code></td><td>string</td><td>判断依据（看到了什么线索）。模型没给时为空串</td></tr>
       <tr><td><code>business_reason</code></td><td>string</td><td>命中归因的一句话，会把「命中关注」「同时命中勿扰」「不在时段内」都写清楚。<b>给人看的，不要拿去解析</b>；机器判断请读上面那几格数组</td></tr>
@@ -1110,13 +1111,13 @@ HTTP 200
   </table>
   <p class="legend">这张表能读出三件事：
   ① 三档的输入侧几乎一样（867~878），差别全在输出和单价上，所以<b>档位必须由 <code>model</code> 那一格带出来</b>，光给 token 数换算不成钱。
-  ② <b>切片对成本是乘法</b>：两片就是 <code>llm_calls: 2</code>，输入相加 1,294（比整图一次的 867 多一半，因为每片各自带一份提示词、但画面像素减半），输出 645，端到端 token 合计约为整图那次的 1.6 倍——而且并发占用也翻倍。你们要按片数预算 QPS 和量，别按条数。这一格要请求里带 <code>frame_layout</code> 才会走，入参形状在 <code>openapi.json</code> 里，不在这一版要你们定的 5 件之内。
+  ② <b>切片对成本是乘法</b>：两片就是 <code>llm_calls: 2</code>，输入相加 1,294（比整图一次的 867 多一半，因为每片各自带一份提示词、但画面像素减半），输出 645，端到端 token 合计约为整图那次的 1.6 倍——而且并发占用也翻倍。你们要按片数预算 QPS 和量，别按条数。这一格要请求里带 <code>frame_layout</code> 才会走，入参形状在接口文档（OpenAPI，交付前由我方现生成发出）里，不在这一版要你们定的 5 件之内。
   ③ <code>elapsed_ms</code> 从这一版起是<b>真打模型的实测</b>，可以拿来定你们的超时（这一批样张在 5.9~10.7 秒之间）；但这是我们本机一张白天的清晰样张，夜间、逆光、起雾那些帧的耗时和准确率还是要你们的真实抓图才能量出来，那就是第 4 节第 3 份材料。</p>
 </section>
 
 <section id="d">
   <h2><span class="no">3</span>要你们定的 5 件</h2>
-  <p class="lead">这 5 条不是我们拿不定主意，是<b>决定权在你们那边</b>——每条都写清楚现状、今天要定什么、我们的建议。定完我们当天就能改，除第 1 条以外都不动接口形状。</p>
+  <p class="lead">这 5 条不是我们拿不定主意，是<b>决定权在你们那边</b>——每条都写清楚现状、今天要定什么、我们的建议。定完我们当天就能改，除第 1 条以外都不动接口形状。<b>第 5 条（区域）你们已答复、我们也已实现</b>，那条下面写的是落地形状；其余四条仍待答复。</p>
 
   <div class="qcard">
     <h4><span class="idx">1</span>规则存在谁那儿，接口二从哪儿读</h4>
@@ -1180,17 +1181,18 @@ HTTP 200
   </div>
 
   <div class="qcard">
-    <h4><span class="idx">5</span><code>region</code> 是一句话还是一个框</h4>
+    <h4><span class="idx">5</span><code>region</code> 是一句话还是一个框 <span class="tagline">已定，11-23 双方确认并已实现</span></h4>
     <dl>
-      <dt>现状</dt>
-      <dd>规则里的 <code>region</code> 是一句自由文本，识别时作为提示附加给模型（「优先关注该区域，但不局限于该区域」）；另外有一条单独的口 <code>POST /api/ai/regions</code> 能从一张图给出候选区域的名字和框（<code>name</code> + 0~1 归一化 <code>bbox</code>），<b>但那个框现在存不进规则</b>。</dd>
-      <dd class="src">app/common/alarm_core.py:397（region 作为提示） · app/api/regions.py:34-40（候选区域接口）</dd>
-      <dt>要定</dt>
-      <dd>用户在图上框好区域后，规则里传什么：只传我们给的区域名（「门口」）、传框（bbox 坐标）、还是一句话描述。</dd>
-      <dt>我们的建议</dt>
-      <dd>先按<b>「名字 + 框都传」</b>做：接口二加一个 <code>region_bbox</code>（4 个 0~1 小数），我们把它和名字一起送进模型，认不出功能区时退回只用名字。
-      只传名字会丢精度——同店两台机器位不一样，「门口」在画面上位置不同；只传框则在画外场景（用户口头说「看后院」）没法表达。
-      这条要你们表态是因为：加字段等于改接口形状，前端选框的交互也在你们那边。</dd>
+      <dt>你们的答复</dt>
+      <dd>区域只做关注提示，<b>不做硬性过滤</b>；我们把事件标签和「目标是否落入区域」的结果给你们，是否推送由你们判断。</dd>
+      <dt>已落地的形状</dt>
+      <dd>入参 <code>config.regions</code>：<code>[{name, bbox}]</code>，最多 8 块，<code>bbox</code> 按报警图片整张（多路画面拼接后那张）算、0~1 归一化，与 <code>targets[].bbox</code> 同一把尺子。
+      出口 <code>targets[].in_region</code>（布尔）与 <code>targets[].in_region_names</code>（命中的区域名，按配置顺序）。
+      判据是<b>目标框中心点</b>是否落在区域内。两格都加在已有字段内部，所以顶层字段清单没变，回调体与查询出口一起带出去。
+      <code>region</code> 那句自由文本照旧作为提示送模型，两者可以同时给；<code>POST /api/ai/regions</code> 给的候选框现在能随 <code>regions</code> 一起带进来了。</dd>
+      <dd class="src">app/common/alarm_core.py:998（regions_of） · app/common/alarm_core.py:1020（in_regions） · app/api/recognize.py:58（Region） · app/api/recognize.py:81（config.regions）</dd>
+      <dt>没做、但可以加的</dt>
+      <dd>「目标框与区域的重叠比例」这类更细的位置度量。没默认做，是因为那个阈值属于你们的业务规则，由我们在识别层替你们定不合适；要的话新增一格，不动上面任何一项。</dd>
     </dl>
   </div>
 </section>

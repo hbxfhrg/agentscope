@@ -137,20 +137,25 @@ async def clarify_scope(ctx: dict) -> StepResult:
       requires=["clarify_scope"])
 async def clarify_time(ctx: dict) -> StepResult:
     draft = ctx["clarify_scope"]["draft"]
-    if draft.get("time_range"):
-        # 用户第一句就把时间说了，这一步没惊动模型：写 0 次而不是不给这格，
-        # 「确实没花钱」和「这一路没记账」在报表上得是两个值。
-        return StepResult.success({"draft": draft, "clarified": False, "note": "",
-                                   "usage": {"calls": 0}}, valuetype="json")
     # 只说了代称（打烊后、凌晨、上班时间…）时不再追问：按宏视 11-23 给的那张默认值表先填上，
     # 把「按 X 默认取 Y，要改直接说」写进 note，让下一屏一定念得出来。
-    # 句子里已经有钟点就绝不套 —— 「晚上10点后」不能被"晚上"两个字拽成 18:00~22:00。
+    # 这一步排在「模型给了时间就用」之前。上线当天本机就撞出这一条：同一句
+    # 「打烊后有人进店提醒我」，模型一会儿回 null（走查表、note 发得出去），一会儿自己编一个
+    # 窗口（直接进确认屏、note 没了）—— 表是宏视定的默认值，模型猜的那一格没有出处，
+    # 不能让用户看到的是「模型随口填的钟点」。
+    # 反过来，句子里有钟点（8点、19:30）时 alias_tr 一律回 None，那条路仍归模型：
+    # 「晚上10点后」不能被"晚上"两个字拽成 18:00~22:00。
     tr, word, inote = core.alias_tr(ctx.get("text") or "")
     if tr:
         return StepResult.success(
             {"draft": dict(draft, time_range=tr), "clarified": True, "alias": word,
              "note": core.alias_note(word, tr, inote, core.normalize_lang(ctx.get("lang"))),
              "answer": "", "usage": {"calls": 0}}, valuetype="json")
+    if draft.get("time_range"):
+        # 用户第一句就把时间说了，这一步没惊动模型：写 0 次而不是不给这格，
+        # 「确实没花钱」和「这一路没记账」在报表上得是两个值。
+        return StepResult.success({"draft": draft, "clarified": False, "note": "",
+                                   "usage": {"calls": 0}}, valuetype="json")
     decision = ctx.get("__decision__")
     if decision is None:
         raise FlowSuspend(core.ui_text("ask_time", core.normalize_lang(ctx.get("lang"))),

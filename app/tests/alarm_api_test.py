@@ -418,6 +418,31 @@ class IntentContractTest(_AlarmBase):
         self.assertIsNone(data["config"]["time_range"])
         self.assertNotIn("note", data, "没套默认值就不该有那一格（老形状零变化）")
 
+    async def test_the_table_beats_a_window_the_model_guessed(self) -> None:
+        """模型自己编了窗口时也按宏视那张表填，并且 note 照样发出去。
+
+        上线当天本机撞的就是这一条：同一句「打烊后有人进店提醒我」，模型一会儿回 null
+        （走查表），一会儿回 08:00~12:00（直接进确认屏、note 消失）。「我方替用户填的默认值」
+        和「模型猜的值」在用户屏幕上必须长得一样但出处不一样 —— 出处只有表那一份。
+        """
+        chat = self.script_chat(_intent_json(time_range={"start": "08:00", "end": "12:00"}))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "打烊后有人进店提醒我", "session_id": "sess-alias-guess"}))
+        self.assertEqual(data["config"]["time_range"],
+                         {"start": "22:00", "end": "08:00", "cross_day": True},
+                         "代称的默认值来自表，不来自模型的猜测")
+        self.assertIn("打烊后", data["note"])
+        self.assertIn("要改的话直接说改成几点到几点", data["note"])
+        self.assertEqual(chat.n, 1)
+
+        # 反向：用户说了钟点，表一律让路（这一句里的 8 点是用户给的）
+        self.script_chat(_intent_json(time_range={"start": "20:00", "end": "08:00"}))
+        got = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "打烊后到早上8点之间有人进店就提醒我", "session_id": "sess-alias-clock"}))
+        self.assertEqual(got["config"]["time_range"],
+                         {"start": "20:00", "end": "08:00", "cross_day": True})
+        self.assertNotIn("note", got, "有钟点时不查表，也就不该有「按默认值填」这句话")
+
     async def test_a_question_is_answered_and_nothing_is_saved(self) -> None:
         """「货架下面有人能看到吗」是问能力：答一句 + 给「先不设」，不存配置、不打模型。
 

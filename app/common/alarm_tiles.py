@@ -31,7 +31,7 @@ from typing import Any, Awaitable, Callable
 import httpx
 
 from common import error_codes as ec
-from common import uploads
+from common import settings, uploads
 
 #: 一条报警最多切成几片。双目/三目/四目是值守摄像头的现有形态；再多的画面既不可能是
 #: 同一台设备，也只能是把好几台拼在一张图上，那种图按多台设备分别上报才对。
@@ -174,19 +174,39 @@ def slice_frame(data: bytes, rows: int, cols: int) -> tuple[list[bytes], list[li
 
     ``convert("RGB")`` 是为 PNG 带 alpha、灰度图这类存不回 JPEG 的输入：存不回 JPEG 的话
     视觉网关只会回一句图片无法解析，而原因出在我们这一步。
+
+    **先按像素拒，再解码**：这一步占的是内存，不是磁盘。字节闸门（``MAX_IMAGE_BYTES``）
+    量的是编码后的大小，一张 0.3 MB 的 PNG 可以有 1 亿像素、解码要吃 286 MB，字节上完全
+    合规。所以这里在 ``load()`` 之前先读 ``src.size``（PIL 只看文件头，不解码）比一遍
+    :data:`settings` 里那格「多目切片允许的最大像素」，超了当场 ``IMAGE_UNAVAILABLE`` ——
+    宁可拒一条，也不让 worker 线程把整台机器吃满。PIL 自带的 8900 万阈值不能用：它超限时
+    只发一条警告，图照样解，等于没拦。
+
+    图像对象一律 ``with`` 关掉。今天靠引用计数也会释放（实测 400 次切片后存活对象为 0），
+    但异常路径与引用环会把释放时机交给 GC；栅格是原生内存，早一毫秒关比赌 GC 时机好。
     """
     from PIL import Image  # 只有真走多目这一路才需要，单画面路径不碰这个依赖
 
-    src = Image.open(io.BytesIO(data))
-    src.load()
-    rects = tile_rects(*src.size, rows, cols)
-    pieces = []
-    for (x0, y0, rw, rh) in rects:
+    limit = int(settings.get_int("ALARM_MAX_FRAME_PIXELS"))
+    with Image.open(io.BytesIO(data)) as src:
         w, h = src.size
-        crop = src.crop((int(x0 * w), int(y0 * h), int((x0 + rw) * w), int((y0 + rh) * h)))
-        buf = io.BytesIO()
-        crop.convert("RGB").save(buf, format="JPEG", quality=_TILE_QUALITY)
-        pieces.append(buf.getvalue())
+        pixels = w * h
+        if pixels > limit:
+            raise ec.AlarmError(
+                ec.IMAGE_UNAVAILABLE,
+                f"抓图像素 {pixels / 1e6:.0f}M（{w}×{h}）超过切片上限 "
+                f"{limit / 1e6:.0f}M；解码要占约 {pixels * 3 / 1048576:.0f} MB 内存，"
+                "请设备侧先压缩再推（模型侧每图最多 1678 万像素，超出部分本来也不参与识别）")
+        src.load()
+        rects = tile_rects(w, h, rows, cols)
+        pieces = []
+        for (x0, y0, rw, rh) in rects:
+            box = (int(x0 * w), int(y0 * h), int((x0 + rw) * w), int((y0 + rh) * h))
+            buf = io.BytesIO()
+            with src.crop(box) as crop:
+                with crop.convert("RGB") as rgb:
+                    rgb.save(buf, format="JPEG", quality=_TILE_QUALITY)
+            pieces.append(buf.getvalue())
     return pieces, rects
 
 

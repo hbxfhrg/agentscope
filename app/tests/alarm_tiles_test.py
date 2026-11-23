@@ -179,6 +179,56 @@ class SliceFrameTest(unittest.TestCase):
         self.assertLess(seen[2][0], seen[3][0])
         self.assertEqual([s[0] for s in seen], sorted(s[0] for s in seen))
 
+    def test_a_frame_bigger_than_the_pixel_gate_is_refused_before_decode(self):
+        """字节合规、像素超限：必须在看文件头时就拒掉，不能解完才发现吃了几百 MB。
+
+        造一张 0.3 MB 左右的纯色 PNG（10000×10000 = 1 亿像素，实测解码占 286 MB）——
+        字节闸门对它毫无办法。这一条钉的就是「内存被一条报文撑满」那个形态。
+        """
+        from PIL import Image
+
+        im = Image.new("RGB", (10000, 10000), (9, 9, 9))
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        data = buf.getvalue()
+        self.assertLess(len(data), tiles.MAX_FRAME_BYTES, "字节上它是合规的，才说明问题在像素")
+        with self.assertRaises(ec.AlarmError) as ctx:
+            tiles.slice_frame(data, 3, 1)
+        self.assertIn(ec.IMAGE_UNAVAILABLE, ctx.exception.as_text())
+        self.assertIn("超过切片上限", str(ctx.exception))
+
+    def test_the_pixel_gate_is_hot(self):
+        """上限是设置中心那一格，改完立刻生效（真三目样张 0.69M 像素，卡在它两侧试）。"""
+        data = _frame(3, 1, 640, 360)          # 640×1080 = 691,200 px
+        self.assertEqual(len(tiles.slice_frame(data, 3, 1)[0]), 3)
+        os.environ["ALARM_MAX_FRAME_PIXELS"] = "500000"
+        try:
+            with self.assertRaises(ec.AlarmError) as ctx:
+                tiles.slice_frame(data, 3, 1)
+            self.assertIn("超过切片上限", str(ctx.exception))
+        finally:
+            os.environ.pop("ALARM_MAX_FRAME_PIXELS", None)
+        self.assertEqual(len(tiles.slice_frame(data, 3, 1)[0]), 3, "摘掉 env 就该回到默认档")
+
+    def test_repeated_slicing_leaves_no_image_objects_behind(self):
+        """切片不累积内存：几百次之后不该有 PIL 图像对象还挂在引用链上。
+
+        ``slice_frame`` 里所有图像对象都在 with 块内；这条把「回收」这件事钉成回归，
+        以后谁把 with 改回裸 Image.open（栅格释放交给 GC 时机），这里会红。
+        """
+        import gc
+
+        from PIL import Image
+
+        data = _frame(3, 1, 640, 360)
+        for _ in range(300):
+            pieces, _rects = tiles.slice_frame(data, 3, 1)
+            urls = [tiles.data_url(x) for x in pieces]
+            del pieces, urls
+        gc.collect()
+        live = [o for o in gc.get_objects() if isinstance(o, Image.Image)]
+        self.assertEqual(live, [], f"残留 {len(live)} 个 PIL 图像对象")
+
     def test_png_with_alpha_still_survives_the_slice(self):
         """PNG 带 alpha、灰度图存不回 JPEG；不 convert("RGB") 的话网关只回一句图片无法解析，
         而原因出在我们这一步。"""

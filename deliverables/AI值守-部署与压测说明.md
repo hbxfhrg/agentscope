@@ -300,7 +300,7 @@ location /api/ {
 
 ## 九、运行参数：改哪一项要重启
 
-设置中心一共 55 项，分 9 组。45 项标着热生效（最迟 5 秒），**10 项必须重启才认**，它们是
+设置中心一共 56 项，分 9 组。46 项标着热生效（最迟 5 秒），**10 项必须重启才认**，它们是
 「常驻协程在构造时就吃掉的参数」，改了不改进程等于没改。要重启的是这 10 项：
 
 | 组 | 必须重启的项（默认值） |
@@ -308,17 +308,23 @@ location /api/ {
 | 执行 | `FLOW_WORKER_CONCURRENCY`(3)、`FLOW_LEASE_SECS`(120s)、`FLOW_POLL_INTERVAL`(0.5s)、`FLOW_PROGRESS_FLUSH`(0.25s)、`FLOW_SWEEP_INTERVAL`(30s)、`FLOW_SHUTDOWN_DRAIN_SECS`(10s)、`FLOW_RUNTIME`(on) |
 | 回调 | `CALLBACK_TIMEOUT`(10s)、`CALLBACK_POLL_INTERVAL`(2.0s)、`CALLBACK_BATCH`(20 条) |
 
-其余 45 项里，除了本节末那一个例外，都在页面上改完就生效，包括容易以为要重启的那几项：
+其余 46 项里，除了本节末那一个例外，都在页面上改完就生效，包括容易以为要重启的那几项：
 模型档位（`DASHSCOPE_MODEL`、`DASHSCOPE_VL_MODEL`、`TAG_LLM_MODEL`、`PROMPT_PARSE_MODEL`）、
 `API_KEY`、`CALLBACK_SIGN_SECRET`、重试退避表、存储阈值
 （`FLOW_RESULT_INLINE_MAX` 8192 字节等三项）、保留窗口（事件 7 天 / 步骤正文 7 天 / 终态任务
 30 天 —— sweeper 每轮先 `settings.load()` 再清理，所以这三个窗口是真热的）。
 
-「AI值守」那一组四项都是热的，其中三项**默认不启用**，部署完要按现场口径填：
+「AI值守」那一组五项都是热的，其中三项**默认不启用**，部署完要按现场口径填：
 `ALARM_TIMEZONE`（留空 = 认 `captured_at` 自带的偏移；宏视统一给 UTC 就必须填设备所在时区，
 否则时段窗整体偏 8 小时）、`ALARM_FALLBACK_MODEL` 与 `ALARM_VL_FALLBACK_MODEL`（留空 = 主档
 打不通就按七类异常码出去，不换档）。`ALARM_QUEUE_WARN` 默认 20 条，判据是**待跑 + 在跑**，
 达到就在识别回执里带 `throttle: true` 与两个队列数；它不是限流闸门，任务照样登记照样跑。
+
+`ALARM_MAX_FRAME_PIXELS` 默认 5000 万像素，**默认就启用**，是内存护栏不是业务口径：双目三目
+这类拼接图要先由我方下载并解码成像素才能切，占的是内存，而字节闸门（8 MB）对此无效——一张
+0.3 MB 的 PNG 可以是 1 亿像素、解码要吃 286 MB。超过这一格就当场 `IMAGE_UNAVAILABLE`，
+不等解码。上限取百炼视觉侧每图最大值 1678 万像素的三倍：真实抓图（含 8000×6000 这种）都在
+它以下，够不着的只有畸形图。要调就在页面上调，改完立刻生效。
 
 有一项是例外，页面上能改、也确实标着热生效，但常驻协程只从进程环境读它：
 `FLOW_EVENT_PURGE_EVERY`（每 N 轮清一次，默认 20）。判据在

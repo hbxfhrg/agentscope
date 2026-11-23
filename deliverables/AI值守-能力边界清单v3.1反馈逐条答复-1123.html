@@ -1,0 +1,203 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 值守 · 能力边界清单 v3.1 会议反馈逐条答复（11-23）</title>
+<style>
+:root{--ink:#12181c;--muted:#5c6b73;--line:#dfe5e3;--teal:#0f766e;--soft:#f7faf9;--amber:#b45309;--amber-soft:#fdf3e3}
+*{box-sizing:border-box}body{margin:0;padding:26px 18px 60px;font:15px/1.7 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink)}
+.wrap{max-width:1080px;margin:0 auto}h1{font-size:21px;margin:0 0 6px}
+h2{font-size:16px;margin:26px 0 6px;padding-bottom:5px;border-bottom:2px solid var(--line)}
+h2 .n{float:right;font-size:12.5px;color:var(--muted);font-weight:400}
+p{margin:6px 0}.reply{border-left:4px solid var(--teal);background:var(--soft);padding:8px 12px;border-radius:0 8px 8px 0;font-size:14px}
+table{border-collapse:collapse;width:100%;font-size:12.8px;margin:8px 0}th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+th{background:var(--soft)}.sub{color:var(--muted);font-size:13px}
+.todo{border-left:4px solid var(--amber);background:var(--amber-soft);padding:9px 12px;border-radius:0 8px 8px 0}
+code{font-family:ui-monospace,Consolas,monospace}
+</style></head><body><div class="wrap">
+<h1>能力边界清单 v3.1 会议反馈 · 逐条答复</h1>
+<p class="sub">你们在表里标了【】/需确认/需验证/复核/改判的一共 71 行，按类逐条答复。今天口径的两处大变化已经落进这一版：<b>事件标签不再封闭</b>（认出什么就输出什么，也能直接设关注/勿扰）、<b>拼接图整张按一张算一次</b>（双目三目四目都不拆，一条报警一次视觉调用）。</p>
+
+<h2>改判<span class="n">9 行 · 已落地，阈值待你们确认</span></h2>
+<p class="reply">已按「能识别，受精度/条件影响」落地：事件标签不再是封闭清单，画面里认出什么就输出什么、也能直接设成关注或勿扰；同时新增「低于 0.50 置信度就在归因里写明疑似」这条（阈值是设置项，改它不用发版）。结论仍按建议位发出，推不推由你们规则引擎判。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>04 歧义类 A</td><td>1</td><td>财物状态/细动作</td><td>细动作小目标，可判但易漏；复核：不行；v2.9改判：能识别，受精度/条件影响</td><td>钱箱开启/拔充电枪告诉我</td></tr>
+<tr><td>04 歧义类 A</td><td>5</td><td>牲畜倒地</td><td>躺卧与倒地难分；复核：不行；v2.9改判：能识别，受精度/条件影响</td><td>牛倒在地里</td></tr>
+<tr><td>04 歧义类 A</td><td>6</td><td>方言俚语</td><td>聊天姿态可判，偷懒要基线；复核：不行；v2.9改判：能识别，受精度/条件影响</td><td>员工在偷懒/聊天</td></tr>
+<tr><td>04 歧义类 A</td><td>11</td><td>方言俚语</td><td>俚语可理解，但对应哪个画面行为要定义；复核：不行；v2.9改判：能识别，受精度/条件影响</td><td>有人在摸鱼</td></tr>
+<tr><td>04 歧义类 A</td><td>12</td><td>动火作业监护</td><td>弧光可判，「没人监护」要人数关系；复核：不行；v2.9改判：能识别，受精度/条件影响</td><td>有人电焊，没人看着提醒我</td></tr>
+<tr><td>04 歧义类 A</td><td>18</td><td>声音识别</td><td>玻璃碎裂可见，狗叫要音频；复核：不行；v2.9改判：能识别，受精度/条件影响</td><td>玻璃碎了/狗叫告诉我</td></tr>
+<tr><td>04 歧义类 A</td><td>19</td><td>敏感图片额外合规过滤</td><td>内容审查可做，法规口径要人定；复核：不行；v2.9改判：能识别，受精度/条件影响</td><td>要求按海外某地方法规做额外图片审查</td></tr>
+<tr><td>04 歧义类 A</td><td>25</td><td>电动车入梯/轿厢困人</td><td>困人要「梯停＋有人」推断；复核：不行；v2.9改判：能识别，受精度/条件影响</td><td>电梯困人了提醒我</td></tr>
+<tr><td>04 歧义类 A</td><td>28</td><td>财物状态/细动作</td><td>涂鸦姿态可判，破坏要过程；复核：不行；v2.9改判：能识别，受精度/条件影响</td><td>有人涂鸦/破坏提醒</td></tr>
+</tbody></table>
+
+<h2>消防<span class="n">2 行 · 已落地</span></h2>
+<p class="reply">「火焰出现」「烟雾出现」今天已实测能出标签、能命中关注（真模型、真调用，非推断）。重点推送按会上你们说的由你们按标签自行判，我方不加「消防不受勿扰」这类特权；接口文案里那句「不受勿扰时段限制」已从清单撤掉。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>02 支持类 S</td><td>1</td><td>火焰/烟雾消防告警</td><td>需要确认重点事项（消防是否重点推送）；火＋烟可判；「第一时间」是推送时效，不属模型；复核：「第一时间」</td><td>仓库着火第一时间提醒</td></tr>
+<tr><td>02 支持类 S</td><td>67</td><td>火焰/烟雾消防告警</td><td>明火特征明显；初起小火易漏【文案需要提示：夜间可能会遗漏或者误报】</td><td>看到明火马上通知我</td></tr>
+</tbody></table>
+
+<h2>油烟烟雾<span class="n">2 行 · 待你们给样张</span></h2>
+<p class="reply">区分与提示已写进模型判据；但**要下结论必须有后厨真样张** —— 我们手上没有油烟/蒸汽场景的图，现在只能给「按疑似 + 提示」，不能宣称分得准。请给 10~20 张后厨图（含炒菜、蒸汽、真实明火各一档）。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>02 支持类 S</td><td>14</td><td>油烟与烟雾区分</td><td>油烟与烟雾可分，需明确提示【油烟和烟雾进一步验证】【提示词文案需写明】</td><td>后厨油烟大别当成报警</td></tr>
+<tr><td>02 支持类 S</td><td>15</td><td>油烟与烟雾区分</td><td>油烟与烟雾可分，需明确提示【油烟和烟雾进一步验证】</td><td>炒菜的烟不算</td></tr>
+</tbody></table>
+
+<h2>夜间红外<span class="n">2 行 · 已落地，阈值待确认</span></h2>
+<p class="reply">夜间红外黑白的情况已进判据：拿不准时标签照给、置信度压低，归因里写明「疑似」。确认阈值取 0.50 是否合适（低于它就算不确定）。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>02 支持类 S</td><td>18</td><td>婴儿趴睡</td><td>面部遮挡可判【文案提醒夜间不清晰会有误报】</td><td>婴儿捂到了通知我</td></tr>
+<tr><td>02 支持类 S</td><td>19</td><td>婴儿趴睡</td><td>睡姿可判【文案提醒夜间不清晰会有误报】</td><td>宝宝趴着睡要提醒我</td></tr>
+</tbody></table>
+
+<h2>计数聚集<span class="n">2 行 · 已落地，默认 {cm} 人待你们确认</span></h2>
+<p class="reply">聚集已按「形态 + 人数」两个条件写进判据，人数默认 3 人及以上且彼此挨着；分散在各处不算聚集。精确人数/车辆数仍按疑似（遮挡、密集、远近都会误判），阈值与「很多人」这类模糊说法都要在澄清里定数。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>02 支持类 S</td><td>101</td><td>数字写法/口径</td><td>写法归一无碍</td><td>门口超过5个人/五个人（两种写法）</td></tr>
+<tr><td>02 支持类 S</td><td>102</td><td>数量模糊</td><td>引导数量；围观聚集可判</td><td>门口聚集围观告诉我【怎么算聚集这个定义（形态+数量）】</td></tr>
+</tbody></table>
+
+<h2>按屏设规则<span class="n">5 行 · 口径已定，用法待你们确认</span></h2>
+<p class="reply">整张图按一张算一次之后（双目、三目、四目都不拆），我方不再有「第 N 片」这个概念；画面顺序按你们会上说的固定为纵向 1、2、3。要只管某一路，请用区域框表达（<code>config.regions</code> 的 bbox 按整张图 0~1），我方回 <code>in_region</code> 供你们按屏/按块分流。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>02 支持类 S</td><td>27</td><td>「第 N 个画面」指哪个屏</td><td>需约定画面顺序（需确认）固定的：双目：上下、3目，有序号。</td><td>最后一个格子有人就报</td></tr>
+<tr><td>02 支持类 S</td><td>28</td><td>「第 N 个画面」指哪个屏</td><td>需约定画面顺序（需确认）</td><td>第 2 个画面有人就提醒</td></tr>
+<tr><td>02 支持类 S</td><td>54</td><td>按屏单独设勿扰</td><td>勿扰在规则侧</td><td>第 3 个画面不用提醒</td></tr>
+<tr><td>02 支持类 S</td><td>55</td><td>按屏单独设勿扰</td><td>勿扰在规则侧</td><td>这个画面别报我</td></tr>
+<tr><td>02 支持类 S</td><td>92</td><td>按屏单独设勿扰</td><td>按画面内容认哪屏可行</td><td>对着马路那屏的动静别推</td></tr>
+</tbody></table>
+
+<h2>规则侧勿扰<span class="n">9 行 · 已落地</span></h2>
+<p class="reply">勿扰、时段取反、非标签对象（行李箱/购物袋/鞋子/光影/树叶）这类**不推**的判断都在规则侧，我方按设置过滤并留痕，不改识别结论。今天新增的一点：这些写法不再受事件清单限制。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>02 支持类 S</td><td>42</td><td>否定时段</td><td>时段取反在规则侧</td><td>白天不用管，其他时间都要报</td></tr>
+<tr><td>02 支持类 S</td><td>59</td><td>时段/事件勿扰</td><td>时段＋勿扰都在规则侧</td><td>白天路过的车和人都别推</td></tr>
+<tr><td>02 支持类 S</td><td>60</td><td>时段/事件勿扰</td><td>时段在规则侧</td><td>这个时间段内不用通知我</td></tr>
+<tr><td>02 支持类 S</td><td>76</td><td>目标事件型勿扰</td><td>勿扰在规则侧</td><td>猫路过别给我发消息</td></tr>
+<tr><td>02 支持类 S</td><td>77</td><td>目标事件型勿扰</td><td>购物车可认；忽略在规则侧</td><td>购物车出现了忽略</td></tr>
+<tr><td>02 支持类 S</td><td>88</td><td>非标签对象勿扰</td><td>勿扰在规则侧</td><td>行李箱不用提醒</td></tr>
+<tr><td>02 支持类 S</td><td>89</td><td>非标签对象勿扰</td><td>勿扰在规则侧</td><td>购物袋出现不用报</td></tr>
+<tr><td>02 支持类 S</td><td>90</td><td>非标签对象勿扰</td><td>勿扰在规则侧</td><td>鞋子摆在那儿别管</td></tr>
+<tr><td>02 支持类 S</td><td>104</td><td>目标事件型勿扰</td><td>勿扰在规则侧</td><td>门口的包裹不用提醒我</td></tr>
+</tbody></table>
+
+<h2>误报过滤<span class="n">3 行 · 已落地</span></h2>
+<p class="reply">这三条今天有两处变硬：① 写法不再受事件清单限制，「树叶晃动」「光影变化」「飞虫」直接就能设成勿扰；② 低置信度会在归因里写明「疑似」（阈值 0.50，设置项热生效）。近景飞虫可辨、糊成黑影时易误，这句已经写进判据而不是等人排障才发现。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>02 支持类 S</td><td>79</td><td>误报/假目标过滤</td><td>光影变化不是目标</td><td>光影变化不用报</td></tr>
+<tr><td>02 支持类 S</td><td>80</td><td>误报/假目标过滤</td><td>树叶与人可分；抖动误报靠时序更稳</td><td>树叶晃动别当成人</td></tr>
+<tr><td>04 歧义类 A</td><td>27</td><td>误报/假目标过滤</td><td>需要前提项（会误判）；近景飞虫可辨，糊成黑影时易误</td><td>飞虫飞到镜头前忽略</td></tr>
+</tbody></table>
+
+<h2>矛盾规则<span class="n">1 行 · 已落地</span></h2>
+<p class="reply">已实现且不猜：同一条规则自相矛盾时保存前追问「以哪条为准」，一轮封顶；确认屏只收确认或驳回，挂在确认屏上说「要改」的句子按新一轮需求重跑，不会把旧规则当成新规则存下来。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>03 不支持类 N</td><td>57</td><td>规则冲突</td><td>须追问；自相矛盾，模型不该猜，须追问</td><td>有人靠近通知我，但是有人靠近也不要通知我</td></tr>
+</tbody></table>
+
+<h2>声音通道<span class="n">1 行 · 维持不支持</span></h2>
+<p class="reply">「动静」这一类里，声音那半听不到（没有音频通道），位移那半要前后帧比 —— 一句里两样都沾，所以今天仍判不支持，替代说法按可判事件给（「这个区域有人出现就提醒」）。要接声音得你们开音频通道并另定一条链路，本期不做。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>03 不支持类 N</td><td>46</td><td>时段/事件勿扰</td><td>「动静」含声音，图像侧只能看位移；复核：不行</td><td>夜里再有动静再报</td></tr>
+</tbody></table>
+
+<h2>指代澄清<span class="n">2 行 · 已落地</span></h2>
+<p class="reply">「有东西」「那个东西」走一轮澄清给候选（区域/目标/数量各问一句），不猜；答完还指代不明就判本轮不生效。今天新增：这类句子若同时含「提醒/勿扰」等动作词，按设规则处理；纯问句只答不存。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>03 不支持类 N</td><td>50</td><td>目标指代不清</td><td>指代不明＋「动了」要两帧；复核：不行</td><td>有东西过来通知我</td></tr>
+<tr><td>03 不支持类 N</td><td>51</td><td>目标指代不清</td><td>指代不明＋「动了」要两帧；复核：不行</td><td>那个东西动了告诉我</td></tr>
+</tbody></table>
+
+<h2>精度提示<span class="n">1 行 · 已落地</span></h2>
+<p class="reply">全景姿态类受分辨率限制已如实标注：标签照给、置信度压低、归因写明「疑似」；要更准就切回单画面看那块。我方不承诺全景下远近一致。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>02 支持类 S</td><td>30</td><td>全景下姿态/倒地类判断</td><td>姿态可判，受全景分辨率限制</td><td>全景里有人躺地上要马上报</td></tr>
+</tbody></table>
+
+<h2>主观推断<span class="n">1 行 · 维持不支持</span></h2>
+<p class="reply">「没人陪」「很热闹」「偷懒」这类要基线或推断的说法维持不支持；能判的那半（姿态、外观、人数大致）已按「能识别，受精度/条件影响」给，并写明不确定。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>03 不支持类 N</td><td>15</td><td>儿童/老人独处判断</td><td>「没人陪」要推断；复核：不行</td><td>老人在家没人陪</td></tr>
+</tbody></table>
+
+<h2>输入兜底<span class="n">7 行 · 已落地</span></h2>
+<p class="reply">空输入、纯标点、纯数字、闲聊这几族今天有明确的引导文案（回「没识别到有效内容」并给一句可照抄的说法），不再回一句「不支持」就收尾；闲聊在配置链路里判为不生效。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>02 支持类 S</td><td>106</td><td>错别字自动纠正</td><td>上下文纠错是强项</td><td>有人经过阺门口（错别字）</td></tr>
+<tr><td>03 不支持类 N</td><td>43</td><td>无效/空输入</td><td>空输入无内容可判，须系统兜住</td><td>1234567890（纯数字）【需文案引导】</td></tr>
+<tr><td>03 不支持类 N</td><td>44</td><td>无效/空输入</td><td>空输入无内容可判，须系统兜住</td><td>（空字符串/纯空格）【需文案引导】</td></tr>
+<tr><td>03 不支持类 N</td><td>45</td><td>无效/空输入</td><td>空输入无内容可判，须系统兜住</td><td>？？？/。。。（纯标点）【需文案引导】</td></tr>
+<tr><td>03 不支持类 N</td><td>70</td><td>闲聊/无关内容</td><td>需拦截；模型能答但与业务无关，须系统侧拦；复核：不行</td><td>今天天气怎么样</td></tr>
+<tr><td>03 不支持类 N</td><td>71</td><td>闲聊/无关内容</td><td>需拦截；模型能答但与业务无关，须系统侧拦；复核：不行</td><td>帮我查个别的东西</td></tr>
+<tr><td>03 不支持类 N</td><td>72</td><td>闲聊/无关内容</td><td>需拦截；模型能答但与业务无关，须系统侧拦；复核：不行</td><td>讲个笑话</td></tr>
+</tbody></table>
+
+<h2>文案点位<span class="n">2 行 · 已落地</span></h2>
+<p class="reply">该提示的已提示（易漏、误报、距离远、遮挡），可引导的已给一句可照抄的说法；不再出现照搬用户原话当规则名的写法。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>02 支持类 S</td><td>17</td><td>理解确认</td><td>语义清楚，可复核</td><td>有人进店就提醒我（语义需复核时）</td></tr>
+<tr><td>02 支持类 S</td><td>72</td><td>理解确认</td><td>语义清楚，可复核</td><td>看好别让人进来</td></tr>
+</tbody></table>
+
+<h2>身份名单<span class="n">4 行 · 维持不支持</span></h2>
+<p class="reply">维持不支持：认不出是谁、分不清熟人/陌生人/员工/顾客，需要名单或人脸库。替代说法已给（按事件设勿扰，如「门口包裹不用提醒」）。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>03 不支持类 N</td><td>8</td><td>身份类勿扰的降级取舍</td><td>「正常」要身份＋行为定义；复核：不行</td><td>员工正常进出不用管</td></tr>
+<tr><td>03 不支持类 N</td><td>13</td><td>身份类勿扰的降级取舍</td><td>「正常」要身份＋行为定义；复核：不行</td><td>顾客随便逛逛别报</td></tr>
+<tr><td>03 不支持类 N</td><td>18</td><td>身份类勿扰的降级取舍</td><td>频次抑制不是视觉问题；复核：不行</td><td>家里人来人往别每次都报</td></tr>
+<tr><td>03 不支持类 N</td><td>65</td><td>身份定性/熟人识别</td><td>靠制服工服猜身份不可靠；复核：不行</td><td>快递员来了不用报</td></tr>
+</tbody></table>
+
+<h2>单帧边界<span class="n">9 行 · 维持不支持</span></h2>
+<p class="reply">维持不支持的根因没变：一条报警就是一张图，「被拿走/离开/停留/消失/尾随/离群/动静」要前后帧或音频。改判不了，替代说法已写进回包。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>03 不支持类 N</td><td>2</td><td>物品移动/被拿走</td><td>「被拿走」要前后帧基线；复核：不行</td><td>货架上的物品被动了告诉我</td></tr>
+<tr><td>03 不支持类 N</td><td>5</td><td>物种细分/离群/偷摘</td><td>单帧可看远处一只，「离群」要群体关系；复核：不行</td><td>牲畜离群了提醒</td></tr>
+<tr><td>03 不支持类 N</td><td>25</td><td>人员出现/进入/离开提醒</td><td>需要前提项；「离开」要前后两帧比，单帧看不出动；复核：不行</td><td>人离开画面告诉我一声</td></tr>
+<tr><td>03 不支持类 N</td><td>47</td><td>物品移动/被拿走</td><td>「被拿走」要前后帧基线；复核：不行</td><td>东西被人拿走提醒我</td></tr>
+<tr><td>03 不支持类 N</td><td>52</td><td>目标状态跟踪</td><td>「停留」是时间量，单帧只能看有人在；复核：不行</td><td>画面里有人停留提醒我</td></tr>
+<tr><td>03 不支持类 N</td><td>53</td><td>目标状态跟踪</td><td>目标消失需跨帧记忆，单帧没有「之前有」；复核：不行</td><td>目标消失了告诉我</td></tr>
+<tr><td>04 歧义类 A</td><td>2</td><td>牲畜/宠物越界</td><td>需引导划定区间，区间内出现则提醒；「跑出」要位置关系＋前后帧</td><td>牛走出围栏</td></tr>
+<tr><td>04 歧义类 A</td><td>3</td><td>牲畜/宠物越界</td><td>需引导划定区间，区间内出现则提醒；「跑出」要位置关系＋前后帧</td><td>狗跑出院子了</td></tr>
+<tr><td>04 歧义类 A</td><td>4</td><td>牲畜/宠物越界</td><td>需引导划定区间，区间内出现则提醒；「跑出」要位置关系＋前后帧</td><td>羊跑出畜栏了</td></tr>
+</tbody></table>
+
+<h2>查询汇总<span class="n">4 行 · 归你们侧</span></h2>
+<p class="reply">「我现在设了哪些规则」「今天都有哪些告警」仍不做：我方不留存规则、也不汇总历史。要查已设规则请你们按 APP 侧的存储查；历史告警统计走你们数据侧。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>03 不支持类 N</td><td>34</td><td>告警日报与智能总结</td><td>汇总靠数据侧，模型只写总结文本；复核：不行</td><td>今天都有哪些告警</td></tr>
+<tr><td>03 不支持类 N</td><td>35</td><td>告警日报与智能总结</td><td>汇总靠数据侧，模型只写总结文本；复核：不行</td><td>给我汇总一下今天的情况</td></tr>
+<tr><td>03 不支持类 N</td><td>55</td><td>规则修改/解除/查询</td><td>设定一个规则归一个；读出来再表达，不靠视觉；复核：不行</td><td>我现在设了哪些规则</td></tr>
+<tr><td>03 不支持类 N</td><td>56</td><td>规则修改/解除/查询</td><td>指代消解靠上下文，模型擅长；复核：不行</td><td>把刚才那条提醒关掉</td></tr>
+</tbody></table>
+
+<h2>系统侧<span class="n">1 行 · 归你们侧</span></h2>
+<p class="reply">这几条维持归你们系统侧：设备能力问答（360 无死角、盲区）、显示模式切换后规则是否跟随、隔天/隔周/单双号这类调度周期。我方只在回包里给当轮识别结果，不接管这些状态。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>03 不支持类 N</td><td>30</td><td>切换显示模式不自动跟随</td><td>这是系统状态问答，不靠视觉；复核：无法识别，需宏视系统支持</td><td>我切到四画面了，刚才全景设的还在吗</td></tr>
+</tbody></table>
+
+<h2>框选标记<span class="n">2 行 · 待你们定接口</span></h2>
+<p class="reply">会上你们说要内部评估「给用户一张最近报警图来框选」，我方这边需要的两件事已记下：① 在结果里给一个「该规则可用框选」标记；② 提供最近一张报警图的取件地址。这两件要你们定接口形状后再做，本期没有实现。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>02 支持类 S</td><td>75</td><td>画面内框选区域</td><td>框选区域由前端给，模型认内容</td><td>我只想看这块，别的地方不用管</td></tr>
+<tr><td>03 不支持类 N</td><td>26</td><td>传图框选区域</td><td>圈选由前端给坐标，模型认那块内容；复核：不行</td><td>用户发张照片圈出来这块</td></tr>
+</tbody></table>
+
+<h2>多语言上限<span class="n">2 行 · 待你们定口径</span></h2>
+<p class="reply">语种仍走白名单（24 个码，含 da→kd），丹麦语在白名单内可设；上限那格是**字符数**口径，法语/俄语带变音符会让 token 上升但字符数不变 —— 这条要你们定按哪个口径验收。</p>
+<table><thead><tr><th>来源</th><th>原序号</th><th>说法类型</th><th>你们标的备注</th><th>用户原话</th></tr></thead><tbody>
+<tr><td>02 支持类 S</td><td>62</td><td>未适配小语种</td><td>需验证语种；主流模型覆盖小语种，是白名单限制</td><td>用丹麦语等未适配语种设置规则</td></tr>
+<tr><td>02 支持类 S</td><td>81</td><td>超长输入</td><td>长文本可理解，但要拆多意图</td><td>约 300 字、远超常规上限的一长段描述【需看不同语言（法语等影响字符数量，需进一步确认】</td></tr>
+</tbody></table>
+<h2>要你们回的五件</h2>
+<div class="todo"><ol>
+<li>「低于 0.50 算不确定」这个阈值取不取（改了热生效，不用发版）。</li>
+<li>「几个人算聚集」默认取 3，要不要改；改它同时影响验收语料里那批聚集条目。</li>
+<li>不拆图之后，「只管某一路画面」用区域框表达（bbox 按整张图 0~1），这套用法你们认不认。</li>
+<li>后厨油烟/蒸汽真样张 10~20 张：不给就只能停在「按疑似提示」，不能宣称分得准。</li>
+<li>超长文本与多语言：按字符数还是按 token 数验收。</li>
+</ol></div>
+<p class="sub">证据都在本机现跑，未手写：真模型五条改判说法 + 一张宏视真样张的识别结果 + 全量 42 套测线。缺样张那两格（后厨、三目真实设备）已在上面列明，不当已验证。</p>
+</div></body></html>

@@ -384,9 +384,10 @@
         <header><b>能力边界（宏视定义）</b><button class="iconbtn" data-close="layerBoundary">关闭</button></header>
         <div class="kv"><b>支持的场景</b>（<span id="bSceneN"></span> 项）</div>
         <div class="chips" id="bScenes" style="margin:6px 0 12px"></div>
-        <div class="kv"><b>支持的事件标签</b>（<span id="bEventN"></span> 项）</div>
+        <div class="kv"><b>常见事件标签</b>（<span id="bEventN"></span> 项，只是写法示例<b>不是允许清单</b>）</div>
         <div class="chips" id="bEvents" style="margin:6px 0 12px"></div>
-        <div class="kv"><b>明确不支持</b>（<span id="bUnN"></span> 类，命中即引导修改，不强行转换）</div>
+        <p class="hint" style="margin:0 0 10px">画面里识别得出什么就能关注什么：「火焰出现」「电动车进电梯」「货物倒塌」都不在示例里，但照样能设。</p>
+        <div class="kv"><b>判不了的五类</b>（<span id="bUnN"></span> 类，原因是信息来源或定义不够，不是对象认不出；命中即引导修改，不强行转换）</div>
         <div id="bUnsupported" style="margin:6px 0 12px"></div>
         <p class="footnote" id="bSrc"></p>
       </div>
@@ -1121,10 +1122,48 @@ const EXAMPLES = [
 ];
 function demoReply(text) {
   const has = (...ws) => ws.some(w => text.includes(w));
-  if (has("徘徊", "鬼鬼祟祟", "摸鱼", "跌倒", "打架", "超过3个人", "几个人", "戴帽子", "背着包", "快递员")) {
+  // 问句只答不存（宏视 11-23 点的原话：这种句子模型照搬用户原话回「已设置：货架下面有人能
+  // 看到时提醒您」，那是把问句当规则存了）。带「提醒/通知/别吵」这类动作词的一律按设规则处理，
+  // 哪怕句尾带问号（「能看到就提醒我，好吗」今天照样存）。
+  const QW = ["能不能", "能否", "可不可以", "可以看到", "看得到", "看得见", "看不清",
+              "认得出", "认不出", "是不是", "有没有", "有多少", "几个", "怎么算", "是什么"];
+  const ACT = ["提醒", "通知", "告警", "报警", "告诉我", "叫我", "推送", "设置", "设个",
+               "盯着", "别吵", "屏蔽", "不用报", "不要报", "不算", "忽略", "别推"];
+  if (!ACT.some(w => text.includes(w))
+      && (/[吗呢？?]$/.test(text) || QW.some(w => text.includes(w)))) {
+    return {status: "clarify", config: emptyDraft(),
+      reply: "这句是在问我们看不看得到，不是在设规则，所以我没有存任何配置。画面里有目标、"
+           + "没被完全挡住就能认出来；夜里红外黑白、隔得远、目标很小这些情况可能看不清 —— "
+           + "那种时候标签照样给，但会写明是「疑似」。要设规则就再说一句要盯什么，"
+           + "比如「有人进院子就提醒我」。",
+      clarify: {question: "这句是问能力，还是要设一条规则？",
+                options: ["先不设，我就问问", "有人进院子就提醒我"]}};
+  }
+  // ① 真判不了的：判断方式不在一张图里（持续行为/主观词要定义、身份要名单）
+  if (has("徘徊", "鬼鬼祟祟", "摸鱼", "尾随", "快递员", "陌生人", "没人陪")) {
     return {status: "unsupported", code: null,
-      reply: "当前暂不支持「徘徊」等连续行为识别，也不做主观判断、数量统计、身份与外观识别。请尝试设置为支持的事件，例如「有人进入店铺时提醒我」。",
+      reply: "这句要的判断方式不在一张画面里：持续行为要连续画面，主观说法没有画面定义，"
+           + "身份要名单。把这一层去掉、只说画面里要盯什么就能设上，例如「门口有人出现就提醒我」。",
       config: emptyDraft()};
+  }
+  // ② 认得出但要按「疑似」说的：姿态类、穿戴外观（单帧可判，受清晰度影响）
+  if (has("跌倒", "倒地", "打架", "戴帽子", "没戴安全帽", "背着包", "口罩", "反光衣")) {
+    const cfg = emptyDraft(); cfg.scene = S.scene;
+    cfg.focus_events = has("跌倒", "倒地") ? ["人员倒地"]
+      : has("打架") ? ["人员冲突"] : ["未戴安全帽"];
+    const reply = "已设置：" + cfg.focus_events[0] + "时提醒您。这类目标单帧能认出来，"
+      + "但和蹲坐、抱在一起、遮挡这些情形容易混，夜里红外黑白时更不准，"
+      + "所以结果按「疑似」提示您，不当成确定结论。";
+    return {status: "pending_confirm", config: cfg, confirm_text: restate(cfg), reply: reply};
+  }
+  // ③ 数量类：能数个大概，精确数不准；聚集要「形态 + 人数」（默认 3 人）
+  if (has("几个人", "多少人", "超过3个人", "超过5个人", "聚集", "围观")) {
+    const cfg = emptyDraft(); cfg.scene = S.scene;
+    cfg.focus_events = ["人员聚集"];
+    return {status: "pending_confirm", config: cfg, confirm_text: restate(cfg),
+      reply: "已设置：人员聚集时提醒您。聚集按「3 人及以上且彼此挨着」判，"
+           + "分散在各处不算；具体几个人算聚集可以直接说（默认 3 人）。"
+           + "要精确人数不行 —— 遮挡、远近和角度都会数错，那种情况按「疑似」提示您。"};
   }
   if (has("起雾", "反光", "风吹", "晃动")) {
     const cfg = emptyDraft(); cfg.mute_abstract = true; cfg.scene = S.scene;
@@ -1156,6 +1195,33 @@ function demoReply(text) {
   if (m) {
     cfg.time_range = {start: hr(m[1], m[2]) + ":" + (m[3] || "00"), end: hr(m[4], m[5]) + ":" + (m[6] || "00")};
     return {status: "pending_confirm", config: cfg, confirm_text: restate(cfg), reply: restate(cfg)};
+  }
+  // 只说代称（打烊后、晚上、凌晨…）时不追问：按宏视 11-23 那张默认值表先填上，
+  // 并把「按 X 默认取 Y，要改直接说」用 note 发出去 —— 这句以前只写在步骤里，从不发给调用方，
+  // 于是我方替用户填的钟点和用户自己说的在客户端长得一模一样。
+  // 代称后面紧跟否定词（白天不用管）时一律不填：那一段是他要排除的，填成检测窗就反了。
+  const WIN = (s, e) => (s > e ? "当天 " + s + " 至次日 " + e : s + "~" + e);
+  const ALIAS = [["打烊后", "22:00", "08:00", "商铺营业时间因店而异，22:00 只是默认"],
+                 ["下班以后", "18:00", "09:00", ""], ["上班时间", "09:00", "18:00", "已定稿"],
+                 ["工作时间", "09:00", "18:00", ""], ["大清早", "05:00", "08:00", "比早上更早"],
+                 ["早上", "06:00", "09:00", ""], ["白天", "08:00", "18:00", ""],
+                 ["傍晚", "17:00", "19:00", ""], ["晚上", "18:00", "22:00", ""],
+                 ["深夜", "22:00", "06:00", "与夜里同口径"], ["夜里", "22:00", "06:00", ""],
+                 ["凌晨", "00:00", "06:00", ""]];
+  const NEG = ["不用", "不要", "不需", "不必", "别", "不提醒", "不通知", "不推送", "不报", "不算", "忽略"];
+  if (!/\d{1,2}\s*[点时:：]|\d{1,2}[:：]\d{2}/.test(text)) {
+    const hit = ALIAS.find(a => text.includes(a[0]));
+    if (hit) {
+      const tail = text.slice(text.indexOf(hit[0]) + hit[0].length,
+                              text.indexOf(hit[0]) + hit[0].length + 8);
+      if (!NEG.some(n => tail.includes(n))) {
+        cfg.time_range = {start: hit[1], end: hit[2]};
+        const note = "时间按「" + hit[0] + "」默认取 " + WIN(hit[1], hit[2])
+                   + "（" + (hit[3] ? hit[3] + "，" : "") + "要改的话直接说改成几点到几点）。";
+        return {status: "pending_confirm", config: cfg, confirm_text: restate(cfg),
+                note: note, reply: restate(cfg) + " " + note};
+      }
+    }
   }
   // 只说了一端时，另一端不替用户补；但候选不能反过来把用户说过的那一端也改掉：
   // 「晚上10点以后」的候选只能是 22:00 起、换终点，给一条 18:00~08:00 等于给了个他没说的窗口。

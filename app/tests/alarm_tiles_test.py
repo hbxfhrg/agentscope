@@ -571,45 +571,42 @@ class PerceiveStitchedTest(unittest.IsolatedAsyncioTestCase):
 
 
 # ---------------------------------------------------------------------------
-# 七、第一步就拒坏布局（看板直投 JSON 那条路不进 pydantic）
+# 七、11-23 起整张图算一次：第一步照收 ``frame_layout``，不切也不再拒
 # ---------------------------------------------------------------------------
 
 class ReceiveAlarmTest(unittest.IsolatedAsyncioTestCase):
+    """这一组以前钉的是「坏布局在第一步就拒」。口径改了，拒的理由没了。
+
+    留下的两条规矩：① ``frame_layout`` 原样带进任务行（排障要看对方传了什么）；
+    ② 任何写法都不拦，也不改变处理 —— 一条报警一次视觉调用，双目三目四目都一样。
+    切图机制本身还在 :mod:`common.alarm_tiles`，上面那几组单元测试钉的就是它；
+    真要回摆，先回摆的是那几组，不是这一组。
+    """
     async def _run(self, payload: dict):
         return await st.receive_alarm({"text": json.dumps(payload, ensure_ascii=False)})
 
-    async def test_a_valid_layout_is_carried_into_the_task(self):
-        got = await self._run({"image_url": "http://img/1.jpg",
-                               "frame_layout": {"rows": 2, "cols": 1}})
-        self.assertTrue(got.ok, got.error)
-        self.assertEqual(got.data["frame_grid"], (2, 1))
+    async def test_every_layout_is_carried_through_untouched(self) -> None:
+        for raw in ({"rows": 2, "cols": 1}, {"rows": 3, "cols": 1},
+                    {"rows": 2, "cols": 2}, {"rows": 3, "cols": 3}):
+            with self.subTest(raw=raw):
+                got = await self._run({"image_url": "http://img/1.jpg", "frame_layout": raw})
+                self.assertTrue(got.ok, got.error)
+                self.assertEqual(got.data["frame_layout"], raw)
+                self.assertNotIn("frame_grid", got.data,
+                                 "又去解布局、准备切图 —— 这条口径已经关了")
 
-    async def test_a_trilens_layout_is_carried_into_the_task(self) -> None:
-        """三目（上下三片）在第一步就该被认下来：3 片没超 4 片上限。"""
-        got = await self._run({"image_url": "http://img/1.jpg",
-                               "frame_layout": {"rows": 3, "cols": 1}})
-        self.assertTrue(got.ok, got.error)
-        self.assertEqual(got.data["frame_grid"], (3, 1))
-
-    async def test_no_layout_leaves_the_single_frame_path_alone(self):
+    async def test_absent_layout_is_the_same_path(self) -> None:
         got = await self._run({"image_url": "http://img/1.jpg"})
         self.assertTrue(got.ok, got.error)
-        self.assertIsNone(got.data["frame_grid"])
+        self.assertIsNone(got.data["frame_layout"])
 
-    async def test_an_impossible_layout_fails_before_any_download(self):
-        """3×3 这种写法放进队列，回执是「已受理」，实际是一条要烧 9 次调用的任务。"""
-        got = await self._run({"image_url": "http://img/1.jpg",
-                               "frame_layout": {"rows": 3, "cols": 3}})
-        self.assertFalse(got.ok)
-        self.assertIn(ec.FIELD_MISSING, got.error)
-        self.assertIn("上限", got.error)
-
-    async def test_a_garbage_layout_is_not_treated_as_absent(self):
+    async def test_nonsense_layout_is_no_longer_refused(self) -> None:
+        """垃圾写法也照收：不做事的字段不能拒人，那样只剩「传了不做事还挨一顿」。"""
         for raw in ("2", {"rows": 0, "cols": 1}, {"rows": "x", "cols": 1}):
             with self.subTest(raw=raw):
                 got = await self._run({"image_url": "http://img/1.jpg", "frame_layout": raw})
-                self.assertFalse(got.ok, got.data)
-                self.assertIn(ec.FIELD_MISSING, got.error)
+                self.assertTrue(got.ok, got.error)
+                self.assertEqual(got.data["frame_layout"], raw)
 
 
 class TriLensTest(unittest.TestCase):
@@ -770,7 +767,13 @@ class TilesContractTest(_AlarmBase):
         self.assertEqual(len(self.dl.urls), 1, f"下载应只做一次，实际 {self.dl.urls}")
         self.assertGreaterEqual(vl.n, 3, "内容不合约定的回灌照样打满三遍")
 
-    async def test_a_stereo_frame_costs_two_calls_and_keeps_the_same_fields(self):
+    async def test_a_stereo_layout_now_costs_one_call(self) -> None:
+        """11-23 起拼接图也按一张算：带 ``frame_layout`` 就是一次调用、一份模型原话。
+
+        改造前这一条钉的是「上下两片各认一次、摘要拼成『上半：…；下半：…』」。现在宏视要的是
+        「AI 分析后只有一个唯一的结果」，所以两片那种写法连同 ``llm_calls=2`` 一起作废；
+        留下的规矩是：字段集不变、整图仍只下载一次、摘要就是模型那一句。
+        """
         from flows import FLOW_REGISTRY
         declared = set(FLOW_REGISTRY["alarm_recognize"]["output"]["fields"])
         vl = self.script_vl(_perception_json(detected_events=["人员进入"]))
@@ -778,19 +781,18 @@ class TilesContractTest(_AlarmBase):
                                       "event_id": "ev-stereo",
                                       "frame_layout": {"rows": 2, "cols": 1},
                                       "config": {"focus_events": ["人员进入"]}})
-        self.assertEqual(vl.n, 2, "上下两片各认一次")
-        self.assertEqual(self.dl.urls, ["http://img/stereo.jpg"], "整图只下载一次，切两片是本地的事")
+        self.assertEqual(vl.n, 1, "整张一次；切片的时代过去了")
+        self.assertEqual(self.dl.urls, ["http://img/stereo.jpg"], "整图仍只下载一次")
         self.assertEqual(set(data), (declared - {"display"})
                          | {"task_id", "elapsed_ms", "usage",
                             "queue_pending", "queue_running", "throttle"},
-                         "切片路径不新增对外字段（display 只在带 lang 时出现，这条没带）")
+                         "不切之后对外字段一条不多一条不少（display 只在带 lang 时出现）")
         self.assertNotIn("tiles", data)
         self.assertTrue(data["suggest_alarm"])
         self.assertEqual(data["focus_hit"], ["人员进入"])
-        # 两片里的同一个标签并成一个；两个框分别落在上下两半，仍是整图 0~1
-        self.assertEqual([t["bbox"] for t in data["targets"]],
-                         [[0.1, 0.1, 0.3, 0.3], [0.1, 0.6, 0.3, 0.8]])
-        self.assertEqual(data["summary"], "上半：一名人员进入店内；下半：一名人员进入店内")
+        # 模型给的就是整图坐标，不再有「还原到整图」这一步，读数与直接认一次逐字相同
+        self.assertEqual([t["bbox"] for t in data["targets"]], [[0.1, 0.2, 0.3, 0.6]])
+        self.assertEqual(data["summary"], "一名人员进入店内")
 
     async def test_an_unreachable_capture_is_a_picture_problem_not_a_model_one(self):
         """预签名过期 → HTTP 403：按码表该回「图片无法获取」（补图再重推），
@@ -807,27 +809,33 @@ class TilesContractTest(_AlarmBase):
         row = await task_repo.get_by_biz_key("alarm_recognize", "ev-403")
         self.assertEqual(row.status, task_db.FAILED, row.error)
 
-    async def test_too_many_tiles_are_refused_before_the_task_is_registered(self):
+    async def test_an_over_limit_layout_is_taken_in_and_still_costs_one_call(self) -> None:
+        """11-23 起连 3×3 都不拒了：这一格既然不参与处理，拒它就是「传了不做事还挨一顿」。
+
+        以前这条钉的是「9 片的布局在登记前 400，一次下载都不发生，也不留任务行」——那个理由
+        （悄悄烧九次调用）随着切片停用一起没了。今天要看的是反面：照收、照样只下一次、只打一次，
+        并且任务行里留着这一格，排障时能看出对方到底传了什么。
+        """
         vl = self.script_vl(_perception_json())
-        resp = await self.client.post("/api/ai/recognize", json={
-            "image_url": "http://img/1.jpg", "event_id": "ev-too-many",
-            "frame_layout": {"rows": 3, "cols": 3}})
-        self.assertEqual(resp.status_code, 400, resp.text)
-        body = resp.json()
-        self.assertFalse(body["ok"], body)
-        self.assertEqual(body["code"], ec.FIELD_MISSING, body["error"])
-        self.assertEqual(vl.n, 0)
-        self.assertEqual(self.dl.urls, [], "被拒的布局一次下载都不该发生")
-        self.assertFalse((await self.client.get("/api/ai/recognize/ev-too-many")).json()["ok"],
-                         "被拒的布局也不该留下一条任务")
+        data = await self._recognize({"image_url": "http://img/9.jpg", "event_id": "ev-9-grid",
+                                      "frame_layout": {"rows": 3, "cols": 3}})
+        self.assertTrue(data["suggest_alarm"], data["business_reason"])
+        self.assertEqual(vl.n, 1, "整张一次，与 rows×cols 写什么无关")
+        self.assertEqual(self.dl.urls, ["http://img/9.jpg"])
+        row = await task_repo.get_by_biz_key("alarm_recognize", "ev-9-grid")
+        self.assertEqual(row.status, task_db.SUCCEEDED, row.error)
+        # 照收就要照存 —— 任务行存的是 ``input.text`` 那段 JSON（排障时按这一段回看对方传了
+        # 什么），布局在里面而不是单独的键，所以要解开再比，按字符串找会被转义骗过。
+        stored = json.loads(((row.input or {}).get("text")) or "{}")
+        self.assertEqual(stored.get("frame_layout"), {"rows": 3, "cols": 3})
 
     async def test_a_tier_and_a_layout_combine_without_one_losing_the_other(self):
-        """宏视同时点档 + 声明双目：每片都按点的那一档跑。少接一处就是「以为按高档付了钱」。"""
+        """宏视点档 + 声明双目：档照样生效，但只打一次 —— 少接一处就是「以为按高档付了钱」。"""
         vl = self.script_vl(_perception_json())
         await self._recognize({"image_url": "http://img/tier.jpg", "event_id": "ev-tier-tiles",
                                "model_tier": "high",
                                "frame_layout": {"rows": 2, "cols": 1}})
-        self.assertEqual(vl.n, 2)
+        self.assertEqual(vl.n, 1)
         self.assertEqual({c[1]["model"] for c in vl.calls}, {"qwen4-max"})
 
 

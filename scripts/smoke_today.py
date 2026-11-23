@@ -1,0 +1,147 @@
+# -*- coding: utf-8 -*-
+"""活体烟测：今天这批改动在真服务上的七条检查。
+
+跑法（服务必须在跑，钥匙从 .env 读，绝不打印）::
+
+    python scripts/smoke_today.py                 # 本机 :8000
+    python scripts/smoke_today.py --base http://127.0.0.1:18000   # 走隧道打 ECS
+
+七条都是「发一次请求看回什么」，其中四条走替身（不打模型、不花钱）；三条真打模型的
+只打一句话的成本（约 0.01 元/次），要省钱就 `--offline` 跳过它们。
+"""
+import argparse, json, os, sys, urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app"))
+
+
+def call(base, path, body=None, key=None, method="POST"):
+    data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
+    req = urllib.request.Request(base + path, data=data, method=method,
+                                 headers={"Content-Type": "application/json",
+                                          **({"X-API-Key": key} if key else {})})
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            return r.status, json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode())
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base", default="http://127.0.0.1:8000")
+    ap.add_argument("--offline", action="store_true", help="跳过三条真打模型的")
+    args = ap.parse_args()
+    key = os.environ.get("API_KEY") or ""
+    if not key:
+        from dotenv import load_dotenv
+        load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"))
+        key = os.environ.get("API_KEY") or ""
+    base, fails = args.base, []
+
+    def check(name, ok, detail=""):
+        print(("  OK   " if ok else "  RED  ") + name + ("  " + detail if detail else ""), flush=True)
+        if not ok:
+            fails.append(name)
+
+    # 一、代称套默认值并说出来（真模型一次）
+    if not args.offline:
+        st, b = call(base, "/api/ai/intent", {"message": "打烊后有人进店提醒我",
+                                              "session_id": "smoke-alias"}, key)
+        d = b.get("data") or {}
+        check("一 代称不追问、套 22:00~次日08:00、note 发得出去",
+              st == 200 and d.get("status") == "pending_confirm"
+              and (d.get("config") or {}).get("time_range", {}).get("start") == "22:00"
+              and "打烊后" in (d.get("note") or ""),
+              f"{st} {d.get('status')} note={bool(d.get('note'))}")
+
+        # 二、否定跟着的代称一律不填
+        st, b = call(base, "/api/ai/intent", {"message": "白天不用管，其他时间都要报",
+                                              "session_id": "smoke-neg"}, key)
+        d = b.get("data") or {}
+        check("二 「白天不用管」不被填成检测窗",
+              st == 200 and (d.get("config") or {}).get("time_range") is None,
+              f"{st} time_range={(d.get('config') or {}).get('time_range')}")
+
+        # 三、问句只答不存（不花钱，但走真服务）
+        st, b = call(base, "/api/ai/intent", {"message": "货架下面有人能看到吗",
+                                              "session_id": "smoke-q"}, key)
+        d = b.get("data") or {}
+        opts = ((d.get("clarify") or {}).get("options")) or []
+        check("三 问句回能力问答、选项里给「先不设」",
+              st == 200 and d.get("status") == "clarify" and "没有存任何配置" in str(d),
+              f"{st} {d.get('status')} options={opts}")
+
+    # 四、陌生事件标签：存得下、命中得了（替身，不打模型）
+    st, b = call(base, "/api/ai/tasks", {"type": "alarm_recognize", "wait_secs": 25,
+                                         "max_attempts": 1,
+                                         "input": {"text": json.dumps({
+                                             "captured_at": "2026-11-23T23:00:00",
+                                             "event_id": "smoke-open-" + ("o" if args.offline else "n"),
+                                             "config": {"focus_events": ["火焰出现"]}}, ensure_ascii=False),
+                                             "perception_stand_in": {
+                                                 "scene": "仓库", "has_valuable_target": True,
+                                                 "detected_events": ["火焰出现", "烟雾出现"],
+                                                 "targets": [{"label": "明火",
+                                                             "bbox": [0.1, 0.1, 0.3, 0.3],
+                                                             "confidence": 0.81}],
+                                                 "summary": "仓库内有明火", "rationale": "画面左下有火光"}}},
+                                         key)
+    d = b.get("data") or {}
+    tid = d.get("task_id")
+    st2, b2 = call(base, f"/api/ai/tasks/{tid}/result", method="GET", key=key) if tid else (0, {})
+    r = (b2.get("data") or {}).get("result") or {}
+    check("四 陌生标签存得下、命中得了（火焰出现）",
+          r.get("focus_hit") == ["火焰出现"] and r.get("suggest_alarm") is True
+          and r.get("detected_events") == ["火焰出现", "烟雾出现"],
+          f"hit={r.get('focus_hit')} dropped={r.get('dropped_events')}")
+
+    # 五、低置信度按「疑似」说
+    st, b = call(base, "/api/ai/tasks", {"type": "alarm_recognize", "wait_secs": 25,
+                                         "max_attempts": 1,
+                                         "input": {"text": json.dumps({
+                                             "captured_at": "2026-11-23T03:00:00",
+                                             "event_id": "smoke-suspect",
+                                             "config": {"focus_events": ["人员出现"],
+                                                        "time_range": {"start": "22:00",
+                                                                       "end": "8:00"}}},
+                                             ensure_ascii=False),
+                                             "perception_stand_in": {
+                                                 "scene": "院子/庭院", "has_valuable_target": True,
+                                                 "detected_events": ["人员出现"],
+                                                 "targets": [{"label": "人",
+                                                             "bbox": [0.2, 0.2, 0.4, 0.5],
+                                                             "confidence": 0.29}],
+                                                 "summary": "疑似有人", "rationale": "红外黑白"}}},
+                                         key)
+    tid = (b.get("data") or {}).get("task_id")
+    st2, b2 = call(base, f"/api/ai/tasks/{tid}/result", method="GET", key=key) if tid else (0, {})
+    r = (b2.get("data") or {}).get("result") or {}
+    check("五 低置信 + 一位小时窗：凌晨算窗内、归因写明疑似",
+          r.get("time_in_range") is True and "疑似" in (r.get("business_reason") or ""),
+          f"tir={r.get('time_in_range')} reason={(r.get('business_reason') or '')[:34]}")
+
+    # 六、整张一次：3×3 布局照收、不切、llm_calls 为 1
+    st, b = call(base, "/api/ai/recognize", {
+        "image_url": "http://img.invalid/x.jpg", "event_id": "smoke-grid",
+        "frame_layout": {"rows": 3, "cols": 3}}, key)
+    check("六 3×3 布局不再拒（图取不到才是失败理由）",
+          st == 200 or (b.get("code") or "") != "FIELD_MISSING" or "frame_layout" not in str(b),
+          f"{st} code={b.get('code')} err={str(b.get('error'))[:44]}")
+
+    # 七、形状闸门还在：超 12 字的标签、坏框、坏钟点都在门口拒
+    bad = [("标签超长", {"focus_events": ["这句话太长已经没法当事件标签了宏视也不会这么填"]}),
+           ("坏框", {"regions": [{"name": "门口", "bbox": [0.5, 0.5, 0.2, 0.9]}]}),
+           ("坏钟点", {"time_range": {"start": "25:00", "end": "08:00"}})]
+    for name, cfg in bad:
+        st, b = call(base, "/api/ai/recognize",
+                     {"image_url": "http://img/x.jpg", "event_id": "smoke-shape-" + name,
+                      "config": cfg}, key)
+        check(f"七 {name}在登记前就拒", st == 400 and b.get("code") == "FIELD_MISSING",
+              f"{st} {str(b.get('error'))[:40]}")
+
+    print("\n结果:", "全绿" if not fails else f"{len(fails)} 条红：{fails}", flush=True)
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

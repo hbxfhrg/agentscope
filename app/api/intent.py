@@ -20,6 +20,12 @@ status 映射（文档 3.3.2.2 A/B/C + 保存）：
 等于让每条客户端都要重新分支。
 会话状态不再放进程内存（原来是一个 dict，重启即丢、多实例不共享），
 改为 session_id -> 任务行 直接查库。
+
+11-23 两处对外形状的变化，都只加格不改格：
+- 多一格 ``data.note``：我方替用户补的话（代称套的默认时段、抽不出时间兜的全天）。
+  没有可补时整个键不给，老调用方读到的键集与今天一致；
+- 只说代称（打烊后/凌晨/上班时间…）不再多问一轮：直接套设置里那张默认值表，
+  下一屏 ``confirm_text`` 连同 ``note`` 一起念出来，用户说一句就能改。
 """
 import time
 import uuid
@@ -97,6 +103,20 @@ def _display(cfg: dict | None, lang: str) -> dict | None:
 def _strip_engine_prefix(msg: str) -> str:
     """引擎失败信息形如 "步骤[understand]重试 1 次仍失败: <业务原因>"，取业务原因。"""
     return msg.split("仍失败: ", 1)[1] if "仍失败: " in msg else msg
+
+
+def _note(result: dict) -> dict:
+    """步骤要补给用户的那一句（代称套了默认值、时间段抽不出来兜了全天）。
+
+    这一格以前一直写在步骤输出里，但回包从不带它出去 —— 于是「我方替用户填了全天」和
+    「用户自己说了全天」在客户端一模一样。11-23 代称默认值上线后这句常态非空，再不发
+    出去就是替用户填了个钟点还不告诉他。没有可补的时候整个键不给，老形状零变化。
+    """
+    for step in ("clarify_time", "clarify_scope"):
+        note = str(((result.get(step) or {}).get("note")) or "").strip()
+        if note:
+            return {"note": note}
+    return {}
 
 
 async def _pending_draft(row) -> dict:
@@ -212,6 +232,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
                 "confirm_text": None,
                 "lang": lang or "cn",
                 **({"display": _display(draft, lang)} if _display(draft, lang) else {}),
+                **_note(result),
             }
         else:  # confirm_save
             cfg = (result.get("clarify_time") or {}).get("draft") or core.draft_default()
@@ -222,6 +243,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
                 "clarify": None, "confirm_text": text,
                 "lang": lang or "cn",
                 **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
+                **_note(result),
             }
         return ec.ok_envelope({
             "session_id": sid, "task_id": result.get("_fid"),
@@ -237,5 +259,6 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
         "lang": lang or "cn",
         **({"display": _display(final.get("config"), lang)}
            if _display(final.get("config"), lang) else {}),
+        **_note(result),
         "elapsed_ms": elapsed,
     }, valuetype="json")

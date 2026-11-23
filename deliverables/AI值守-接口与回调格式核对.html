@@ -526,7 +526,7 @@ HTTP 200
       <tr><td><code>device_id</code></td><td>string</td><td>否</td><td>设备号，回显在 <code>result.device_id</code>，对账用；长度没有上限要求，也不占用我们内部的会话列——那一列只留给配置链的一轮对话</td></tr>
       <tr><td><code>captured_at</code></td><td>string</td><td>否</td><td>拍摄时间，ISO 8601。带不带时区偏移决定时间段判断准不准，是第 3 节第 4 条</td></tr>
       <tr><td><code>model_tier</code></td><td>string</td><td>否</td><td>这一帧用哪一档：<code>high</code> / <code>mid</code> / <code>low</code>，对照表在 11-16 那份《识别接口档位追加说明》里。<b>不传 = 用我们给这条链路钉死的那一档</b>（现在就是低档），大小写和首尾空格我们都收（<code>" HIGH "</code> 算 <code>high</code>），但拼错的词（<code>ultra</code>）当场拒、不会静默按默认档跑。实际跑了哪一档由结果里的 <code>model</code> 那一格回显，不靠你们自己记</td></tr><tr><td><code>lang</code></td><td>string</td><td>否</td><td><b>11-19 起新增的一格</b>：结果里 <code>summary</code> 和 <code>rationale</code> 这两句给人看的话用哪种语言，取值范围与接口一同一份清单。<b>不传 = 中文</b>，不认的值按「这次没带」。<b>其余一格都不受影响</b>：<code>code</code>、事件标签、坐标、<code>time_range</code>、<code>usage</code> 都是机器读的值，不跟着语言变。接口二<b>不回显</b> <code>lang</code>：一次调用一次结果，语言就是你们自己传的那格，而回显要同时改回调体和查询口两处契约。<b>服务端没有任何默认语言配置</b>（设置中心和租户表里都没有这一格）：要非中文，每次请求都得带 <code>lang</code>。唯一的例外是<b>同一会话的第二轮</b>——你们只回一句答案、不带 <code>lang</code> 时，我们沿用它第一轮那门语言；换个 <code>session_id</code> 就不继承了。</td></tr>
-      <tr><td><code>frame_layout</code></td><td>object</td><td>否</td><td>双目/四目拼接图的布局：<code>{"rows": 2, "cols": 1}</code> = 上下两个画面。给了就按等分切成 rows×cols 片（合计上限 4 片）、每片各认一次，坐标仍还原到整图；<b>代价是一条报警要打片数次模型</b>，用量那一组里的 <code>llm_calls</code> 就是片数。不传 = 整图认一次。超上限（如 3×3）在登记之前就拒，不会先回「已受理」再悄悄烧九次调用</td></tr>
+      <tr><td><code>frame_layout</code></td><td>object</td><td>否</td><td><b>11-23 起这一格不再参与处理。</b>口径改成「整张拼接图按一张图算一次」，双目、三目、四目都不拆：一条报警 = 一次视觉调用 = 一张图。这一格我们照收、原样存进任务行（排障时要看你方传了什么），但不再据此切图，也不再因为 rows×cols 超上限而拒单 —— 既然不做事，拒它就是「传了不做事还挨一顿」。历史值留在下面用量那一节做对照，你们预算按<b>条数</b>算就行，不用再乘片数</td></tr>
       <tr><td><code>image_width</code><br><code>image_height</code></td><td>int</td><td>否（建议必给）</td><td>这一帧抓图的像素宽高。<b>你们传过来，我们原样回显到结果里，不做换算、不读图校验</b>——抓图是你们产生的，尺寸你们比我们准。没传或传成非正数时结果里这两格回 <code>null</code>，识别照跑；传的不是数字属于入参类型错，走校验失败那条路</td></tr>
       <tr><td><code>config</code></td><td>object</td><td>否（但要命中就得给）</td><td>这台设备的那份规则，结构和接口一产出的 <code>config</code> 完全一致。不给就只回画面事实，<code>focus_hit</code> / <code>mute_hit</code> 是空数组</td></tr>
       <tr><td><code>callback_url</code></td><td>string</td><td>否</td><td>给了就转异步：立刻回「已受理」，结果 POST 推到这个地址（完整上限 512 字符）</td></tr>
@@ -990,7 +990,7 @@ HTTP 400
   "error": "入参不符合约定：字段 config.focus_events 不合约定（focus_events 里有没法比对的写法：'画面右侧有浓烟冒出并且火势正在蔓延到隔壁'。事件标签要是一句不超过 12 字的中文短语（如「人员进入」「火焰出现」），不限死在常见清单里）",
   "code": "FIELD_MISSING"
 }</pre></div>
-    <p class="legend">同一条路上另外四格的判据：<code>time_range</code> 要两位小时的 <code>HH:MM</code>（<code>8:00</code> 会补成 <code>08:00</code> 再用，<code>25:00</code> 拒）、<code>regions[].bbox</code> 要 <code>x1&lt;x2</code> 且 <code>y1&lt;y2</code>、<code>regions</code> 最多 8 块、<code>region</code> 最长 200 字。<b>为什么这四格必须拦在登记前：</b>它们都是「判得出结果但结果是错的」那一类——坏框会被当成「没有目标在区域内」，一位小时会把夜窗判反，一句 30 字的话当标签则永远比对不上、命中列表静默变空；而识别这一趟是花钱的（切片路径一条报警最多 4 次视觉调用），拒在门口比跑完再说便宜。改对了重推同一条 <code>event_id</code> 即可，幂等键不会让你们重复计费。</p>
+    <p class="legend">同一条路上另外四格的判据：<code>time_range</code> 要两位小时的 <code>HH:MM</code>（<code>8:00</code> 会补成 <code>08:00</code> 再用，<code>25:00</code> 拒）、<code>regions[].bbox</code> 要 <code>x1&lt;x2</code> 且 <code>y1&lt;y2</code>、<code>regions</code> 最多 8 块、<code>region</code> 最长 200 字。<b>为什么这四格必须拦在登记前：</b>它们都是「判得出结果但结果是错的」那一类——坏框会被当成「没有目标在区域内」，一位小时会把夜窗判反，一句 30 字的话当标签则永远比对不上、命中列表静默变空；而识别这一趟是花钱的（11-23 起一条报警就是一次视觉调用，整张图不拆），拒在门口比跑完再说便宜。改对了重推同一条 <code>event_id</code> 即可，幂等键不会让你们重复计费。</p>
     <p class="cap">接口一是同一条路，不是另写一套：<code>POST /api/ai/intent</code> 缺 <code>message</code>。</p>
     <div class="codebox"><pre>HTTP 400
 
@@ -1089,7 +1089,7 @@ HTTP 200
       <tr><td><code>usage.tokens_prompt</code></td><td>int</td><td>输入侧消耗的 token 数，<b>图像本身也算在这一格里</b>（按画面的分辨率折算，不是按文件字节）。同一张图在我们这儿这一格基本稳定：实测 867~878</td></tr>
       <tr><td><code>usage.tokens_completion</code></td><td>int</td><td>输出侧消耗的 token 数，随模型写多少字走，实测 347~470</td></tr>
       <tr><td><code>usage.tokens_cached</code></td><td>int</td><td>输入里命中缓存的那一部分。<b>命中与否由模型侧决定，不是我们能控制的开关</b>，同一档连续跑有时会命中、有时不会；命中那部分单价低，所以单列出来，你们对账时按「输入减去这一格」算全价部分。没命中就是 0，0 不代表异常</td></tr>
-      <tr><td><code>usage.llm_calls</code></td><td>int</td><td>这一条真的打了几次模型。单帧正常是 1；一条没答上、我们回灌重问，就会大于 1；拼接图按片认（请求里带 <code>frame_layout</code>）就是片数。<b>这一格是这几格里的「成本条数」</b>，其他三格是量</td></tr>
+      <tr><td><code>usage.llm_calls</code></td><td>int</td><td>这一条真的打了几次模型。<b>11-23 起一条报警就是 1 次</b>（整张拼接图按一张算，双目三目都不拆，带不带 <code>frame_layout</code> 都一样）；只有这一条没答上、我们回灌重问时才会大于 1。<b>这一格是这几格里的「成本条数」</b>，其他三格是量</td></tr>
     </tbody>
   </table>
   <p class="cap">这组数出现在哪几个出口（同一行任务的同一份账，四个出口不会各说一个数）</p>
@@ -1121,13 +1121,13 @@ HTTP 200
       <tr><td><code>model_tier: "mid"</code></td><td>qwen3.7-plus</td><td>867</td><td>461</td><td>0</td><td>1</td><td>8,517</td></tr>
       <tr><td><code>model_tier: "low"</code></td><td>qwen3.8-flash</td><td>867</td><td>413</td><td>768</td><td>1</td><td>7,890</td></tr>
       <tr><td>不带 <code>model_tier</code>（我们钉死的那一档，就是低档）</td><td>qwen3.8-flash</td><td>867</td><td>356</td><td>768</td><td>1</td><td>5,945</td></tr>
-      <tr><td><code>frame_layout: {"rows":2,"cols":1}</code>（双目按上下等分切两片）</td><td>qwen3.8-flash</td><td>1,294</td><td>645</td><td>512</td><td><b>2</b></td><td>7,203</td></tr>
+      <tr><td><code>frame_layout: {"rows":2,"cols":1}</code>（<b>历史实测</b>：当时按上下切成两片各认一次）</td><td>qwen3.8-flash</td><td>1,294</td><td>645</td><td>512</td><td><b>2</b></td><td>7,203</td></tr>
       <tr><td>抓图地址取不到（失败）</td><td>—（没有结果，型号只在 <code>result</code> 里给）</td><td>0</td><td>0</td><td>0</td><td>0</td><td>—</td></tr>
     </tbody>
   </table>
   <p class="legend">这张表能读出三件事：
   ① 三档的输入侧几乎一样（867~878），差别全在输出和单价上，所以<b>档位必须由 <code>model</code> 那一格带出来</b>，光给 token 数换算不成钱。
-  ② <b>切片对成本是乘法</b>：两片就是 <code>llm_calls: 2</code>，输入相加 1,294（比整图一次的 867 多一半，因为每片各自带一份提示词、但画面像素减半），输出 645，端到端 token 合计约为整图那次的 1.6 倍——而且并发占用也翻倍。你们要按片数预算 QPS 和量，别按条数。这一格要请求里带 <code>frame_layout</code> 才会走，入参形状在接口文档（OpenAPI，交付前由我方现生成发出）里，不在这一版要你们定的 5 件之内。
+  ② <b>11-23 起整张图按一次算，不再拆片</b>：以前那一版实测的乘法关系留在这里做对照（两片就是 <code>llm_calls: 2</code>，输入相加 1,294 对整图一次的 867，端到端约 1.6 倍），但今天这条路已经不走 —— 请求里带不带 <code>frame_layout</code> 都一样是一次调用、一条图。<b>你们预算 QPS 和用量就按条数算，不用再乘片数。</b>这一格要请求里带 <code>frame_layout</code> 才会走，入参形状在接口文档（OpenAPI，交付前由我方现生成发出）里，不在这一版要你们定的 5 件之内。
   ③ <code>elapsed_ms</code> 从这一版起是<b>真打模型的实测</b>，可以拿来定你们的超时（这一批样张在 5.9~10.7 秒之间）；但这是我们本机一张白天的清晰样张，夜间、逆光、起雾那些帧的耗时和准确率还是要你们的真实抓图才能量出来，那就是第 4 节第 3 份材料。</p>
 </section>
 

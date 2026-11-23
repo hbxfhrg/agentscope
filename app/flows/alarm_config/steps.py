@@ -18,11 +18,25 @@ from flows.alarm_config import prompt_parts as pp
 _FALLBACK_TR = {"start": "00:00", "end": "23:59"}
 
 
-@step(desc="意图理解：能力边界判断 + 结构化抽取")
+@step(desc="意图理解：问句先答不存 + 能力边界判断 + 结构化抽取")
 async def understand(ctx: dict) -> StepResult:
     text = (ctx.get("text") or "").strip()
     if not text:
         return StepResult.fail(f"{ec.FIELD_MISSING}: 缺少必要字段 text（自然语言输入）")
+    lang = core.normalize_lang(ctx.get("lang"))
+    answer = ctx.get("__decision__")
+    if answer is not None:
+        ctx.pop("__decision__", None)
+        # 挂在「这句是问能力」那一屏时，回来的这句要么是不设了（驳回），要么就是用户
+        # 接着说的那句真需求 —— 两种都不该被当成上一句的回答再抽一遍。
+        if core.is_reject_word(answer):
+            return StepResult.fail(f"{ec.CANCELED}: 已取消：这句只当是问能力，没有存配置")
+        text = str(answer).strip() or text
+    if core.is_capability_question(text):
+        # 「货架下面有人能看到吗」这类句子问的是能力，不是在设规则。以前它会被抽成
+        # focus_events=[] 然后一路走到「未识别到事件」那句兜底，或者更糟：被复述成
+        # 「已设置：货架下面有人能看到时提醒您」。这里当场把答案回出去、一步模型都不打。
+        raise FlowSuspend(core.ui_text("ask_capability", lang), options=[core.NO_QUESTION])
     # 确认屏上说的「修改」句子会带着上一份草稿重跑这一步（路由在 ``api/intent.py``）。
     # 没有这一格就是新会话，草稿从默认值起；seed 先过一遍 merge_draft，顺手把老库里
     # 的 "8:00" 补成 "08:00"（:func:`common.alarm_core.norm_tr`），改完存回去的是规整那份。
@@ -33,8 +47,7 @@ async def understand(ctx: dict) -> StepResult:
     try:
         ext = await core.extract_intent(text, draft=base,
                                         pending=core.confirm_text(base) if seed else None,
-                                        usage_out=usage,
-                                        lang=core.normalize_lang(ctx.get("lang")),
+                                        usage_out=usage, lang=lang,
                                         **pp.llm_args("understand"))
     except ec.AlarmError as e:
         return StepResult.fail(e.as_text(), valuetype="json", data=billed(usage))
@@ -120,7 +133,8 @@ async def clarify_scope(ctx: dict) -> StepResult:
                               valuetype="json")
 
 
-@step(desc="时间条件澄清：缺失时挂起等待用户回答（看板确认=全天）", requires=["clarify_scope"])
+@step(desc="时间条件澄清：代称先套默认值，说不清才挂起等回答（看板确认=全天）",
+      requires=["clarify_scope"])
 async def clarify_time(ctx: dict) -> StepResult:
     draft = ctx["clarify_scope"]["draft"]
     if draft.get("time_range"):
@@ -128,6 +142,15 @@ async def clarify_time(ctx: dict) -> StepResult:
         # 「确实没花钱」和「这一路没记账」在报表上得是两个值。
         return StepResult.success({"draft": draft, "clarified": False, "note": "",
                                    "usage": {"calls": 0}}, valuetype="json")
+    # 只说了代称（打烊后、凌晨、上班时间…）时不再追问：按宏视 11-23 给的那张默认值表先填上，
+    # 把「按 X 默认取 Y，要改直接说」写进 note，让下一屏一定念得出来。
+    # 句子里已经有钟点就绝不套 —— 「晚上10点后」不能被"晚上"两个字拽成 18:00~22:00。
+    tr, word, inote = core.alias_tr(ctx.get("text") or "")
+    if tr:
+        return StepResult.success(
+            {"draft": dict(draft, time_range=tr), "clarified": True, "alias": word,
+             "note": core.alias_note(word, tr, inote, core.normalize_lang(ctx.get("lang"))),
+             "answer": "", "usage": {"calls": 0}}, valuetype="json")
     decision = ctx.get("__decision__")
     if decision is None:
         raise FlowSuspend(core.ui_text("ask_time", core.normalize_lang(ctx.get("lang"))),

@@ -87,7 +87,7 @@ ABSTRACT_MUTE_KEYWORDS = ["起雾", "雾", "反光", "反射", "光线", "风吹
 CONFIRM_WORDS = {"确认", "确认保存", "保存", "确定", "是", "好", "好的",
                  "approve", "ok", "yes", "y"}
 REJECT_WORDS = {"驳回", "取消", "取消保存", "不保存", "先不保存", "算了",
-                "reject", "no", "n"}
+                "reject", "no", "n", "先不设", "先不设，我就问问", "不设置了", "退出"}
 
 
 def is_confirm_word(text) -> bool:
@@ -227,6 +227,14 @@ UI_TEXTS = {
         "zh": "请确认是否保存该告警配置？（看板点确认保存 / 驳回取消）",
         "en": "Confirm saving this alert rule? (Approve to save, or reject to cancel.)",
     },
+    # 只说代称（打烊后、凌晨、上班时间）时套默认值要念的这一句。放在程序侧而不是模型侧，
+    # 是因为默认值本身就是程序查表得来的 —— 让模型复写一遍就成了第二份事实，而这张表宏视
+    # 会改。{note} 由调用方带逗号或留空，空话时这句仍然读得通。
+    "time_alias_default": {
+        "zh": "时间按「{word}」默认取 {window}（{note}要改的话直接说改成几点到几点）。",
+        "en": "Time window set to {window} as the default for \"{word}\" ({note}say the "
+              "exact range if you want it different).",
+    },
     # 确认屏收到既不是确认也不是驳回的一句时用这一句。以前这一句不存在：那种输入会被
     # 当成确认，存下的是**改动前**的草稿。
     "ask_confirm_only": {
@@ -234,6 +242,21 @@ UI_TEXTS = {
               "我会带着现在这份配置接着改。",
         "en": "This step only accepts confirm or reject. To change the rule, say the new "
               "requirement in one sentence and I will amend the current draft.",
+    },
+    # 宏视 11-23 点出来的那类句子：「货架下面有人能看到吗」「全景里能看清脸吗」。以前这种
+    # 会被当成需求存成规则（复述念出来是「已设置：货架下面有人能看到时提醒您」），现在只答
+    # 能力、不存配置，并把「先不设」这一条候选一起给出去。
+    "ask_capability": {
+        "zh": "这句是在问我们看不看得到，不是在设规则，所以我没有存任何配置。"
+              "画面里有目标、没被完全挡住就能认出来；夜里红外黑白、隔得远、目标很小这些情况"
+              "可能看不清 —— 那种时候标签照样给，但会写明是「疑似」。要设规则就再说一句"
+              "要盯什么，比如「有人进院子就提醒我」。",
+        "en": "That reads as a question about what we can see, not a rule to save, so I did "
+              "not store anything. A target is recognized when it is in frame and not fully "
+              "occluded; at night under IR, from a distance, or for very small objects we "
+              "may not see it clearly — in that case the label is still returned but marked "
+              "as uncertain. To set a rule, say what to watch for, e.g. 'alert me when "
+              "someone enters the yard'.",
     },
 }
 
@@ -301,7 +324,9 @@ def _perceive_system(lang: str = "") -> str:
     body = ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "system",
                    labels="、".join(supported_events()),
                    schema=ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "schema"),
-                   scenes="、".join(supported_scenes() + ["其他"]))
+                   scenes="、".join(supported_scenes() + ["其他"]),
+                   # 聚集的人数阈值走设置中心：宏视改口不用发版，也不在提示词里写死第二份
+                   crowd_min=str(crowd_min()))
     if not lang_rule(lang):
         return body
     # 视觉这一路的附加句只动「说给人看的那两句」，schema 与标签一个字节都不改：
@@ -339,6 +364,95 @@ def norm_tr(tr) -> dict | None:
 
     s, e = one(tr.get("start")), one(tr.get("end"))
     return {"start": s, "end": e} if s and e else None
+
+
+#: 时间代称 → 默认时段（宏视 11-23 清单「五、时间代称默认值」那 15 项，逐条搬进来）。
+#: 口径：**用户只说代称、没给钟点时不再追问**，先套这一份默认值、在确认屏念出来给他改。
+#: 只在这一条上生效 —— 句子里出现「8点/19:30」这类钟点就绝不套（``alias_tr`` 自己挡），
+#: 否则「晚上10点后有人进店」会被"晚上"两个字拽成 18:00~22:00，把用户说好的起点丢掉。
+TIME_ALIASES: list[dict] = [
+    # 长的词排前面：「下班以后」要赢过「下班」，「大清早」要赢过「早」
+    {"word": "下班以后", "start": "18:00", "end": "09:00", "kind": "range"},
+    {"word": "下班时间", "start": "18:00", "end": "09:00", "kind": "range"},
+    {"word": "工作时间", "start": "09:00", "end": "18:00", "kind": "range"},
+    {"word": "上班时间", "start": "09:00", "end": "18:00", "kind": "range",
+     "note": "已定稿：09:00–18:00"},
+    {"word": "打烊后", "start": "22:00", "end": "08:00", "kind": "range",
+     "note": "商铺营业时间因店而异，22:00 只是默认"},
+    {"word": "开门前", "start": "00:00", "end": "08:00", "kind": "range",
+     "note": "按 09:00 开门推，建议确认自己几点开门"},
+    {"word": "大清早", "start": "05:00", "end": "08:00", "kind": "range",
+     "note": "比早上更早那一段"},
+    {"word": "早上", "start": "06:00", "end": "09:00", "kind": "range"},
+    {"word": "早晨", "start": "06:00", "end": "09:00", "kind": "range"},
+    {"word": "晚上", "start": "18:00", "end": "22:00", "kind": "range"},
+    {"word": "凌晨", "start": "00:00", "end": "06:00", "kind": "range"},
+    {"word": "深夜", "start": "22:00", "end": "06:00", "kind": "range",
+     "note": "与夜里同口径"},
+    {"word": "夜里", "start": "22:00", "end": "06:00", "kind": "range"},
+    {"word": "夜间", "start": "22:00", "end": "06:00", "kind": "range"},
+    {"word": "傍晚", "start": "17:00", "end": "19:00", "kind": "range"},
+    {"word": "白天", "start": "08:00", "end": "18:00", "kind": "range"},
+    # 这三条不是时段：全天 = 不设窗；周末/工作日 = 星期几，我们这一格只有两个钟点，
+    # 装不下，所以只用来**挡住误当钟点**，套不出时段就照旧追问。
+    {"word": "全天", "kind": "all"},
+    {"word": "周末", "kind": "cycle"},
+    {"word": "工作日", "kind": "cycle"},
+]
+
+#: 句子里有没有真写过钟点：有就绝不套代称默认值（起点终点由用户说了算）。
+_CLOCK_RE = re.compile(r"\d{1,2}\s*[点时]|[0-2]?\d:[0-5]\d")
+
+
+#: 代称后面紧跟着这些线索，说明这个代称是**被排除**的那一段，不是要盯的那一段。
+#: 宁可多判一条不填（顶多多问一句），也不能把「白天不用管」填成「只推白天」。
+_NEGATED_AFTER = ("不用", "不要", "不需", "不必", "别", "不提醒", "不通知", "不推送",
+                  "不报", "不算", "忽略", "除外")
+
+
+def _alias_is_negated(text: str, word: str) -> bool:
+    """「白天不用管」里白天是勿扰段：填成检测窗就把用户的意思整个反过来。
+
+    实测这一句模型自己给的是 ``time_range=null``（没乱猜，是对的），而我方查表会填成
+    08:00~18:00 —— 那就是把「白天不推、其余都推」变成「只推白天」。所以代称后面八个字以内
+    出现否定线索时一律不填，交回追问。
+    """
+    i = text.find(word)
+    if i < 0:
+        return False
+    tail = text[i + len(word): i + len(word) + 8]
+    return any(n in tail for n in _NEGATED_AFTER)
+
+
+def alias_tr(text: str) -> tuple[dict | None, str, str]:
+    """从一句话里找时间代称，返回 ``(默认时段, 命中的代称, 备注)``；套不出来给 ``(None, "", "")``。
+
+    四种套不出来的情况：句子里已经有钟点（用户的说法优先）、提到的是「周末/工作日」这种
+    星期几（``time_range`` 只有两个钟点，装不下周期）、代称被否定跟着（``_alias_is_negated``）、
+    根本没提到代称。
+    """
+    s = str(text or "")
+    if _CLOCK_RE.search(s):
+        return None, "", ""
+    for item in TIME_ALIASES:
+        if item["word"] in s:
+            if _alias_is_negated(s, item["word"]):
+                return None, "", ""
+            if item.get("kind") != "range":
+                return None, item["word"], item.get("note", "")
+            return ({"start": item["start"], "end": item["end"]},
+                    item["word"], item.get("note", ""))
+    return None, "", ""
+
+
+def alias_note(word: str, tr: dict, note: str = "", lang: str = "") -> str:
+    """套了代称默认值之后要念的那一句：确认屏、追问回包、保存回包三处同一份。
+
+    这句必须发得出去 —— 默认值是**我方填的**，用户没说这个钟点。不说出来就等于悄悄把
+    「打烊后」变成 22:00~08:00，和用户自己填的没有区别，改都没法改。
+    """
+    return ui_text("time_alias_default", lang).format(
+        word=word, window=tr_text(tr, lang), note=(f"{note}，" if note else ""))
 
 
 def tr_text(tr, lang: str = "") -> str:
@@ -521,6 +635,34 @@ ASK_REGION = "ask_region"
 #: 点选里的「就这样、不用管」两条：它们是一次合法表态，不是「用户没答」
 NO_SCENE = "不指定场景"
 NO_REGION = "不区分区域（整个画面都管）"
+#: 问句那一屏给的唯一候选：点了就取消这一轮，什么都不存。
+NO_QUESTION = "先不设，我就问问"
+
+#: 宏视 11-23 提的那类句子：「货架下面有人能看到吗」「全景里能看清脸吗」。它们在问能力，
+#: 不是在设规则 —— 照今天的路子走会被抽成一条规则存下来（复述句会长成「已设置：货架下面
+#: 有人能看到时提醒您」这种没人要的配置）。
+_QUESTION_HINT = ("能不能", "能否", "可不可以", "可以看到", "看得到", "看得见", "看不清",
+                  "认得出", "认不出", "是不是", "有没有", "有多少", "几个", "怎么算",
+                  "是什么", "什么意思")
+_QUESTION_TAIL = ("吗", "呢", "？", "?")
+#: 一句里出现这些词就说明用户是要设规则，不是在问能力（「能看到就提醒我」是祈使句）。
+_ACTION_HINT = ("提醒", "通知", "告警", "报警", "告诉我", "叫我", "推送", "设置", "设个",
+                "盯着", "别吵", "屏蔽", "不用报", "不要报", "不算", "忽略", "别推")
+
+
+def is_capability_question(text: str) -> bool:
+    """这句是在问「看不看得到 / 认不认得出」，还是在设规则。
+
+    判据只看句子本身，不打模型 —— 问句走模型就要先花一次调用才知道它是问句，而这类句子
+    我们根本不打算存成规则。带「提醒/通知/别吵」这一类的祈使句一律按设规则处理，哪怕句尾
+    带问号（「能看到就提醒我，行吗？」这种写法今天也照样存下来）。
+    """
+    s = str(text or "").strip()
+    if not s:
+        return False
+    if any(w in s for w in _ACTION_HINT):
+        return False
+    return s.endswith(_QUESTION_TAIL) or any(w in s for w in _QUESTION_HINT)
 
 
 #: 场景清单里不当区域候选的那几个：「家庭」说的是这摄像头在谁家里，不是画面里哪一块。
@@ -1176,6 +1318,45 @@ def in_regions(box, regions: list[dict]) -> list[str]:
             if r["bbox"][0] <= cx <= r["bbox"][2] and r["bbox"][1] <= cy <= r["bbox"][3]]
 
 
+def crowd_min() -> int:
+    """几个人算聚集。宏视 11-23 给的判据是「形态 + 人数」两条一起，这条管人数那一半。
+
+    值只进感知提示词的判据句（``{crowd_min}`` 槽位），不进契约字段、不加返回格 ——
+    用户自己在需求里写了数字（「超过 5 个人」）时以那句为准，默认值只兜没说的情形。
+    """
+    return settings.get_int("ALARM_CROWD_MIN")
+
+
+def suspect_floor() -> float:
+    """低于这一置信度就按「疑似」说：夜里红外黑白、远处小目标、被遮挡是三类典型来源。"""
+    return settings.get_float("ALARM_SUSPECT_CONFIDENCE")
+
+
+def suspect_note(perception: dict, decided: bool, lang: str = "") -> str:
+    """该不该在归因里补「疑似」那半句；不用补就回空串，句子一个字不变。
+
+    只在两个条件同时成立时才写：这一帧真有命中（或不命中要解释），而且画面里给出了目标框
+    —— 置信度是从目标框上读的，一个框都没有时无从判断，不能凭空说「疑似」。
+    反过来，画面明明只有 0.3 的置信度却把结论写成确定的，宏视拿去推送就是替我们背锅。
+    """
+    if not decided:
+        return ""
+    conf = [float(t.get("confidence") or 0) for t in (perception.get("targets") or [])
+            if isinstance(t, dict) and isinstance(t.get("confidence"), (int, float))]
+    if not conf:
+        return ""
+    top = max(conf)
+    floor = suspect_floor()
+    if top >= floor:
+        return ""
+    en = normalize_lang(lang) == "en"
+    if en:
+        return (f" (uncertain: the most confident target here is {top:.2f}, below the "
+                f"{floor:.2f} threshold — typical at night under IR, for distant small "
+                "objects, or when occluded)")
+    return f"（疑似：这一帧最确定的目标置信度 {top:.2f}，低于 {floor:.2f}；夜里红外、远处小目标、被遮挡时常见）"
+
+
 def match(perception: dict, config: dict, captured_at: str | None = None,
           *, tz: str | None = None, lang: str = "") -> dict:
     """感知结果 + 用户配置 → 命中/时间窗/告警建议。
@@ -1237,6 +1418,11 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
         suggest, reason = False, "未命中任何重点关注事件"
     else:
         suggest, reason = True, "未配置关注事件，画面存在有效目标"
+
+    # 宏视 11-23 要的口径：夜里红外、远处小目标、被遮挡这些「认得出但不敢保证」的情况，
+    # 不能把结论写成确定结论。疑似那半句只在我方建议推送时追加 —— 判不提醒的时候结论本来
+    # 就是「不推」，再挂一个不确定反而让人以为在等我们下决心。
+    reason += suspect_note(perception, suggest, lang)
 
     # 区域位置：只在配了几何区域时才给，且只报事实不做过滤（判据与理由见 in_regions）。
     # 复制一份 targets 而不是原地改 perception —— 替身路径、回灌重试和测线都拿同一个 dict

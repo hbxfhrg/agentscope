@@ -12,7 +12,7 @@ alarm_recognize，接口按需要「等结果」或「立即回执 + 回调」�
 ``code``，``error`` 只留可读原因 —— 宏视按码分支，不能靠读中文句子。
 
 用量（11-18 加，宏视要按条对账）：结果那三个出口各带一格 ``usage``，是这一次任务真烧掉的
-token 四格（取自 ``flow_tasks.usage_*``，含重投、切片、回灌的每一遍）；``result.model`` 给
+token 四格（取自 ``flow_tasks.usage_*``，含重投与回灌的每一遍）；``result.model`` 给
 实际跑的那一档型号。同步失败那条也带账，受理回执与「等待超时转异步」那两份不带 —— 前者钱
 已花，后者还没花。
 """
@@ -25,7 +25,6 @@ from pydantic import BaseModel, Field, field_validator
 from pydantic_core import PydanticCustomError
 
 from common import alarm_core as core
-from common import alarm_tiles as tiles
 from common import error_codes as ec
 from common import node_runtime as nr
 from common import outward, runtime, settings, task_db, task_repo
@@ -71,9 +70,13 @@ class TimeRange(BaseModel):
 
 
 class FrameLayout(BaseModel):
-    """双目/多目拼接图的画面布局：整图按等分切成 rows×cols 片。"""
-    rows: int = Field(default=1, ge=1, description="竖向几等分（上下叠加的双目=2）")
-    cols: int = Field(default=1, ge=1, description="横向几等分（左右并排的双目=2）")
+    """双目/多目拼接图的画面布局。**11-23 起这一格不再参与处理**：整张图按一张算一次，不切。
+
+    留着这个模型而不是删掉字段，是因为宏视那边的调用代码已经在传；删字段等于让他们线上
+    报 422。今天的行为是：收下来、原样存进任务行、不影响识别，也不再校验 rows×cols 上限。
+    """
+    rows: int = Field(default=1, ge=1, description="竖向几等分（今天起只回显，不切图）")
+    cols: int = Field(default=1, ge=1, description="横向几等分（今天起只回显，不切图）")
 
 
 class Region(BaseModel):
@@ -91,10 +94,10 @@ class Region(BaseModel):
     def _bbox_is_a_box(cls, v: list[float]):
         """坏框在登记前就拦（回 400），不等识别跑完才说。
 
-        ``frame_layout`` 的片数上限是登记前拒的，理由是「那笔钱是在宏视以为没这件事的时候
-        花掉的」；``regions`` 花的是同一笔钱（切片路径一条报警最多 4 次视觉调用），以前只查
-        「是不是四个数」，x1≥x2、负数、超出 1000 这几种要到 ``match_rules`` 才拒 —— 图已经看
-        完了。规整后的 0~1 框就地写回，进任务的 payload 已是可以直接比的那一份。
+        理由和 ``model_tier`` 那格一样：这些值都是「判得出结果、但结果是错的」那一类。
+        以前只查「是不是四个数」，x1≥x2、负数、超出 1000 这几种要到 ``match_rules`` 才拒 ——
+        那时整张图的视觉调用已经打完了（11-23 起一条报警一次调用，整图不拆），钱花定了。
+        规整后的 0~1 框就地写回，进任务的 payload 已是可以直接比的那一份。
         """
         box = core.bbox_to_unit(v)
         if box is None:
@@ -234,11 +237,10 @@ class RecognizeRequest(BaseModel):
     config: AlarmConfig = Field(default_factory=AlarmConfig)
     frame_layout: Optional[FrameLayout] = Field(
         default=None,
-        description="双目/多目拼接图的画面布局，如 {\"rows\": 2, \"cols\": 1} = 上下叠加的两个画面。"
-                    "给了就按等分切成 rows×cols 片（合计最多 4 片）、每片各认一次，"
-                    "targets 里的 bbox 仍是**整图**归一化坐标，乘 image_width/image_height 就是像素框；"
-                    "不传 = 单画面，整图认一次。切片的代价是一片一次视觉调用，四目就是四次；"
-                    "且这一条要求我方出口能直接下载 image_url（单画面那一趟是模型网关去下载）。")
+        description="【今天起不参与处理】宏视 11-23 定的口径是「整张拼接图按一张图算一次」，"
+                    "双目、三目、四目都不切。这一格我们照收、原样存进任务行（排障要看你方传了"
+                    "什么），但不再据此切图，也不再因为 rows×cols 超上限而拒单 —— 不做事的字段"
+                    "不该拒人。一条报警 = 一次视觉调用 = 一张图，配额按这个数算。")
     callback_url: Optional[str] = Field(
         default=None, description="给了就走异步：立即 202 回执，终态时回调此地址")
     wait_secs: float = Field(default=90, ge=0, le=300,
@@ -255,21 +257,6 @@ class RecognizeRequest(BaseModel):
         if v is None or not str(v).strip():
             return None
         return str(v).strip().lower()
-
-    @field_validator("frame_layout")
-    @classmethod
-    def _within_tile_limit(cls, v: Optional[FrameLayout]):
-        """片数上限在登记之前挡：``3×3`` 这种写法放进队列，回执是「已受理」，
-        实际是一条要烧 9 次视觉调用的任务 —— 那笔钱是在宏视以为没这件事的时候花掉的。
-        上限只有一个来源（``alarm_tiles.TILE_LIMIT``），看板直投那条路在流程第一步拒同一件事。
-        """
-        if v is not None and v.rows * v.cols > tiles.TILE_LIMIT:
-            raise PydanticCustomError(
-                "tile_limit",
-                "画面切成 {r}×{c} = {n} 片，合计上限 {lim} 片（一条报警要打 {n} 次视觉调用）",
-                {"r": v.rows, "c": v.cols, "n": v.rows * v.cols, "lim": tiles.TILE_LIMIT})
-        return v
-
 
 def _strip_engine_prefix(msg: str) -> str:
     return msg.split("仍失败: ", 1)[1] if "仍失败: " in msg else msg

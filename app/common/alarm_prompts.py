@@ -59,7 +59,9 @@ PERCEIVE_SYSTEM = """你是安防摄像头的报警图像分析引擎。请分�
    bbox=[x1,y1,x2,y2]，**用 0~1 的小数表示**（例如 0.23 而不是 224），x1<x2，y1<y2；
    没有任何可辨识目标时 targets 为空数组；confidence 为 0~1 置信度；
 5. summary / rationale：中文，简明扼要。夜里红外黑白、画面远、目标小或被遮挡而拿不准时，
-   标签照给，但要在 rationale 里写清依据与不确定（不要因为拿不准就什么都不输出）。"""
+   标签照给，但要在 rationale 里写清依据与不确定（不要因为拿不准就什么都不输出）。
+6. 人群类标签（如「人员聚集」「多人围观」）按**形态 + 人数**两个条件一起判：{crowd_min} 人及
+   以上、且彼此挨着成团。人数够但分散在画面各处不算聚集，那种情况照实给「人员出现」。"""
 
 #: 感知输出 Schema（原 ``_PERCEPTION_SCHEMA``）。文本段：里面的花括号就是模型看到的字面 JSON。
 PERCEIVE_SCHEMA = """{
@@ -266,10 +268,11 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
         NODE_PERCEIVE: [
             _part("system", "感知正文（整份 system）", _TEMPLATE, "system",
                   PERCEIVE_SYSTEM, whole=True, max_chars=8000,
-                  placeholders=("labels", "schema", "scenes"),
+                  placeholders=("labels", "schema", "scenes", "crowd_min"),
                   hint="{labels} {scenes} 填设置中心的事件常见写法与场景清单（场景末尾多一个"
                        "「其他」）—— 事件那份 11-23 起只是写法示例，不是允许清单，"
-                       "画面里认得出的对象都能输出；{schema} 填下面「输出 JSON Schema」那一格。"),
+                       "画面里认得出的对象都能输出；{schema} 填下面「输出 JSON Schema」那一格；"
+                       "{crowd_min} 填「几个人算聚集」那一格（ALARM_CROWD_MIN，默认 3）。"),
             _part("schema", "输出 JSON Schema", _TEXT, "system",
                   PERCEIVE_SCHEMA, max_chars=2000,
                   hint="这一格整份填进正文里的 {schema}。里面写什么模型就看到什么，"

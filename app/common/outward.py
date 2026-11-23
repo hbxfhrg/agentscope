@@ -47,8 +47,8 @@ USAGE_KEYS = (
 def usage_of(row: Any) -> dict:
     """任务行上的 token 总账 → 对外的 ``usage``。
 
-    读列而不是读步骤正文里的桶：正文只有那一步自己的账，重投的每一遍、双目切片的每一片、
-    Schema 回灌的每一遍，只有在列上（worker 收尾按遍累加，见 ``task_repo._usage_updates``）
+    读列而不是读步骤正文里的桶：正文只有那一步自己的账，重投的每一遍、Schema 回灌的每一遍，
+    只有在列上（worker 收尾按遍累加，见 ``task_repo._usage_updates``）
     才汇齐 —— 而「这一条报警烧了多少」要的正是齐的那一份。
 
     用 ``getattr`` 兜 0：测试与内部构造的行对象常常没有这几列，而这几列落地之前的历史行

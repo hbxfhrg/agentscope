@@ -104,7 +104,10 @@ class PromptBaselineTest(_Clean):
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),
         "time.system": ("20ce388b723b", 205),
-        "perceive.system": ("042d398c26b7", 966),
+        # 11-23 开放事件标签 + 聚集阈值入正文后的新基线（上一版 042d398c26b7/966 = 还写着
+        # 「只能输出以下事件标签」那一版；再加一版是 5dc1402e8fd5，那一次 {crowd_min} 没填、
+        # 花括号原样发给了模型 —— 基线能挡住这种「句子写了但值没填」的错）。
+        "perceive.system": ("f17b5b269054", 1059),
         "perceive.schema": ("d1b7e30d34dd", 240),
         "perceive.user.0": ("79d984b147a2", 10),
         "perceive.user.1": ("df62649d11e1", 36),
@@ -291,7 +294,7 @@ class ValidateTest(_Clean):
 
         槽位照写，只加一个没转义的花括号 —— 否则先撞上「必须保留 xxx」那条，测不到这里。
         """
-        slots = "{labels}{schema}{scenes}"
+        slots = "{labels}{schema}{scenes}{crowd_min}"
         self._reject(self.rmod, P_NODE, "system", f"看这张图 {slots} 之外的别管 }}",
                      "落单的花括号")
         self._reject(self.rmod, P_NODE, "system", f"看这张图 {slots} 还有 {{scene}}",

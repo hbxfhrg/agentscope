@@ -392,6 +392,59 @@ class IntentContractTest(_AlarmBase):
         # 驳回是人的决定，不是这次调用坏了：CANCELED 让宏视知道「别再重推」
         self.assertEqual(after["code"], ec.CANCELED)
 
+    async def test_time_alias_uses_the_default_table_instead_of_asking(self) -> None:
+        """只说代称时不再多问一轮：按宏视 11-23 那张表套默认值，note 把这一步说出来。
+
+        改造前「打烊后」会被抽成 ``time_range=null`` 然后挂起追问 —— 清单里这一行写的是
+        「不需追问」。两头只能有一头对：现在按表填，并把「按 X 默认取 Y，要改直接说」发回
+        给调用方（这一句在 ``data.note``，以前一直写在步骤输出里却从不发出去）。
+        """
+        chat = self.script_chat(_intent_json(time_range=None))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "打烊后有人进店提醒我", "session_id": "sess-alias"}))
+        self.assertEqual(data["status"], "pending_confirm", "代称该直接套默认值，不该再追问")
+        self.assertEqual(data["config"]["time_range"],
+                         {"start": "22:00", "end": "08:00", "cross_day": True})
+        self.assertIn("打烊后", data["note"])
+        self.assertIn("要改的话直接说改成几点到几点", data["note"])
+        self.assertEqual(chat.n, 1, "查表不是再打一次模型：这一轮还是只有意图理解那一次")
+
+    async def test_a_user_given_clock_beats_the_alias(self) -> None:
+        """用户说了钟点就按钟点：「晚上10点后」不能被"晚上"两个字拽成 18:00~22:00。"""
+        self.script_chat(_intent_json(time_range=None))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "晚上10点后有人进店提醒我", "session_id": "sess-alias2"}))
+        self.assertEqual(data["status"], "clarify", "只给起点，仍然该追问另一端")
+        self.assertIsNone(data["config"]["time_range"])
+        self.assertNotIn("note", data, "没套默认值就不该有那一格（老形状零变化）")
+
+    async def test_a_question_is_answered_and_nothing_is_saved(self) -> None:
+        """「货架下面有人能看到吗」是问能力：答一句 + 给「先不设」，不存配置、不打模型。
+
+        宏视 11-23 点的原话：这种句子模型照搬用户原话回「已设置：货架下面有人能看到时提醒您」
+        —— 那是把问句当规则存了。现在按句子本身判，一次调用都不花。
+        """
+        chat = self.script_chat(_intent_json())
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "货架下面有人能看到吗", "session_id": "sess-ask"}))
+        self.assertEqual(data["status"], "clarify", data)
+        self.assertIn("没有存任何配置", data["clarify"]["question"])
+        self.assertEqual(data["clarify"]["options"], ["先不设，我就问问"])
+        self.assertEqual(chat.n, 0, "问句靠规则就能判出来，不该先烧一次调用")
+
+        # 接着说一句真需求：那句话是新需求，不是上一问的回答，正常走完抽取
+        self.script_chat(_intent_json())
+        again = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人进货架那排就提醒我", "session_id": "sess-ask"}))
+        self.assertEqual(again["status"], "pending_confirm", again)
+        self.assertEqual(again["config"]["focus_events"], ["人员进入"])
+
+        # 点「先不设」= 取消这一轮，什么都不存
+        last = self.body_of(await self.client.post("/api/ai/intent", json={
+            "message": "先不设，我就问问", "session_id": "sess-ask"}))
+        self.assertEqual(last["code"], ec.CANCELED, last)
+        self.assertEqual(last["data"]["status"], "unsupported")
+
     async def test_out_of_boundary_returns_reason(self) -> None:
         """B 类：超出能力边界不生成配置，原文带出模型的修改建议。"""
         self.script_chat(_intent_json(
@@ -786,6 +839,36 @@ class RecognizeContractTest(_AlarmBase):
         self.assertIn("命中重点关注事件", data["business_reason"])
         self.assertIn("命中勿扰事件", data["business_reason"])
         self.assertIn("宏视规则引擎", data["business_reason"])
+
+    async def test_low_confidence_hit_is_marked_uncertain(self) -> None:
+        """命中了但整帧最确定的目标只有 0.31：结论要写明「疑似」，不能当确定的发出去。
+
+        宏视 11-23 给的原话是夜里切红外黑白、画面远、目标小、被遮挡这几类「认得出但不敢保证」。
+        判据只看目标框上那个本来就在的 ``confidence``，不新增契约字段 —— 加一格要动 18 格。
+        """
+        low = [{"label": "人", "bbox": [0.1, 0.2, 0.3, 0.6], "confidence": 0.31}]
+        self.script_vl(_perception_json(detected_events=["人员出现"], targets=low))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/low.jpg", "event_id": "ev-suspect",
+            "config": {"focus_events": ["人员出现"]}}))
+        self.assertTrue(data["suggest_alarm"], "疑似不等于压掉，推不推仍由他们判")
+        self.assertIn("疑似", data["business_reason"])
+        self.assertIn("0.31", data["business_reason"])
+
+        # 反向：置信度够的时候这句话一个字都不加，老报文形状与内容都不变
+        self.script_vl(_perception_json(detected_events=["人员出现"]))
+        clean = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/high.jpg", "event_id": "ev-sure",
+            "config": {"focus_events": ["人员出现"]}}))
+        self.assertNotIn("疑似", clean["business_reason"], clean["business_reason"])
+
+        # 建议不提醒时不挂「疑似」：结论本来就是不推，再加一层不确定只会让人等我们下决心
+        self.script_vl(_perception_json(detected_events=["宠物出现"], targets=low))
+        off = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/off.jpg", "event_id": "ev-suspect-off",
+            "config": {"focus_events": ["人员出现"]}}))
+        self.assertFalse(off["suggest_alarm"])
+        self.assertNotIn("疑似", off["business_reason"], off["business_reason"])
 
     async def test_mute_alone_still_suppresses(self) -> None:
         """只命中勿扰、没有关注命中：这一条仍然压住，否则「宠物不提醒」就白设了。"""
@@ -1480,7 +1563,8 @@ class ConfigGateTest(_AlarmBase):
       （:meth:`test_new_labels_are_accepted_and_actually_match`），只有没法比对的写法才拒；
     * ``8:00`` 这种一位小时让按字符串比的窗判反（夜窗少一半、白天窗变成夜窗）；
     * 坏掉的区域框（x1≥x2、负数、超 1000）要到 ``match_rules`` 才拒 —— 图已经看完了，
-      切片路径是 1~4 次视觉调用。同一笔钱在 ``frame_layout`` 那边早就拦在登记前了。
+      一条报警就是**一次**视觉调用（11-23 起整张拼接图按一张算，双目三目都不切），所以这一格
+      的代价是固定的：拦在登记前比跑完再说便宜，跑完再说要白烧一次调用。
     """
 
     async def test_new_labels_are_accepted_and_actually_match(self) -> None:
@@ -1544,6 +1628,21 @@ class ConfigGateTest(_AlarmBase):
             "config": {"mute_events": ["树叶晃动"]}}))
         self.assertEqual(again["mute_hit"], ["树叶晃动"])
         self.assertFalse(again["suggest_alarm"])
+
+    async def test_frame_layout_is_taken_in_but_not_acting(self) -> None:
+        """``frame_layout`` 照收不切：3×3 也不再拒，一条报警就是一次视觉调用。
+
+        11-23 宏视定的口径是「整张拼接图按一张图算」，双目三目四目都不拆。这一格既然不
+        做事，就既不能按它切图、也不能因为它拒单 —— 以前 "3×3" 会在登记前 400（说「一条
+        报警要打 9 次」），那句话现在自己就不成立了。
+        """
+        vl = self.script_vl(_perception_json(detected_events=["人员进入"]))
+        for grid in ({"rows": 2, "cols": 1}, {"rows": 3, "cols": 3}):
+            data = self.data(await self.client.post("/api/ai/recognize", json={
+                "image_url": "http://img/whole.jpg", "event_id": f"ev-grid-{grid['rows']}x{grid['cols']}",
+                "frame_layout": grid, "config": {"focus_events": ["人员进入"]}}))
+            self.assertTrue(data["suggest_alarm"], grid)
+        self.assertEqual(vl.n, 2, "两种布局各一次；切片的时代已经过去了")
 
     async def test_one_digit_hour_is_padded_then_actually_judged(self) -> None:
         """夜窗写成 ``22:00~8:00``：补零后按跨天窗判，凌晨算窗内。
@@ -1720,6 +1819,57 @@ class RuleRulerTest(unittest.TestCase):
     上面几条接口测线管的是接线（拦在哪一步、打不打模型），这几条管的是判定值 ——
     同一条规则在接口上和纯函数上必须得到同一个结论，否则改一处就漂一处。
     """
+
+    def test_alias_table_fills_only_when_no_clock_is_given(self) -> None:
+        """代称表 15 项按宏视那张表逐条钉：能填的填对，填不了的要说清为什么填不了。"""
+        for word, s, e in (("白天", "08:00", "18:00"), ("凌晨", "00:00", "06:00"),
+                           ("晚上", "18:00", "22:00"), ("夜里", "22:00", "06:00"),
+                           ("深夜", "22:00", "06:00"), ("早上", "06:00", "09:00"),
+                           ("大清早", "05:00", "08:00"), ("傍晚", "17:00", "19:00"),
+                           ("上班时间", "09:00", "18:00"), ("下班以后", "18:00", "09:00"),
+                           ("打烊后", "22:00", "08:00"), ("开门前", "00:00", "08:00")):
+            tr, got, _ = core.alias_tr(f"{word}有人进院子就提醒")
+            self.assertEqual(got, word)
+            self.assertEqual(tr, {"start": s, "end": e}, word)
+        # 句子里有钟点 → 绝不套（用户的说法优先）
+        self.assertIsNone(core.alias_tr("晚上10点后有人进院子就提醒")[0])
+        self.assertIsNone(core.alias_tr("19:30以后有人进院子就提醒")[0])
+        # 星期几这一类装不进「两个钟点」这一格：认出来了，但不填
+        tr, word, _ = core.alias_tr("周末有人靠近店铺告诉我")
+        self.assertIsNone(tr)
+        self.assertEqual(word, "周末")
+        # 没提代称就什么都没有，note 也不会被发出去
+        self.assertEqual(core.alias_tr("有人进店就提醒我"), (None, "", ""))
+
+    def test_a_negated_alias_is_never_filled(self) -> None:
+        """代称后面跟着否定词时一律不填 —— 那一段是用户要**排除**的，不是要盯的。
+
+        实测这条不是假想：「白天不用管，其他时间都要报」模型自己给的是 ``time_range=null``
+        （没乱猜），而我方查表会填成 08:00~18:00，等于把「白天不推、其余都推」做成
+        「只推白天」。反过来「夜里再有动静再报」里夜里后面没有否定线索，该填的照填。
+        """
+        for s in ("白天不用管，其他时间都要报", "打烊后别提醒我", "凌晨那阵不要报",
+                  "晚上有人进店就别推"):
+            self.assertEqual(core.alias_tr(s), (None, "", ""), s)
+        # 同一个代称，没被否定跟着就照填
+        self.assertEqual(core.alias_tr("白天有人进店就提醒我")[1], "白天")
+        self.assertEqual(core.alias_tr("夜里有人进院子就提醒我")[0],
+                         {"start": "22:00", "end": "06:00"})
+
+    def test_capability_questions_are_told_apart_from_rules(self) -> None:
+        """问句只答不存 —— 判据必须能把「能看到吗」和「能看到就提醒我」分开。"""
+        for q in ("货架下面有人能看到吗", "全景里能看清脸吗", "这根柱子后面拍得到吗",
+                  "门口有几个人？", "是不是陌生人"):
+            self.assertTrue(core.is_capability_question(q), q)
+        for a in ("有人进店就提醒我", "能看到有人就提醒我，好吗", "货架下面有人就别吵我",
+                  "打烊后有人进店提醒我", ""):
+            self.assertFalse(core.is_capability_question(a), repr(a))
+
+    def test_crowd_threshold_has_exactly_one_source(self) -> None:
+        """「几个人算聚集」只有设置项一个来源，正文里那句跟着它变，不写死第二份。"""
+        self.assertIn(f"{core.crowd_min()} 人及", core._perceive_system())
+        self.assertNotIn("{crowd_min}", core._perceive_system(),
+                         "花括号没填就发出去了 —— 模型看到的是占位符本身")
 
     def test_norm_tr_pads_a_one_digit_hour_and_refuses_the_rest(self) -> None:
         self.assertEqual(core.norm_tr({"start": "8:00", "end": "18:00"}),

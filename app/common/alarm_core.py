@@ -23,28 +23,62 @@ from common.llm_client import (
 # ---------------------------------------------------------------------------
 # 能力边界规则表（宏视定义）。下面三份清单是**代码默认值**，运行期读
 # supported_scenes() / supported_events() / unsupported_notes()，设置中心可热改。
-# 场景与事件同时是意图抽取的值域、感知输出的过滤尺子、规则匹配的判据 —— 一份数据
-# 三处用，不在提示词里另抄一遍。
+#
+# 11-23 改口径：**事件不再是值域**。画面里识别出什么就输出什么、就显示什么，
+# SUPPORTED_EVENTS 从今天起只是「常见标签」——填进提示词当写法示例、进推荐表当默认配、
+# 进追问候选当快捷项，**不再参与任何削减或拒绝**（以前它同时是三把尺子：感知出口削标签、
+# 规则匹配削关注/勿扰、入参校验直接 400，把「烟雾」「叉车」这一类当场吃掉）。
+# 场景仍是封闭枚举（scene 要落进选择器），所以只有事件这一份降级成示例。
 # ---------------------------------------------------------------------------
 SUPPORTED_EVENTS = [
     "人员进入", "人员离开", "人员出现",
     "车辆出现", "车辆离开",
     "宠物出现", "包裹出现",
-]  # 徘徊/逗留等连续行为暂不支持（文档 3.3.2.2）
+]  # 常见标签（写法示例，不是允许清单）
+#: 一个事件标签的字数上限。**这是形状闸门，不是值域**：标签要进提示词、进规则、进对客
+#: 报文，一句话当标签就没法比对。12 字够写「电动车推进电梯轿厢」这类动宾短语。
+EVENT_LABEL_MAX_CHARS = 12
+#: 一条规则里事件标签的条数上限（同样是形状闸门）。真需要更多时由宏视提，我们改这一个数。
+EVENT_MAX_COUNT = 20
+
+
+def norm_label(v) -> str:
+    """标签写法归一：全角折半角、去首尾空白、折叠内部空白；不合形状的（空、超长）回空串。
+
+    识别出口、规则匹配、关注/勿扰入参三处都过这一把尺子，否则「人员出现 」和「人员出现」
+    在匹配里成两个标签 —— 那是清单削减之外另一条静默失效的路径。
+    """
+    if not isinstance(v, str):
+        return ""
+    folded = "".join(chr(ord(c) - 0xFEE0) if 0xFF01 <= ord(c) <= 0xFF5E else c for c in v)
+    s = " ".join(folded.split())
+    return s if s and len(s) <= EVENT_LABEL_MAX_CHARS else ""
+
+
+def dedupe_labels(values) -> list[str]:
+    """按写法归一后去重，保持出现顺序；不合形状的项丢掉。"""
+    out: list[str] = []
+    for v in values or []:
+        s = norm_label(v)
+        if s and s not in out:
+            out.append(s)
+    return out[:EVENT_MAX_COUNT]
+
+
 SUPPORTED_SCENES = [
     "家庭", "商铺/门店", "门口/入口", "院子/庭院", "道路",
     "办公室", "停车场", "仓库", "农场/牧区", "鱼塘",
 ]
-#: 明确判为超出边界的需求类别。语料里「应正常通过」但我们做不到的那几类都在这儿，
-#: 写成数据是为了宏视确认能做了就删一条，而不是去改提示词里的散文。
+#: 判不了的那几类，判据是**信息来源或定义不够**，不是「这类东西我们不认」：画面里认得出的
+#: 对象与事件一律照输出照显示。11-23 按宏视确认的清单删掉三条写错的（穿戴与外观属性、
+#: 具体动作过程、跌倒/聚集/打架这类单帧可判的姿态事件 —— 它们在清单里已经判「能」或
+#: 「有条件能·按疑似」），并把「声音」这一类补进来（此前漏在表外，靠模型自己判断）。
 UNSUPPORTED_NOTES = [
-    "徘徊、逗留、一直在走动等连续/持续性行为",
+    "徘徊、逗留、尾随、离群等持续行为的过程与轨迹",
     "主观模糊表达（摸鱼、很热闹、鬼鬼祟祟）",
-    "需要多帧视频/行为分析的事件（跌倒、聚集、打架）",
-    "数量阈值与统计（来了几辆车、超过3个人、帮我统计）",
-    "身份归属（是不是快递员、认出是谁、区分熟人与陌生人）",
-    "外观与携带属性（戴帽子、背着包、拿着包裹、穿红衣服）",
-    "具体动作过程（翻墙、撬门、奔跑、挥手、撑伞）",
+    "精确人数/车辆数与历史统计（来了几辆车、超过3个人、帮我统计）",
+    "身份归属（是不是快递员、认出是谁、区分熟人与陌生人，要名单）",
+    "声音与音频事件（哭声、敲门声、狗叫）",
 ]
 ABSTRACT_MUTE_KEYWORDS = ["起雾", "雾", "反光", "反射", "光线", "风吹", "晃动", "模糊"]
 #: 确认屏两边都只认白名单。以前只有一张驳回黑名单，黑名单之外的**任何**一句都算确认：
@@ -88,37 +122,26 @@ def unsupported_notes() -> list[str]:
     return _boundary_list("ALARM_UNSUPPORTED", UNSUPPORTED_NOTES)
 
 
-def clean_events(values, allow_abstract: bool = False) -> tuple[list[str], list[str]]:
-    """规则里的事件名过一遍清单，分成「留下的一份」和「清单外且不认的那几个」。
+def clean_events(values) -> tuple[list[str], list[str]]:
+    """规则里的事件标签：归一写法、按原顺序去重，分成「留下的一份」和「形状不合的原文」。
 
-    留下的那份顺手去首尾空白、按原顺序去重 —— ``["人员进入 "]`` 这种是写法不规范，不是另一条
-    规则，补一下就对上清单了，不该为此回一句 400。
-
-    比对用**当前清单**（:func:`supported_events`，设置中心可改），和 :func:`match` 里那把尺子
-    同一个来源。以前清单外的词是被静默削掉的，削完 ``focus_events`` 变空，接着走「未配置关注
-    事件，画面存在有效目标」那一条 —— 实测一条拼错的规则不是报错，是变成见什么都推。
-
-    ``allow_abstract=True``（勿扰那一侧专用）：环境/画面质量类的词认下来、原样留着。文档
-    §5.2.4.2 的第二类勿扰就写在这一格里，老配置和替身剧本都只有事件名、没有 ``mute_abstract``
-    那个勾选（见 :func:`is_abstract_mute`）。关注那一侧不认：清单外的标签作为关注项没有任何
-    含义，只能是笔误。
+    11-23 起**不再拿清单比**：画面里认得出的事件都能进规则，``["叉车进场", "烟雾出现"]``
+    是合法写法。留下的是 ``norm_label`` 过关的那一份，``bad`` 是另一种问题 —— 空项、非字符串、
+    超过 :data:`EVENT_LABEL_MAX_CHARS` 字（那种写法没法比对，也不能原样进提示词）。
+    条数超 :data:`EVENT_MAX_COUNT` 时截断，多余的不算 ``bad``（是形状闸门，不是用户写错）。
     """
-    events = supported_events()
     kept: list[str] = []
-    unknown: list[str] = []
+    bad: list[str] = []
     for raw in values or []:
-        v = str(raw).strip()
-        if not v:
-            continue
-        if v in events:
-            if v not in kept:
-                kept.append(v)
-        elif allow_abstract and is_abstract_mute([v]):
-            if v not in kept:
-                kept.append(v)
-        elif v not in unknown:
-            unknown.append(v)
-    return kept, unknown
+        s = norm_label(raw)
+        if s:
+            if s not in kept:
+                kept.append(s)
+        else:
+            item = raw if isinstance(raw, str) else repr(raw)
+            if item not in bad:
+                bad.append(item)
+    return kept[:EVENT_MAX_COUNT], bad
 
 
 #: 接口 ``lang`` 的白名单：**码表按宏视那份 24 个语言码来**（他们的系统里就是 cn/cht/ita/kd，
@@ -404,13 +427,16 @@ async def extract_intent(message: str, draft=None, pending=None, *,
 
 
 def merge_draft(draft: dict, ext: dict) -> dict:
-    """增量合并：标量以后者为准，事件列表追加新项（文档 3.1）。"""
-    scenes, events = supported_scenes(), supported_events()
-    if ext.get("scene") in scenes:
+    """增量合并：标量以后者为准，事件列表追加新项（文档 3.1）。
+
+    事件走 :func:`dedupe_labels`：写法归一、去重、限条数，**但不再比清单** —— 11-23 起
+    画面里认得出的事件都能存，所以「烟雾出现」「叉车进场」这类新词不该在合并这一环被丢掉。
+    """
+    if ext.get("scene") in supported_scenes():
         draft["scene"] = ext["scene"]
     for key in ("focus_events", "mute_events"):
-        for item in ext.get(key) or []:
-            if item in events and item not in draft[key]:
+        for item in dedupe_labels(list(draft.get(key) or []) + list(ext.get(key) or [])):
+            if item not in draft[key]:
                 draft[key].append(item)
     if ext.get("mute_abstract"):
         draft["mute_abstract"] = True
@@ -726,22 +752,30 @@ def apply_choice(kind: str, answer: str, draft: dict) -> dict | None:
 
 
 def unsupported_text(ext: dict) -> str:
-    """「这句不支持」要回的那句话：模型给的理由优先，模型没给就把不支持清单念出来。
+    """「这句不支持」要回的那句话：模型给的理由优先，模型没给就把判不了的那几类念出来。
 
     兜底那句以前是光秃秃的「当前暂不支持该需求」，用户听完只知道不行、不知道改成什么算行。
     带上 ``ALARM_UNSUPPORTED`` 那份清单之后，宏视删一条不支持类别，这句话跟着变。
+    11-23 加了后半句的口径：**能认出的照认，只是这类需求里做不到的那半部分要说清**——
+    事件对象本身没有限制，别把「对象不在清单里」写成不支持的理由。
     """
     reason = str(ext.get("unsupported_reason") or "").strip()
     if reason:
         return reason
-    return ("当前暂不支持该需求。做不到的主要是：" + "；".join(unsupported_notes())
-            + "。请换成支持范围内的说法再说一句。")
+    return ("这句里的对象或状态我们能认出来，但这句话要的判断方式做不到，主要是："
+            + "；".join(unsupported_notes())
+            + "。把这一层去掉、只说画面里要盯什么，就能设上（比如「这个区域有人出现就提醒」）。")
 
 
 def no_event_text() -> str:
-    """追问都答了还是落不到任何事件上：这句既要说清没认出来，也要把可挑的列出来。"""
-    return ("未识别到需要关注或勿扰的事件，请从这些里挑一个再说一句："
-            + "、".join(supported_events()))
+    """追问都答了还是落不到任何事件上：这句既要说清没认出来，也要把可挑的列出来。
+
+    列出来的是**常见写法**，不是允许清单（11-23 起事件标签开放），所以这句同时给出路：
+    直接说画面里认得出的别的对象也行。
+    """
+    return ("未识别到需要关注或勿扰的事件。常见的这些可以直接挑："
+            + "、".join(supported_events())
+            + "；说别的也行，只要画面里认得出来（如「火焰出现」「电动车进电梯」）。")
 
 
 async def extract_time(text: str, *, model: str | None = None,
@@ -796,8 +830,9 @@ def bbox_to_unit(bbox) -> list[float] | None:
 def validate_perception(d) -> dict:
     """校验并清洗感知输出（含 0~1000 相对坐标自动归一化）。
 
-    模型真实输出和「模拟页」提交的替身都走这一把尺子：替身里不认识的标签会被
-    丢掉、越界的框会被剔除，所以模拟页推出来的结论和实图路径同源可比。
+    模型真实输出和「模拟页」提交的替身都走这一把尺子。11-23 起**事件标签不再比清单**：
+    画面里认出什么就回什么，所以 ``detected_events`` 只做写法归一、去重和形状剔除；
+    框仍然要合规（越界的框会被剔除），两条路同源可比。
 
     失败抛 :class:`common.error_codes.AlarmError`，码按文档 §5.4.4.5 分：字段整个不是
     对象 / 数组形状不对 → 「模型返回结果不符合标准」；约定的必填字段没有 → 「必要字段缺失」。
@@ -810,12 +845,12 @@ def validate_perception(d) -> dict:
     if not isinstance(ev, list):
         raise ec.AlarmError(ec.RESULT_INVALID,
                             f"detected_events 必须是数组，现在是 {type(ev).__name__}")
-    events = supported_events()
-    d["detected_events"] = [e for e in ev if e in events]
-    # 被剔掉的那几个原样回显。不记就只剩「什么都没看到」：模型认出了「快递送达」这种
-    # 我们值域里没有的标签，和它压根什么都没认出来，对外是同一份空数组，口径漂移看不出来，
-    # 也不敢扩标签。这一格不参与任何判定，只是把那把尺子削下来的东西摆出来。
-    d["dropped_events"] = [e for e in ev if e not in events]
+    kept = dedupe_labels(ev)
+    d["detected_events"] = kept
+    # 回显「原始数组里有、结果里没有」的那几项：形状不合（空串、非字符串、超 12 字）和
+    # 被条数上限截断的都算进来。以前这里削的是**清单外的标签** —— 模型认出「叉车进场」而
+    # 清单里没有，出口就把它抹平，外面看到的是空数组，跟画面里什么都没发生一模一样。
+    d["dropped_events"] = [e for e in ev if e not in kept][:EVENT_MAX_COUNT]
     targets = []
     for t in d.get("targets") or []:
         if not isinstance(t, dict):
@@ -1158,16 +1193,19 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     无有价值目标、时间窗外且无关注命中、未命中任何已配置的关注事件。
     """
     cfg = config or {}
-    events = supported_events()
-    focus_cfg = [e for e in cfg.get("focus_events") or [] if e in events]
+    # 11-23 起不比清单：宏视直传的规则里写「火焰出现」「叉车进场」都是合法关注项，
+    # 清单外就削掉等于把他们的规则静默改窄（以前在这里削）。两边都过 norm_label 再比，
+    # 「人员出现 」与「人员出现」是同一个标签，不是两个。
+    raw_focus = cfg.get("focus_events") or []
     raw_mute = cfg.get("mute_events") or []
-    mute_cfg = [e for e in raw_mute if e in events]
-    detected = perception.get("detected_events") or []
+    focus_cfg = dedupe_labels(raw_focus)
+    mute_cfg = dedupe_labels(raw_mute)
+    detected = dedupe_labels(perception.get("detected_events") or [])
     focus_hit = [e for e in detected if e in focus_cfg]
     mute_hit = [e for e in detected if e in mute_cfg]
     tir = in_time_range(captured_at, cfg.get("time_range"), tz)
-    # 关键词要拿过滤**前**的列表去认：起雾、反光这些词一个都不在 SUPPORTED_EVENTS 里，
-    # 用 mute_cfg 猜等于永远猜不中，宏视直传的「镜头起雾」会被静默丢掉。
+    # 关键词要拿**归一前**的原始列表去认：起雾、反光这些写法千奇百怪（「镜头起雾」「有雾」），
+    # 归一/过滤后再猜等于永远猜不中，宏视直传的「镜头起雾」会被静默丢掉。
     abstract_mute = bool(cfg.get("mute_abstract")) or is_abstract_mute(raw_mute)
     tr = cfg.get("time_range") or {}
     # 括弧里放时段：这句会拼成「…不在检测时间段 当天 22:00 至次日 08:00 内」那种两个「内」叠在一起

@@ -108,8 +108,14 @@ class Region(BaseModel):
 
 class AlarmConfig(BaseModel):
     """用户自定义告警配置（意图理解确认保存后的结构化规则）。"""
-    focus_events: list[str] = Field(default_factory=list, description="重点关注事件")
-    mute_events: list[str] = Field(default_factory=list, description="勿扰事件")
+    focus_events: list[str] = Field(
+        default_factory=list,
+        description="重点关注事件。标签不限于我方常见清单（人员进入/车辆出现等 7 条只是写法"
+                    "示例）——画面里识别得出的对象都能关注，如「火焰出现」「叉车进场」。")
+    mute_events: list[str] = Field(
+        default_factory=list,
+        description="勿扰事件。同上不限清单，树叶晃动、光影变化、镜头起雾这类写法都合法；"
+                    "整类环境干扰也可以直接勾 mute_abstract。")
     # 环境/画面质量类干扰（镜头起雾、光线反光、风吹晃动）：不列具体事件，整类勿扰。
     # 文档 5.2.4.2 第二类的原意是「画面里没有有价值的目标就别告警」，落在 has_valuable_target
     # 那一格，不是「有目标也压掉」—— 真有人在镜头里，勾了这一项也照样提醒。
@@ -157,38 +163,41 @@ class AlarmConfig(BaseModel):
 
     @field_validator("focus_events")
     @classmethod
-    def _focus_from_our_list(cls, v: list[str]):
-        """关注事件必须逐字取自我方清单（首尾空白顺手抹平）。
+    def _focus_labels_are_usable(cls, v: list[str]):
+        """关注事件：写法归一 + 去重 + 形状闸门，**不再比清单**。
 
-        清单外的词以前是被 :func:`common.alarm_core.match` 静默削掉的，削完这格变空，接着走
-        「未配置关注事件，画面存在有效目标」那一条 —— 见谁都推，而报文上一个字都看不出来。
-        作为关注项，清单外的标签没有任何含义，只能是笔误，所以这里不留例外。
+        11-23 的口径是「画面里识别出什么就能关注什么」，所以 ``["火焰出现", "叉车进场"]``
+        是合法规则；把清单当值域会让宏视的新规则在入参就被拒（而同一批标签我们自己在识别
+        结果里照样发得出去）。这里只拦真正没法用的写法：空项、非字符串、超过
+        ``EVENT_LABEL_MAX_CHARS`` 字，以及超出 ``EVENT_MAX_COUNT`` 条的截断。
         """
-        kept, unknown = core.clean_events(v)
-        if unknown:
+        kept, bad = core.clean_events(v)
+        if bad:
             raise PydanticCustomError(
-                "event_offlist",
-                "focus_events 里有清单外的标签：{bad}。事件名要逐字取自我方清单（{avail}）；"
-                "扩标签请先找对接人改设置中心那一格，不要在规则里自创",
-                {"bad": "、".join(unknown), "avail": "、".join(core.supported_events())})
+                "event_shape",
+                "focus_events 里有没法比对的写法：{bad}。事件标签要是一句不超过 {lim} 字的"
+                "中文短语（如「人员进入」「火焰出现」），不限死在常见清单里",
+                {"bad": "、".join(repr(b) for b in bad),
+                 "lim": core.EVENT_LABEL_MAX_CHARS})
         return kept
 
     @field_validator("mute_events")
     @classmethod
-    def _mute_from_list_or_environment(cls, v: list[str]):
-        """勿扰可以是清单值，也可以是环境/画面质量类的说法（起雾、反光、风吹晃动）。
+    def _mute_labels_are_usable(cls, v: list[str]):
+        """勿扰事件同上：不再比清单，也不再用「环境类关键词」当例外。
 
-        第二类勿扰在文档 §5.2.4.2 里就是写在这格的一句话，宏视和我们的老配置都只有事件名、
-        没有 ``mute_abstract`` 那个勾选 —— 判据共用 :func:`common.alarm_core.is_abstract_mute`
-        那一份关键词表，不在这里再抄一遍词。
+        以前这一格要给 起雾/反光/风吹晃动 单独留一条后门（§5.2.4.2 第二类勿扰写在事件名里，
+        而它们不在清单）；值域放开之后这些词本来就合法，后门和它的特判一起消失。
+        环境类勿扰的布尔勾选照旧认（``mute_abstract``）。
         """
-        kept, unknown = core.clean_events(v, allow_abstract=True)
-        if unknown:
+        kept, bad = core.clean_events(v)
+        if bad:
             raise PydanticCustomError(
-                "event_offlist",
-                "mute_events 里有既不是清单值、也不算环境类干扰的标签：{bad}。勿扰要么是清单"
-                "里的事件（{avail}），要么是起雾/反光/风吹晃动这类画面干扰的说法",
-                {"bad": "、".join(unknown), "avail": "、".join(core.supported_events())})
+                "event_shape",
+                "mute_events 里有没法比对的写法：{bad}。事件标签要是一句不超过 {lim} 字的"
+                "中文短语（如「光影变化」「镜头起雾」），不限死在常见清单里",
+                {"bad": "、".join(repr(b) for b in bad),
+                 "lim": core.EVENT_LABEL_MAX_CHARS})
         return kept
 
 

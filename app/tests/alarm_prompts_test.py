@@ -97,13 +97,15 @@ class PromptBaselineTest(_Clean):
     """
 
     FROZEN = {
-        # 11-19 改第 5 条「输入语种不限」后的新基线（旧 77ce2094b6f3/1787 字 = 拒收非中文那一版）。
-        "intent.system": ("273b280226a7", 1784),
+        # 11-23 开放事件标签那一版的新基线。旧钉子（intent 273b280226a7/1784、perceive
+        # f76073ae2162/772、schema ff99c784e8d1/231）钉的是「只能输出以下事件标签」那三句，
+        # 正文按「识别出什么输出什么」重写之后必须换钉，不是漂移。
+        "intent.system": ("7d1b3d77262f", 2047),
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),
         "time.system": ("20ce388b723b", 205),
-        "perceive.system": ("f76073ae2162", 772),
-        "perceive.schema": ("ff99c784e8d1", 231),
+        "perceive.system": ("042d398c26b7", 966),
+        "perceive.schema": ("d1b7e30d34dd", 240),
         "perceive.user.0": ("79d984b147a2", 10),
         "perceive.user.1": ("df62649d11e1", 36),
         "perceive.user.2": ("88526d637996", 107),

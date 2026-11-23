@@ -30,8 +30,9 @@
 6. **成功信封只有四个键**：``ok`` / ``valuetype`` / ``data`` / ``error``；失败时多一个
    ``code``（归类到七类才填，业务性失败为 ``null``），多别的键就算对外契约的回归；
 7. **两处清单不许各说各话**：推荐表的场景集合必须与能力边界的场景集合同源；
-8. **``config`` 在花钱之前过尺子**：清单外的关注标签、判反的一位小时、坏掉的区域框都拦在
-   登记前回 400（一次模型都不打）；确认屏只收确认与驳回，改规则那一句重跑新一轮。
+8. **``config`` 在花钱之前过尺子**：判反的一位小时、坏掉的区域框、没法比对的标签写法都拦在
+   登记前回 400（一次模型都不打）；事件标签本身**不再比清单**（11-23 起识别出什么就能关注
+   什么）；确认屏只收确认与驳回，改规则那一句重跑新一轮。
    见 :class:`ConfigGateTest` 与 :class:`RuleRulerTest`。
 """
 import asyncio
@@ -975,13 +976,18 @@ class RecognizeContractTest(_AlarmBase):
             "config": {"focus_events": ["人员进入"]}}))
         self.assertEqual([t["label"] for t in data["targets"]], ["车"])
 
-    async def test_unlisted_event_labels_filtered_out(self) -> None:
-        """模型回了词表外的事件（「有人跌倒」）要丢掉，不许流进宏视的规则引擎。"""
+    async def test_new_event_labels_pass_through(self) -> None:
+        """模型回了清单外的事件（「有人跌倒」）照原样发出去 —— 11-23 起不再有削减这一手。
+
+        改造前这条断言是 ``detected_events == ["人员进入"]``：宏视要「识别出什么就显示什么」，
+        而我们自己也只是把对象标签送过去、由他们的规则引擎判推送。
+        """
         self.script_vl(_perception_json(detected_events=["人员进入", "有人跌倒"]))
         data = self.data(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img/12.jpg", "event_id": "ev-label",
             "config": {"focus_events": ["人员进入"]}}))
-        self.assertEqual(data["detected_events"], ["人员进入"])
+        self.assertEqual(data["detected_events"], ["人员进入", "有人跌倒"])
+        self.assertEqual(data["dropped_events"], [])
 
     async def test_result_query_reports_error_for_failed_task(self) -> None:
         """异步模式下按 event_id 查询：失败任务要把码和原因分两格带回去，而不是空结果。
@@ -1122,30 +1128,32 @@ class RecognizeContractTest(_AlarmBase):
             (data["queue_pending"], data["queue_running"], data["throttle"]),
             (again["queue_pending"], again["queue_running"], again["throttle"]))
 
-    async def test_dropped_events_shows_what_the_domain_cut(self) -> None:
-        """值域外的事件不再静默消失：模型认出来了、但不是我们的标签，回显出来才敢扩标签。
+    async def test_dropped_events_now_reports_unusable_shapes(self) -> None:
+        """``dropped_events`` 换含义：不再回显「被值域削掉的」，而是「写法没法比对的」。
 
-        改造前「什么都没认出来」和「认出了 ``快递送达`` 这种值域外的标签」对外是同一份空
-        ``detected_events``，口径漂移看不出来。这一格不参与判定，只是把那把尺子削下来的
-        东西摆出来；空数组就是说「这次真没削掉什么」。
+        11-23 起标签不削，所以这格只在模型给出空串、非字符串、超过 12 字的句子、或条数超过
+        ``EVENT_MAX_COUNT`` 时才有内容。留着这一格是因为**它仍然区分两种「空结果」**：画面里
+        真没事件（空数组 + 空 dropped）和模型乱写一通（数组里有东西但一个都用不上）。
         """
-        self.script_vl(_perception_json(detected_events=["人员进入", "快递送达"]))
+        self.script_vl(_perception_json(detected_events=[
+            "人员进入", "", "   ", "这句话太长已经没法当事件标签了宏视也不会这么填", 123]))
         data = self.data(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img/dropped.jpg", "event_id": "ev-dropped",
             "config": {"focus_events": ["人员进入"]}}))
         self.assertEqual(data["detected_events"], ["人员进入"])
-        self.assertEqual(data["dropped_events"], ["快递送达"])
-        self.assertTrue(data["suggest_alarm"], "削掉一个不该改判定")
+        self.assertEqual(len(data["dropped_events"]), 4, data["dropped_events"])
+        self.assertTrue(data["suggest_alarm"])
 
         got = self.data(await self.client.get("/api/ai/recognize/ev-dropped"))
-        self.assertEqual(got["result"]["dropped_events"], ["快递送达"])
+        self.assertEqual(len(got["result"]["dropped_events"]), 4)
 
-        # 替身耗尽后重复最后一条剧本，所以「什么都没削掉」那条要先把尺子摆回干净的那份
-        self.script_vl(_perception_json(detected_events=["人员进入"]))
+        # 反向：写法全合规时这格是空数组，意思是「一个都没被剔」，不是「没认出来」
+        self.script_vl(_perception_json(detected_events=["人员进入", "火焰出现"]))
         clean = self.data(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img/clean.jpg", "event_id": "ev-clean",
             "config": {"focus_events": ["人员进入"]}}))
         self.assertEqual(clean["dropped_events"], [])
+        self.assertEqual(clean["detected_events"], ["人员进入", "火焰出现"])
 
     async def test_alarm_task_row_leaves_session_id_for_dialogue(self) -> None:
         """``session_id`` 这一列只装「一轮对话」：告警不再把设备号塞进去。
@@ -1341,15 +1349,22 @@ class StandInRecognizeTest(_AlarmBase):
         self.assertIn("无有价值目标", match["business_reason"])
 
     async def test_stand_in_is_still_cleaned_by_the_same_ruler(self) -> None:
-        """脏替身不享受豁免：不认识的标签被丢掉、越界坐标照样归一、场景退回「其他」。"""
+        """脏替身不享受豁免：越界坐标照样归一、场景退回「其他」、没法比对的写法才剔。
+
+        11-23 起「不认识的标签」这一类不再是脏数据 —— 清单放开之后 ``UFO`` 也是合法标签，
+        宏视把 ``focus_events=["UFO"]`` 设进去就该命中（改造前这里两头都削：识别侧丢标签、
+        规则侧把这格清空，于是走「未配置关注事件」= 见谁都推）。
+        """
         self.script_vl(_perception_json())
         dirty = {"scene": "火星", "has_valuable_target": True,
-                 "detected_events": ["人员进入", "UFO"],
+                 "detected_events": ["人员进入", "UFO", "", "这句话太长已经没法当事件标签了"],
                  "targets": [{"label": "人", "bbox": [100, 200, 300, 600]}],
                  "summary": "有人进店", "rationale": ""}
         _, match = await self._run(dirty, config={"focus_events": ["UFO"]})
         self.assertEqual(match["scene"], "其他")
-        self.assertEqual(match["detected_events"], ["人员进入"])
+        self.assertEqual(match["detected_events"], ["人员进入", "UFO"])
+        self.assertEqual(len(match["dropped_events"]), 2, match["dropped_events"])
+        self.assertEqual(match["focus_hit"], ["UFO"], "新标签要能真的命中，不只是显示出来")
         self.assertEqual(match["targets"][0]["bbox"], [0.1, 0.2, 0.3, 0.6])
 
     async def test_stand_in_without_summary_fails_with_a_code(self) -> None:
@@ -1452,58 +1467,83 @@ class StandInRecognizeTest(_AlarmBase):
 
 
 # ===========================================================================
-# 登记/保存前的闸门：必备要素、区域、规则（11-23 一起收的权）
+# 登记/保存前的闸门：必备要素、区域、规则（11-23 上午一起收的权，下午放开事件值域）
 # ===========================================================================
 class ConfigGateTest(_AlarmBase):
     """``config`` 的每一格在**花钱之前**过尺子；不合规回 400，不许静默削掉。
 
     改造前实测到的三条洞，各钉一条正向（拒）+ 一条反向（合规值必须照过）：
 
-    * 清单外的关注标签被 :func:`common.alarm_core.match` 悄悄削掉，削完这格变空，接着走
-      「未配置关注事件，画面存在有效目标」= 见谁都推，报文上一个字都看不出来；
+    * 关注/勿扰里的陌生标签被 :func:`common.alarm_core.match` 悄悄削掉，削完这格变空，接着走
+      「未配置关注事件，画面存在有效目标」= 见谁都推，报文上一个字都看不出来。
+      11-23 下午的结论是**根因在清单当值域**，所以这里改成：新标签照收照命中
+      （:meth:`test_new_labels_are_accepted_and_actually_match`），只有没法比对的写法才拒；
     * ``8:00`` 这种一位小时让按字符串比的窗判反（夜窗少一半、白天窗变成夜窗）；
     * 坏掉的区域框（x1≥x2、负数、超 1000）要到 ``match_rules`` 才拒 —— 图已经看完了，
       切片路径是 1~4 次视觉调用。同一笔钱在 ``frame_layout`` 那边早就拦在登记前了。
     """
 
-    async def test_off_list_focus_is_refused_and_costs_nothing(self) -> None:
+    async def test_new_labels_are_accepted_and_actually_match(self) -> None:
+        """11-23 起事件标签不再比清单：宏视新设的「火焰出现」要存得下、也命中得了。
+
+        改造前这里回 400（清单外），可同一批标签我们在识别结果里照样发得出去 ——
+        自己跟自己不一致。现在拒的只剩写法没法比对的那几种（见下一条）。
+        """
+        vl = self.script_vl(_perception_json(detected_events=["火焰出现", "烟雾出现"]))
+        ok = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate1.jpg", "event_id": "ev-gate-open",
+            "config": {"focus_events": ["火焰出现"]}}))
+        self.assertEqual(ok["detected_events"], ["火焰出现", "烟雾出现"])
+        self.assertEqual(ok["focus_hit"], ["火焰出现"])
+        self.assertEqual(ok["dropped_events"], [], "形状都合规，不该有任何东西被剔")
+        self.assertTrue(ok["suggest_alarm"])
+        self.assertEqual(vl.n, 1)
+
+    async def test_unusable_label_shapes_are_refused_before_any_call(self) -> None:
+        """形状闸门：空项、非字符串、超过 ``EVENT_LABEL_MAX_CHARS`` 字的写法才拒。
+
+        「不限清单」不等于「怎么写都行」：一个 30 字的句子当标签，比对必然对不上，
+        还会原样进提示词。所以这一格从「比清单」换成「比形状」，拦的仍是登记之前。
+        """
         vl = self.script_vl(_perception_json())
-        resp = await self.client.post("/api/ai/recognize", json={
-            "image_url": "http://img/gate1.jpg", "event_id": "ev-gate-focus",
-            "config": {"focus_events": ["快递送达"]}})
-        self.assertEqual(resp.status_code, 400, resp.text)
-        self.assertEqual(resp.json()["code"], ec.FIELD_MISSING)
-        self.assertIn("快递送达", resp.json()["error"])
-        self.assertIn("人员进入", resp.json()["error"],
-                      "拒绝的句子要带清单，宏视才知道该改成哪个词")
+        long_ = "这句话太长已经没法当事件标签比对了宏视自己也不会这么填"
+        for i, label in enumerate(("", "   ", long_, 123)):
+            resp = await self.client.post("/api/ai/recognize", json={
+                "image_url": "http://img/gate2.jpg", "event_id": f"ev-gate-shape-{i}",
+                "config": {"focus_events": [label]}})
+            self.assertEqual(resp.status_code, 400, f"{label!r} 竟然收了：{resp.text}")
+            self.assertEqual(resp.json()["code"], ec.FIELD_MISSING)
         self.assertEqual(vl.n, 0, "拦在登记之前，一次视觉调用都不该打")
 
-        # 反向：写法不规范（首尾空白）是补一下就对上，不是另一条规则，不许回 400
+        # 反向：写法不规范（首尾空白、重复一项）是补正不是拒
         ok = self.data(await self.client.post("/api/ai/recognize", json={
-            "image_url": "http://img/gate2.jpg", "event_id": "ev-gate-space",
+            "image_url": "http://img/gate3.jpg", "event_id": "ev-gate-space",
             "config": {"focus_events": ["人员进入 ", "人员进入"]}}))
         self.assertEqual(ok["focus_hit"], ["人员进入"])
         self.assertTrue(ok["suggest_alarm"])
 
-    async def test_environment_word_still_lives_in_mute_events(self) -> None:
-        """勿扰那侧「镜头起雾」这类说法是合法写法（文档 §5.2.4.2 第二类），不能和笔误一起拒。
+    async def test_environment_words_need_no_back_door(self) -> None:
+        """「镜头起雾」「树叶晃动」今天直接就是合法标签，原来那条环境类例外后门跟着值域一起删。
 
-        判据与 :func:`common.alarm_core.is_abstract_mute` 同一份关键词表；反过来，勿扰里出现
-        一个既不是清单值、也不算环境干扰的词，照样是笔误。
+        ``mute_abstract`` 那个勾选照旧认（老配置和替身剧本只有事件名、没勾过），
+        :func:`common.alarm_core.is_abstract_mute` 也仍按关键词表归因 —— 但那是在解释
+        「为什么这条不推」，不再决定「这个词能不能进规则」。
         """
         self.script_vl(_perception_json(detected_events=["人员进入"]))
         ok = self.data(await self.client.post("/api/ai/recognize", json={
-            "image_url": "http://img/gate3.jpg", "event_id": "ev-gate-mute-env",
+            "image_url": "http://img/gate4.jpg", "event_id": "ev-gate-mute-env",
             "config": {"focus_events": ["人员进入"], "mute_events": ["镜头起雾"]}}))
         self.assertEqual(ok["mute_hit"], [],
                          "环境类词不进 mute_hit：它只解释空画面，不压真实目标")
         self.assertTrue(ok["suggest_alarm"])
 
-        bad = await self.client.post("/api/ai/recognize", json={
-            "image_url": "http://img/gate4.jpg", "event_id": "ev-gate-mute-bad",
-            "config": {"mute_events": ["快递送达"]}})
-        self.assertEqual(bad.status_code, 400, bad.text)
-        self.assertIn("快递送达", bad.json()["error"])
+        # 勿扰命中本身照旧算得出来（这条以前要靠关键词后门才进得了 mute_cfg）
+        self.script_vl(_perception_json(detected_events=["树叶晃动"]))
+        again = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate5.jpg", "event_id": "ev-gate-mute-hit",
+            "config": {"mute_events": ["树叶晃动"]}}))
+        self.assertEqual(again["mute_hit"], ["树叶晃动"])
+        self.assertFalse(again["suggest_alarm"])
 
     async def test_one_digit_hour_is_padded_then_actually_judged(self) -> None:
         """夜窗写成 ``22:00~8:00``：补零后按跨天窗判，凌晨算窗内。
@@ -1734,16 +1774,36 @@ class RuleRulerTest(unittest.TestCase):
         cfg = AlarmConfig.model_validate(draft)   # 不该抛：接口一的产出必须是接口二的合法入参
         self.assertEqual(cfg.time_range.start, "08:00", "老库里的一位小时进得来，也会被补成两位")
 
-    def test_clean_events_normalizes_and_holds_the_environment_exception(self) -> None:
-        kept, unknown = core.clean_events(["人员进入 ", "人员进入", "快递送达"])
-        self.assertEqual(kept, ["人员进入"])
-        self.assertEqual(unknown, ["快递送达"])
-        # 勿扰那侧：环境类说法是合法写法（§5.2.4.2 第二类），原样留着、按原顺序
-        kept2, unknown2 = core.clean_events(["镜头起雾", "人员进入"], allow_abstract=True)
-        self.assertEqual(kept2, ["镜头起雾", "人员进入"])
-        self.assertEqual(unknown2, [])
-        # 关注那侧不给这个例外：清单外的标签作为关注项没有含义，只能是笔误
-        self.assertEqual(core.clean_events(["镜头起雾"])[1], ["镜头起雾"])
+    def test_clean_events_keeps_new_labels_and_only_rejects_shapes(self) -> None:
+        """11-23 起这把尺子量写法，不量清单：新标签照收，空/非字符串/超长才出局。
+
+        改造前这里断言的是 ``unknown == ["快递送达"]`` —— 清单外即拒；同一天宏视确认
+        「识别出什么就关注什么」，所以那条后门（勿扰那侧的环境类关键词例外）也一起删了：
+        「镜头起雾」今天本身就是合法标签，不需要例外才进得来。
+        """
+        kept, bad = core.clean_events(["人员进入 ", "人员进入", "火焰出现", "", 123])
+        self.assertEqual(kept, ["人员进入", "火焰出现"])
+        self.assertEqual(bad, ["", "123"])
+        kept2, bad2 = core.clean_events(["这句话太长已经没法当事件标签了宏视也不会这么填"])
+        self.assertEqual(kept2, [])
+        self.assertEqual(len(bad2), 1)
+        many = [f"标签{i}" for i in range(core.EVENT_MAX_COUNT + 5)]
+        kept3, bad3 = core.clean_events(many)
+        self.assertEqual(len(kept3), core.EVENT_MAX_COUNT, "超条数是截断，不是写错")
+        self.assertEqual(bad3, [])
+
+    def test_norm_label_folds_spacing_and_full_width(self) -> None:
+        """写法归一一把管到底：首尾空白、内部连续空白、全角都折成同一种写法。
+
+        清单放开之后，「人员出现 」和「人员出现」不同名就会静默不命中 —— 那是削减之外
+        另一条悄悄失效的路径，所以匹配两边都过这一个函数。
+        """
+        self.assertEqual(core.norm_label("  人员出现  "), "人员出现")
+        self.assertEqual(core.norm_label("人员 出现"), "人员 出现")
+        self.assertEqual(core.norm_label("ｆｉｒｅ"), "fire")
+        self.assertEqual(core.norm_label(""), "")
+        self.assertEqual(core.norm_label(None), "")
+        self.assertEqual(core.norm_label("超过十二个字的标签写法就不能用了"), "")
 
 
 # ===========================================================================

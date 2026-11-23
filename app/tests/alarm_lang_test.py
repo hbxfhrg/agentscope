@@ -83,8 +83,9 @@ class LangRulesTest(unittest.TestCase):
         b = core._intent_system(None, None, lang="zh")
         self.assertEqual(a, b)
         self.assertNotIn(LANG_LINE, a)
-        # 和 alarm_prompts_test 那份冻结基线同一个值：两处对不上就是有人动了正文
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "273b280226a7")
+        # 和 alarm_prompts_test 那份冻结基线同一个值（11-23 开放事件标签那一版）：
+        # 两处对不上就是有人动了正文
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "7d1b3d77262f")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")
@@ -204,8 +205,8 @@ class RecognizeLangTest(unittest.TestCase):
         import hashlib
 
         got = core._perceive_system()
-        # 与 alarm_prompts_test 冻结的 perceive.system 同一枚指纹
-        self.assertEqual(hashlib.sha1(got.encode("utf-8")).hexdigest()[:12], "f76073ae2162")
+        # 与 alarm_prompts_test 冻结的 perceive.system 同一枚指纹（11-23 开放事件标签那一版）
+        self.assertEqual(hashlib.sha1(got.encode("utf-8")).hexdigest()[:12], "042d398c26b7")
         self.assertNotIn("补充：summary", got)
 
     def test_perceive_suffix_keeps_labels_chinese(self) -> None:

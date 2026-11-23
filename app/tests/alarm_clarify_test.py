@@ -218,7 +218,10 @@ class DeadEndSentencesTest(_Clean):
 
     def test_unsupported_fallback_names_the_unsupported_list(self):
         got = ac.unsupported_text({"unsupported_reason": ""})
-        self.assertIn("当前暂不支持该需求", got)
+        # 11-23 下午的口径：先说对象认得出、只有判断方式做不到，再给一条能设的说法
+        self.assertIn("对象或状态我们能认出来", got)
+        self.assertIn("就能设上", got)
+        self.assertNotIn("当前暂不支持该需求", got)
         for note in ac.unsupported_notes()[:2]:
             self.assertIn(note, got)
 

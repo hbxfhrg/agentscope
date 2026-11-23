@@ -96,8 +96,14 @@ class SymbolsParseTest(unittest.TestCase):
         self.assertEqual(dep["role"], "dependency")
         self.assertEqual(dep["via"], ["perceive_image"])
         # 外部文件里的常量不能叫「同文件常量」：风险提示的写法全靠这个分类
-        self.assertEqual(by_name["SUPPORTED_EVENTS"]["role"], "external_const")
-        self.assertTrue(by_name["SUPPORTED_EVENTS"]["external"])
+        # 11-23 之前这里钉的是 SUPPORTED_EVENTS —— 那份清单被 validate_perception/match 引用，
+        # 所以在这条链上。事件值域放开之后这条链不再读它（只剩 supported_events() 给提示词填
+        # 写法示例），落进来的是同一文件里的 EVENT_MAX_COUNT：**这个变化本身就是验收点** ——
+        # 识别链里再没有一处拿清单削标签。
+        self.assertEqual(by_name["EVENT_MAX_COUNT"]["role"], "external_const")
+        self.assertTrue(by_name["EVENT_MAX_COUNT"]["external"])
+        self.assertNotIn("SUPPORTED_EVENTS", by_name,
+                         "感知链重新引用那份清单，就是有人把值域又装回去了")
 
     def test_framework_and_stdlib_not_listed(self) -> None:
         for type_, step_name in (("alarm_recognize", "receive_alarm"), ("badge_qc", "asr")):

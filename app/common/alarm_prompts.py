@@ -11,7 +11,8 @@
 和标签提取那套的分工差在哪：标签提取的正文本来就是「整份模板 + 块槽位」，一个结点
 两三个框；这里的正文原先是一次 ``.format()`` 打完的整段，所以切法按**程序要往里填的
 东西**切 —— 一个槽位一个框。``{scenes}`` 这类槽位留着不展开，是因为它填的是设置中心
-那三份值域清单（场景、事件、不支持类别），展开成固定文字就等于这条流程从此不再跟着
+那三份清单（场景值域、事件常见写法、判不了的那几类；11-23 起事件那份**不再当值域**，
+识别出什么就输出什么），展开成固定文字就等于这条流程从此不再跟着
 清单走，而清单是宏视定的、随时会改（文档 3.3.2.1）。
 
 切到这一层的还有两处容易被漏掉的追加句：值守区域那句和 Schema 回灌那句。它们今天
@@ -43,7 +44,8 @@ NODE_CLARIFY_TIME = "clarify_time"
 #: 感知 system（原 ``_PERCEPTION_SYSTEM``）。槽位由 ``perceive()`` 现填。
 PERCEIVE_SYSTEM = """你是安防摄像头的报警图像分析引擎。请分析这张报警抓图，严格按 JSON Schema 输出，不要任何解释文字。
 
-【能力边界】只能输出以下事件标签，画面中超出该范围的行为不要强行映射：
+【事件标签】画面里识别出什么就输出什么，不限于下列常见标签（如「火焰出现」「电动车进电梯」「货物倒塌」都可以自己给）。
+标签用 4~12 个汉字的动宾或名词短语，全图同一件事只用一个写法；下面这份只是常见写法，供你优先对齐用：
 {labels}
 
 【输出 JSON Schema】
@@ -52,17 +54,18 @@ PERCEIVE_SYSTEM = """你是安防摄像头的报警图像分析引擎。请分�
 【字段要求】
 1. scene：根据画面判断使用场景（{scenes}）；
 2. has_valuable_target：画面是否存在有价值目标或有效事件。起雾、反光、纯环境、空场景、无法辨识的画面一律为 false；
-3. detected_events：画面中实际发生的事件（从支持标签中选，可为空数组）；
-4. targets：**必须**为画面中每个可辨识目标（人/车/宠物/包裹等）输出条目及归一化坐标
+3. detected_events：画面中实际发生的事件，按上面的标签口径输出，不受常见标签限制；确实没有事件就给空数组；
+4. targets：**必须**为画面中每个可辨识目标（人/车/宠物/包裹/火焰/烟雾/车辆类型等，不限于这些）输出条目及归一化坐标
    bbox=[x1,y1,x2,y2]，**用 0~1 的小数表示**（例如 0.23 而不是 224），x1<x2，y1<y2；
    没有任何可辨识目标时 targets 为空数组；confidence 为 0~1 置信度；
-5. summary / rationale：中文，简明扼要。"""
+5. summary / rationale：中文，简明扼要。夜里红外黑白、画面远、目标小或被遮挡而拿不准时，
+   标签照给，但要在 rationale 里写清依据与不确定（不要因为拿不准就什么都不输出）。"""
 
 #: 感知输出 Schema（原 ``_PERCEPTION_SCHEMA``）。文本段：里面的花括号就是模型看到的字面 JSON。
 PERCEIVE_SCHEMA = """{
   "scene": "从下方场景清单里选一个，认不出填其他",
   "has_valuable_target": true,
-  "detected_events": ["只允许从支持标签中选择"],
+  "detected_events": ["画面中实际发生的事件标签，不限于常见清单"],
   "targets": [{"label": "目标名称", "bbox": [x1, y1, x2, y2], "confidence": 0.95}],
   "summary": "一句话中文摘要",
   "rationale": "判定依据"
@@ -83,13 +86,17 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
 
 【能力边界】
 支持的场景：{scenes}
-支持的事件标签：{events}
-不支持（判为超出边界）：{unsupported}。
+常见事件标签（只是写法示例，**不是允许清单**）：{events}
+判不了（这几类是信息来源或定义不够，不是「这类东西我们不认」）：{unsupported}。
+关注/勿扰的事件不限于上面那份常见清单：画面里认得出的对象与状态都能设成事件，
+比如「火焰出现」「货物倒塌」「电动车进电梯」，写成 4~12 个汉字的动宾或名词短语。
 画面质量类表达（起雾、反光）按勿扰兜底处理，不作为关注事件。
 
 【你的任务】
 1. supported：判断需求是否属于能力边界。不属于时 supported=false，unsupported_reason
-   用一句中文解释原因，并给出一句修改建议（参考支持的事件标签）；
+   用一句中文解释原因，并给出一句修改建议 —— 先说清**大模型从画面里能认出什么**，
+   把这句需求里做不到的那半部分（意图动机、连续过程、声音、身份名单、精确数量）去掉，
+   剩下的部分照用户原来的说法近似成一条可设的事件；不要只回一句「不支持」就收尾；
 2. 抽取：场景、关注事件(focus_events)、勿扰事件(mute_events)、时间条件(time_range)、区域(region)；
 3. 时间标准化为 24 小时制 "HH:MM"，**两端都由用户说明了才输出**；跨天用 start>end
    表达（"晚上10点到早上8点"→22:00~08:00）；
@@ -100,12 +107,13 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
 4. mute_abstract：勿扰表达属于环境/画面质量类（镜头起雾、光线反射、风吹草动等）时为 true，此时 mute_events 可为空；
 5. 输入语种不限：中文、外文、拼音或混着说都按语义正常理解，**不要因为语种判不支持**
    （"有人 enter 我的 shop"、"you ren jin ru dian pu"、"有人进店就 notify me" 都要照常解析）；
-   输出的事件标签一律用上方中文标签，外文说法对不上中文清单的留空走追问，
-   不要自己造一个清单外的标签，也不要把整句判死；
-6. focus_events / mute_events 只能从支持标签中选择，无法对应的目标不要强行映射；
+   输出的事件标签一律写成简洁中文短语：外文说法能对上常见清单的用清单原词，对不上就把画面里
+   那个对象译成中文标签（"smoke"→「烟雾出现」），不要因为「清单里没有」留空或判死；
+6. focus_events / mute_events 直接按用户要盯的对象与事件写，**不要求落进上面那份常见清单**；
+   但也不许凭空造一个画面里认不出来的抽象标签（"很危险""不太对劲"这类没有画面依据的不给）；
    一次可以给多个标签。「同时、并且、一起、都」这类组合关系由下游规则引擎判定，
    本身不是拒绝理由：目标认得出来就照常给出这几个标签（"院子里同时有人和狗"→
-   focus_events=["人员出现","宠物出现"]）；上面不支持清单里的那几类仍然判不支持；
+   focus_events=["人员出现","宠物出现"]）；上面判不了的那几类仍然判不支持；
 7. summary：用一句中文复述用户需求。
 
 【当前会话状态】
@@ -139,8 +147,12 @@ TIME_SYSTEM = """从用户输入中抽取告警检测时间段。24 小时制，
 # 也就是说这既是给用户看的文案，也是给模型看的上下文，两处同源才不会出现「用户选完，
 # 模型答非所问」。清单（事件、场景、位置）留在槽位里由程序现填，宏视改口径时改设置中心。
 
-#: 标签歧义：需求听得懂，但没落到任何一个支持的事件上。
-ASK_EVENTS = "还没听出你要盯哪一类事件。支持这些：{events}；挑一个，或者把需求再说具体一句。"
+#: 标签歧义：需求听得懂，但没落到任何一个事件上。
+#: 11-23 起清单不是值域，这句就不能再写「支持这些」——那会让用户以为只有 7 类能设，
+#: 而我们转头就能把「火焰出现」发出去。改成「常见的是这些 + 也可以直接说别的对象」。
+ASK_EVENTS = ("还没听出你要盯哪一类事件。常见的是这些：{events}；"
+              "也可以直接说画面里认得出的别的对象（比如火焰、电动车、货物倒塌），"
+              "或者把需求再说具体一句。")
 
 #: 场景歧义：没说这是家里、店里还是院子里。选了场景才谈得上照推荐把关注/勿扰配齐。
 ASK_SCENE = ("这条需求没说是哪种场景。场景挑一个：{scenes}；"
@@ -159,7 +171,9 @@ ASK_REGION = ("你说的这块区域，暂时对不上画面里认得出的位�
 # 其余 11 种语言暂时回退中文那格：没经母语者校对的小语种句子不该由我方机翻后当成
 # 对客文案发出去；要补就在上面这三格旁边按同样形状加 ``.xx``，程序按 lang 后缀挑格子。
 ASK_EVENTS_EN = ("I could not tell which event you want me to watch. "
-                 "Supported events: {events}. Pick one, or say it in one more specific sentence.")
+                 "Common ones are: {events}. You can also name any object you expect to "
+                 "see in the frame (fire, an electric bike, fallen goods), or say it in "
+                 "one more specific sentence.")
 ASK_SCENE_EN = ("This request did not say which scene it is. Pick a scene: {scenes}. "
                 "Once picked, I fill in the usual focus/mute events for that scene; "
                 "you can also answer 'no specific scene'.")
@@ -198,7 +212,8 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
                   placeholders=("scenes", "events", "unsupported",
                                 "scene_enum", "draft", "pending"),
                   hint="这段就是配置助手收到的那条 system 消息。{scenes} {events} "
-                       "{unsupported} 三处填设置中心里的场景 / 事件 / 不支持清单，"
+                       "{unsupported} 三处填设置中心里的场景值域 / 事件常见写法 / 判不了的那几类"
+                       "（11-23 起事件那份**只是写法示例，不再当值域**）；"
                        "{scene_enum} 是同一份场景清单的竖线写法（模型拿来当取值范围），"
                        "{draft} {pending} 填当前会话状态 —— 把这四个花括号展开成固定文字，"
                        "这一节点从此不再跟着清单走。要输出字面花括号写两个。"),
@@ -213,8 +228,9 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
                        "再问一次（最多三遍）。这里只写要追加的那一句，分隔用的空行由程序加。"),
             _part("ask_events", "追问：没落到事件", _TEMPLATE, "system",
                   ASK_EVENTS, max_chars=500, placeholders=("events",),
-                  hint="用户这句话落不到任何支持事件时问他的那句（文档 3.3.2.2 C 类）。"
-                       "{events} 填设置中心的事件清单，问完这句和候选一起下发给前端。"
+                  hint="用户这句话落不到任何事件时问他的那句（文档 3.3.2.2 C 类）。"
+                       "{events} 填设置中心的事件常见写法（示例，不是允许清单），"
+                       "问完这句和候选一起下发给前端。"
                        "同一句还会填进上面正文那格的 {pending}，模型靠它知道刚问过什么。"),
             _part("ask_scene", "追问：没说场景", _TEMPLATE, "system",
                   ASK_SCENE, max_chars=500, placeholders=("scenes",),
@@ -251,8 +267,9 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
             _part("system", "感知正文（整份 system）", _TEMPLATE, "system",
                   PERCEIVE_SYSTEM, whole=True, max_chars=8000,
                   placeholders=("labels", "schema", "scenes"),
-                  hint="{labels} {scenes} 填设置中心的事件与场景清单（场景末尾多一个"
-                       "「其他」），{schema} 填下面「输出 JSON Schema」那一格。"),
+                  hint="{labels} {scenes} 填设置中心的事件常见写法与场景清单（场景末尾多一个"
+                       "「其他」）—— 事件那份 11-23 起只是写法示例，不是允许清单，"
+                       "画面里认得出的对象都能输出；{schema} 填下面「输出 JSON Schema」那一格。"),
             _part("schema", "输出 JSON Schema", _TEXT, "system",
                   PERCEIVE_SCHEMA, max_chars=2000,
                   hint="这一格整份填进正文里的 {schema}。里面写什么模型就看到什么，"

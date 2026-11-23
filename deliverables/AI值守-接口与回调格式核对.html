@@ -176,7 +176,7 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
     </tbody>
   </table>
   <p class="legend">显示名本身是数据，在设置中心「标签显示名（按语言）」那一格，一行一门语言，写法
-  <code>en: 人员进入=Person entering; 道路=Road</code>，留空 = 用我们给的英文默认（7 个事件 + 10 个场景 + 2 条固定回答）。
+  <code>en: 人员进入=Person entering; 道路=Road</code>，留空 = 用我们给的英文默认（7 个事件 + 10 个场景 + 2 条固定回答）。<b>11-23 起事件标签不再限死这 7 个</b>，所以表外的新标签（如「火焰出现」）在这一层<b>原样回显中文</b>，我们不做机翻充数 —— 要哪几个词有英文名，给我们一张对照表就补进去，规范值本身不换。
   没在这格给过的语言，界面回退中文原词 —— 没有母语校对的显示名我们不发机翻充数的那一版。
   要新增语言请给我们那一语言的这 19 条校对结果即可，代码不用动。</p>
 
@@ -445,7 +445,7 @@ HTTP 200
     <thead><tr><th>字段</th><th>类型</th><th>空值</th><th>口径</th></tr></thead>
     <tbody>
       <tr><td><code>scene</code></td><td>string</td><td>「未提及」</td><td>值域 10 个场景（附录）。用户没说就按「未提及」回，落进规则时由前端或你们决定用不用</td></tr>
-      <tr><td><code>focus_events</code></td><td>string[]</td><td>空数组</td><td>重点关注事件，取值只能在 7 个事件值域内（附录那份清单，<b>逐字比</b>）。清单外的词在登记之前就回 400 + <code>FIELD_MISSING</code>，<code>error</code> 里点明是哪一个词、清单是哪 7 个——以前这种写法是被静默削掉的，削完这一格变空，接口二接着走「未配置关注事件」那一条，<b>等于见什么都推</b>，而报文上一个字都看不出来。首尾空白和多写的那一个事件我们顺手补正、合并，不算错</td></tr>
+      <tr><td><code>focus_events</code></td><td>string[]</td><td>空数组</td><td>重点关注事件。<b>11-23 起不再有事件值域</b>：画面里识别得出什么就能关注什么，「火焰出现」「叉车进场」「货物倒塌」都是合法写法，我们不再拿一份清单把陌生标签削掉或拒收。<b>这一份是识别对象开放之后的新口径</b>，之前你们见过的「取值只能在 7 个事件里」作废，那 7 个今天只是写法示例（附录那份），用来统一同名事件的叫法。仍然会 400 的只剩没法比对的写法：空项、非文本、超过 12 个字、条数超过 20。首尾空白、全角写法和重复项我们顺手补正、合并，不算错</td></tr>
       <tr><td><code>mute_events</code></td><td>string[]</td><td>空数组</td><td>勿扰事件，同一把尺子；这一格另外<b>收环境/画面质量类的说法</b>（起雾、反光、风吹晃动…），那是文档 §5.2.4.2 的第二类勿扰，不算笔误。两类都不沾的词才 400。允许和 <code>focus_events</code> 重合，重合时 <code>confirm_text</code> 会点明「同时写在关注与勿扰里，命中关注时勿扰不压提醒」，接口二也把两边命中都回给你并说明冲突</td></tr>
       <tr><td><code>mute_abstract</code></td><td>bool</td><td>false</td><td>用户说「起雾、反光、有人就不提醒」这类不带事件名的勿扰意图时置 true</td></tr>
       <tr><td><code>time_range</code></td><td>{start,end,cross_day}</td><td>null</td><td>「HH:MM」两个时刻，<b>小时和分钟都要两位</b>；<b>start &gt; end 表示跨天</b>（<code>cross_day:true</code> 就是这个）。<b>你们推报警时只填 start / end</b>；<code>cross_day</code> 是我们在配置返回里补的展示格，随 start / end 现算，回传了也一律不看、不参与判定。全天不限制时整格为 null。写法上请一律补零（<code>8:00</code> 我们会补成 <code>08:00</code> 再用）：这一对钟点是按字符串比的，少一个 0 不是难看而是<b>判反</b>——<code>22:00~8:00</code> 会被读成不跨天、凌晨算窗外（夜窗少一半），<code>8:00~18:00</code> 会被读成跨天、凌晨和深夜都算窗内。<code>25:00</code>、<code>9:5</code> 这种补不出唯一值的，登记前直接 400</td></tr>
@@ -468,7 +468,7 @@ HTTP 200
       <tr>
         <td>场景</td>
         <td>10 个（见附录值域）。整句没说场景是合法选择，规则里 <code>scene</code> 回「未提及」，用不用由你们决定。</td>
-        <td>值域外的场景配不出来。加一个场景或事件标签等于宣称画面里认得出来，要连着把验收语料重跑一轮，不是改一行配置。</td>
+        <td>场景配不出来（值域仍是那 10 个）。事件标签已经不限：加一个场景要连着把验收语料重跑一轮；加一个事件标签不用改配置，我们只校验写法。</td>
       </tr>
       <tr>
         <td>区域</td>
@@ -492,7 +492,7 @@ HTTP 200
       </tr>
     </tbody>
   </table>
-  <p class="legend">这一节的六个维度全部取代码现值：7 个事件与 10 个场景是设置中心的默认清单（<code>ALARM_EVENTS</code> / <code>ALARM_SCENES</code>，可改，改了要重验），13 个位置词是场景清单拆出来的（<code>place_words()</code>，所以区域候选和「这句区域认不认得」吃的是同一份），时段那一行是 <code>time_range</code> 这一格的形状决定的——它只有两个端点。时段和语言那两行的数字是 2026-11-20 与 11-19 在本机真调用打出来的，不是推断。</p>
+  <p class="legend">这一节的六个维度全部取代码现值：10 个场景是设置中心的值域（<code>ALARM_SCENES</code>，可改，改了要重验）；<b>事件那 7 个从今天起只是写法示例（<code>ALARM_EVENTS</code>），不再是值域</b>——识别出什么就回什么、就能关注什么，改这一份不影响你们能设什么；13 个位置词是场景清单拆出来的（<code>place_words()</code>，所以区域候选和「这句区域认不认得」吃的是同一份），时段那一行是 <code>time_range</code> 这一格的形状决定的——它只有两个端点。时段和语言那两行的数字是 2026-11-20 与 11-19 在本机真调用打出来的，不是推断。</p>
 
   <h3>你们那 652 条验收语料，已按上面这套逐条判过<span class="tagline">结论写在语料表新增的那一列，每条三段：判定｜理由｜与期望</span></h3>
   <table>
@@ -507,7 +507,7 @@ HTTP 200
   <p class="legend">三档：<b>能实现</b> = 这句话一次调用就配成一条规则；<b>部分能实现</b> = 主体能配，但要先追问一轮（时段只说了半句、区域说法对不上）、要拆成多条（两个时段）、或退一步（「孩子靠近插座」只能配成「插座区域有人出现」，不区分年龄）；<b>不能实现</b> = 落在上面那六个维度之外。最后一列是把每条语料的期望行为和接口今天的实际行为对了一遍出的四个数：<b>对得上</b> 是我们也拒、<b>对不上</b> 是语料要求正常解析而我们配不出来、<b>要留意</b> 是语料要求拒收而我们当场配得出来或只会追问、<b>追问一轮才成立</b> 是判在部分那档里、必须先补一句。</p>
   <div class="callout bad">
     <b>两处要你们拍的口径，改的是你们验收语料的期望值，接口字段一格都不动。</b><br>
-    ① 正常行为表里 131 条的期望写着「正常解析、触发告警」，按今天的能力配不出来：跌倒、打架、聚集与人数阈值、身份与归属、连续时长、烟火与漏水这类预测，以及清单外对象（烟雾、障碍物、垃圾、黑屏）。要么把这批条目的期望改成「拒绝并引导修改」，要么给事件标签扩类——扩一类等于宣称画面里认得出来，视觉那部分验收要整轮重跑。<br>
+    ① 正常行为表里 131 条的期望写着「正常解析、触发告警」。<b>11-23 事件标签放开之后，这一批拆成了两半</b>：跌倒、打架、聚集、烟雾、障碍物、垃圾、黑屏这类「清单外对象」现在配得出来（当天真调用实测：「有烟雾立刻报警」出「烟雾出现」、「仓库着火第一时间提醒」出「火焰出现」，都能直接设成关注并命中）；仍然配不出的是判断方式受限的那几族——连续时长、精确人数与统计、身份归属、主观意图、声音。所以这一格要你们定的不再是「要不要扩类」，而是<b>这批条目的期望值按哪一半分</b>：能配的那部分照「正常解析」验，剩下的改成「拒绝并引导修改」。<br>
     ② 异常表里 59 条的期望写着「拒绝并引导」，但我方要么配得出来、要么只会追问一句：错别字、纯拼音、中英混输、末尾夹简写、URL 噪声、标点与空格这几族 11-20 实测都能解析（空字符串和超 200 字这两族是当场拒、不追问）。这批照今天的实现不会按语料期望拒收。<br>
     这两处都不是接口问题：接口该回什么已经写在上面那张表里，要定的是验收时拿哪一份期望当准绳。
   </div>
@@ -975,11 +975,11 @@ HTTP 200
   "error": "入参不符合约定：字段 wait_secs 不合约定（Input should be a valid number, unable to parse string as a number）",
   "code": "FIELD_MISSING"
 }</pre></div>
-    <p class="cap">规则本身写错也是同一条路（11-23 起这一格拦在<b>登记之前</b>）：<code>focus_events</code> 里出现清单外的标签时不再削掉不管，直接 400 并点出是哪一个词。</p>
+    <p class="cap">规则写法不合形状也是同一条路（11-23 起这一格拦在<b>登记之前</b>）：<code>focus_events</code> 里出现没法比对的写法（空项、非文本、超过 12 字的句子）直接 400 并点出是哪一条；<b>陌生标签不再是被拒的理由</b>。</p>
     <div class="codebox"><pre>POST /api/ai/recognize        X-API-Key: ***
 
 {"image_url": "https://…/1.jpg", "event_id": "ev-0042",
- "config": {"focus_events": ["快递送达"]}}
+ "config": {"focus_events": ["画面右侧有浓烟冒出并且火势正在蔓延到隔壁"]}}
 
 HTTP 400
 
@@ -987,10 +987,10 @@ HTTP 400
   "ok": false,
   "valuetype": "json",
   "data": null,
-  "error": "入参不符合约定：字段 config.focus_events 不合约定（focus_events 里有清单外的标签：快递送达。事件名要逐字取自我方清单（人员进入、人员离开、人员出现、车辆出现、车辆离开、宠物出现、包裹出现）；扩标签请先找对接人改设置中心那一格，不要在规则里自创）",
+  "error": "入参不符合约定：字段 config.focus_events 不合约定（focus_events 里有没法比对的写法：'画面右侧有浓烟冒出并且火势正在蔓延到隔壁'。事件标签要是一句不超过 12 字的中文短语（如「人员进入」「火焰出现」），不限死在常见清单里）",
   "code": "FIELD_MISSING"
 }</pre></div>
-    <p class="legend">同一条路上另外四格的判据：<code>time_range</code> 要两位小时的 <code>HH:MM</code>（<code>8:00</code> 会补成 <code>08:00</code> 再用，<code>25:00</code> 拒）、<code>regions[].bbox</code> 要 <code>x1&lt;x2</code> 且 <code>y1&lt;y2</code>、<code>regions</code> 最多 8 块、<code>region</code> 最长 200 字。<b>为什么这四格必须拦在登记前：</b>它们都是「判得出结果但结果是错的」那一类——坏框会被当成「没有目标在区域内」，一位小时会把夜窗判反，清单外的关注标签会让一条精确的规则变成「见什么都推」；而识别这一趟是花钱的（切片路径一条报警最多 4 次视觉调用），拒在门口比跑完再说便宜。改对了重推同一条 <code>event_id</code> 即可，幂等键不会让你们重复计费。</p>
+    <p class="legend">同一条路上另外四格的判据：<code>time_range</code> 要两位小时的 <code>HH:MM</code>（<code>8:00</code> 会补成 <code>08:00</code> 再用，<code>25:00</code> 拒）、<code>regions[].bbox</code> 要 <code>x1&lt;x2</code> 且 <code>y1&lt;y2</code>、<code>regions</code> 最多 8 块、<code>region</code> 最长 200 字。<b>为什么这四格必须拦在登记前：</b>它们都是「判得出结果但结果是错的」那一类——坏框会被当成「没有目标在区域内」，一位小时会把夜窗判反，一句 30 字的话当标签则永远比对不上、命中列表静默变空；而识别这一趟是花钱的（切片路径一条报警最多 4 次视觉调用），拒在门口比跑完再说便宜。改对了重推同一条 <code>event_id</code> 即可，幂等键不会让你们重复计费。</p>
     <p class="cap">接口一是同一条路，不是另写一套：<code>POST /api/ai/intent</code> 缺 <code>message</code>。</p>
     <div class="codebox"><pre>HTTP 400
 
@@ -1049,8 +1049,8 @@ HTTP 200
       <tr><td><code>captured_at</code></td><td>string</td><td>回显，我们不做时区换算、也不补默认值</td></tr>
       <tr><td><code>scene</code></td><td>string</td><td>模型判定的场景；<b>不在 10 个值域内时统一归为「其他」</b>，不会返回一个你们没见过的场景名</td></tr>
       <tr><td><code>has_valuable_target</code></td><td>bool</td><td>这一帧里有没有值得看的主体（人、车、宠物、包裹）。「起雾了、反光了、画面在晃」这类不带事件名的勿扰全靠它承接</td></tr>
-      <tr><td><code>detected_events</code></td><td>string[]</td><td>这一帧看到的事件，全部落在 7 个事件值域内；值域外的不进这一格，改到下一格去说</td></tr>
-      <tr><td><code>dropped_events</code></td><td>string[]</td><td>模型认出来了、但不在我们值域内因而被削掉的标签。<b>正常情况是空数组</b>；非空就说明你们的标签表和我们的值域对不上，这是一个口径信号，不是「画面里什么都没发生」</td></tr>
+      <tr><td><code>detected_events</code></td><td>string[]</td><td>这一帧看到的事件，<b>识别出什么就回什么，不再削成 7 个</b>；写法没法比对的（空、非文本、超 12 字）不进来，改到下一格去说</td></tr>
+      <tr><td><code>dropped_events</code></td><td>string[]</td><td>这一帧模型给了、但<b>写法没法比对</b>因而没进 <code>detected_events</code> 的原文（空串、非文本、超长句、超过 20 条时多出来的）。<b>正常情况是空数组</b>。11-23 之前这一格装的是「被值域削掉的标签」，那个含义已经作废；留着它是因为它还能分开两种空结果：画面里真没事件，和模型给的内容全都用不上</td></tr>
       <tr><td><code>focus_hit</code></td><td>string[]</td><td><code>detected_events</code> 与请求 <code>config.focus_events</code> 的交集。没带 config 就是空数组</td></tr>
       <tr><td><code>mute_hit</code></td><td>string[]</td><td>同上，对 <code>mute_events</code> 取交集。允许和 <code>focus_hit</code> 同时非空</td></tr>
       <tr><td><code>targets</code></td><td>object[]</td><td>每个目标三格，各管一件事：<code>label</code> 是什么、<code>bbox</code> 在画面哪儿、<code>confidence</code> 有多大把握。<b><code>bbox</code> 是位置，<code>confidence</code> 是把握度，两者都落在 0~1 但没有任何换算关系</b>。<code>bbox</code> = <code>[x1,y1,x2,y2]</code> 四个比例值（左上角 0,0、右下角 1,1，4 位小数），乘上你们自己的显示宽/高就是像素框。请求里带了 <code>config.regions</code> 时，每个目标再多两格：<code>in_region</code>（布尔，中心点是否落在任一区域内）与 <code>in_region_names</code>（命中的区域名，按你们配置区域的顺序，没命中就是空数组）；没带 <code>regions</code> 时这两格不出现</td></tr>
@@ -1063,14 +1063,14 @@ HTTP 200
       <tr><td><code>image_width</code><br><code>image_height</code></td><td>int / null</td><td><b>原样回显请求里传进来的值</b>，我们不解码图片也不校验。没传（或传非正数）时是 <code>null</code>，键恒在。用途只有一个：前端把 <code>bbox</code> 的比例值换算成像素框时当尺子；不传的话前端用 <code>&lt;img&gt;</code> 自己的 <code>naturalWidth</code> 也一样算得出</td></tr>
     </tbody>
   </table>
-  <p class="cap">这一格为什么要露出来：模型给了「快递送达」，它进不了 <code>detected_events</code>，但会留在 <code>dropped_events</code> 里（下面只截这四格，其余照旧）。</p>
+  <p class="cap">这一格现在装什么：模型给了一个<b>没法当标签比对</b>的写法（空串、非文本、超过 12 个字的句子），它进不了 <code>detected_events</code>，但原文会留在 <code>dropped_events</code> 里（下面只截这四格，其余照旧）。11-23 之前这里装的是「清单外被削掉的标签」，那天起标签不再削，这个含义作废。</p>
   <div class="codebox"><pre>{
-  "detected_events": ["人员进入"],
-  "dropped_events": ["快递送达"],
-  "focus_hit": ["人员进入"],
+  "detected_events": ["人员进入", "火焰出现"],
+  "dropped_events": ["画面右侧有浓烟冒出并且火势正在蔓延到隔壁"],
+  "focus_hit": ["火焰出现"],
   "suggest_alarm": true
 }</pre></div>
-  <p class="legend">这一格的用途是把「标签口径漂移」从一次排障变成一格读数：被削掉的是哪几个词当场可见，不用回头猜「是没检测到还是画面确实是空的」。等第 4 节第 2 份正式标签表到位后，这一格应该会长期是空数组。</p>
+  <p class="legend">留着这一格的理由不变：它分开两种「结果里事件是空的」——画面里真没事件（两格都空），和模型给的内容全都用不上（前格空、后格非空）。变的只是被剔的原因：从「不在我们清单里」换成「写法不能用」。新标签本身不再是信号——「火焰出现」「叉车进场」今天直接进 <code>detected_events</code>，你们把它设成关注就命中（上面那条例子走的就是这条口子）。等第 4 节第 2 份正式标签表到位后，这一格应该会长期是空数组。</p>
   <div class="callout">
     <b>坐标为什么用比例、不用像素。</b>三条原因，都影响你们前端的写法：
     ① 同一帧在你们侧的尺寸不一定——原图和下发的子码流可能是两种分辨率，像素框换尺寸就整体偏移画歪；比例值乘上当前显示宽/高永远是对的。
@@ -1251,14 +1251,14 @@ HTTP 200
   <table>
     <thead><tr><th>项</th><th>现在支持的</th><th>配置项</th></tr></thead>
     <tbody>
-      <tr><td>事件（7 个）</td><td>人员进入、人员离开、人员出现、车辆出现、车辆离开、宠物出现、包裹出现</td><td><code>ALARM_EVENTS</code></td></tr>
+      <tr><td>事件常见写法（7 条，<b>不再是值域</b>）</td><td>人员进入、人员离开、人员出现、车辆出现、车辆离开、宠物出现、包裹出现。这一份只用来统一同名事件的叫法：画面里认得出的别的对象（火焰出现、烟雾出现、叉车进场、货物倒塌……）照样输出、照样能设成关注或勿扰，我们不拿它削标签</td><td><code>ALARM_EVENTS</code>（写法示例）</td></tr>
       <tr><td>场景（10 个）</td><td>家庭、商铺/门店、门口/入口、院子/庭院、道路、办公室、停车场、仓库、农场/牧区、鱼塘（识别结果里另有「其他」作为兜底）</td><td><code>ALARM_SCENES</code></td></tr>
-      <tr><td>明确不做（7 类）</td><td>徘徊/逗留等持续性行为；主观模糊表达（摸鱼、鬼鬼祟祟）；需多帧或行为分析（跌倒、聚集、打架）；数量阈值与统计（来了几辆车）；身份归属（是不是快递员）；外观与携带（戴帽子、背包）；具体动作过程（翻墙、奔跑）</td><td><code>ALARM_UNSUPPORTED</code></td></tr>
+      <tr><td>判不了的五类（原因是<b>信息来源或定义不够</b>，不是对象认不出）</td><td>徘徊、逗留、尾随、离群等持续行为的过程与轨迹；主观模糊表达（摸鱼、很热闹、鬼鬼祟祟）；精确人数/车辆数与历史统计（来了几辆车、超过3个人、帮我统计）；身份归属（是不是快递员、认出是谁、区分熟人与陌生人，要名单）；声音与音频事件（哭声、敲门声、狗叫）。<b>11-23 改过一轮</b>：跌倒/聚集/打架、翻墙/奔跑这类动作过程、戴帽子/背包这类外观属性，原先写在「明确不做」里，现在按画面单帧可判归到能判（拿不准时写进 rationale 并压低置信度），所以从这一行删掉三条、补进声音一条</td><td><code>ALARM_UNSUPPORTED</code>（可改，改了要重验）</td></tr>
       <tr><td>时段判断基准时区</td><td>默认留空 = 认 <code>captured_at</code> 自带偏移</td><td><code>ALARM_TIMEZONE</code></td></tr>
       <tr><td>队列告警线</td><td>积压 20 条起提示 <code>throttle</code></td><td><code>ALARM_QUEUE_WARN</code></td></tr>
       <tr><td>接口一 <code>message</code> 长度</td><td>200 字（中文一个字算一个，标点也算）。超了当场回 400 + <code>FIELD_MISSING</code>，不进队列、不打模型</td><td>代码常量 <code>MESSAGE_MAX_CHARS</code>，改它要发版</td></tr>
       <tr><td>区域块数上限</td><td><b>8 块</b>：你们在 <code>config.regions</code> 里能带的块数，和我们从一张图切出的候选区域数，<b>是同一个数</b>（以前一份写 6、一份写 8，对客只能挑一个说）。超了 400</td><td>代码常量 <code>REGION_LIMIT</code>，两处共用</td></tr>
-      <tr><td>环境类勿扰的说法</td><td>起雾、雾、反光、反射、光线、风吹、晃动、模糊（写进 <code>mute_events</code> 时按这几个词认，其余清单外的词才 400）</td><td>代码常量 <code>ABSTRACT_MUTE_KEYWORDS</code></td></tr>
+      <tr><td>环境类勿扰的说法</td><td>起雾、雾、反光、反射、光线、风吹、晃动、模糊。<b>11-23 起这一份不再决定「哪些词能进 <code>mute_events</code>」</b>——事件标签不限清单，任何写法合规的标签都收。它剩下的用途只有一处：当你们没勾 <code>mute_abstract</code>、只在勿扰里写了这类说法时，我们据此把归因写成「环境类勿扰」而不是「命中某条勿扰事件」</td><td>代码常量 <code>ABSTRACT_MUTE_KEYWORDS</code>（只用于归因）</td></tr>
       <tr><td>一句话区域的长度</td><td><code>config.region</code> 最长 <b>200 字</b>；这一句是原样附加给视觉模型的提示。配置口落草稿时按同一个数截齐，两个接口不会互相拒</td><td>代码常量 <code>REGION_HINT_MAX_CHARS</code></td></tr>
     </tbody>
   </table>

@@ -534,6 +534,13 @@ class ReceiveAlarmTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(got.ok, got.error)
         self.assertEqual(got.data["frame_grid"], (2, 1))
 
+    async def test_a_trilens_layout_is_carried_into_the_task(self) -> None:
+        """三目（上下三片）在第一步就该被认下来：3 片没超 4 片上限。"""
+        got = await self._run({"image_url": "http://img/1.jpg",
+                               "frame_layout": {"rows": 3, "cols": 1}})
+        self.assertTrue(got.ok, got.error)
+        self.assertEqual(got.data["frame_grid"], (3, 1))
+
     async def test_no_layout_leaves_the_single_frame_path_alone(self):
         got = await self._run({"image_url": "http://img/1.jpg"})
         self.assertTrue(got.ok, got.error)
@@ -553,6 +560,105 @@ class ReceiveAlarmTest(unittest.IsolatedAsyncioTestCase):
                 got = await self._run({"image_url": "http://img/1.jpg", "frame_layout": raw})
                 self.assertFalse(got.ok, got.data)
                 self.assertIn(ec.FIELD_MISSING, got.error)
+
+
+class TriLensTest(unittest.TestCase):
+    """三目：等分三片这一路。
+
+    11-20 那次 A/B 只跑了双目，三目当时靠的是「双目样张证实了等分假设」这一层推理。
+    盘上的三目样张（``室内-委外\\三目``，54 张）尺寸清一色 640×1080，而单目是 640×360
+    —— 1080 = 3×360，等分成立，且每片右上角各自带时间水印，所以「切片不丢水印」这条
+    对三目同样成立。这一类把那条路从推理改成钉住的：以后谁动 `tile_rects` 的取整、
+    动 `TILE_LIMIT`、动片序，这里会当场红，而不是等宏视报「第三片画面没结论」。
+    """
+
+    def test_three_tiles_are_accepted_by_the_layout_gate(self) -> None:
+        """3×1（上下三片）与 1×3（左右三片）都合法：三片没超 4 片上限。"""
+        self.assertEqual(tiles.grid_of({"rows": 3, "cols": 1}), (3, 1))
+        self.assertEqual(tiles.grid_of({"rows": 1, "cols": 3}), (1, 3))
+        self.assertEqual(tiles.grid_of("3x1"), (3, 1))       # 口语写法照收
+
+    def test_thirds_covers_the_frame_with_no_seam_left_over(self) -> None:
+        """三等分不留缝：片框高度和正好 1.0，除不尽时余数归最后一片。"""
+        rects = tiles.tile_rects(640, 1080, 3, 1)
+        self.assertEqual(len(rects), 3)
+        self.assertEqual([round(r[1], 4) for r in rects], [0.0, 0.3333, 0.6667])
+        self.assertEqual(round(sum(r[3] for r in rects), 10), 1.0)
+        # 除不尽的那一档：1081 高切三行，像素必须一个不丢
+        odd = tiles.tile_rects(640, 1081, 3, 1)
+        pixels = sum(int((y0 + rh) * 1081) - int(y0 * 1081) for (_, y0, _, rh) in odd)
+        self.assertEqual(pixels, 1081)
+
+    def test_a_real_trilens_frame_splits_into_three_single_lens_tiles(self) -> None:
+        """真三目尺寸 640×1080 切完就是三张 640×360，和单目机同一形状。"""
+        pieces, _ = tiles.slice_frame(_frame(3, 1, 640, 360), 3, 1)
+        self.assertEqual([_size(p) for p in pieces], [(640, 360)] * 3)
+        # 片序按行主序：上 → 中 → 下，深浅一致递增（回错序位置词和框就全对不上画面）
+        from PIL import Image
+
+        seen = [Image.open(io.BytesIO(p)).convert("RGB").getpixel((320, 180))[0]
+                for p in pieces]
+        self.assertEqual(seen, sorted(seen), seen)
+        self.assertEqual(len(set(seen)), 3, "三片必须是三种不同内容，切重了就算不过")
+
+    def test_boxes_from_the_third_tile_land_in_the_bottom_third(self) -> None:
+        """第三片（最下面那片）里模型说的「整片」，还原回整图要落在下三分之一。"""
+        rects = tiles.tile_rects(640, 1080, 3, 1)
+        box = tiles.remap_bbox([0.0, 0.0, 1.0, 1.0], rects[2])
+        self.assertEqual([round(v, 3) for v in box], [0.0, 0.667, 1.0, 1.0])
+
+    def test_place_words_for_three_tiles_say_the_number_not_a_direction(self) -> None:
+        """三片的给人看的词目前是「第 1/2/3 片」，不是「上/中/下」。
+
+        钉的是今天真实的样子，不是我认为应该的样子：双目说「上半/下半」、四目说「左上/
+        右下」，三目还没有对应的词表。要不要换成「上/中/下」是改文案，改了得同步确认单
+        里 summary 那句话的口径，所以这里先如实记下来。
+        """
+        self.assertEqual([tiles.place_label(i, 3, 1) for i in (0, 1, 2)],
+                         ["第 1 片", "第 2 片", "第 3 片"])
+
+
+class TriLensStitchedTest(unittest.IsolatedAsyncioTestCase):
+    """三目走完整编排：三片各送一次、并发、合并成一份整图口径。"""
+
+    async def test_three_pieces_are_sent_and_merged_as_one_frame_result(self) -> None:
+        with mock.patch.object(tiles, "frame_bytes",
+                               mock.AsyncMock(return_value=_frame(3, 1, 640, 360))):
+            fake = _FakePerceive()
+            merged = await tiles.perceive_stitched("http://img/1.jpg", "", (3, 1),
+                                                   perceive=fake)
+        self.assertEqual(len(fake.calls), 3, "三目就该打三次视觉调用")
+        self.assertEqual(len({c["image_url"] for c in fake.calls}), 3, "三片内容必须各不相同")
+        self.assertEqual(merged["tiles"], {"rows": 3, "cols": 1, "calls": 3})
+        # 用量按次记账：一条三目报警 = 三次调用，容量与钱都按三倍算
+        self.assertEqual(merged["usage"]["calls"], 3)
+        self.assertEqual(len(merged["targets"]), 3, "每片一个目标，合并后三个、不跨片去重")
+
+    async def test_the_three_tiles_run_concurrently(self) -> None:
+        """三片并发：串行三片就是把一次报警的时延乘成三倍，宏视要的是 70% 十秒内。"""
+        arrived: list = []
+        gate = asyncio.Event()
+
+        async def barrier(image_url, **kw):
+            arrived.append(image_url)
+            if len(arrived) == 3:
+                gate.set()
+            try:
+                await asyncio.wait_for(gate.wait(), timeout=5)
+            except asyncio.TimeoutError:
+                raise AssertionError("三片没凑齐 = 在串行跑") from None
+            return {"scene": "客厅", "has_valuable_target": True,
+                    "detected_events": ["人员进入"], "dropped_events": [],
+                    "targets": [{"label": "人", "bbox": [0.1, 0.1, 0.4, 0.4],
+                                 "confidence": 0.8}],
+                    "summary": "有人", "rationale": "画面里有人", "model": "m"}
+
+        with mock.patch.object(tiles, "frame_bytes",
+                               mock.AsyncMock(return_value=_frame(3, 1, 640, 360))):
+            merged = await tiles.perceive_stitched("http://img/1.jpg", "", (3, 1),
+                                                   perceive=barrier)
+        self.assertEqual(len(arrived), 3)
+        self.assertEqual(merged["tiles"]["calls"], 3)
 
 
 # ---------------------------------------------------------------------------

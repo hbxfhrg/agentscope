@@ -15,6 +15,10 @@ export function alarmConfigPayload(config) {
     mute_abstract: !!c.mute_abstract,
     time_range: c.time_range || null,
     region: c.region || null,
+    // 几何区域：模拟页今天没有画框的地方，所以是 null；键必须带 —— 后端加了一格而前端
+    // 忘了带，用户那一项设置就在页面里静默消失了（这条测线 test_sim_page_sends_every_config_field
+    // 钉的就是这个）。
+    regions: c.regions || null,
   };
 }
 
@@ -30,5 +34,10 @@ export function configSummary(config) {
   return `带出去的配置：重点关注 ${list(c.focus_events)}；勿扰 ${list(c.mute_events)}；`
     + `环境类干扰 ${c.mute_abstract ? "无有效目标时不提醒" : "不额外压"}；`
     + `时间段 ${timeText(c.time_range)}；`
-    + `区域 ${c.region || "（不限）"}。`;
+    + `区域 ${c.region || "（不限）"}`
+    + (c.regions && c.regions.length
+      // 带几何区域时要把「不过滤」说一句：这一格只报目标落在哪块区域里，推不推由宏视判
+      ? `；几何区域 ${c.regions.length} 块（只报位置，不过滤）`
+      : "")
+    + "。";
 }

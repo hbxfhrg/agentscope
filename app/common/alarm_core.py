@@ -995,6 +995,48 @@ def is_abstract_mute(mute_events: list) -> bool:
     return any(any(k in str(m) for k in ABSTRACT_MUTE_KEYWORDS) for m in mute_events)
 
 
+def regions_of(cfg: dict) -> list[dict]:
+    """配置里的区域几何：``[{"name", "bbox"}]``；没配就是空表。
+
+    框用 :func:`bbox_to_unit` 过一遍，所以模型原生那套 0~1000 相对坐标和 0~1 小数在这里是
+    同一把尺子。**形状不对要报错，不能默默丢掉**：丢掉之后所有目标的 ``in_region`` 都会是
+    false，宏视拿到的是「没有一个目标在区域内」——那不是「这次没配区域」，是一条假结论。
+    和 ``frame_layout`` 那条「静默按整图跑」是同一个道理。
+    """
+    out: list[dict] = []
+    for i, item in enumerate(cfg.get("regions") or []):
+        box = bbox_to_unit((item or {}).get("bbox"))
+        if box is None:
+            raise ec.AlarmError(
+                ec.FIELD_MISSING,
+                f"入参不符合约定：regions[{i}].bbox 要的是 [x1, y1, x2, y2] 四个数、"
+                f"x1<x2 且 y1<y2（0~1 归一化或 0~1000 相对坐标都收），"
+                f"实为 {(item or {}).get('bbox')!r}")
+        name = str((item or {}).get("name") or "").strip() or f"区域{i + 1}"
+        out.append({"name": name, "bbox": box})
+    return out
+
+
+def in_regions(box, regions: list[dict]) -> list[str]:
+    """目标框落在哪些区域里，回命中的区域名（按配置顺序）。
+
+    判据是**框中心点**在不在区域内，不是重叠比例。选中心点有两个理由：一是它在目标正好压在
+    区域线上时结论稳定（重叠比例要再定一个阈值，那个阈值没人能替宏视的业务定）；二是模型给的
+    框本来就粗，用整框面积去比会把「半个身子在门里」判成不在。要换成重叠比例随时可以加，
+    但那是新增一格，不是改这里的判据。
+
+    这一格**只报事实，不过滤任何东西**：``detected_events``、``focus_hit``、``suggest_alarm``
+    都不看它。11-23 宏视明确「区域只做关注提示，是否推送由我们判断」，所以位置是他们的输入、
+    不是我们的结论。
+    """
+    if not box or not regions:
+        return []
+    cx = (box[0] + box[2]) / 2
+    cy = (box[1] + box[3]) / 2
+    return [r["name"] for r in regions
+            if r["bbox"][0] <= cx <= r["bbox"][2] and r["bbox"][1] <= cy <= r["bbox"][3]]
+
+
 def match(perception: dict, config: dict, captured_at: str | None = None,
           *, tz: str | None = None, lang: str = "") -> dict:
     """感知结果 + 用户配置 → 命中/时间窗/告警建议。
@@ -1054,6 +1096,17 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     else:
         suggest, reason = True, "未配置关注事件，画面存在有效目标"
 
+    # 区域位置：只在配了几何区域时才给，且只报事实不做过滤（判据与理由见 in_regions）。
+    # 复制一份 targets 而不是原地改 perception —— 替身路径、回灌重试和测线都拿同一个 dict
+    # 比过，往里塞键会让「这次跑看到了什么」和「这次配了哪些区域」两件事混在一起。
+    regions = regions_of(cfg)
+    targets = [dict(t) for t in (perception.get("targets") or [])]
+    if regions:
+        for one in targets:
+            hit = in_regions(one.get("bbox"), regions)
+            one["in_region"] = bool(hit)
+            one["in_region_names"] = hit
+
     out = {
         "scene": perception.get("scene"),
         "has_valuable_target": perception.get("has_valuable_target"),
@@ -1063,7 +1116,7 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
         "dropped_events": perception.get("dropped_events") or [],
         "focus_hit": focus_hit,
         "mute_hit": mute_hit,
-        "targets": perception.get("targets") or [],
+        "targets": targets,
         "summary": perception.get("summary"),
         "rationale": perception.get("rationale"),
         "business_reason": reason,

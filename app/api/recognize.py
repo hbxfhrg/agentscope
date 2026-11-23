@@ -55,6 +55,17 @@ class FrameLayout(BaseModel):
     cols: int = Field(default=1, ge=1, description="横向几等分（左右并排的双目=2）")
 
 
+class Region(BaseModel):
+    """一块值守区域的几何范围。"""
+    name: Optional[str] = Field(default=None, max_length=32,
+                                description="区域名，回在 targets[].in_region_names 里；不传按顺序叫 区域1、区域2")
+    bbox: list[float] = Field(
+        min_length=4, max_length=4,
+        description="范围 [x1, y1, x2, y2]。**按报警图片整张（多路画面拼接后的那一张）算，"
+                    "0~1 归一化**，左上角为原点——和我方返回 targets[].bbox 用的是同一把尺子，"
+                    "你们把框和区域画在同一张图上可以直接核对。也收 0~1000 的相对坐标。")
+
+
 class AlarmConfig(BaseModel):
     """用户自定义告警配置（意图理解确认保存后的结构化规则）。"""
     focus_events: list[str] = Field(default_factory=list, description="重点关注事件")
@@ -67,6 +78,12 @@ class AlarmConfig(BaseModel):
         description="环境类干扰勿扰（起雾/反光等）：画面无有效目标时不告警，不压掉真实目标")
     time_range: Optional[TimeRange] = None
     region: Optional[str] = None
+    regions: Optional[list[Region]] = Field(
+        default=None, max_length=8,
+        description="值守区域的几何范围。**这一格只用来告诉我方每个目标落在哪块区域里，"
+                    "不做任何过滤**：区域外的目标照样进 detected_events、照样可能命中关注事件，"
+                    "是否推送由你们判断（11-23 双方确认的口径）。不传 = 结果里不多这一格，"
+                    "老调用方形状零变化。")
 
 
 class RecognizeRequest(BaseModel):

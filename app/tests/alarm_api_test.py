@@ -1367,6 +1367,72 @@ class StandInRecognizeTest(_AlarmBase):
         self.assertEqual(data["detected_events"], ["人员进入"])
         self.assertNotIn("stand_in", data)
 
+    # --- 区域位置：只报事实，不做过滤（11-23 与宏视确认的口径）-----------------
+
+    def _two_targets(self) -> dict:
+        """一个中心落在区域内、一个落在区域外，用来断言「区域外没被剔掉」。"""
+        return {"scene": "商铺/门店", "has_valuable_target": True,
+                "detected_events": ["人员进入"], "dropped_events": [],
+                "targets": [{"label": "人", "bbox": [0.10, 0.10, 0.30, 0.30], "confidence": 0.9},
+                            {"label": "人", "bbox": [0.70, 0.70, 0.90, 0.90], "confidence": 0.8}],
+                "summary": "两人进店", "rationale": "画面里有两个人"}
+
+    async def test_regions_report_in_region_and_filter_nothing(self) -> None:
+        self.script_vl(_perception_json())
+        _, match = await self._run(self._two_targets(), config={
+            "focus_events": ["人员进入"],
+            "regions": [{"name": "门口", "bbox": [0.0, 0.0, 0.5, 0.5]}]})
+        inside, outside = match["targets"][0], match["targets"][1]
+        self.assertTrue(inside["in_region"])
+        self.assertEqual(inside["in_region_names"], ["门口"])
+        self.assertFalse(outside["in_region"])
+        self.assertEqual(outside["in_region_names"], [])
+        # 这一组才是这条测线的重点：区域外那个目标没被剔，事件清单与告警建议都不看区域
+        self.assertEqual(len(match["targets"]), 2, "出现过滤就说明违背了确认的口径")
+        self.assertEqual(match["detected_events"], ["人员进入"])
+        self.assertTrue(match["suggest_alarm"])
+
+    async def test_regions_absent_leaves_the_old_shape(self) -> None:
+        """不传 regions：targets 里不多这两个键，老调用方读到的形状一格没变。"""
+        self.script_vl(_perception_json())
+        _, match = await self._run(self._two_targets(), config={"focus_events": ["人员进入"]})
+        self.assertNotIn("in_region", match["targets"][0])
+        self.assertNotIn("in_region_names", match["targets"][0])
+
+    async def test_relative_region_coordinates_are_accepted(self) -> None:
+        """区域框收 0~1000 的相对坐标，和模型原生那把尺子一致；混用不会静默判成「不在区域内」。"""
+        self.script_vl(_perception_json())
+        _, match = await self._run(self._two_targets(), config={
+            "regions": [{"name": "门口", "bbox": [0, 0, 500, 500]}]})
+        self.assertTrue(match["targets"][0]["in_region"])
+        self.assertFalse(match["targets"][1]["in_region"])
+
+    async def test_every_hit_region_name_is_reported(self) -> None:
+        """多块区域时命中的都列出来（按配置顺序），宏视才能区分「门口」和「左侧」。"""
+        self.script_vl(_perception_json())
+        _, match = await self._run(self._two_targets(), config={
+            "regions": [{"name": "门口", "bbox": [0.0, 0.0, 0.5, 0.5]},
+                        {"name": "左侧", "bbox": [0.0, 0.0, 0.4, 0.4]}]})
+        self.assertEqual(match["targets"][0]["in_region_names"], ["门口", "左侧"])
+
+    async def test_a_target_on_the_region_edge_counts_inside(self) -> None:
+        """中心点正好压在线上算在内：判据要稳定，不能因为一次四舍五入在边界上翻脸。"""
+        self.script_vl(_perception_json())
+        stand_in = dict(self._two_targets())
+        stand_in["targets"] = [{"label": "人", "bbox": [0.3, 0.3, 0.5, 0.5], "confidence": 0.7}]
+        _, match = await self._run(stand_in, config={
+            "regions": [{"name": "门口", "bbox": [0.0, 0.0, 0.5, 0.5]}]})
+        self.assertTrue(match["targets"][0]["in_region"])
+
+    async def test_a_broken_region_box_is_refused_not_ignored(self) -> None:
+        """x1≥x2 这种写法不能静默丢掉：丢掉之后所有目标都会回「不在区域内」，那是一条假结论。"""
+        self.script_vl(_perception_json())
+        task = await self._submit(self._two_targets(), config={
+            "regions": [{"name": "反了", "bbox": [0.5, 0.5, 0.2, 0.9]}]})
+        self.assertEqual(task["status"], task_db.FAILED, task)
+        self.assertEqual(ec.split(task["error"])[0], ec.FIELD_MISSING)
+        self.assertIn("regions[0].bbox", task["error"])
+
     def test_sim_page_sends_every_config_field(self) -> None:
         """模拟页带出去的配置，键集必须跟得上 AlarmConfig。
 

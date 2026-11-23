@@ -48,6 +48,27 @@ class TimeRange(BaseModel):
     start: str = "00:00"
     end: str = "23:59"
 
+    @field_validator("start", "end")
+    @classmethod
+    def _clock_with_two_digit_hour(cls, v: str):
+        """把钟点收成两位小时的 ``HH:MM``，收不成的登记前就拒。
+
+        判定和文案都按字符串比大小，少一个前导 0 不是难看而是**判反**：``8:00~18:00`` 被读成
+        跨天窗（凌晨和深夜都算窗内），``22:00~8:00`` 被读成不跨天（凌晨算窗外、夜窗少一半）。
+        写法唯一（补零、两位分钟、0-23/0-59）由 :func:`common.alarm_core.norm_tr` 一处定义，
+        这里只是把它借过来用，配置保存那一路吃的是同一把尺子。
+        """
+        # 借 norm_tr 而不是再写一份正则：另一份正则早晚会和这一把尺子漂开
+        norm = core.norm_tr({"start": v, "end": "00:00"})
+        if norm is None:
+            # 模板里只能填 ctx 给的名字，写 {value!r} 不会被替换（客户端会看到花括号本身）
+            raise PydanticCustomError(
+                "clock_format",
+                "时间要 24 小时制的 HH:MM（如 22:00、08:00），两位小时、两位分钟；"
+                "实为 {value}。跨天就写 start>end，例如 22:00~08:00",
+                {"value": repr(v)})
+        return norm["start"]
+
 
 class FrameLayout(BaseModel):
     """双目/多目拼接图的画面布局：整图按等分切成 rows×cols 片。"""
@@ -65,6 +86,25 @@ class Region(BaseModel):
                     "0~1 归一化**，左上角为原点——和我方返回 targets[].bbox 用的是同一把尺子，"
                     "你们把框和区域画在同一张图上可以直接核对。也收 0~1000 的相对坐标。")
 
+    @field_validator("bbox")
+    @classmethod
+    def _bbox_is_a_box(cls, v: list[float]):
+        """坏框在登记前就拦（回 400），不等识别跑完才说。
+
+        ``frame_layout`` 的片数上限是登记前拒的，理由是「那笔钱是在宏视以为没这件事的时候
+        花掉的」；``regions`` 花的是同一笔钱（切片路径一条报警最多 4 次视觉调用），以前只查
+        「是不是四个数」，x1≥x2、负数、超出 1000 这几种要到 ``match_rules`` 才拒 —— 图已经看
+        完了。规整后的 0~1 框就地写回，进任务的 payload 已是可以直接比的那一份。
+        """
+        box = core.bbox_to_unit(v)
+        if box is None:
+            raise PydanticCustomError(
+                "bbox_shape",
+                "regions[].bbox 要的是 [x1, y1, x2, y2] 四个数、x1<x2 且 y1<y2"
+                "（0~1 归一化或 0~1000 相对坐标都收），实为 {value}",
+                {"value": repr(v)})
+        return box
+
 
 class AlarmConfig(BaseModel):
     """用户自定义告警配置（意图理解确认保存后的结构化规则）。"""
@@ -77,13 +117,79 @@ class AlarmConfig(BaseModel):
         default=False,
         description="环境类干扰勿扰（起雾/反光等）：画面无有效目标时不告警，不压掉真实目标")
     time_range: Optional[TimeRange] = None
-    region: Optional[str] = None
+    region: Optional[str] = Field(
+        default=None, max_length=core.REGION_HINT_MAX_CHARS,
+        description="区域的一句话提示（如「院子」）。只拼进视觉提示词做关注提示，"
+                    "不参与过滤；几何范围请用 regions。")
     regions: Optional[list[Region]] = Field(
-        default=None, max_length=8,
+        default=None, max_length=core.REGION_LIMIT,
         description="值守区域的几何范围。**这一格只用来告诉我方每个目标落在哪块区域里，"
                     "不做任何过滤**：区域外的目标照样进 detected_events、照样可能命中关注事件，"
                     "是否推送由你们判断（11-23 双方确认的口径）。不传 = 结果里不多这一格，"
                     "老调用方形状零变化。")
+
+    @field_validator("region", mode="before")
+    @classmethod
+    def _region_hint_length(cls, v):
+        """超长的那一句换成我方文案（框架那句是英文的，对客报文里不该出现）。
+
+        ``max_length`` 留着：它进 OpenAPI，宏视生成出来的客户端能自己先挡一层。这里只是
+        保证**真拒的时候说人话**，两句都在说同一件事，不存在两份事实。
+        """
+        if v is not None and len(str(v)) > core.REGION_HINT_MAX_CHARS:
+            raise PydanticCustomError(
+                "region_too_long",
+                "config.region 是附加给模型的一句提示，最长 {lim} 字（本次 {n} 字）；"
+                "要框出几何范围请用 regions",
+                {"lim": core.REGION_HINT_MAX_CHARS, "n": len(str(v))})
+        return v
+
+    @field_validator("regions", mode="before")
+    @classmethod
+    def _region_count(cls, v):
+        if v is not None and len(v) > core.REGION_LIMIT:
+            raise PydanticCustomError(
+                "region_limit",
+                "regions 最多 {lim} 块（本次 {n} 块）。这个数与区域识别接口切候选区域用的是"
+                "同一个，超出的一块我们不看",
+                {"lim": core.REGION_LIMIT, "n": len(v)})
+        return v
+
+    @field_validator("focus_events")
+    @classmethod
+    def _focus_from_our_list(cls, v: list[str]):
+        """关注事件必须逐字取自我方清单（首尾空白顺手抹平）。
+
+        清单外的词以前是被 :func:`common.alarm_core.match` 静默削掉的，削完这格变空，接着走
+        「未配置关注事件，画面存在有效目标」那一条 —— 见谁都推，而报文上一个字都看不出来。
+        作为关注项，清单外的标签没有任何含义，只能是笔误，所以这里不留例外。
+        """
+        kept, unknown = core.clean_events(v)
+        if unknown:
+            raise PydanticCustomError(
+                "event_offlist",
+                "focus_events 里有清单外的标签：{bad}。事件名要逐字取自我方清单（{avail}）；"
+                "扩标签请先找对接人改设置中心那一格，不要在规则里自创",
+                {"bad": "、".join(unknown), "avail": "、".join(core.supported_events())})
+        return kept
+
+    @field_validator("mute_events")
+    @classmethod
+    def _mute_from_list_or_environment(cls, v: list[str]):
+        """勿扰可以是清单值，也可以是环境/画面质量类的说法（起雾、反光、风吹晃动）。
+
+        第二类勿扰在文档 §5.2.4.2 里就是写在这格的一句话，宏视和我们的老配置都只有事件名、
+        没有 ``mute_abstract`` 那个勾选 —— 判据共用 :func:`common.alarm_core.is_abstract_mute`
+        那一份关键词表，不在这里再抄一遍词。
+        """
+        kept, unknown = core.clean_events(v, allow_abstract=True)
+        if unknown:
+            raise PydanticCustomError(
+                "event_offlist",
+                "mute_events 里有既不是清单值、也不算环境类干扰的标签：{bad}。勿扰要么是清单"
+                "里的事件（{avail}），要么是起雾/反光/风吹晃动这类画面干扰的说法",
+                {"bad": "、".join(unknown), "avail": "、".join(core.supported_events())})
+        return kept
 
 
 class RecognizeRequest(BaseModel):

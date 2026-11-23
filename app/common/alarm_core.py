@@ -47,7 +47,27 @@ UNSUPPORTED_NOTES = [
     "具体动作过程（翻墙、撬门、奔跑、挥手、撑伞）",
 ]
 ABSTRACT_MUTE_KEYWORDS = ["起雾", "雾", "反光", "反射", "光线", "风吹", "晃动", "模糊"]
-CONFIRM_WORDS = {"确认", "确认保存", "保存", "确定", "ok", "OK", "Yes", "yes", "是"}
+#: 确认屏两边都只认白名单。以前只有一张驳回黑名单，黑名单之外的**任何**一句都算确认：
+#: 实测「把时间段改成全天」「先不保存」都会存下**旧**草稿并回 ``saved``，改动被静默吞掉。
+#: 比对一律先 strip 再转小写，所以这里只写小写形式（``OK``/``Yes`` 那种大小写两遍是旧写法）。
+CONFIRM_WORDS = {"确认", "确认保存", "保存", "确定", "是", "好", "好的",
+                 "approve", "ok", "yes", "y"}
+REJECT_WORDS = {"驳回", "取消", "取消保存", "不保存", "先不保存", "算了",
+                "reject", "no", "n"}
+
+
+def is_confirm_word(text) -> bool:
+    return str(text or "").strip().lower() in CONFIRM_WORDS
+
+
+def is_reject_word(text) -> bool:
+    return str(text or "").strip().lower() in REJECT_WORDS
+
+#: ``region`` 那句一句话区域的字数上限。**两处共用**：配置口往草稿里落的时候按它截齐
+#: （:func:`merge_draft`），识别口按它拒（``api/recognize.AlarmConfig``）。取 200 是和接口一
+#: ``message`` 同一个量级 —— 这一格是用户原话的一部分，不是我们自己编的句子。
+#: 两处不共用一个数就会出现「接口一交出的规则，接口二不收」，那是我们和自己的契约打架。
+REGION_HINT_MAX_CHARS = 200
 
 
 def _boundary_list(key: str, default: list[str]) -> list[str]:
@@ -66,6 +86,39 @@ def supported_scenes() -> list[str]:
 
 def unsupported_notes() -> list[str]:
     return _boundary_list("ALARM_UNSUPPORTED", UNSUPPORTED_NOTES)
+
+
+def clean_events(values, allow_abstract: bool = False) -> tuple[list[str], list[str]]:
+    """规则里的事件名过一遍清单，分成「留下的一份」和「清单外且不认的那几个」。
+
+    留下的那份顺手去首尾空白、按原顺序去重 —— ``["人员进入 "]`` 这种是写法不规范，不是另一条
+    规则，补一下就对上清单了，不该为此回一句 400。
+
+    比对用**当前清单**（:func:`supported_events`，设置中心可改），和 :func:`match` 里那把尺子
+    同一个来源。以前清单外的词是被静默削掉的，削完 ``focus_events`` 变空，接着走「未配置关注
+    事件，画面存在有效目标」那一条 —— 实测一条拼错的规则不是报错，是变成见什么都推。
+
+    ``allow_abstract=True``（勿扰那一侧专用）：环境/画面质量类的词认下来、原样留着。文档
+    §5.2.4.2 的第二类勿扰就写在这一格里，老配置和替身剧本都只有事件名、没有 ``mute_abstract``
+    那个勾选（见 :func:`is_abstract_mute`）。关注那一侧不认：清单外的标签作为关注项没有任何
+    含义，只能是笔误。
+    """
+    events = supported_events()
+    kept: list[str] = []
+    unknown: list[str] = []
+    for raw in values or []:
+        v = str(raw).strip()
+        if not v:
+            continue
+        if v in events:
+            if v not in kept:
+                kept.append(v)
+        elif allow_abstract and is_abstract_mute([v]):
+            if v not in kept:
+                kept.append(v)
+        elif v not in unknown:
+            unknown.append(v)
+    return kept, unknown
 
 
 #: 接口 ``lang`` 的白名单：**码表按宏视那份 24 个语言码来**（他们的系统里就是 cn/cht/ita/kd，
@@ -151,6 +204,14 @@ UI_TEXTS = {
         "zh": "请确认是否保存该告警配置？（看板点确认保存 / 驳回取消）",
         "en": "Confirm saving this alert rule? (Approve to save, or reject to cancel.)",
     },
+    # 确认屏收到既不是确认也不是驳回的一句时用这一句。以前这一句不存在：那种输入会被
+    # 当成确认，存下的是**改动前**的草稿。
+    "ask_confirm_only": {
+        "zh": "这一屏只收「确认」或「驳回」。要改规则请直接重新说一句需求，"
+              "我会带着现在这份配置接着改。",
+        "en": "This step only accepts confirm or reject. To change the rule, say the new "
+              "requirement in one sentence and I will amend the current draft.",
+    },
 }
 
 
@@ -233,16 +294,28 @@ def draft_default() -> dict:
 
 
 def norm_tr(tr) -> dict | None:
-    """时间结构合法性校验（HH:MM），不合法返回 None。"""
+    """时间结构规范化 + 合法性校验：两端都补成两位小时的 ``HH:MM``，不合规回 None。
+
+    补零不是为了整齐，是因为下游三处（:func:`in_time_range` 判窗、:func:`tr_text` 念窗、
+    :func:`with_cross_day` 标跨天）比的都是字符串。实测少一个前导 0 的两半：
+    ``22:00~8:00`` 被读成「不是跨天」，凌晨 3 点判**窗外**（夜窗少一半）；
+    ``8:00~18:00`` 被读成「跨天」，凌晨 3 点和夜里 11 点都判**窗内**（白天窗变成夜窗）。
+    所以这里出格只留一种形状，下游不再各自猜。
+
+    分钟必须写满两位：``9:5`` 补成 ``09:05`` 是替用户猜了一个他没说的意思（5 分还是 50 分），
+    这种连同 ``25:00``、``08:00x`` 一起判不合规。
+    """
     if not isinstance(tr, dict):
         return None
-    s, e = tr.get("start"), tr.get("end")
 
-    def ok(v):
+    def one(v):
         m = re.fullmatch(r"(\d{1,2}):(\d{2})", str(v or ""))
-        return bool(m) and 0 <= int(m.group(1)) <= 23 and 0 <= int(m.group(2)) <= 59
+        if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+            return None
+        return f"{int(m.group(1)):02d}:{m.group(2)}"
 
-    return {"start": s, "end": e} if ok(s) and ok(e) else None
+    s, e = one(tr.get("start")), one(tr.get("end"))
+    return {"start": s, "end": e} if s and e else None
 
 
 def tr_text(tr, lang: str = "") -> str:
@@ -272,8 +345,8 @@ def with_cross_day(config):
     """
     if not isinstance(config, dict):
         return config
-    tr = config.get("time_range")
-    if not (isinstance(tr, dict) and tr.get("start") and tr.get("end")):
+    tr = norm_tr(config.get("time_range"))
+    if not (tr and tr.get("start") and tr.get("end")):
         return config
     return dict(config, time_range=dict(tr, cross_day=str(tr["start"]) > str(tr["end"])))
 
@@ -345,8 +418,32 @@ def merge_draft(draft: dict, ext: dict) -> dict:
     if tr:
         draft["time_range"] = tr
     if ext.get("region"):
-        draft["region"] = str(ext["region"])
+        # 按 :data:`REGION_HINT_MAX_CHARS` 截齐：这一句只是给模型的提示，截掉的部分
+        # 在确认文案里也一并看不到，不会出现「屏上写的和存的不是一份」
+        draft["region"] = str(ext["region"])[:REGION_HINT_MAX_CHARS]
     return draft
+
+
+def conflict_tags(draft: dict) -> list[str]:
+    """同时写在关注与勿扰里的那几个标签（顺序按关注列表）。
+
+    不拦、不猜：这两条同时命中时按现有口径关注优先（见 :func:`match` 的 ``focus_hit`` 分支），
+    但那是宏视该看见的一个决定，不该由一句念得通的确认文案盖过去。
+    """
+    mute = draft.get("mute_events") or []
+    return [e for e in (draft.get("focus_events") or []) if e in mute]
+
+
+def conflict_note(draft: dict, lang: str = "") -> str:
+    """矛盾那句提示；不矛盾回空串，确认文案一个字不变。"""
+    clash = conflict_tags(draft)
+    if not clash:
+        return ""
+    names = "、".join(clash)
+    if normalize_lang(lang) == "en":
+        return (f" Note: {names} is listed both as an event to watch and to ignore;"
+                " a focus hit still triggers an alert.")
+    return f"（注意：{names} 同时写在关注与勿扰里 —— 命中关注时勿扰不压提醒）"
 
 
 def confirm_text(draft: dict, lang: str = "") -> str:
@@ -358,6 +455,7 @@ def confirm_text(draft: dict, lang: str = "") -> str:
     """
     en = normalize_lang(lang) == "en"
     t = tr_text(draft.get("time_range"), lang)
+    note = conflict_note(draft, lang)
     # 标点也跟着语言：全角冒号和顿号混进英文句子里，读起来就是机器拼的
     colon, sep = (": ", ", ") if en else ("：", "、")
     parts = []
@@ -373,9 +471,9 @@ def confirm_text(draft: dict, lang: str = "") -> str:
                      else "画面只有环境类干扰（起雾/反光等）、没有有效目标时不提醒")
     if en:
         region = f", monitored area: {draft['region']}" if draft.get("region") else ""
-        return f"Set as: {t}; " + "; ".join(parts) + region + "."
+        return f"Set as: {t}; " + "; ".join(parts) + region + "." + note
     region = f"，值守区域：{draft['region']}" if draft.get("region") else ""
-    return f"你希望设置为：{t}，" + "；".join(parts) + region + "。"
+    return f"你希望设置为：{t}，" + "；".join(parts) + region + "。" + note
 
 
 # ---------------------------------------------------------------------------
@@ -830,7 +928,10 @@ async def perceive(image_url: str, region: str | None = None,
 # ---------------------------------------------------------------------------
 #: 一次最多给用户勾几个区域。这个数同时出现在提示词和清洗闸里：只写一处，要么
 # 模型给了 8 个页面画不下，要么闸放宽到 8 个而提示词还在喊 6 个。
-REGION_LIMIT = 6
+#: 值守区域的块数上限。**两处共用这一格**：模型从一张图切出多少候选区域（:func:`validate_regions`），
+#: 和宏视在 ``config.regions`` 里最多能带几块（``api/recognize.AlarmConfig``）。以前是两个数
+#: （生成 6、入参 8），同一件事两套说法，对客文档只能写其中一个。
+REGION_LIMIT = 8
 
 _REGION_SCHEMA = """{
   "regions": [{"name": "区域名称", "bbox": [x1, y1, x2, y2]}]
@@ -962,6 +1063,9 @@ def in_time_range(captured_at: str | None, tr: dict | None,
     见 :func:`_has_clock`。
     """
     body = str(captured_at or "")
+    # 拿规整过的窗比：老任务行、宏视自己填的 config 都可能写 "8:00"，字符串比会把它读反。
+    # 规整不了（"25:00" 这种）按「判不了」处理，而不是拿一个错窗去替用户决定要不要告警。
+    tr = norm_tr(tr)
     if not body or not tr:
         return None
     try:

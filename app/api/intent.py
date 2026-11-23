@@ -23,7 +23,7 @@ status 映射（文档 3.3.2.2 A/B/C + 保存）：
 """
 import time
 import uuid
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
@@ -99,6 +99,22 @@ def _strip_engine_prefix(msg: str) -> str:
     return msg.split("仍失败: ", 1)[1] if "仍失败: " in msg else msg
 
 
+async def _pending_draft(row) -> dict:
+    """确认屏上那份草稿：从挂起任务的步骤表里现读，不重跑任何一步（一步模型都不打）。
+
+    按 ``clarify_time → clarify_scope → understand`` 找第一个带 ``draft`` 的：正常到确认屏
+    的那一条一定有 ``clarify_time``，另外两个是给「改到一半被打断」的老任务留的兜底。
+    """
+    from common import step_view
+
+    for step in ("clarify_time", "clarify_scope", "understand"):
+        raw = await task_repo.step_full(row.task_id, step)
+        data = step_view.unwrap(raw) if raw is not None else None
+        if isinstance(data, dict) and isinstance(data.get("draft"), dict):
+            return data["draft"]
+    return core.draft_default()
+
+
 @router.post("/api/ai/intent", dependencies=[Depends(require_feature("sim"))])
 async def ai_intent(request: Request, req: IntentRequest) -> dict:
     start = time.time()
@@ -113,14 +129,29 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
     lang = core.normalize_lang(req.lang) or core.normalize_lang(
         (getattr(sess, "input", None) or {}).get("lang"))
 
-    is_confirm = req.action == "confirm" or req.message.strip() in core.CONFIRM_WORDS
+    is_confirm = req.action == "confirm" or core.is_confirm_word(req.message)
     decision = req.message if resume else None
     if resume and is_confirm:
         decision = "确认"
 
+    ctx: dict[str, Any] = {"text": req.message, "lang": lang}
+    # 挂在确认屏上收到的一句「既不是确认也不是驳回」= 用户在改规则，不是在按确认按钮。
+    # 以前这一句原样递进 ``confirm_save`` 当 decision，那一步只认得出「是不是驳回」，于是
+    # 存下的是 ``clarify_time`` 缓存里那份**改动前**的草稿，回给调用方却是 ``saved`` ——
+    # 实测四句（「把时间段改成全天」「再加上宠物出现的提醒」「先不保存」「确认」）全 saved=True。
+    # 现在这句话当成**新一轮需求**重跑：带上一份草稿进 ``understand`` 做增量抽取，问完该问的
+    # 再回到确认屏。旧那条挂起行同时取消 —— 留着它，之后一次点击就会把过期草稿存回去。
+    amend = (resume and not is_confirm and not core.is_reject_word(req.message)
+             and (sess.suspend_step or "") == "confirm_save")
+    if amend:
+        ctx["draft"] = await _pending_draft(sess)
+        await task_repo.request_cancel(sess.task_id)
+        resume = False
+        decision = None
+
     try:
         result = await run_flow(
-            _CONFIG_FLOW, {"text": req.message, "lang": lang}, key,
+            _CONFIG_FLOW, ctx, key,
             resume=resume, decision=decision,
             wait_secs=req.wait_secs, session_id=sid, tenant_id=who,
         )
@@ -128,7 +159,8 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
         return ec.ok_envelope({
             "session_id": sid, "status": "running", "task_id": e.task_id,
             "reply": core.ui_text("running", lang),
-            "config": core.draft_default(), "clarify": None, "confirm_text": None,
+            "config": core.with_cross_day(ctx.get("draft") or core.draft_default()),
+            "clarify": None, "confirm_text": None,
             "lang": lang or "cn",
             "elapsed_ms": int((time.time() - start) * 1000),
         }, valuetype="json")
@@ -145,7 +177,10 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
         env = ec.ok_envelope({
             "session_id": sid, "status": "unsupported",
             "reply": reply,
-            "config": core.draft_default(), "clarify": None, "confirm_text": None,
+            # 「这句做不到」不该顺手把确认屏上那份草稿抹平：改规则那一轮失败时回的还是
+            # 刚才待确认的配置，调用方屏幕上显示的和库里能接着确认的是同一份。
+            "config": core.with_cross_day(ctx.get("draft") or core.draft_default()),
+            "clarify": None, "confirm_text": None,
             "lang": lang or "cn",
             "elapsed_ms": int((time.time() - start) * 1000),
         }, valuetype="json")

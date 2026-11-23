@@ -29,7 +29,10 @@
    都从接口的返回值上断言，不靠读代码确认；
 6. **成功信封只有四个键**：``ok`` / ``valuetype`` / ``data`` / ``error``；失败时多一个
    ``code``（归类到七类才填，业务性失败为 ``null``），多别的键就算对外契约的回归；
-7. **两处清单不许各说各话**：推荐表的场景集合必须与能力边界的场景集合同源。
+7. **两处清单不许各说各话**：推荐表的场景集合必须与能力边界的场景集合同源；
+8. **``config`` 在花钱之前过尺子**：清单外的关注标签、判反的一位小时、坏掉的区域框都拦在
+   登记前回 400（一次模型都不打）；确认屏只收确认与驳回，改规则那一句重跑新一轮。
+   见 :class:`ConfigGateTest` 与 :class:`RuleRulerTest`。
 """
 import asyncio
 import base64
@@ -1446,6 +1449,301 @@ class StandInRecognizeTest(_AlarmBase):
         body = body.split("export function", 1)[0]
         for name in AlarmConfig.model_fields:
             self.assertIn(f"{name}:", body, f"模拟页推送没带 {name}")
+
+
+# ===========================================================================
+# 登记/保存前的闸门：必备要素、区域、规则（11-23 一起收的权）
+# ===========================================================================
+class ConfigGateTest(_AlarmBase):
+    """``config`` 的每一格在**花钱之前**过尺子；不合规回 400，不许静默削掉。
+
+    改造前实测到的三条洞，各钉一条正向（拒）+ 一条反向（合规值必须照过）：
+
+    * 清单外的关注标签被 :func:`common.alarm_core.match` 悄悄削掉，削完这格变空，接着走
+      「未配置关注事件，画面存在有效目标」= 见谁都推，报文上一个字都看不出来；
+    * ``8:00`` 这种一位小时让按字符串比的窗判反（夜窗少一半、白天窗变成夜窗）；
+    * 坏掉的区域框（x1≥x2、负数、超 1000）要到 ``match_rules`` 才拒 —— 图已经看完了，
+      切片路径是 1~4 次视觉调用。同一笔钱在 ``frame_layout`` 那边早就拦在登记前了。
+    """
+
+    async def test_off_list_focus_is_refused_and_costs_nothing(self) -> None:
+        vl = self.script_vl(_perception_json())
+        resp = await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate1.jpg", "event_id": "ev-gate-focus",
+            "config": {"focus_events": ["快递送达"]}})
+        self.assertEqual(resp.status_code, 400, resp.text)
+        self.assertEqual(resp.json()["code"], ec.FIELD_MISSING)
+        self.assertIn("快递送达", resp.json()["error"])
+        self.assertIn("人员进入", resp.json()["error"],
+                      "拒绝的句子要带清单，宏视才知道该改成哪个词")
+        self.assertEqual(vl.n, 0, "拦在登记之前，一次视觉调用都不该打")
+
+        # 反向：写法不规范（首尾空白）是补一下就对上，不是另一条规则，不许回 400
+        ok = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate2.jpg", "event_id": "ev-gate-space",
+            "config": {"focus_events": ["人员进入 ", "人员进入"]}}))
+        self.assertEqual(ok["focus_hit"], ["人员进入"])
+        self.assertTrue(ok["suggest_alarm"])
+
+    async def test_environment_word_still_lives_in_mute_events(self) -> None:
+        """勿扰那侧「镜头起雾」这类说法是合法写法（文档 §5.2.4.2 第二类），不能和笔误一起拒。
+
+        判据与 :func:`common.alarm_core.is_abstract_mute` 同一份关键词表；反过来，勿扰里出现
+        一个既不是清单值、也不算环境干扰的词，照样是笔误。
+        """
+        self.script_vl(_perception_json(detected_events=["人员进入"]))
+        ok = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate3.jpg", "event_id": "ev-gate-mute-env",
+            "config": {"focus_events": ["人员进入"], "mute_events": ["镜头起雾"]}}))
+        self.assertEqual(ok["mute_hit"], [],
+                         "环境类词不进 mute_hit：它只解释空画面，不压真实目标")
+        self.assertTrue(ok["suggest_alarm"])
+
+        bad = await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate4.jpg", "event_id": "ev-gate-mute-bad",
+            "config": {"mute_events": ["快递送达"]}})
+        self.assertEqual(bad.status_code, 400, bad.text)
+        self.assertIn("快递送达", bad.json()["error"])
+
+    async def test_one_digit_hour_is_padded_then_actually_judged(self) -> None:
+        """夜窗写成 ``22:00~8:00``：补零后按跨天窗判，凌晨算窗内。
+
+        改造前这一条回 ``False``（凌晨被排除在夜窗之外）—— 少一个前导 0 不是难看，是漏报。
+        """
+        self.script_vl(_perception_json(detected_events=["车辆出现"]))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate5.jpg", "event_id": "ev-gate-hour",
+            "captured_at": "2026-11-23T03:00:00",
+            "config": {"focus_events": ["人员进入"],
+                       "time_range": {"start": "22:00", "end": "8:00"}}}))
+        self.assertTrue(data["time_in_range"], data["business_reason"])
+
+    async def test_a_window_that_is_not_a_clock_is_refused(self) -> None:
+        vl = self.script_vl(_perception_json(detected_events=["车辆出现"]))
+        resp = await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate6.jpg", "event_id": "ev-gate-clock",
+            "config": {"focus_events": ["人员进入"],
+                       "time_range": {"start": "25:00", "end": "08:00"}}})
+        self.assertEqual(resp.status_code, 400, resp.text)
+        self.assertIn("HH:MM", resp.json()["error"])
+        self.assertEqual(vl.n, 0)
+
+        # 反向：一位小时放行且当白天窗用（12:00 在窗内、凌晨不在 —— 见 :class:`RuleRulerTest`）
+        ok = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate7.jpg", "event_id": "ev-gate-clock-ok",
+            "captured_at": "2026-11-23T12:00:00",
+            "config": {"focus_events": ["人员进入"],
+                       "time_range": {"start": "8:00", "end": "18:00"}}}))
+        self.assertTrue(ok["time_in_range"], ok["business_reason"])
+        self.assertEqual(vl.n, 1)
+
+    async def test_broken_region_box_is_refused_before_the_image_is_read(self) -> None:
+        """坏框在 400 就拦：以前只查「是不是四个数」，x1≥x2 要等视觉调用打完才拒。"""
+        vl = self.script_vl(_perception_json())
+        for i, box in enumerate([[0.5, 0.5, 0.2, 0.9], [-0.1, 0.0, 0.5, 0.5],
+                                 [0, 0, 1500, 1500], [0.2, 0.1, 0.8, 0.1]]):
+            resp = await self.client.post("/api/ai/recognize", json={
+                "image_url": "http://img/gate8.jpg", "event_id": f"ev-gate-box-{i}",
+                "config": {"focus_events": ["人员进入"],
+                           "regions": [{"name": "门口", "bbox": box}]}})
+            self.assertEqual(resp.status_code, 400, f"{box} 竟然收了：{resp.text}")
+            self.assertIn("x1<x2", resp.json()["error"])
+        self.assertEqual(vl.n, 0)
+
+        # 反向：0~1000 的相对坐标是同一把尺子的另一种写法，照收
+        ok = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate9.jpg", "event_id": "ev-gate-box-ok",
+            "config": {"focus_events": ["人员进入"],
+                       "regions": [{"name": "门口", "bbox": [0, 0, 500, 500]}]}}))
+        self.assertTrue(ok["targets"][0]["in_region"])
+
+    async def test_the_region_count_limit_is_one_number_for_both_sides(self) -> None:
+        """区域块数上限只有一处定义：接口入参和模型生成候选吃的是同一个 :data:`REGION_LIMIT`。
+
+        以前接口收 8 块、模型切 6 块，对客文档只能写其中一个数。
+        """
+        self.script_vl(_perception_json())
+        box = [0.0, 0.0, 0.4, 0.4]
+        full = [{"name": f"区{i}", "bbox": box} for i in range(1, core.REGION_LIMIT + 1)]
+        ok = await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate10.jpg", "event_id": "ev-gate-limit",
+            "config": {"focus_events": ["人员进入"], "regions": full}})
+        self.assertEqual(ok.status_code, 200, f"{core.REGION_LIMIT} 块该收：{ok.text}")
+
+        over = await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate11.jpg", "event_id": "ev-gate-over",
+            "config": {"regions": full + [{"name": "多一块", "bbox": box}]}})
+        self.assertEqual(over.status_code, 400, over.text)
+        self.assertIn("regions", over.json()["error"])
+
+    async def test_region_hint_is_capped_because_it_reaches_the_prompt(self) -> None:
+        """``region`` 那句提示整段进视觉提示词，字数上限必须在接口上，不能只在文档里。
+
+        上限与配置口共用 :data:`common.alarm_core.REGION_HINT_MAX_CHARS`（见
+        :meth:`RuleRulerTest.test_the_rule_the_config_api_emits_fits_the_recognize_gate`）：
+        接口一交出的规则必须一定能进接口二。
+        """
+        lim = core.REGION_HINT_MAX_CHARS
+        vl = self.script_vl(_perception_json())
+        resp = await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate12.jpg", "event_id": "ev-gate-region",
+            "config": {"focus_events": ["人员进入"], "region": "门" * (lim + 1)}})
+        self.assertEqual(resp.status_code, 400, resp.text)
+        self.assertIn(str(lim), resp.json()["error"])
+        self.assertEqual(vl.n, 0)
+        self.assertEqual((await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate13.jpg", "event_id": "ev-gate-region-ok",
+            "config": {"focus_events": ["人员进入"], "region": "门" * lim}})).status_code, 200)
+
+    async def test_a_change_at_the_confirm_screen_re_runs_instead_of_saving_stale(self) -> None:
+        """确认屏上的一句「改规则」= 带着上一份草稿重跑一轮，不是按确认。
+
+        改造前这里存下的是**改动前**的草稿并回 ``saved``（实测「把时间段改成全天」「先不保存」
+        四句全 saved=True）。现在三件事都要成立：新草稿进得了模型、旧挂起行取消、下一句确认
+        存的是改完那一份。
+        """
+        self.script_chat(_intent_json())
+        first = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "晚上10点以后有人进店提醒我", "session_id": "sess-amend"}))
+        self.assertEqual(first["status"], "pending_confirm")
+
+        chat = self.script_chat(_intent_json(time_range={"start": "00:00", "end": "23:59"},
+                                             summary="全天有人进店就提醒"))
+        second = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "把时间段改成全天", "session_id": "sess-amend"}))
+        self.assertNotEqual(second["task_id"], first["task_id"], "改规则是新一轮，不是同一条任务")
+        self.assertEqual(second["status"], "pending_confirm", "改完回到确认屏，而不是 saved")
+        self.assertEqual(second["config"]["time_range"],
+                         {"start": "00:00", "end": "23:59", "cross_day": False})
+        # 没重说的部分跟着草稿走：事件、场景一个都不掉
+        self.assertEqual(second["config"]["focus_events"], ["人员进入"])
+        self.assertEqual(second["config"]["scene"], "商铺/门店")
+        # 交给模型的是「当前草稿 + 刚问的那句确认 + 这一句修改」，不是凭空一句
+        system, user = chat.calls[-1][0]
+        self.assertIn("把时间段改成全天", user)
+        self.assertIn("人员进入", system, "上一份草稿得跟着进提示词，否则改完事件就掉了")
+        self.assertEqual(chat.n, 1, "改一句只该重跑意图理解这一步")
+        # 旧那条挂起行留着，之后一次点击就会把过期草稿存回去
+        self.assertEqual((await task_repo.get(first["task_id"])).status, task_db.CANCELED)
+
+        third = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "确认", "action": "confirm", "session_id": "sess-amend"}))
+        self.assertEqual(third["status"], "saved")
+        self.assertEqual(third["config"], second["config"])
+
+    async def test_a_failed_change_keeps_the_pending_rule_visible(self) -> None:
+        """改不动不能顺手把待确认那份抹平：``config`` 回的还是刚才的配置，不是空草稿。"""
+        self.script_chat(_intent_json())
+        first = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "晚上10点以后有人进店提醒我", "session_id": "sess-amend2"}))
+        self.script_chat(_intent_json(understood=False, supported=False,
+                                      unsupported_reason="这个需求做不到"))
+        body = self.body_of(await self.client.post("/api/ai/intent", json={
+            "message": "把摸鱼的人提醒我", "session_id": "sess-amend2"}))
+        self.assertEqual(body["data"]["status"], "unsupported")
+        self.assertEqual(body["data"]["config"]["focus_events"], ["人员进入"])
+        self.assertEqual(body["data"]["config"]["time_range"],
+                         {"start": "22:00", "end": "08:00", "cross_day": True})
+
+    async def test_confirm_step_only_lists_two_answers(self) -> None:
+        """确认步骤自己也得有白名单：``/api/ai/intent`` 之外的入口（看板直投、老客户端）走的就是它。"""
+        from flows.alarm_config import steps as cfg_steps
+        from flows.engine import FlowSuspend
+
+        draft = {"scene": "商铺/门店", "focus_events": ["人员进入"],
+                 "mute_events": ["宠物出现"], "mute_abstract": False,
+                 "time_range": {"start": "22:00", "end": "08:00"}, "region": None}
+        base = {"clarify_time": {"draft": draft}, "lang": ""}
+
+        async def call(decision):
+            return await cfg_steps.confirm_save(dict(base, __decision__=decision))
+
+        for word in ("确认", "确认保存", "approve", "OK", "Yes"):
+            out = await call(word)
+            self.assertTrue(out.ok and out.data["saved"], f"{word} 该存下来：{out.error}")
+
+        for word in ("驳回", "取消", "先不保存", "NO"):
+            out = await call(word)
+            self.assertFalse(out.ok, f"{word} 不该存")
+            self.assertEqual(ec.split(out.error)[0], ec.CANCELED, out.error)
+
+        # 两边都不在名单上：不存，把话问回去，一次模型都不打
+        with self.assertRaises(FlowSuspend) as box:
+            await call("把时间段改成全天")
+        self.assertIn("确认", str(box.exception))
+        self.assertEqual(box.exception.options, ["确认", "驳回"])
+
+
+class RuleRulerTest(unittest.TestCase):
+    """那把尺子本身钉死：补零、拒绝、矛盾提示、勿扰那侧的例外。
+
+    上面几条接口测线管的是接线（拦在哪一步、打不打模型），这几条管的是判定值 ——
+    同一条规则在接口上和纯函数上必须得到同一个结论，否则改一处就漂一处。
+    """
+
+    def test_norm_tr_pads_a_one_digit_hour_and_refuses_the_rest(self) -> None:
+        self.assertEqual(core.norm_tr({"start": "8:00", "end": "18:00"}),
+                         {"start": "08:00", "end": "18:00"})
+        for bad in ({"start": "9:5", "end": "10:00"},        # 补成 09:05 是替用户猜意思
+                    {"start": "25:00", "end": "08:00"},      # 没这个钟点
+                    {"start": "08:00x", "end": "18:00"},
+                    {"start": "08:00"}, None, "08:00"):
+            self.assertIsNone(core.norm_tr(bad), bad)
+
+    def test_a_legacy_window_no_longer_flips_the_day_window(self) -> None:
+        """``8:00~18:00`` 写成一位小时时，凌晨和深夜都不能算窗内（改造前两个都算）。"""
+        tr = {"start": "8:00", "end": "18:00"}
+        self.assertIs(core.in_time_range("2026-11-23T03:00:00", tr), False)
+        self.assertIs(core.in_time_range("2026-11-23T23:00:00", tr), False)
+        self.assertIs(core.in_time_range("2026-11-23T12:00:00", tr), True)
+        # 认不出的窗（25:00）是「判不了」，不是「不在窗内」也不是「在窗内」
+        self.assertIsNone(core.in_time_range("2026-11-23T12:00:00",
+                                             {"start": "25:00", "end": "26:00"}))
+
+    def test_cross_day_flag_follows_the_padded_window(self) -> None:
+        cfg = core.with_cross_day({"time_range": {"start": "22:00", "end": "8:00"}})
+        self.assertTrue(cfg["time_range"]["cross_day"], "改造前这里是 False：22:00~8:00 不跨天")
+        self.assertEqual(cfg["time_range"]["end"], "08:00")
+
+    def test_confirm_text_flags_only_a_self_contradictory_rule(self) -> None:
+        ok = {"scene": "院子/庭院", "focus_events": ["人员进入"],
+              "mute_events": ["宠物出现"], "mute_abstract": False,
+              "time_range": None, "region": None}
+        self.assertNotIn("注意", core.confirm_text(ok))
+        clash = dict(ok, mute_events=["人员进入"])
+        zh = core.confirm_text(clash)
+        self.assertIn("人员进入 同时写在关注与勿扰里", zh)
+        self.assertIn("命中关注时勿扰不压提醒", zh)
+        self.assertIn("both as an event to watch and to ignore",
+                      core.confirm_text(clash, "en"))
+
+    def test_the_rule_the_config_api_emits_fits_the_recognize_gate(self) -> None:
+        """配置口交出的每一份规则都必须进得了识别口——两处读同一个上限，不靠人记得同步改。
+
+        这条是 11-23 自己踩出来的：先给 ``config.region`` 定了 40 字，而配置口会把用户原话
+        整句落进 ``region``，于是接口一可能交出一个接口二不收的规则。改成两处共用
+        :data:`common.alarm_core.REGION_HINT_MAX_CHARS`，并在落草稿时就截齐。
+        """
+        from api.recognize import AlarmConfig
+
+        draft = core.merge_draft(core.draft_default(), {
+            "scene": "院子/庭院", "focus_events": ["人员进入"],
+            "region": "院" * (core.REGION_HINT_MAX_CHARS + 300),
+            "time_range": {"start": "8:00", "end": "18:00"}})
+        self.assertEqual(len(draft["region"]), core.REGION_HINT_MAX_CHARS)
+        cfg = AlarmConfig.model_validate(draft)   # 不该抛：接口一的产出必须是接口二的合法入参
+        self.assertEqual(cfg.time_range.start, "08:00", "老库里的一位小时进得来，也会被补成两位")
+
+    def test_clean_events_normalizes_and_holds_the_environment_exception(self) -> None:
+        kept, unknown = core.clean_events(["人员进入 ", "人员进入", "快递送达"])
+        self.assertEqual(kept, ["人员进入"])
+        self.assertEqual(unknown, ["快递送达"])
+        # 勿扰那侧：环境类说法是合法写法（§5.2.4.2 第二类），原样留着、按原顺序
+        kept2, unknown2 = core.clean_events(["镜头起雾", "人员进入"], allow_abstract=True)
+        self.assertEqual(kept2, ["镜头起雾", "人员进入"])
+        self.assertEqual(unknown2, [])
+        # 关注那侧不给这个例外：清单外的标签作为关注项没有含义，只能是笔误
+        self.assertEqual(core.clean_events(["镜头起雾"])[1], ["镜头起雾"])
 
 
 # ===========================================================================

@@ -140,6 +140,17 @@ class PromptBaselineTest(_Clean):
                 drifted.append(f"{name}: {real}/{len(text_)} ≠ {sha}/{chars}")
         self.assertEqual(drifted, [], "零覆盖正文漂了：\n  " + "\n  ".join(drifted))
 
+    def test_the_first_turn_still_sends_the_frozen_bytes_after_seeding(self):
+        """``understand`` 从 11-23 起总把草稿带进拼装函数（确认屏改规则那一条要它带）。
+
+        带的是 ``merge_draft(draft_default(), {})``，和改造前那个 ``None`` 渲染的是同一格，
+        所以「零覆盖 = 改造前那一版」这条钉子不能因为加了 seed 就失效 —— 上面那个 sha 同时
+        钉住两边。漏了这一条，下一版加个「默认草稿多一格」就会静默改掉第一轮正文。
+        """
+        base = ac.merge_draft(ac.draft_default(), {})
+        self.assertEqual(base, ac.draft_default())
+        self.assertEqual(ac._intent_system(base, None), self.sites()["intent.system"])
+
     def test_the_slots_are_still_filled_from_settings(self):
         """值域三张清单仍然是程序现填的，不是抄进正文的第二份事实。"""
         b = ap.body

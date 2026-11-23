@@ -23,9 +23,17 @@ async def understand(ctx: dict) -> StepResult:
     text = (ctx.get("text") or "").strip()
     if not text:
         return StepResult.fail(f"{ec.FIELD_MISSING}: 缺少必要字段 text（自然语言输入）")
+    # 确认屏上说的「修改」句子会带着上一份草稿重跑这一步（路由在 ``api/intent.py``）。
+    # 没有这一格就是新会话，草稿从默认值起；seed 先过一遍 merge_draft，顺手把老库里
+    # 的 "8:00" 补成 "08:00"（:func:`common.alarm_core.norm_tr`），改完存回去的是规整那份。
+    seed = ctx.get("draft")
+    base = core.merge_draft(core.draft_default(),
+                            seed if isinstance(seed, dict) else {})
     usage: dict = {}
     try:
-        ext = await core.extract_intent(text, usage_out=usage,
+        ext = await core.extract_intent(text, draft=base,
+                                        pending=core.confirm_text(base) if seed else None,
+                                        usage_out=usage,
                                         lang=core.normalize_lang(ctx.get("lang")),
                                         **pp.llm_args("understand"))
     except ec.AlarmError as e:
@@ -42,7 +50,7 @@ async def understand(ctx: dict) -> StepResult:
         # 而模型给的业务文案是会为了让人看懂而改的句子，不能当分支条件。
         return StepResult.fail(f"{ec.NOT_SUPPORTED}: {core.unsupported_text(ext)}",
                                valuetype="json", data=billed(usage))
-    draft = core.merge_draft(core.draft_default(), ext)
+    draft = core.merge_draft(base, ext)
     return StepResult.success({"draft": draft, "summary": ext.get("summary", ""),
                                "usage": usage}, valuetype="json")
 
@@ -142,11 +150,19 @@ async def confirm_save(ctx: dict) -> StepResult:
     if decision is None:
         raise FlowSuspend(core.ui_text("ask_confirm",
                                   core.normalize_lang(ctx.get("lang"))))
-    if str(decision).strip() in ("reject", "驳回", "取消", "no"):
+    if core.is_reject_word(decision):
         c = ctx["clarify_time"]
         # 驳回是人的决定，不是这次调用坏了：给 CANCELED，宏视按这格知道「不用再重推、
         # 也别当故障报」；裸中文那句仍然留着，它是排查时看得懂的那半句。
         return StepResult.fail(f"{ec.CANCELED}: 已取消保存：{core.confirm_text(c["draft"], core.normalize_lang(ctx.get("lang")))}")
+    if not core.is_confirm_word(decision):
+        # 既不是确认也不是驳回的一句：**不能存**。存下去的是 ``clarify_time`` 缓存里那份
+        # 旧草稿（这一步没参与抽取，改不了它），回给调用方的却是 ``saved`` —— 改动被吞掉、
+        # 还盖了个已保存的章。``/api/ai/intent`` 把这种句子当新一轮需求重跑（见 ``api/intent.py``）；
+        # 走到这一条的是看板直投和没改过的老客户端，所以这里只把话问回去，一步模型都不打。
+        raise FlowSuspend(core.ui_text("ask_confirm_only",
+                                       core.normalize_lang(ctx.get("lang"))),
+                          options=["确认", "驳回"])
     c = ctx["clarify_time"]
     return StepResult.success({"config": c["draft"],
                                "confirm_text": core.confirm_text(c["draft"], core.normalize_lang(ctx.get("lang"))),

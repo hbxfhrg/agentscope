@@ -232,7 +232,7 @@
     <h1>AI 值守 · 告警设置模拟页</h1>
     <p>按《202609-AI服务-AI值守-项目需求及技术对接说明（委外）》§3.3 的两条用户配置链路做的移动端模拟界面：场景化配置（§3.3.1）与自然语言配置（§3.3.2，含 A/B/C 三种判断后处理）。</p>
     <p>画面为宏视提供的真实抓图（双目 / 三目拼接图），候选区域框为演示值，可以直接点选、拖动、拉角改大小，也可以在空白处拉出一个新框。</p>
-    <p>值域与推荐模板优先读本机服务 <code>/api/ai/sim/scripts</code>、<code>/api/ai/recommend</code>；读不到时用代码默认值并标注「演示值域」。自然语言页签可切换「演示脚本 / 真实接口」。</p>
+    <p>值域与推荐模板优先读本机服务 <code>/api/ai/sim/scripts</code>、<code>/api/ai/recommend</code>；读不到时用代码默认值并标注「演示值域」。自然语言那一屏只走真实接口，没有写好的样例分支。</p>
     <p>本页不写库、不下发设备；保存动作只展示将写入的契约字段。</p>
   </aside>
 
@@ -320,8 +320,6 @@
       <!-- 页签二：自然语言 -->
       <div id="paneNl" hidden>
         <div class="modebar">
-          <span class="badge demo" id="modeBadge">演示脚本</span>
-          <button class="chip small" id="btnMode">切换为真实接口</button>
           <span class="grow" style="flex:1"></span>
           <button class="chip small" id="btnClearChat">清空对话</button>
         </div>
@@ -415,9 +413,8 @@
         <div class="kv"><b>哪些是模拟</b></div>
         <p class="kv">两个预置机位（双目 · 门店广场 / 三目 · 路口）上的候选区域是手工标的演示值 —— 图是真的宏视抓图，框不是模型认的。要试真实识别，选「本地图片」。</p>
         <p class="kv">场景化页签的「保存」只展示契约字段，不写库：场景化保存接口在文档 §7.1 的嵌入表格里，尚未拿到。</p>
-        <p class="kv">「演示脚本」模式的对话是写好的样例，不调模型。</p>
-        <div class="divider"></div>
-        <p class="footnote">离线打开（file://）时只有演示模式，值域取代码默认；选「本地图片」仍会试一次本机服务（http://127.0.0.1:8000），传得进就落 uploads/、传不进只在浏览器内存显示。把本目录放到本机服务下（如 http://127.0.0.1:8000/h5/）即可读真实值域并切换真实接口。配套文档：《AI值守-待宏视确认清单.docx》16 条。</p>
+                <div class="divider"></div>
+        <p class="footnote">离线打开（file://）时值域取代码默认，而对话那一屏会直接报「调用失败」——它只有真实接口一条路；选「本地图片」仍会试一次本机服务（http://127.0.0.1:8000），传得进就落 uploads/、传不进只在浏览器内存显示。把本目录放到本机服务下（如 http://127.0.0.1:8000/h5/）即可读真实值域并切换真实接口。配套文档：《AI值守-待宏视确认清单.docx》16 条。</p>
         <div style="margin-top:12px"><button class="btn block" data-close="layerAbout">知道了</button></div>
       </div>
     </div>
@@ -469,7 +466,7 @@ const DEVICES = {
 const S = {
   scenes: DEFAULT_SCENES.slice(), events: DEFAULT_EVENTS.slice(),
   unsupported: DEFAULT_UNSUPPORTED.slice(), recommend: JSON.parse(JSON.stringify(DEFAULT_RECOMMEND)),
-  valueSrc: "演示值域（代码默认）", live: false, mode: "demo",
+  valueSrc: "演示值域（代码默认）", live: false,
   device: "a", regions: JSON.parse(JSON.stringify(DEVICES.a.regions)),
   customSeq: 0, renaming: null, hist: [],
   local: {img: "", name: ""}, aiNote: "", aiBusy: false,
@@ -1111,7 +1108,7 @@ function renderBoundary() {
 $("btnBoundary").addEventListener("click", () => { renderBoundary(); openLayer("layerBoundary"); });
 $("btnAbout").addEventListener("click", () => openLayer("layerAbout"));
 
-/* ---------- 自然语言：演示脚本 ---------- */
+/* ---------- 自然语言：例句（真打接口） ---------- */
 const EXAMPLES = [
   {t: "晚上10点到早上8点，有人进入店铺就提醒我，宠物不要提醒。", k: "A 支持且明确"},
   {t: "晚上10点到第二天早上8点，有人出现就提醒我。", k: "A 跨天说法（第二天）"},
@@ -1120,125 +1117,6 @@ const EXAMPLES = [
   {t: "如果有人鬼鬼祟祟地在店门口徘徊超过5分钟就提醒我。", k: "B 超出边界"},
   {t: "镜头起雾、反光的时候不要提醒我。", k: "A 环境类勿扰"},
 ];
-function demoReply(text) {
-  const has = (...ws) => ws.some(w => text.includes(w));
-  // 问句只答不存（宏视 11-23 点的原话：这种句子模型照搬用户原话回「已设置：货架下面有人能
-  // 看到时提醒您」，那是把问句当规则存了）。带「提醒/通知/别吵」这类动作词的一律按设规则处理，
-  // 哪怕句尾带问号（「能看到就提醒我，好吗」今天照样存）。
-  const QW = ["能不能", "能否", "可不可以", "可以看到", "看得到", "看得见", "看不清",
-              "认得出", "认不出", "是不是", "有没有", "有多少", "几个", "怎么算", "是什么"];
-  const ACT = ["提醒", "通知", "告警", "报警", "告诉我", "叫我", "推送", "设置", "设个",
-               "盯着", "别吵", "屏蔽", "不用报", "不要报", "不算", "忽略", "别推"];
-  if (!ACT.some(w => text.includes(w))
-      && (/[吗呢？?]$/.test(text) || QW.some(w => text.includes(w)))) {
-    return {status: "clarify", config: emptyDraft(),
-      reply: "这句是在问我们看不看得到，不是在设规则，所以我没有存任何配置。画面里有目标、"
-           + "没被完全挡住就能认出来；夜里红外黑白、隔得远、目标很小这些情况可能看不清 —— "
-           + "那种时候标签照样给，但会写明是「疑似」。要设规则就再说一句要盯什么，"
-           + "比如「有人进院子就提醒我」。",
-      clarify: {question: "这句是问能力，还是要设一条规则？",
-                options: ["先不设，我就问问", "有人进院子就提醒我"]}};
-  }
-  // ① 真判不了的：判断方式不在一张图里（持续行为/主观词要定义、身份要名单）
-  if (has("徘徊", "鬼鬼祟祟", "摸鱼", "尾随", "快递员", "陌生人", "没人陪")) {
-    return {status: "unsupported", code: null,
-      reply: "这句要的判断方式不在一张画面里：持续行为要连续画面，主观说法没有画面定义，"
-           + "身份要名单。把这一层去掉、只说画面里要盯什么就能设上，例如「门口有人出现就提醒我」。",
-      config: emptyDraft()};
-  }
-  // ② 认得出但要按「疑似」说的：姿态类、穿戴外观（单帧可判，受清晰度影响）
-  if (has("跌倒", "倒地", "打架", "戴帽子", "没戴安全帽", "背着包", "口罩", "反光衣")) {
-    const cfg = emptyDraft(); cfg.scene = S.scene;
-    cfg.focus_events = has("跌倒", "倒地") ? ["人员倒地"]
-      : has("打架") ? ["人员冲突"] : ["未戴安全帽"];
-    const reply = "已设置：" + cfg.focus_events[0] + "时提醒您。这类目标单帧能认出来，"
-      + "但和蹲坐、抱在一起、遮挡这些情形容易混，夜里红外黑白时更不准，"
-      + "所以结果按「疑似」提示您，不当成确定结论。";
-    return {status: "pending_confirm", config: cfg, confirm_text: restate(cfg), reply: reply};
-  }
-  // ③ 数量类：能数个大概，精确数不准；聚集要「形态 + 人数」（默认 3 人）
-  if (has("几个人", "多少人", "超过3个人", "超过5个人", "聚集", "围观")) {
-    const cfg = emptyDraft(); cfg.scene = S.scene;
-    cfg.focus_events = ["人员聚集"];
-    return {status: "pending_confirm", config: cfg, confirm_text: restate(cfg),
-      reply: "已设置：人员聚集时提醒您。聚集按「3 人及以上且彼此挨着」判，"
-           + "分散在各处不算；具体几个人算聚集可以直接说（默认 3 人）。"
-           + "要精确人数不行 —— 遮挡、远近和角度都会数错，那种情况按「疑似」提示您。"};
-  }
-  if (has("起雾", "反光", "风吹", "晃动")) {
-    const cfg = emptyDraft(); cfg.mute_abstract = true; cfg.scene = S.scene;
-    return {status: "pending_confirm", config: cfg, confirm_text: restate(cfg),
-      reply: restate(cfg)};
-  }
-  const cfg = emptyDraft();
-  cfg.scene = has("店", "商铺", "门店") ? "商铺/门店" : (has("家") ? "家庭" : S.scene);
-  if (has("宠物", "狗", "猫")) cfg.mute_events.push("宠物出现");
-  if (has("车")) cfg.mute_events.push("车辆出现");
-  if (has("进入", "进店", "进来")) cfg.focus_events.push("人员进入");
-  else if (has("人")) cfg.focus_events.push("人员出现");
-  if (has("包裹", "快递")) cfg.focus_events.push("包裹出现");
-  const pad = n => String(n).padStart(2, "0");
-  const hr = (p, h) => {
-    h = +h;
-    if ((p === "下午" || p === "晚上") && h < 12) h += 12;
-    if (p === "中午" && h < 11) h += 12;
-    return pad(h);
-  };
-  // 「到第二天早上8点」里「第二天」和「早上」是两个连着说的词：日标记（第二天/次日/隔天/明天）
-  // 和时段标记（早上/晚上…）都得允许出现，缺一个就整句匹配不上。匹配不上不等于「用户没说
-  // 时间」，而是会被当成没说、送去追问（2026-11-17 走查撞见的就是这句：说了跨天窗，页面回
-  // 「需要设置特定时间段吗？」，还摆出一个白天窗当选项）。
-  const DAY = "(?:第二天|次日|隔天|明天)?";
-  const PART = "(凌晨|早上|上午|中午|下午|晚上)?";
-  const HM = "(\\d{1,2})(?:[点时:：](\\d{2})?)?";
-  const m = text.match(new RegExp(DAY + PART + HM + "\\s*(?:到|至|~|-)\\s*" + DAY + PART + HM));
-  if (m) {
-    cfg.time_range = {start: hr(m[1], m[2]) + ":" + (m[3] || "00"), end: hr(m[4], m[5]) + ":" + (m[6] || "00")};
-    return {status: "pending_confirm", config: cfg, confirm_text: restate(cfg), reply: restate(cfg)};
-  }
-  // 只说代称（打烊后、晚上、凌晨…）时不追问：按宏视 11-23 那张默认值表先填上，
-  // 并把「按 X 默认取 Y，要改直接说」用 note 发出去 —— 这句以前只写在步骤里，从不发给调用方，
-  // 于是我方替用户填的钟点和用户自己说的在客户端长得一模一样。
-  // 代称后面紧跟否定词（白天不用管）时一律不填：那一段是他要排除的，填成检测窗就反了。
-  const WIN = (s, e) => (s > e ? "当天 " + s + " 至次日 " + e : s + "~" + e);
-  const ALIAS = [["打烊后", "22:00", "08:00", "商铺营业时间因店而异，22:00 只是默认"],
-                 ["下班以后", "18:00", "09:00", ""], ["上班时间", "09:00", "18:00", "已定稿"],
-                 ["工作时间", "09:00", "18:00", ""], ["大清早", "05:00", "08:00", "比早上更早"],
-                 ["早上", "06:00", "09:00", ""], ["白天", "08:00", "18:00", ""],
-                 ["傍晚", "17:00", "19:00", ""], ["晚上", "18:00", "22:00", ""],
-                 ["深夜", "22:00", "06:00", "与夜里同口径"], ["夜里", "22:00", "06:00", ""],
-                 ["凌晨", "00:00", "06:00", ""]];
-  const NEG = ["不用", "不要", "不需", "不必", "别", "不提醒", "不通知", "不推送", "不报", "不算", "忽略"];
-  if (!/\d{1,2}\s*[点时:：]|\d{1,2}[:：]\d{2}/.test(text)) {
-    const hit = ALIAS.find(a => text.includes(a[0]));
-    if (hit) {
-      const tail = text.slice(text.indexOf(hit[0]) + hit[0].length,
-                              text.indexOf(hit[0]) + hit[0].length + 8);
-      if (!NEG.some(n => tail.includes(n))) {
-        cfg.time_range = {start: hit[1], end: hit[2]};
-        const note = "时间按「" + hit[0] + "」默认取 " + WIN(hit[1], hit[2])
-                   + "（" + (hit[3] ? hit[3] + "，" : "") + "要改的话直接说改成几点到几点）。";
-        return {status: "pending_confirm", config: cfg, confirm_text: restate(cfg),
-                note: note, reply: restate(cfg) + " " + note};
-      }
-    }
-  }
-  // 只说了一端时，另一端不替用户补；但候选不能反过来把用户说过的那一端也改掉：
-  // 「晚上10点以后」的候选只能是 22:00 起、换终点，给一条 18:00~08:00 等于给了个他没说的窗口。
-  const one = text.match(new RegExp(PART + HM));
-  const startOnly = has("以后", "之后");
-  if (startOnly || has("前")) {
-    const from = startOnly && one ? hr(one[1], one[2]) + ":" + (one[3] || "00") : null;
-    return {status: "clarify", config: cfg,
-      reply: "你说的时间段只有一端：从几点到几点结束？另一端你没说明，我不替你补。",
-      clarify: {question: "检测时间段到几点结束？",
-        options: from ? ["全天都提醒", trOpt(from, "08:00"), trOpt(from, "18:00")]
-                      : ["全天都提醒", trOpt("22:00", "08:00"), "08:00~22:00"]}};
-  }
-  return {status: "clarify", config: cfg,
-    reply: "需要设置特定时间段吗？如果全天都提醒，请确认。",
-    clarify: {question: "检测时间段怎么设？", options: ["全天都提醒", trOpt("22:00", "08:00"), "08:00~22:00"]}};
-}
 function emptyDraft() {
   return {scene: "未提及", focus_events: [], mute_events: [], mute_abstract: false, time_range: null, region: null};
 }
@@ -1321,15 +1199,12 @@ async function answerOpt(key) {
     const mm = opt.match(/(\d{2}:\d{2})\s*(?:~|至次日)\s*(\d{2}:\d{2})/);
     if (mm) cfg.time_range = {start: mm[1], end: mm[2]};
   }
-  if (S.mode === "live") { await sendLive(opt, cfg); return; }
-  pushMsg({role: "ai", src: "演示脚本", status: "pending_confirm", config: cfg, reply: restate(cfg), confirm_text: restate(cfg)});
+  await sendLive(opt, cfg);
 }
 async function confirmNl(i) {
   const m = S.chat[i];
   pushMsg({role: "me", text: "确认保存"});
-  if (S.mode === "live") { await sendLive("确认保存", m.config, "confirm"); return; }
-  pushMsg({role: "ai", src: "演示脚本", status: "saved", config: m.config,
-    reply: "已保存你的告警配置（演示，未写库）。"});
+  await sendLive("确认保存", m.config, "confirm");
 }
 
 /* ---------- 自然语言：真实接口 ---------- */
@@ -1354,7 +1229,11 @@ async function sendLive(text, cfgHint, action) {
   if (S.session) body.session_id = S.session;
   if (action) body.action = action;
   try {
-    const j = await fetchJson("api/ai/intent", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const j = await fetchJson("api/ai/intent", {method: "POST",
+      // 这一屏只有真实接口一条路，钥匙必须自己带上：本页同源的其它调用都走 authHdr()，
+      // 只有这里以前是漏的 —— 演示脚本还在的时候看不出来（点错也不报错），脚本一删就现形。
+      headers: Object.assign({"Content-Type": "application/json"}, authHdr()),
+      body: JSON.stringify(body)});
     const d = pickData(j);
     S.session = d.session_id || S.session;
     const m = {role: "ai", src: "真实接口", status: d.status, reply: d.reply, config: d.config || cfgHint,
@@ -1364,7 +1243,7 @@ async function sendLive(text, cfgHint, action) {
     pushMsg(m);
   } catch (e) {
     pushMsg({role: "ai", src: "真实接口", status: "unsupported", code: "CALL_FAILED",
-      reply: "调用失败：" + e.message + "。可切回演示脚本继续看流程。", config: cfgHint || emptyDraft()});
+      reply: "调用失败：" + e.message + "。这一屏只有真实接口一条路：确认服务在跑（http://127.0.0.1:8000/h5/）、钥匙已填，再重试一次。", config: cfgHint || emptyDraft()});
   }
   S.busy = false; renderNlHint();
 }
@@ -1397,8 +1276,7 @@ async function pollTask(i) {
 }
 function renderNlHint() {
   $("nlHint").innerHTML = S.busy ? '<span class="spin"></span>正在理解…（真实接口最长等 60 秒，超时回 task_id）'
-    : (S.mode === "live" ? "真实接口：会跑模型、在任务表留行；会话 session_id 保持连续。"
-      : "演示脚本：不调模型、不写库，只演示 A/B/C 三种判断后处理的界面形态。");
+    : "真实接口：会跑模型、在任务表留行；会话 session_id 保持连续，追问之后上一轮抽到的字段会带过来。";
   $("btnSend").disabled = S.busy;
 }
 async function send() {
@@ -1406,10 +1284,7 @@ async function send() {
   if (!text || S.busy) return;
   $("nlInput").value = "";
   pushMsg({role: "me", text});
-  if (S.mode === "live") { await sendLive(text); return; }
-  await new Promise(r => setTimeout(r, 350));
-  const d = demoReply(text);
-  pushMsg(Object.assign({role: "ai", src: "演示脚本"}, d));
+  await sendLive(text);
 }
 $("btnSend").addEventListener("click", send);
 $("nlInput").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
@@ -1424,20 +1299,6 @@ function renderExamples() {
     wrap.appendChild(b);
   });
 }
-function renderMode() {
-  $("modeBadge").className = "badge " + (S.mode === "live" ? "live" : "demo");
-  $("modeBadge").textContent = S.mode === "live" ? "真实接口" : "演示脚本";
-  $("btnMode").textContent = S.mode === "live" ? "切换为演示脚本" : "切换为真实接口";
-  $("btnMode").disabled = !S.live && S.mode !== "live";
-  if (!S.live) $("btnMode").title = "以 file:// 打开或服务不可达时只有演示模式";
-  renderNlHint();
-}
-$("btnMode").addEventListener("click", () => {
-  if (!S.live && S.mode !== "live") return;
-  S.mode = S.mode === "live" ? "demo" : "live";
-  S.session = null;
-  renderMode();
-});
 
 /* ---------- 启动：同源读值域，读不到用默认 ---------- */
 async function boot() {

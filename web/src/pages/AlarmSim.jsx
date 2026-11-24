@@ -444,7 +444,7 @@ function ConfigPane({ catalog, config, setConfig, saved }) {
             <Chip key={s} text={s} on={config.scene === s} tone={C.blue}
               onClick={() => setConfig({ ...config, scene: s })} />
           ))}
-          <span style={sub}> 只影响替身剧本里的场景，识别接口那份配置没有这一格。</span>
+          <span style={sub}> 这一格只决定这一屏读哪一份清单（尺寸闸、区域上限跟着场景读），识别接口的配置里没有 scene。</span>
         </div>
       </Field>
 
@@ -516,10 +516,11 @@ function PushPane({
   catalog, config, setConfig, times, form, setForm, onPush, onPickTime, busy,
   localImg, onPickLocal, onUploadLocal,
 }) {
-  const scripts = catalog?.scripts || [];
-  const picked = scripts.find((s) => s.key === form.scriptKey) || scripts[0];
-  const real = form.mode === "real";
-  const local = real && form.imageSource === "local";
+  // 抓图来源只剩两种：宏视给的公网 URL，或本地传进服务的上传件。
+  // 替身剧本这一屏已经没有入口了（后端仍认 perception_stand_in，那是测线与烟测不花钱的
+  // 那条路，不是给人点的开关）—— 界面上留一个「不打模型」的按钮，客户点了看到的就不是
+  // 产品真实会给的答案，11-24 就为这个绕了一圈。
+  const local = form.imageSource === "local";
   // 尺寸闸的数只有一处权威（common/uploads.MAX_IMAGE_BYTES），随剧本清单现读带过来；
   // 清单还没读回来时不写数字，免得前端自己演一个「8MB」。
   const maxImgMb = Math.round((catalog?.max_image_bytes || 0) / 1024 / 1024) || null;
@@ -532,30 +533,17 @@ function PushPane({
       : `还没配时间段，按全天摊开（${times.displayed_as.start}~${times.displayed_as.end}）算出来`;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-      <Field label="感知从哪来">
+      <Field label="抓图从哪来">
         <div style={{ display: "flex", gap: 6 }}>
-          <Chip text="替身剧本（不打模型）" on={!real} tone={C.blue}
-            title="流程跳过视觉模型，但清洗、时间窗、关注/勿扰判定一步不少"
-            onClick={() => setForm({ ...form, mode: "stand" })} />
-          <Chip text="真图 + 真打模型" on={real} tone={C.amber}
-            title="会真的调用视觉大模型，产生费用；URL 必须是模型侧能下载的公网地址"
-            onClick={() => setForm({ ...form, mode: "real" })} />
+          <Chip text="公网 URL" on={!local} tone={C.blue}
+            title="宏视报警服务器给的预签名地址：模型侧要能自己下载得到"
+            onClick={() => setForm({ ...form, imageSource: "url" })} />
+          <Chip text="本地图片" on={local} tone={C.blue}
+            title="选一张本机抓图传进服务，按上传件内联送模型 —— 不需要公网地址"
+            onClick={() => setForm({ ...form, imageSource: "local" })} />
         </div>
       </Field>
-
-      {real ? (
-        <>
-          <Field label="抓图从哪来">
-            <div style={{ display: "flex", gap: 6 }}>
-              <Chip text="公网 URL" on={!local} tone={C.blue}
-                title="宏视报警服务器给的预签名地址：模型侧要能自己下载得到"
-                onClick={() => setForm({ ...form, imageSource: "url" })} />
-              <Chip text="本地图片" on={local} tone={C.blue}
-                title="选一张本机抓图传进服务，按上传件内联送模型 —— 不需要公网地址"
-                onClick={() => setForm({ ...form, imageSource: "local" })} />
-            </div>
-          </Field>
-          {local ? (
+      {local ? (
             <Field label="本地抓图（传进服务后内联送模型）">
               <input type="file" accept="image/*"
                 onChange={(e) => onPickLocal(e.target.files && e.target.files[0])}
@@ -604,29 +592,9 @@ function PushPane({
                 placeholder="https://…/snapshot.jpg" style={{ ...inputStyle, width: "100%" }} />
             </Field>
           )}
-          <div style={{ ...hint, color: C.amber }}>
-            这会把图交给视觉模型，一条要等十几秒、并产生一次真实调用费用。
-          </div>
-        </>
-      ) : (
-        <Field label={`挑一个剧本（共 ${scripts.length} 个，全部由后端清单现算）`}>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 6 }}>
-            {scripts.map((s) => (
-              <Chip key={s.key} text={s.label} on={picked && s.key === picked.key}
-                tone={s.kind === "事件" ? C.blue : s.kind === "组合" ? C.amber : C.mute}
-                title={s.hint} onClick={() => setForm({ ...form, scriptKey: s.key })} />
-            ))}
-          </div>
-          {picked && (
-            <div style={{ ...hint, border: `1px solid ${C.line}`, borderRadius: 6, padding: 6 }}>
-              <div>{picked.hint}</div>
-              <div style={{ marginTop: 4, color: C.text }}>{`替身会给的摘要：${picked.perception.summary}`}</div>
-              <div style={{ marginTop: 2, color: C.mute }}>{`事件：${
-                picked.perception.detected_events.join("、") || "（无）"}`}</div>
-            </div>
-          )}
-        </Field>
-      )}
+      <div style={{ ...hint, color: C.amber }}>
+        这一屏没有替身分支：每条报警都真打视觉模型，一条要等十几秒、并产生一次真实调用费用。
+      </div>
 
       <Field label="什么时候拍的（决定「在不在检测时段内」这一条）">
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
@@ -664,7 +632,7 @@ function PushPane({
       </Field>
 
       <Btn tone="primary" disabled={busy} onClick={onPush}>
-        {busy ? "跑流程中…" : real ? "推这条报警（真打模型）" : "推这条报警（替身感知）"}
+        {busy ? "跑流程中…" : "推这条报警（真打模型）"}
       </Btn>
       <div style={hint}>{configSummary(config)}</div>
     </div>
@@ -689,7 +657,7 @@ function ResultPane({ push, detail, err, onOpenRun }) {
   if (!push) {
     return (
       <div style={{ fontSize: 12, color: C.mute, lineHeight: 1.9 }}>
-        还没推过报警。左边配好规则、中间挑个剧本，右边点「推这条报警」，这里会给出该不该告警、为什么。
+        还没推过报警。左边配好规则、中间给一张抓图，右边点「推这条报警」，这里会给出该不该告警、为什么。
       </div>
     );
   }
@@ -734,8 +702,8 @@ function ResultPane({ push, detail, err, onOpenRun }) {
         >
           {yes ? "建议推送告警" : "不建议告警"}
         </span>
-        <Badge color={push.stand_in ? C.blue : C.amber}>
-          {push.stand_in ? "感知：替身剧本" : push.local ? "感知：本地上传图 + 模型" : "感知：公网真图 + 模型"}
+        <Badge color={C.amber}>
+          {push.local ? "感知：本地上传图 + 模型" : "感知：公网真图 + 模型"}
         </Badge>
         <span style={sub}>{`${push.ms != null ? `${push.ms} ms` : ""}`}</span>
       </div>
@@ -763,8 +731,8 @@ function ResultPane({ push, detail, err, onOpenRun }) {
         (m.targets || []).length ? ` · ${JSON.stringify(m.targets[0].bbox)}` : ""}`} mono />
       {/* 模型名与 token 账都不在对外契约里（那是记账），从感知那一步的全文读；替身这一条要
           照实说「没打过」，否则这屏会把没花的那次调用记成花了。 */}
-      <KV k="用的模型" v={push.stand_in ? "（替身：视觉模型没参与）" : (push.model || "-")} mono={!push.stand_in} />
-      {!push.stand_in && tokenText(push.usage) && <KV k="token 账" v={tokenText(push.usage)} />}
+      <KV k="用的模型" v={push.model || "-"} mono />
+      {tokenText(push.usage) && <KV k="token 账" v={tokenText(push.usage)} />}
       <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 2, flexWrap: "wrap" }}>
         <Btn onClick={onOpenRun}>看运算过程</Btn>
         <span style={sub}>{`task_id ${push.task_id || "-"}`}</span>
@@ -791,7 +759,7 @@ export default function AlarmSim() {
   const [layerErr, setLayerErr] = useState("");
   const [h5Open, setH5Open] = useState(false);
   const [form, setForm] = useState({
-    mode: "stand", scriptKey: "", imageUrl: "", imageSource: "url", capturedAt: "",
+    imageSource: "local", imageUrl: "", capturedAt: "",
     eventId: `sim-${shortId()}`, async: false,
   });
   // 本地抓图这一路：选中的 File 与上传回执单独放，切回公网 URL 再切回来不用重传。
@@ -890,30 +858,23 @@ export default function AlarmSim() {
   }, [localImg.file, catalog]);
 
   const pushAlarm = useCallback(async () => {
-    const scripts = catalog?.scripts || [];
-    const script = scripts.find((s) => s.key === form.scriptKey) || scripts[0];
-    const local = form.mode === "real" && form.imageSource === "local";
-    if (form.mode === "real" && local && !localImg.uploaded) {
+    const local = form.imageSource === "local";
+    if (local && !localImg.uploaded) {
       setPush({ error: "本地图片还没传进服务：选完图点「传到服务器」，再推这条报警。" });
       return;
     }
-    if (form.mode === "real" && !local && !form.imageUrl.trim()) {
-      setPush({ error: "真图模式要给图片 URL，或切到「本地图片」选一张传进来；都没有就切回替身剧本。" });
-      return;
-    }
-    if (form.mode === "stand" && !script) {
-      setPush({ error: "剧本清单还没读回来，稍等一下再推。" });
+    if (!local && !form.imageUrl.trim()) {
+      setPush({ error: "没给抓图：填一条模型侧下载得到的公网 URL，或切到「本地图片」选一张传进服务。" });
       return;
     }
     const payload = {
-      image_url: form.mode === "real" && !local ? form.imageUrl.trim() : "",
+      image_url: local ? "" : form.imageUrl.trim(),
       captured_at: form.capturedAt || null,
       event_id: form.eventId || null,
       config: alarmConfigPayload(config),
     };
     if (local) payload.image_file_id = localImg.uploaded.file_id;
     const input = { text: JSON.stringify(payload) };
-    if (form.mode === "stand") input.perception_stand_in = script.perception;
 
     setPushBusy(true);
     setDetail(null);
@@ -954,7 +915,6 @@ export default function AlarmSim() {
         biz_key: payload.event_id, async: form.async, ms: d.elapsed_ms,
         captured_at: payload.captured_at,
         match_rules: m,
-        stand_in: p?.stand_in === true,
         local,
         model: p?.model || null,
         usage: p?.usage || null,

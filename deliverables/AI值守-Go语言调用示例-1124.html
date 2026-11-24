@@ -1,0 +1,719 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 值守 · Go 语言调用示例（两个接口 + 回调接收）</title>
+<style>
+  :root{--ink:#12181c;--ink3:#5c6b73;--line:#dfe5e3;--teal:#0f766e;--teal-soft:#e6f4f2;
+        --amber:#b45309;--amber-soft:#fdf3e3;--card:#f7faf9;--code:#0f1720;}
+  *{box-sizing:border-box}
+  body{margin:0;padding:26px 18px 60px;font:15px/1.72 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);background:#fff}
+  .wrap{max-width:1040px;margin:0 auto}
+  h1{font-size:22px;margin:0 0 4px}
+  h2{font-size:17.5px;margin:30px 0 8px;padding-bottom:6px;border-bottom:2px solid var(--line)}
+  h2 .no{display:inline-block;width:26px;color:var(--teal);font-weight:700}
+  h3{font-size:15px;margin:16px 0 6px}
+  p{margin:6px 0}
+  .sub{color:var(--ink3);font-size:13px;margin:0 0 16px}
+  pre{background:var(--code);color:#e6f0ee;border-radius:8px;padding:12px 14px;font-size:12.6px;
+      overflow:auto;line-height:1.62;margin:8px 0}
+  code{font-family:ui-monospace,Consolas,monospace}
+  table{border-collapse:collapse;width:100%;font-size:13.2px;margin:8px 0}
+  th,td{border:1px solid var(--line);padding:6px 9px;text-align:left;vertical-align:top}
+  th{background:var(--card);font-weight:700}
+  .callout{border-left:4px solid var(--teal);background:var(--teal-soft);border-radius:0 8px 8px 0;
+           padding:9px 13px;margin:10px 0;font-size:13.6px}
+  .callout.warn{border-left-color:var(--amber);background:var(--amber-soft)}
+  ul{margin:5px 0;padding-left:22px}li{margin:3px 0}
+  .legend{color:var(--ink3);font-size:12.5px}
+  .filetag{display:inline-block;font-size:12px;color:var(--ink3);margin:2px 0 -4px}
+</style>
+</head>
+<body><div class="wrap">
+
+<h1>Go 语言调用示例</h1>
+<p class="sub">对应代码口径 <code>fc19cd7a36d4</code>（本机 11-24 现跑的那一版；仓库已到 <code>2db32136fbd4</code>，两次之间只动了门户页与常量出处，<b>字段一张表没变</b>）。覆盖三件事：<b>配置接口</b>（一句话 → 规则）、<b>识别接口</b>（一帧图 → 结果，同步与异步两种用法）、<b>回调接收端</b>（验签与去重）。字段名不是照文档抄的，是从本机活服务的真报文逐格比出来的（<code>logs/live_doc_1124.json</code>），比对脚本见文末。</p>
+
+<h2><span class="no">0</span>前置</h2>
+<table>
+  <thead><tr><th>项</th><th>值</th></tr></thead>
+  <tbody>
+    <tr><td>Base URL</td><td>由你们环境给定，本文记作 <code>https://ai.example.com</code></td></tr>
+    <tr><td>鉴权</td><td>机器调用带请求头 <code>X-API-Key: ***</code>（我方在「设置 → 租户与密钥」里发）。这把钥匙只能打业务面，编排台/后台那一面会 403。</td></tr>
+    <tr><td>Content-Type</td><td><code>application/json; charset=utf-8</code></td></tr>
+    <tr><td>建议超时</td><td>识别接口同步用法 <b>≥ 60s</b>（一条实测 10~13 秒，排队时更久）；配置接口 ≥ 30s。超时了别直接重发新 <code>event_id</code>，用同一个 <code>event_id</code> 重推或走查询口。</td></tr>
+    <tr><td>Go 版本</td><td>1.21+（示例只用标准库：<code>net/http</code>、<code>encoding/json</code>、<code>crypto/hmac</code>、<code>context</code>）</td></tr>
+  </tbody>
+</table>
+
+<h2><span class="no">1</span>信封与错误分支</h2>
+<p>每个回包都是五个键，<code>code</code> 恒有值。判据一句：<b><code>code == "SUCCESS"</b></code> 就按 <code>data.status</code> 走对话；不是就按码兜底，这一轮没有结果。<b>入参写错是 HTTP 400 + <code>FIELD_MISSING</code></b>，中文原因在 <code>error</code> 里，拦在扣费之前。</p>
+<div class="filetag">client.go</div>
+<pre>package aiz
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+)
+
+// Envelope 是所有接口共用的五键信封。
+// 注意 Code 在成功时也存在（值为 "SUCCESS"），不要按「有没有这个键」分支。
+type Envelope struct {
+	OK        bool            `json:"ok"`
+	ValueType string          `json:"valuetype"`
+	Data      json.RawMessage `json:"data"` // 各接口不同，用完后 Unmarshal
+	Error     *string         `json:"error"`
+	Code      string          `json:"code"`
+}
+
+type Client struct {
+	Base    string
+	APIKey  string
+	HTTP    *http.Client
+}
+
+func NewClient(base, apiKey string) *Client {
+	return &amp;Client{
+		Base:   base,
+		APIKey: apiKey,
+		// 同步识别一条实测 10~13 秒，排队会更久；这里给 120s 兜住 wait_secs 的上限。
+		HTTP: &amp;http.Client{Timeout: 120 * time.Second},
+	}
+}
+
+// Do 发一次 JSON 请求。HTTP 400（入参不合约定）不当成 error 返回：
+// 它带着我方给中文原因，调用方要按 Code 分支决定「改参数重推」还是「别重推」。
+func (c *Client) Do(ctx context.Context, path string, in, out any) (*Envelope, error) {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Base+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	req.Header.Set("X-API-Key", c.APIKey)
+
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	var env Envelope
+	if err := json.Unmarshal(raw, &amp;env); err != nil {
+		return nil, fmt.Errorf("decode envelope (http %d): %w; body=%s", resp.StatusCode, err, raw)
+	}
+	if out != nil &amp;&amp; len(env.Data) &gt; 0 {
+		if err := json.Unmarshal(env.Data, out); err != nil {
+			return &amp;env, fmt.Errorf("decode data: %w", err)
+		}
+	}
+	return &amp;env, nil
+}
+
+// Get 走查询口那一类（GET /api/ai/recognize/{event_id}），信封与 POST 完全一致。
+// 单列一个方法而不是给 Do 加个 method 参数：查询口没有请求体，混在一起会出现
+// 「POST 带空 body」这种两边都能过、语义却不对的调用。
+func (c *Client) Get(ctx context.Context, path string, out any) (*Envelope, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-API-Key", c.APIKey)
+
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	var env Envelope
+	if err := json.Unmarshal(raw, &amp;env); err != nil {
+		return nil, fmt.Errorf("decode envelope (http %d): %w; body=%s", resp.StatusCode, err, raw)
+	}
+	if out != nil &amp;&amp; len(env.Data) &gt; 0 {
+		if err := json.Unmarshal(env.Data, out); err != nil {
+			return &amp;env, fmt.Errorf("decode data: %w", err)
+		}
+	}
+	return &amp;env, nil
+}</pre>
+<div class="filetag">错误码分支（两个接口共用一张表）</div>
+<pre>const (
+	CodeSuccess         = "SUCCESS"
+	CodeNotSupported    = "NOT_SUPPORTED"   // 这句需求超出能力边界：改说法，别重推
+	CodeNeedMoreInfo    = "NEED_MORE_INFO"  // 追问一轮还没落到事件：把问题问回用户
+	CodeFieldMissing    = "FIELD_MISSING"   // 入参缺字段 / 形状不合 / 超长：改对了再推
+	CodeImageUnavailable = "IMAGE_UNAVAILABLE" // 那张抓图取不到：换可下载地址或补图再重推
+	CodeParseFailed     = "AI_PARSE_FAILED"
+	CodeResultInvalid   = "RESULT_INVALID"
+	CodeModelFailed     = "MODEL_CALL_FAILED"
+	CodeModelTimeout    = "MODEL_TIMEOUT"
+	CodeProviderError   = "PROVIDER_ERROR"
+	CodeCanceled        = "CANCELED"        // 人驳回了：别再重推，也不是故障
+)
+
+// Retryable 说清「同一份输入再推一次有没有用」。非 2xx 时我方内部已按码表自动重试过，
+// 外面再盲目重推只会重复排队；幂等键 event_id 能保证不二次计费。
+func Retryable(code string) bool {
+	switch code {
+	case CodeModelFailed, CodeModelTimeout, CodeImageUnavailable, CodeParseFailed, CodeProviderError:
+		return true
+	default:
+		return false
+	}
+}</pre>
+
+<h2><span class="no">2</span>结构体：两个接口的字段一次定清</h2>
+<div class="filetag">types.go</div>
+<pre>package aiz
+
+// ---- 接口一：POST /api/ai/intent ----
+
+type IntentRequest struct {
+	Message   string `json:"message"`              // 用户原话，最长 200 字
+	SessionID string `json:"session_id,omitempty"` // 一轮对话的标识；续问/确认都带同一个
+	Action    string `json:"action,omitempty"`     // "confirm" = 用户按了确认
+	WaitSecs  *int   `json:"wait_secs,omitempty"`  // 默认 60，范围 1~120
+	Lang      string `json:"lang,omitempty"`       // 24 个语言码；不传 = 中文
+}
+
+// RuleConfig 是接口一回包里的 config：6 格，含 scene、不含 regions。
+// 配置接口不产几何坐标 —— 框只随告警请求带（见 RecognizeRequest.Config）。
+type RuleConfig struct {
+	Scene        string      `json:"scene"`                 // 10 个场景之一，或「未提及」
+	FocusEvents  []string    `json:"focus_events"`          // 重点关注事件
+	MuteEvents   []string    `json:"mute_events"`           // 勿扰事件
+	MuteAbstract bool        `json:"mute_abstract"`         // 环境类干扰勿扰
+	TimeRange    *TimeWindow `json:"time_range"`            // null = 没配时段（按全天）
+	Region       *string     `json:"region"`                // 一句话区域提示，不过滤
+}
+
+// TimeWindow 的两个端点都是两位小时、两位分钟；start &gt; end 表示跨天。
+// CrossDay 是我方在返回里补的派生值：回传时不用带，带了也不看、不参与判定。
+type TimeWindow struct {
+	Start    string `json:"start"`
+	End      string `json:"end"`
+	CrossDay *bool  `json:"cross_day,omitempty"`
+}
+
+type Clarify struct {
+	Question       string   `json:"question"`
+	Options        []string `json:"options"`         // 回传时填这些中文字本身
+	OptionsDisplay []string `json:"options_display"` // 只给人看，别拿去做比对
+}
+
+type IntentData struct {
+	SessionID    string     `json:"session_id"`
+	TaskID       string     `json:"task_id"`
+	Status       string     `json:"status"` // clarify|pending_confirm|saved|unsupported|running
+	Reply        string     `json:"reply"`
+	Config       RuleConfig `json:"config"`
+	Clarify      *Clarify   `json:"clarify"`
+	ConfirmText  *string    `json:"confirm_text"`
+	Note         string     `json:"note,omitempty"` // 见下面「note 为什么必须显示」
+	Lang         string     `json:"lang"`
+	ElapsedMS    int        `json:"elapsed_ms"`
+}
+
+// ---- 接口二：POST /api/ai/recognize ----
+
+// RegionBox 是一块值守区域的几何框。bbox = [x1,y1,x2,y2]，按报警图片整张算
+// （多路画面拼接后的那一张）、0~1 归一化、左上角为原点；也收 0~1000 的相对坐标。
+// 最多 8 块，name 最长 32 字。这一格只用来算目标落在哪块区域，不参与任何过滤。
+type RegionBox struct {
+	Name string    `json:"name,omitempty"`
+	BBox []float64 `json:"bbox"`
+}
+
+// AlertConfig 是接口二的入参 config：6 格，含 regions、不含 scene。
+// 事件标签不再是封闭清单：画面里认得出什么就能关注什么，写法每条 ≤12 字、一条规则 ≤20 项。
+type AlertConfig struct {
+	FocusEvents  []string     `json:"focus_events,omitempty"`
+	MuteEvents   []string     `json:"mute_events,omitempty"`
+	MuteAbstract bool         `json:"mute_abstract,omitempty"`
+	TimeRange    *TimeWindow  `json:"time_range,omitempty"`
+	Region       *string      `json:"region,omitempty"`
+	Regions      []RegionBox  `json:"regions,omitempty"`
+}
+
+type RecognizeRequest struct {
+	ImageURL    string       `json:"image_url"`              // 必填；由我方下载后内联送模型
+	EventID     string       `json:"event_id,omitempty"`     // 强烈建议给：幂等键 + 查询凭据
+	DeviceID    string       `json:"device_id,omitempty"`
+	CapturedAt  string       `json:"captured_at,omitempty"`  // 含时区，如 2025-06-06T12:12:55+08:00
+	ImageWidth  *int         `json:"image_width,omitempty"`  // 原样回显，前端换算像素框用
+	ImageHeight *int         `json:"image_height,omitempty"`
+	ModelTier   string       `json:"model_tier,omitempty"`   // high / mid / low
+	Lang        string       `json:"lang,omitempty"`
+	Config      *AlertConfig `json:"config,omitempty"`
+	CallbackURL string       `json:"callback_url,omitempty"` // 给了就走异步
+	WaitSecs    *int         `json:"wait_secs,omitempty"`    // 默认 90，范围 0~300；0 = 只要受理回执
+	// frame_layout 本版起不参与处理：整张拼接图按一张算一次，不拆片。
+	// 传了照收、原样存进任务行，但不再据此切图，也不再因 rows×cols 超上限拒单。
+	// 建议直接不传；留着这个字段只是为了不让你们已有代码报错。
+	FrameLayout map[string]int `json:"frame_layout,omitempty"`
+}
+
+type Target struct {
+	Label         string    `json:"label"`
+	BBox          []float64 `json:"bbox"`
+	Confidence    float64   `json:"confidence"`
+	InRegion      *bool     `json:"in_region,omitempty"`       // 只在带 regions 时出现
+	InRegionNames *[]string `json:"in_region_names,omitempty"` // 命中的区域名，按配置顺序
+}
+
+// Result 是识别结果：业务字段 18 格（含 display），不带 lang 时出现 17 格。
+// 注意这里已经没有 dropped_events 了 —— 那一格本版撤掉，此前恒为空数组。
+type Result struct {
+	EventID           string    `json:"event_id"`
+	DeviceID          string    `json:"device_id"`
+	CapturedAt        *string   `json:"captured_at"`
+	Scene             string    `json:"scene"`
+	HasValuableTarget bool      `json:"has_valuable_target"`
+	DetectedEvents    []string  `json:"detected_events"`
+	FocusHit          []string  `json:"focus_hit"`
+	MuteHit           []string  `json:"mute_hit"`
+	Targets           []Target  `json:"targets"`
+	Summary           string    `json:"summary"`
+	Rationale         string    `json:"rationale"`
+	BusinessReason    string    `json:"business_reason"` // 给人看的，别拿去解析
+	TimeInRange       *bool     `json:"time_in_range"`   // 三态：true / false / null=判不了
+	SuggestAlarm      bool      `json:"suggest_alarm"`   // 建议位，不是最终结论
+	ImageWidth        *int      `json:"image_width"`
+	ImageHeight       *int      `json:"image_height"`
+	Model             string    `json:"model"`
+	Display           *map[string]any `json:"display,omitempty"` // 带 lang 且非中文时才有
+}
+
+// Usage 是这一次任务真烧掉的账：含重投、回灌的每一遍。
+// 11-24 起一条报警就是 1 次调用（拼接图不拆片），LLMCalls 只在回灌重问时 &gt; 1。
+type Usage struct {
+	TokensPrompt     int `json:"tokens_prompt"`
+	TokensCompletion int `json:"tokens_completion"`
+	TokensCached     int `json:"tokens_cached"`
+	LLMCalls         int `json:"llm_calls"`
+}
+
+type RecognizeData struct {
+	Result
+	TaskID       string `json:"task_id"`
+	ElapsedMS    int    `json:"elapsed_ms"`
+	QueuePending int    `json:"queue_pending"` // 排队信号，不是错误
+	QueueRunning int    `json:"queue_running"`
+	Throttle     bool   `json:"throttle"`
+	Usage        *Usage `json:"usage,omitempty"`
+}
+
+// Receipt 是异步受理回执（带 callback_url 或 wait_secs=0 时）。
+type Receipt struct {
+	TaskID      string `json:"task_id"`
+	Status      string `json:"status"`
+	Async       bool   `json:"async"`
+	EventID     string `json:"event_id"`
+	AcceptedAt  string `json:"accepted_at"`
+	ResultURL   string `json:"result_url"`
+	QueuePending int   `json:"queue_pending"`
+	QueueRunning int   `json:"queue_running"`
+	Throttle    bool   `json:"throttle"`
+}</pre>
+
+<h2><span class="no">3</span>接口一：一句话 → 规则 → 确认保存</h2>
+<p>这一屏的状态机在你们 APP 侧只有三件事要做：显示 <code>reply</code>、把 <code>clarify.options</code> 画成可点项、在 <code>pending_confirm</code> 时给「确认 / 改一下」两个按钮。</p>
+<div class="callout warn">
+<b><code>note</code> 必须显示出来。</b>这一格是我方<b>替用户补的话</b>——用户只说「打烊后」，钟点是按那张默认值表填的。<code>note</code> 非空时把它一起显示（或让用户确认一次），否则用户会以为那个钟点是自己说的。没有可补时这个键根本不给，所以判 <code>!= ""</code> 就够。
+</div>
+<div class="filetag">intent.go</div>
+<pre>package aiz
+
+import (
+	"context"
+	"fmt"
+)
+
+// Intent 调一次配置接口。返回 (data, envelope, error)：
+// envelope.Code 判「这次调用算哪类」，data.Status 判「对话走到哪一步」。
+func (c *Client) Intent(ctx context.Context, in IntentRequest) (*IntentData, *Envelope, error) {
+	var out IntentData
+	env, err := c.Do(ctx, "/api/ai/intent", in, &amp;out)
+	if err != nil {
+		return nil, env, err
+	}
+	return &amp;out, env, nil
+}
+
+// SetRule 是给你们 APP 用的一层薄封装：一句话 → 需要确认就自动确认一次。
+// 只演示状态机怎么走；真实界面应该把 confirm_text 给用户看、由人点确认。
+func (c *Client) SetRule(ctx context.Context, say, sessionID string) (*RuleConfig, error) {
+	data, env, err := c.Intent(ctx, IntentRequest{Message: say, SessionID: sessionID})
+	if err != nil {
+		return nil, err
+	}
+	if env.Code != CodeSuccess {
+		return nil, fmt.Errorf("配置没成（%s）：%s", env.Code, derefStr(env.Error))
+	}
+
+	switch data.Status {
+	case "clarify":
+		// 缺什么问什么。这里演示「按第一个候选回答」；真实界面要让用户点选或自己说。
+		// 一轮封顶：答完还落不到事件上会回 NEED_MORE_INFO，不会连环追问。
+		if data.Clarify == nil || len(data.Clarify.Options) == 0 {
+			return nil, fmt.Errorf("这句在追问，但没给候选：%s", data.Reply)
+		}
+		data, env, err = c.Intent(ctx, IntentRequest{
+			Message: data.Clarify.Options[0], SessionID: sessionID})
+		if err != nil {
+			return nil, err
+		}
+		if env.Code != CodeSuccess {
+			return nil, fmt.Errorf("回答之后没成（%s）：%s", env.Code, derefStr(env.Error))
+		}
+		fallthrough
+
+	case "pending_confirm":
+		// 挂在确认屏时，发一句「既不是确认也不是驳回」的话 = 改规则：
+		// 我方带着刚才那份草稿重跑一轮，回的还是 pending_confirm，不会回 saved。
+		// 所以这里只发确认词，不要把用户的其它输入当确认送进来。
+		data, env, err = c.Intent(ctx, IntentRequest{
+			Message: "确认", Action: "confirm", SessionID: sessionID})
+		if err != nil {
+			return nil, err
+		}
+		if env.Code != CodeSuccess {
+			return nil, fmt.Errorf("确认没成（%s）：%s", env.Code, derefStr(env.Error))
+		}
+
+	case "unsupported":
+		return nil, fmt.Errorf("这句做不到（%s）：%s", env.Code, data.Reply)
+
+	case "running":
+		return nil, fmt.Errorf("还在跑，请用 task_id 轮询：%s", data.TaskID)
+	}
+
+	if data.Status != "saved" {
+		return nil, fmt.Errorf("没走到 saved，停在 %s：%s", data.Status, data.Reply)
+	}
+	return &amp;data.Config, nil
+}
+
+// 问句不会被存成规则：这类句子回 clarify，候选只有「先不设，我就问问」这一项。
+// 想区分「用户是在问能力还是在设规则」，按 status + 这一条候选判断即可。
+func IsCapabilityQuestion(data *IntentData) bool {
+	if data == nil || data.Status != "clarify" || data.Clarify == nil {
+		return false
+	}
+	return len(data.Clarify.Options) == 1 &amp;&amp; data.Clarify.Options[0] == "先不设，我就问问"
+}
+
+func derefStr(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}</pre>
+<p class="cap">真报文（本机活服务现打，逐字出自 <code>logs/live_doc_1124.json</code>）：</p>
+<pre>POST /api/ai/intent   {"message":"打烊后有人进店提醒我","session_id":"doc-1"}
+
+{"ok":true,"valuetype":"json","data":{
+  "session_id":"doc-1","task_id":"fefb9ebc27604fc3bfec4cf57d1603c8","elapsed_ms":7001,
+  "status":"pending_confirm",
+  "reply":"你希望设置为：当天 22:00 至次日 08:00，重点关注：人员进入。",
+  "config":{"scene":"商铺/门店","focus_events":["人员进入"],"mute_events":[],
+            "mute_abstract":false,"time_range":{"start":"22:00","end":"08:00","cross_day":true},
+            "region":null},
+  "clarify":null,"confirm_text":"你希望设置为：当天 22:00 至次日 08:00，重点关注：人员进入。",
+  "lang":"cn",
+  "note":"时间按「打烊后」默认取 当天 22:00 至次日 08:00（商铺营业时间因店而异，22:00 只是默认，要改的话直接说改成几点到几点）。"
+},"error":null,"code":"SUCCESS"}</pre>
+
+<h2><span class="no">4</span>接口二：同步拿结果</h2>
+<div class="filetag">recognize.go</div>
+<pre>package aiz
+
+import (
+	"context"
+	"fmt"
+)
+
+func (c *Client) Recognize(ctx context.Context, in RecognizeRequest) (*RecognizeData, *Envelope, error) {
+	var out RecognizeData
+	env, err := c.Do(ctx, "/api/ai/recognize", in, &amp;out)
+	if err != nil {
+		return nil, env, err
+	}
+	return &amp;out, env, nil
+}
+
+// PushAlarm 走一条设备报警：同步等结果，返回识别正文那一层。
+// 没显式给 WaitSecs 时按服务端默认的 90 秒等，但这里主动写上，免得客户端超时比它短。
+func (c *Client) PushAlarm(ctx context.Context, in RecognizeRequest) (*Result, error) {
+	if in.WaitSecs == nil {
+		wait := 90
+		in.WaitSecs = &amp;wait
+	}
+	data, env, err := c.Recognize(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	if env.Code != CodeSuccess {
+		// 入参写错（FIELD_MISSING）改参数再推；取不到图（IMAGE_UNAVAILABLE）换地址或补图。
+		return nil, fmt.Errorf("识别没成（%s，可重试=%v）：%s",
+			env.Code, Retryable(env.Code), derefStr(env.Error))
+	}
+	return &amp;data.Result, nil
+}
+
+// 命中判读建议这么写：事件标签不再限清单，规则比对请锚「规范层」那几个词。
+func ShouldPush(r *Result) bool {
+	// 我们只给建议；最终推不推由你们规则引擎判（文档 §5.4.1 定的分工）。
+	// 关注命中时，勿扰与时段都不会压掉它 —— 两边命中会同时出现在 FocusHit / MuteHit 里。
+	return r.SuggestAlarm
+}</pre>
+<p class="cap">真报文（同一条：640×720 双目样张、带一块「店门口」区域框；耗时 12.4 秒）：</p>
+<pre>POST /api/ai/recognize
+{"image_url":"https://…/1.jpg","event_id":"doc-ev-1","device_id":"94036568",
+ "captured_at":"2025-06-06T12:12:55+08:00","image_width":640,"image_height":720,
+ "config":{"focus_events":["人员出现","火焰出现"],"mute_events":["宠物出现"],
+           "time_range":{"start":"22:00","end":"08:00"},
+           "regions":[{"name":"店门口","bbox":[0.0,0.2,0.5,0.6]}]}}
+
+{"ok":true,"valuetype":"json","data":{
+  "event_id":"doc-ev-1","device_id":"94036568","captured_at":"2025-06-06T12:12:55+08:00",
+  "scene":"商铺/门店","has_valuable_target":true,
+  "detected_events":["人员出现","车辆出现","行人路过","人员在店外休息","三轮车停靠","路边停车"],
+  "focus_hit":["人员出现"],"mute_hit":[],
+  "targets":[
+    {"bbox":[0.02,0.28,0.1,0.43],"label":"行人","confidence":0.95,
+     "in_region":true,"in_region_names":["店门口"]},
+    {"bbox":[0.46,0.12,0.5,0.17],"label":"坐着的人","confidence":0.85,
+     "in_region":false,"in_region_names":[]}],
+  "summary":"画面显示某商业店铺门前区域，一名女子正在行走，店内有人员休息，路边停放着红色三轮车、轿车及多辆电动车。",
+  "rationale":"上半部分画面清晰可见一名黑衣女子在红砖路面上行走（行人路过），遮阳伞下有人员坐着；下半部分画面显示路边停有一辆带顶棚的红色三轮车和一辆白色轿车，以及一排停放的电动车，符合车辆出现的特征。",
+  "business_reason":"命中重点关注事件：人员出现；拍摄时间不在检测时间段内（当天 22:00 至次日 08:00）。是否提醒由宏视规则引擎判定",
+  "time_in_range":false,"suggest_alarm":true,
+  "image_width":640,"image_height":720,"model":"qwen3.8-flash",
+  "task_id":"5083de1976404a7b90dfcc7537150db7",
+  "usage":{"tokens_prompt":1219,"tokens_completion":446,"tokens_cached":0,"llm_calls":1},
+  "elapsed_ms":12420,"queue_pending":0,"queue_running":0,"throttle":false},
+ "error":null,"code":"SUCCESS"}</pre>
+<p class="legend">这一帧能读出三件事：① 规范层「人员出现 / 车辆出现」都在，细节写法照给；② <code>llm_calls:1</code>，拼接图整张一次；③ 命中关注但不在时段内，我们仍建议推，并把冲突写进 <code>business_reason</code>。</p>
+
+<h2><span class="no">5</span>接口二：异步 + 查询 + 幂等</h2>
+<div class="filetag">async.go</div>
+<pre>package aiz
+
+import (
+	"context"
+	"fmt"
+	"time"
+)
+
+// PushAsync：带 callback_url（或 wait_secs=0）立即回受理回执，终态时回调你们给的地址。
+func (c *Client) PushAsync(ctx context.Context, in RecognizeRequest) (*Receipt, error) {
+	var out Receipt
+	env, err := c.Do(ctx, "/api/ai/recognize", in, &amp;out)
+	if err != nil {
+		return nil, err
+	}
+	if env.Code != CodeSuccess {
+		return nil, fmt.Errorf("受理失败（%s）：%s", env.Code, derefStr(env.Error))
+	}
+	return &amp;out, nil
+}
+
+// QueryResult 是查询口 data 的形状：result 跟同步回执里那一份同一算法，外面套任务状态。
+// 这一格的 JSON 键就叫 status（任务状态：pending / running / succeeded / failed / canceled），
+// 别和回包信封的 code 混；callback_status 是回调投递状态
+// （pending / succeeded / failed / skipped —— 没给 callback_url 就是 skipped）。
+type QueryResult struct {
+	TaskID         string `json:"task_id"`
+	Status         string `json:"status"`
+	Result         Result `json:"result"`
+	ElapsedMS      int    `json:"elapsed_ms"`
+	CallbackStatus string `json:"callback_status"`
+	Usage          *Usage `json:"usage"`
+}
+
+// QueryByEventID：GET /api/ai/recognize/{event_id}。
+// 失败的任务也查得到 —— status 是终态、信封 code 带着原因，这时 result 可能是零值。
+// 别把「result 空」读成「画面里什么都没发生」。
+func (c *Client) QueryByEventID(ctx context.Context, eventID string) (*QueryResult, error) {
+	var out QueryResult
+	env, err := c.Get(ctx, "/api/ai/recognize/"+eventID, &amp;out)
+	if err != nil {
+		return nil, err
+	}
+	if env.Code != CodeSuccess {
+		return nil, fmt.Errorf("查询没成（%s）：%s", env.Code, derefStr(env.Error))
+	}
+	return &amp;out, nil
+}
+
+// PushWithRetry：HTTP 超时后重推，用同一个 event_id（命中同一条任务，不会二次计费）。
+// 换 event_id 就是新的一条 —— 别在重试路径上生成新号。
+func (c *Client) PushWithRetry(ctx context.Context, in RecognizeRequest, tries int) (*Result, error) {
+	var lastErr error
+	for i := 0; i &lt; tries; i++ {
+		res, err := c.PushAlarm(ctx, in)
+		if err == nil {
+			return res, nil
+		}
+		lastErr = err
+		// 退避而不是立刻重打：非 2xx 时我方内部已按码表重试过，外面盲目循环只会把队列填满。
+		select {
+		case &lt;-ctx.Done():
+			return nil, ctx.Err()
+		case &lt;-time.After(time.Second &lt;&lt; i): // 1s / 2s / 4s
+		}
+	}
+	return nil, lastErr
+}</pre>
+
+<h2><span class="no">6</span>回调接收端：验签、去重、2xx 语义</h2>
+<table>
+  <thead><tr><th>项</th><th>约定</th></tr></thead>
+  <tbody>
+    <tr><td>请求头</td><td><code>X-Task-Id</code>、<code>X-Task-Status</code>、<code>X-Task-Timestamp</code>、<code>X-Task-Signature</code></td></tr>
+    <tr><td>签名</td><td><code>X-Task-Signature = hex(hmac_sha256(secret, "{timestamp}.{body}"))</code>。<b>验签原文是 <code>{timestamp}.{body}</code>，body 必须用收到的字节原样参与计算</b>，先解析再序列化会因键序/空白变化而对不上。<code>secret</code> 是双方约定的一份回调签名密钥（我方配置项叫 <code>CALLBACK_SIGN_SECRET</code>，和入口密钥 <code>X-API-Key</code> 不是同一把）。<b>没配这一项的环境那两个签名头不会发</b>（<code>X-Task-Id</code>、<code>X-Task-Status</code> 照发）—— 联调前先确认已配好，否则你们按「无签名即拒」会把回调全拒掉。</td></tr>
+    <tr><td>回调体</td><td>外层只有这几组：<code>task_id</code> / <code>status</code> / <code>result</code> / <code>error</code> / <code>code</code> / <code>created_at</code> / <code>finished_at</code>，按条结算的流程多带 <code>usage</code>。<code>error</code> 与 <code>code</code> 两格恒在：跑成功时 <code>error</code> 为 null、<code>code</code> 是 <code>SUCCESS</code>。</td></tr>
+    <tr><td>成功判据</td><td>你们回 <b>2xx</b> 即记为投递成功；非 2xx 走指数退避重投。重投会带<b>同一个</b> <code>task_id</code>，所以去重要按 <code>task_id</code>，别按业务字段。</td></tr>
+    <tr><td>不带的东西</td><td><code>attempt</code>、<code>biz_key</code>、<code>session_id</code> 这些内部诊断不发（一旦发出去被当成业务语义，重投就变成两条不同结果）。</td></tr>
+  </tbody>
+</table>
+<div class="filetag">callback.go</div>
+<pre>package aiz
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"sync"
+)
+
+// CallbackPayload 是回调体的外层。result 里那 17/18 格见 Result。
+type CallbackPayload struct {
+	TaskID     string          `json:"task_id"`
+	Status     string          `json:"status"`
+	Result     json.RawMessage `json:"result"`
+	Error      *string         `json:"error"`
+	Code       string          `json:"code"`
+	CreatedAt  *string         `json:"created_at"`
+	FinishedAt *string         `json:"finished_at"`
+	Usage      *Usage          `json:"usage,omitempty"`
+}
+
+// VerifyCallback 用收到的原始字节验签。顺序很重要：先读 body、算完签名，再解析。
+func VerifyCallback(secret string, r *http.Request, raw []byte) bool {
+	ts := r.Header.Get("X-Task-Timestamp")
+	want := r.Header.Get("X-Task-Signature")
+	if ts == "" || want == "" {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(ts + "."))
+	mac.Write(raw) // 字节原样，不要 string→map→string 走一圈
+	return hmac.Equal([]byte(hex.EncodeToString(mac.Sum(nil))), []byte(want))
+}
+
+// Handler 只是这条链路的容器，换成你们自己的那份：真正要落地的只有 seen / recordFailure / Dispatch。
+// seen 用「已处理过的 task_id」集合去重，内存版只够单实例；多实例换 Redis 的 SETNX + TTL。
+type Handler struct {
+	SignSecret string
+
+	mu   sync.Mutex
+	done map[string]bool
+}
+
+func (h *Handler) seen(taskID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.done[taskID] {
+		return true
+	}
+	if h.done == nil {
+		h.done = map[string]bool{}
+	}
+	h.done[taskID] = true
+	return false
+}
+
+func (h *Handler) recordFailure(taskID, code, reason string) { /* 落你们的告警 / 工单 */ }
+func (h *Handler) Dispatch(r Result)                          { /* 交给你们的规则引擎 */ }
+
+// HandleAlarm 是你们接收端的最小骨架。
+func (h *Handler) HandleAlarm(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1&lt;&lt;20))
+	if err != nil {
+		http.Error(w, "read body", http.StatusBadRequest) // 非 2xx，我方会重投
+		return
+	}
+	if !VerifyCallback(h.SignSecret, r, raw) {
+		http.Error(w, "bad signature", http.StatusUnauthorized)
+		return
+	}
+	var p CallbackPayload
+	if err := json.Unmarshal(raw, &amp;p); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+
+	// 去重按 task_id：重投带的是同一个 task_id。
+	if h.seen(p.TaskID) {
+		w.WriteHeader(http.StatusOK) // 已经处理过，回 2xx 让投递收尾
+		return
+	}
+
+	if p.Code != CodeSuccess {
+		// 这一条跑失败了：按码决定是补图重推还是查服务状态。
+		h.recordFailure(p.TaskID, p.Code, derefStr(p.Error))
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	var res Result
+	if err := json.Unmarshal(p.Result, &amp;res); err != nil {
+		http.Error(w, "bad result", http.StatusBadRequest)
+		return
+	}
+	h.Dispatch(res) // 你们的规则引擎：推不推、算不算重点，在这里定
+	w.WriteHeader(http.StatusOK)
+}</pre>
+
+<h2><span class="no">7</span>八条容易踩的</h2>
+<ul>
+  <li><b>入参写错是 HTTP 400</b>，但信封形状不变（五键 + <code>code:"FIELD_MISSING"</code>），别只按 HTTP 状态码走分支。</li>
+  <li><b>别按 <code>business_reason</code> 做判断</b>，它是给人看的一句话（低置信度时还会追加「疑似」那半句）。机器判读用 <code>suggest_alarm</code> / <code>focus_hit</code> / <code>time_in_range</code>。</li>
+  <li><b><code>time_in_range</code> 是三态</b>：<code>null</code> 是判不了（没带 <code>captured_at</code>、没配时段、格式认不出、只有日期没时刻），既不是"在窗内"也不是"窗外"。Go 里用 <code>*bool</code>。</li>
+  <li><b>钟点必须补零</b>：<code>8:00</code> 我方会补成 <code>08:00</code> 再用，<code>25:00</code> / <code>9:5</code> 直接 400。跨天写 <code>start&gt;end</code>，回传 <code>cross_day</code> 不看。</li>
+  <li><b>事件标签不再限清单</b>，但规则比对请锚规范词（人员出现 / 车辆出现 / 宠物出现 / 包裹出现）；细节写法（行人路过、三轮车停靠）跨帧会漂。</li>
+  <li><b><code>dropped_events</code> 本版已撤</b>。如果你们已经在解析它，删掉那段即可 —— 此前恒为空数组，删掉不改变任何判断分支。</li>
+  <li><b><code>frame_layout</code> 不再参与处理</b>：拼接图整张按一次算，<code>usage.llm_calls</code> 恒为 1（除回灌重问）。配额和用量按<b>条数</b>算，不用乘片数。</li>
+  <li><b>区域坐标只在告警请求里由你们带</b>：配置接口不产坐标（回包的 <code>config</code> 里没有 <code>regions</code>）。要候选框调 <code>POST /api/ai/regions</code>（认上传件 <code>file_id</code>），要 <code>in_region</code> 就得带 <code>config.regions</code>。</li>
+</ul>
+
+<h2><span class="no">8</span>这份示例验到哪一步</h2>
+<div class="callout">
+<b>已验</b>：① 所有 JSON 字段名与真报文逐格比对过 —— 脚本把上面每个 <code>struct</code> 的 <code>json</code> tag 抽出来，和本机活服务现打的五份载荷（接口一 <code>pending_confirm</code>/<code>saved</code>/<code>clarify</code>/<code>unsupported</code>、接口二同步 <code>data</code>、查询口 <code>data</code>、异步 <code>Receipt</code>、<code>config</code>/<code>clarify</code>/<code>usage</code>）的键集合对了一遍，<b>12 组全部「报文里有而 struct 没有 = 无」</b>，含 <code>targets[]</code> 里那一层；反向多出来的只有 <code>display</code>、<code>note</code> 这类条件字段。结果在 <code>logs/go_tag_check.txt</code>。② 代码块本身过了一遍结构核对（<code>logs/go_shape_check.py</code>）：括号配平、每个 <code>import</code> 都有落点、<code>c.方法()</code> 的存在性与实参个数、被调标识符是否声明过 —— 7 个块全过。③ 签名口径按 <code>app/common/callback.py:17,125-149</code> 逐字核对（<code>{timestamp}.{body}</code>、hex、2xx 记成功、重投同 <code>task_id</code>、<code>X-Task-Id</code>/<code>X-Task-Status</code> 恒发）。</div>
+<div class="callout warn"><b>未验</b>：这段 Go 代码<b>没有编译过</b> —— 这台机器没有 Go 工具链（<code>go: command not found</code>）。上面第 ② 条是文本级核对，<b>查不出类型错误</b>（比如字段类型与实参不符），也替代不了 <code>go vet</code>。所以编译与首跑请在你们环境做一次再上生产。文中为 HTML 显示转义过的符号（<code>&amp;</code>、<code>&lt;</code>）复制进 <code>.go</code> 文件时是正常字符。要我把这几段抽成一个可直接 <code>go build</code> 的文件，说一声。</div>
+
+</div></body>
+</html>

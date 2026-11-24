@@ -36,6 +36,9 @@ async def sim_scripts(scene: str | None = None) -> dict:
         # 「再加一块」之前先拒，写死一个 8 就会和入参校验漂移（入参那边读的是同一个常量）。
         "region_limit": core.REGION_LIMIT,
         "region_name_max_chars": core.REGION_NAME_MAX_CHARS,
+        # 服务自己就能下载到的真实样张（含现读的尺寸）：界面推报警时不必等宏视的
+        # 预签名地址，也不必先传一次本地图片。「参数设不齐」多半就是缺这一格。
+        "sample_images": sim.sample_images(),
         "scripts": sim.scripts(scene),
     }, valuetype="json")
 

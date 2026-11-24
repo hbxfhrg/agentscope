@@ -232,7 +232,7 @@
     <h1>AI 值守 · 告警设置模拟页</h1>
     <p>按《202609-AI服务-AI值守-项目需求及技术对接说明（委外）》§3.3 的两条用户配置链路做的移动端模拟界面：场景化配置（§3.3.1）与自然语言配置（§3.3.2，含 A/B/C 三种判断后处理）。</p>
     <p>画面为宏视提供的真实抓图（双目 / 三目拼接图），候选区域框为演示值，可以直接点选、拖动、拉角改大小，也可以在空白处拉出一个新框。</p>
-    <p>值域与推荐模板优先读本机服务 <code>/api/ai/sim/scripts</code>、<code>/api/ai/recommend</code>；读不到时用代码默认值并标注「演示值域」。自然语言那一屏只走真实接口，没有写好的样例分支。</p>
+    <p>常见写法与推荐模板优先读本机服务 <code>/api/ai/sim/scripts</code>、<code>/api/ai/recommend</code>；读不到时用代码默认值并标注「演示值域」。自然语言那一屏只走真实接口，没有写好的样例分支——<b>这一页看到的每一次判断，都是接口自己给的</b>。</p>
     <p>本页不写库、不下发设备；保存动作只展示将写入的契约字段。</p>
   </aside>
 
@@ -400,18 +400,19 @@
         <div class="divider"></div>
         <div class="kv"><b>覆盖的需求</b></div>
         <p class="kv">§3.3.1 场景化：选场景 → 看推荐 → 调推荐结果 / 检测时间 / 检测范围 → 确认保存。</p>
-        <p class="kv">§3.3.2 自然语言：A 支持且明确 → 结构化 + 复述 + 确认；B 超出边界 → 提示修改并给原因，不强行转换；C 有歧义 → 追问补全。</p>
+        <p class="kv">§3.3.2 自然语言：A 支持且明确 → 结构化 + 复述 + 确认；B 超出边界 → 提示修改并给原因，不强行转换；C 有歧义 → 追问补全。<b>时间上有两种现在不再追问</b>：只说代称（「打烊后」「上班时间」）按宏视那张默认值表先填上并在复述里说出来；说「8-10不要提醒」这类被排除的时段，填的是它的<b>补集</b>（那两小时之外才提醒），复述里同样写明。两种都判不准时才反问你。</p>
         <p class="kv">§5.2.4 区域兜底：AI 识别候选区域 → 用户确认 / 调整 → 保存。</p>
         <div class="divider"></div>
         <div class="kv"><b>哪些是真的</b></div>
         <p class="kv">设备画面：宏视提供的真实抓图（双目 2025-06-06、三目 2025-06-07）。</p>
-        <p class="kv">值域 / 推荐 / 复述口径：与后端 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">common/alarm_core.py</code> 同一份数据；同源打开时直接读接口。</p>
+        <p class="kv">值域 / 推荐 / 复述口径：与后端 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">common/alarm_core.py</code> 同一份数据；同源打开时直接读接口。<b>那份事件清单只是常见写法示例，不是允许清单</b> —— 画面里认得出什么就能设什么（「火焰出现」「货物倒塌」都算合法写法）。</p>
+        <p class="kv"><b>命中判定</b>：11-24 起由模型按语义判，不再比字符串。你设「人员经过」、画面报「人员出现」照样算命中；回包里 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">focus_hit</code> 给的是<b>你自己写的那条原话</b>，依据（画面认出的那个词）写在 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">business_reason</code> 的「（依据：…）」里。命中的依据必须逐字出现在 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">detected_events</code> 里，对不上这条命中会被退回不命中。</p>
         <p class="kv">自然语言「真实接口」模式：真的调 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">POST /api/ai/intent</code>，会跑模型、产生任务行。</p>
         <p class="kv">「本地图片」：选中的图真的走 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">POST /api/upload</code> 落进服务的 uploads/ 目录，画面再从 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">GET /api/upload/&lt;file_id&gt;</code> 取回来，所以刷新和重开都还是那张。传不进服务（离线打开且服务没起）时退回浏览器内存显示，画面那行会写明是哪种，内存那种刷新会丢。</p>
         <p class="kv">「识别候选区域」：真的调 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">POST /api/ai/regions</code>，把 uploads/ 里那张图内联送给视觉模型，回来的框由模型给位置、给名字。一次调用实测约 7 秒（一张 81KB 抓图：输入 701 / 输出 256 token ≈ 0.003 元）；刷新页面重开同一张图，上一轮框好的候选区域跟着图一起回来，不会再调一次 —— 要重新认就再点那颗按钮。</p>
         <div class="divider"></div>
         <div class="kv"><b>哪些是模拟</b></div>
-        <p class="kv">两个预置机位（双目 · 门店广场 / 三目 · 路口）上的候选区域是手工标的演示值 —— 图是真的宏视抓图，框不是模型认的。要试真实识别，选「本地图片」。</p>
+        <p class="kv">两个预置机位（双目 · 门店广场 / 三目 · 路口）上的<b>图是真的宏视抓图，识别也是真打模型</b>；只有上面那几个候选框是手工标的演示值 —— 要模型给的框请用「本地图片」走一次「识别候选区域」。</p>
         <p class="kv">场景化页签的「保存」只展示契约字段，不写库：场景化保存接口在文档 §7.1 的嵌入表格里，尚未拿到。</p>
                 <div class="divider"></div>
         <p class="footnote">离线打开（file://）时值域取代码默认，而对话那一屏会直接报「调用失败」——它只有真实接口一条路；选「本地图片」仍会试一次本机服务（http://127.0.0.1:8000），传得进就落 uploads/、传不进只在浏览器内存显示。把本目录放到本机服务下（如 http://127.0.0.1:8000/h5/）即可读真实值域并切换真实接口。配套文档：《AI值守-待宏视确认清单.docx》16 条。</p>

@@ -32,7 +32,7 @@ import uuid
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from common import alarm_core as core
 from common import error_codes as ec
@@ -59,6 +59,18 @@ class IntentRequest(BaseModel):
     # 对外契约里根本没有这一格，对方看了会去 body 里找一个用不了的字段。
     message: str = Field(min_length=1, max_length=MESSAGE_MAX_CHARS,
                          description=f"用户自然语言输入，最长 {MESSAGE_MAX_CHARS} 字")
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def _strip_the_blank(cls, v: object) -> object:
+        """首尾空白先去掉，再让 ``min_length`` 判空。
+
+        ``min_length=1`` 只堵得住 ``""``：``"   "`` 长度是 3、``"　 "``（全角空格）是 2，
+        都过得去，然后一路进到流程里由内部校验报「缺少必要字段 text」—— 状态码回到 200，
+        名字还是 ctx 里的内部名。11-24 对着宏视语料核出来的是这半截没修。
+        去掉空白对模型也是更好的输入：首尾换行、全角空格本来就不该原样进提示词。
+        """
+        return v.strip() if isinstance(v, str) else v
     session_id: Optional[str] = None
     action: Optional[str] = Field(default=None, description="confirm=确认保存")
     wait_secs: float = Field(default=60, ge=1, le=120,

@@ -258,6 +258,14 @@ UI_TEXTS = {
               "as uncertain. To set a rule, say what to watch for, e.g. 'alert me when "
               "someone enters the yard'.",
     },
+    # 「8-10不要提醒」这类被排除的时段：我方取的是补集，必须把这一跳说出来。
+    # 不说就等于把用户的意思在我们手里翻了个面，他还以为设的是自己说的那两小时。
+    "time_negated_window": {
+        "zh": "时间按「{word}不提醒」取反设成 {window}（这段时间之外才提醒；"
+              "要改成别的直说，或把这段时间单独设成勿扰）。",
+        "en": "Time window set to the complement of \"{word}\" — alerts only outside it "
+              "({window}). Say the exact range if you meant something else.",
+    },
 }
 
 
@@ -424,6 +432,135 @@ def _alias_is_negated(text: str, word: str) -> bool:
     return any(n in tail for n in _NEGATED_AFTER)
 
 
+#: 「8-10」「晚上8点到10点」「08:00~10:00」这类**成对钟点**。和 _CLOCK_RE（单个钟点）分开，
+#: 因为「晚上10点后」那种句子不能被"晚上"两个字拽成 18:00~22:00。
+#: 日标记（第二天/次日/隔天/明天）与时段词都得允许出现，缺一个就整句匹配不上 ——
+#: 那是 11-17 走查撞过的：用户说了跨天窗，页面回「需要设置特定时间段吗？」。
+_RANGE_RE = re.compile(
+    r"(?:第二天|次日|隔天|明天)?"
+    r"(凌晨|夜里|半夜|深夜|早上|上午|中午|下午|晚上)?"
+    r"(2[0-4]|[01]?\d)(?:\s*[点时:：]\s*([0-5]\d)?)?"
+    r"\s*(?:到|至|~|-|—|－)\s*"
+    r"(?:第二天|次日|隔天|明天)?"
+    r"(凌晨|夜里|半夜|深夜|早上|上午|中午|下午|晚上)?"
+    r"(2[0-4]|[01]?\d)(?:\s*[点时:：]\s*([0-5]\d)?)?")
+
+#: 时段词 → 小时偏移。「晚上8点」是 20:00 不是 08:00；凌晨/夜里本来就小于一十二。
+_PART_SHIFT = {"下午": 12, "晚上": 12, "中午": 11}
+
+#: 这几个词后面跟「12点」指的是半夜，不是中午。少了这一条，
+#: 「夜里12点到早上6点不要报」会被算成 12:00~06:00，补集出来是 06:00~12:00 ——
+#: 用户要静音的那段是后半夜，我们却把整个上午关掉了。
+_NIGHT_WORDS = ("凌晨", "夜里", "半夜", "深夜")
+
+#: 否定线索之前出现这些，说明这段钟点是**要提醒**的，否定属于后半句
+#: （「8-10提醒，晚上不要」里 8-10 是正向的，八个字以内确实看得到「不要」）。
+_POSITIVE_BEFORE = ("提醒", "通知", "告警", "报警", "推送", "报", "要")
+
+
+def _clock(part: str | None, hour: str, minute: str | None) -> str:
+    """把「(下午)(8)(半/30)」拼成两位小时两位分钟。补零口径与 :func:`norm_tr` 一致。
+
+    「24点/24:00」按一天的末尾算成 23:59 —— 不是四舍五入偷懒：24:00 写进 ``time_range``
+    会被入参闸当场拒（小时只认 00~23），而用户说「0点到24点不要提醒」的意思本来就是全天，
+    交给 ``complement_tr`` 判成「算不出补集」去追问才对。
+    """
+    h = int(hour)
+    if h == 24:
+        return "23:59"
+    if part in _NIGHT_WORDS and h == 12:
+        h = 0
+    elif part in _PART_SHIFT and h < 12:
+        h += _PART_SHIFT[part]
+    m = int(minute) if minute else 0
+    return f"{h % 24:02d}:{m:02d}"
+
+
+def _range_pair(match: re.Match) -> dict | None:
+    """一次正则匹配 → ``{start, end}``；两个钟点相同或 24 点整对算不出窗，给 None。"""
+    start = _clock(match.group(1), match.group(2), match.group(3))
+    end = _clock(match.group(4), match.group(5), match.group(6))
+    if start == end:
+        return None
+    return {"start": start, "end": end}
+
+
+def complement_tr(tr: dict) -> dict | None:
+    """一个窗的补集：``08:00~10:00`` → ``10:00~08:00``（跨天由 start&gt;end 表达）。
+
+    补集算不出来的两种给 None：两头相同（空窗）、以及 ``00:00~23:59`` 这种「排除的就是全天」——
+    那种句子我们没法用一格 time_range 表达，只能追问。
+    """
+    if not tr or tr.get("start") == tr.get("end"):
+        return None
+    # 排除的就是全天：补集是一个 1 分钟的窗（00:00~23:59 → 23:59~00:00），那不是「时段」，
+    # 是「这条规则永远别响」。这种句子没法用一格 time_range 交代清楚，交回追问。
+    if {tr.get("start"), tr.get("end")} == {"00:00", "23:59"}:
+        return None
+    out = {"start": tr["end"], "end": tr["start"]}
+    return out
+
+
+def negated_window(text: str) -> tuple[dict | None, str, str]:
+    """「8-10不要提醒」这种**被排除的时段** → 返回该设的检测窗（补集）与那句原话。
+
+    为什么必须有这一条：契约里 ``time_range`` 是**提醒窗**，而用户说的是「这段时间不要提醒」，
+    意思正好相反。11-24 实测模型自己填的是 ``08:00~10:00`` —— 用户要静音的那两小时，
+    变成了只在那两小时打搅他。现有否定保护只做在代称表那条路上（``_alias_is_negated``），
+    带钟点的否定句没有任何规则。
+
+    为什么不交给模型算补集：这是这一整套里已经验证过的同一条教训 —— 表和算法在程序侧，
+    模型那份只当兜底。跨天、24 点、两个窗相减这类算术，模型一会儿对一会儿错，而错了用户
+    看不见（``note`` 才是唯一能让他看见我们替他做了什么的地方）。
+
+    三种情况一律不填、交回追问（给 ``None`` + 原因），因为补集在这里会替用户做错决定：
+    句子里有**两个及以上**被排除的时段；排除的是全天；两个钟点写成同一个。
+    """
+    s = str(text or "")
+    hits = [m for m in _RANGE_RE.finditer(s) if _after_negation(s, m.end())]
+    if len(hits) > 1:
+        return None, "", "多段"
+    if hits:
+        tr = _range_pair(hits[0])
+        if tr is None:
+            return None, "", "同点"
+        comp = complement_tr(tr)
+        if comp is None:
+            return None, "", "全天"
+        return comp, s[hits[0].start():hits[0].end()].strip(), ""
+    # 没有成对钟点，再看被否定的代称（「白天不用管」「晚上不要提醒」）：
+    # 代称的默认窗是宏视那张表给的，取补集同样是查表算，不是模型猜。
+    for item in TIME_ALIASES:
+        word = item["word"]
+        if item.get("kind") != "range" or word not in s:
+            continue
+        if not _alias_is_negated(s, word):
+            continue
+        comp = complement_tr({"start": item["start"], "end": item["end"]})
+        if comp is None:
+            return None, word, "全天"
+        return comp, word, ""
+    return None, "", ""
+
+
+def _after_negation(s: str, end: int) -> bool:
+    """钟点后面八个字以内出现否定线索，且**线索之前没有正向动词**，才算「这段时间不要提醒」。
+
+    八个字是跟着 ``_alias_is_negated`` 那把尺子的。光看长度还不够：
+    「8-10提醒，晚上不要」里「不要」就在八个字以内，取反 8-10 就把用户要的正好关掉 ——
+    所以否定词之前一旦出现「提醒/通知/报/要」这类正向说法，这句否定归后半句，这段不算被排除。
+    """
+    tail = s[end:end + 8]
+    for token in _NEGATED_AFTER:
+        i = tail.find(token)
+        if i < 0:
+            continue
+        if any(p in tail[:i] for p in _POSITIVE_BEFORE):
+            return False
+        return True
+    return False
+
+
 def alias_tr(text: str) -> tuple[dict | None, str, str]:
     """从一句话里找时间代称，返回 ``(默认时段, 命中的代称, 备注)``；套不出来给 ``(None, "", "")``。
 
@@ -443,6 +580,16 @@ def alias_tr(text: str) -> tuple[dict | None, str, str]:
             return ({"start": item["start"], "end": item["end"]},
                     item["word"], item.get("note", ""))
     return None, "", ""
+
+
+def negated_note(word: str, tr: dict, lang: str = "") -> str:
+    """取了补集之后要念的那一句，和 :func:`alias_note` 同一个道理、同一处出口。
+
+    这句比代称默认值那句更要紧：代称是「用户没说的钟点我方补一个」，这里是
+    **「用户说的意思被我方翻了一面」**——不说出来，他看到 10:00~08:00 只会以为设错了。
+    """
+    return ui_text("time_negated_window", lang).format(
+        word=word, window=tr_text(tr, lang))
 
 
 def alias_note(word: str, tr: dict, note: str = "", lang: str = "") -> str:

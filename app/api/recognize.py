@@ -252,6 +252,12 @@ class RecognizeRequest(BaseModel):
     wait_secs: float = Field(default=90, ge=0, le=300,
                              description="同步模式的最长等待；callback_url 存在时忽略")
 
+    @field_validator("image_url", mode="before")
+    @classmethod
+    def _strip_the_blank(cls, v: object) -> object:
+        """和接口一 `message` 同一把尺子：首尾空白先去掉，``min_length`` 才判得住「没填」。"""
+        return v.strip() if isinstance(v, str) else v
+
     @field_validator("model_tier", mode="before")
     @classmethod
     def _blank_tier_as_absent(cls, v):

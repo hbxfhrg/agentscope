@@ -418,6 +418,32 @@ class IntentContractTest(_AlarmBase):
         self.assertIsNone(data["config"]["time_range"])
         self.assertNotIn("note", data, "没套默认值就不该有那一格（老形状零变化）")
 
+    async def test_a_negated_window_is_inverted_before_the_model_gets_to_keep_it(self) -> None:
+        """「8-10不要提醒」：模型填的 08:00~10:00 必须被程序换成补集，note 跟着出去。
+
+        这条测线盯的是上一轮的实测结果：宏视那句「8-10不要提醒」，模型给的 time_range 正是
+        ``08:00~10:00`` —— 契约里这一格是**提醒窗**，于是用户要静音的两小时变成了只在那两小时
+        打搅他，而且屏幕上看不出任何异样（复述照念 08:00~10:00）。补集由程序算，出处只有一处。
+        """
+        chat = self.script_chat(_intent_json(time_range={"start": "08:00", "end": "10:00"}))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人进店提醒我，8-10不要提醒", "session_id": "sess-neg-win"}))
+        self.assertEqual(data["config"]["time_range"],
+                         {"start": "10:00", "end": "08:00", "cross_day": True},
+                         "被排除的时段没换成补集")
+        self.assertIn("8-10", data["note"])
+        self.assertIn("取反", data["note"])
+        self.assertEqual(chat.n, 1, "补集是程序查表算的，不该为它多打一次模型")
+
+        # 判不准的那一类不许猜：两个被排除的时段 → 走追问，且模型那份反的窗要从草稿里摘掉
+        # （挂着 08:00~10:00 去问，用户点确认就等于把静音段存成了提醒段）
+        self.script_chat(_intent_json(time_range={"start": "08:00", "end": "10:00"}))
+        got = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "8点到10点不要提醒，14点到16点也不要提醒", "session_id": "sess-neg-two"}))
+        self.assertEqual(got["status"], "clarify", got["status"])
+        self.assertIsNone((got.get("config") or {}).get("time_range"),
+                          "多段否定里留着模型挑的那一段，等于替用户决定了另一段")
+
     async def test_the_table_beats_a_window_the_model_guessed(self) -> None:
         """模型自己编了窗口时也按宏视那张表填，并且 note 照样发出去。
 
@@ -586,14 +612,23 @@ class IntentContractTest(_AlarmBase):
         self.assertEqual(row_b.session_id, "sess-b")
 
     async def test_empty_message_never_reaches_model(self) -> None:
-        """空输入在步骤里就拒了，不该花一次模型钱。"""
+        """空输入不进模型、也不进流程 —— 这一条 11-24 改过口径，旧期望本身是个洞。
+
+        以前这条钉的是「200 + status=unsupported + reply 里出现 text」：那是流程内部的入参
+        校验在说话，`text` 是 ctx 里的字段名，对外契约没有这一格，宏视照着去 body 找一个
+        用不了的字段；而同一种错在接口二回的是 400。现在两边一致：门口 400、句子点得出
+        `message`、不出现内部名、一次模型都不打。
+        """
         chat = self.script_chat(_intent_json())
-        body = self.body_of(await self.client.post(
-            "/api/ai/intent", json={"message": "   "}))
+        for blank in ("   ", "　 ", ""):
+            resp = await self.client.post("/api/ai/intent", json={"message": blank})
+            self.assertEqual(resp.status_code, 400, f"{blank!r} 竟然 {resp.status_code}")
+            body = resp.json()
+            self.assertEqual(body["code"], ec.FIELD_MISSING, blank)
+            self.assertIn("message", body["error"], blank)
+            self.assertIn("不能为空", body["error"], blank)
+            self.assertNotIn("text", body["error"], f"{blank!r} 又把内部字段名吐给客户了")
         self.assertEqual(chat.n, 0)
-        self.assertEqual(body["data"]["status"], "unsupported")
-        self.assertIn("text", body["data"]["reply"])
-        self.assertEqual(body["code"], ec.FIELD_MISSING)
 
     async def test_session_resolves_to_db_task_not_process_memory(self) -> None:
         """会话状态查的是任务表：重启进程、多实例都不该丢挂起的配置。"""
@@ -1263,16 +1298,23 @@ class RecognizeContractTest(_AlarmBase):
         """
         chat = self.script_chat(_intent_json())
 
-        for path, body, public, internal in (
-                ("/api/ai/intent", {"message": ""}, "message", "text"),
-                ("/api/ai/recognize", {"image_url": "", "event_id": "empty-url"},
-                 "image_url", "image_file_id")):
+        for body, public, internal in (
+                ({"message": ""}, "message", "text"),
+                # 纯空格与全角空格：min_length=1 挡不住（长度是 3 和 2），11-24 对语料时
+                # 撞出来的是这半截 —— 它们一路进流程，回 200 且原因写着内部名 text。
+                ({"message": "   "}, "message", "text"),
+                ({"message": "　 "}, "message", "text"),
+                ({"image_url": ""}, "image_url", "image_file_id"),
+                ({"image_url": "  "}, "image_url", "image_file_id")):
+            path = "/api/ai/intent" if "message" in body else "/api/ai/recognize"
+            if path.endswith("recognize"):
+                body = dict(body, event_id="empty-url")
             resp = await self.client.post(path, json=body)
-            self.assertEqual(resp.status_code, 400, f"{path} 空串竟然 {resp.status_code}")
+            self.assertEqual(resp.status_code, 400, f"{path} {body} 竟然 {resp.status_code}")
             got = resp.json()
             self.assertEqual(got["code"], ec.FIELD_MISSING, path)
             self.assertIn(public, got["error"], f"{path} 原因里该出现对外字段名 {public}")
-            self.assertIn("不能为空", got["error"], f"{path} 空串要说人话：{got['error']}")
+            self.assertIn("不能为空", got["error"], f"{path} 空串该说人话：{got['error']}")
             self.assertNotIn(internal, got["error"],
                              f"{path} 又把内部名 {internal} 吐给调用方了")
             self.assertNotIn("at least", got["error"],
@@ -2096,6 +2138,40 @@ class RuleRulerTest(unittest.TestCase):
         self.assertEqual(core.alias_tr("夜里有人进院子就提醒我")[0],
                          {"start": "22:00", "end": "06:00"})
 
+    def test_a_negated_window_becomes_the_complement(self) -> None:
+        """「8-10不要提醒」要设的是这段时间**之外** —— 补集由程序算，不交给模型。
+
+        上面那条测线只做到「不填」，那是半件事：不填之后模型给什么就用什么，而 11-24 实测
+        模型给的是 ``08:00~10:00`` —— 用户要静音的两小时变成只在那两小时打搅他。所以这里
+        取补集，并且 ``negated_note`` 必须跟着出去（这一跳是我方做的，不说等于偷偷翻了面）。
+
+        三种判不准的情况一律不填、交回追问：两个及以上被排除的时段、排除的是全天、
+        两个钟点写成同一个。补集算错比不填更坏，因为用户看不出。
+        """
+        cases = {
+            # 句子: (期望补集, 期望念出来的那段话)
+            "8-10不要提醒": ({"start": "10:00", "end": "08:00"}, "8-10"),
+            "8:00至10:00别吵": ({"start": "10:00", "end": "08:00"}, "8:00至10:00"),
+            "晚上8点到10点不要提醒": ({"start": "10:00", "end": "20:00"}, "晚上8点到10点"),
+            # 「下午/晚上 + 小于 12 的点」要抬 12 小时；夜里/凌晨的 12 点是半夜，不是中午
+            "夜里12点到早上6点不要报": ({"start": "06:00", "end": "00:00"}, "夜里12点到早上6点"),
+            # 代称被否定跟着：默认窗来自宏视那张表，补集同样是查表算
+            "白天不用管，其他时间都要报": ({"start": "18:00", "end": "08:00"}, "白天"),
+            "晚上不要提醒": ({"start": "22:00", "end": "18:00"}, "晚上"),
+        }
+        for s, (want, word) in cases.items():
+            got = core.negated_window(s)
+            self.assertEqual((got[0], got[1]), (want, word), s)
+            self.assertEqual(got[2], "", s)
+            self.assertIn("取反", core.negated_note(word, want), s)
+        # 正向的句子一律不动：否定线索之前已经出现「提醒」，那句否定归后半句
+        self.assertEqual(core.negated_window("8点-10点提醒我")[:2], (None, ""))
+        self.assertEqual(core.negated_window("8-10提醒，晚上不要")[1], "晚上")
+        # 判不准的三种：多段 / 全天 / 两点相同
+        self.assertEqual(core.negated_window("8点到10点不要提醒，14点到16点也不要提醒")[2], "多段")
+        self.assertEqual(core.negated_window("00:00到24:00不要提醒")[2], "全天")
+        self.assertEqual(core.negated_window("8点到8点不要提醒")[2], "同点")
+
     def test_capability_questions_are_told_apart_from_rules(self) -> None:
         """问句只答不存 —— 判据必须能把「能看到吗」和「能看到就提醒我」分开。"""
         for q in ("货架下面有人能看到吗", "全景里能看清脸吗", "这根柱子后面拍得到吗",
@@ -2208,7 +2284,26 @@ class AlarmSimCatalogTest(_AlarmBase):
         self.assertEqual(set(body["data"]), {"scenes", "scene", "events",
                                             "abstract_mute_keywords",
                                             "max_image_bytes", "region_limit",
-                                            "region_name_max_chars", "scripts"})
+                                            "region_name_max_chars", "sample_images",
+                                            "scripts"})
+
+    async def test_sample_images_are_the_ones_the_service_can_fetch(self) -> None:
+        """样张清单必须「列得出来就取到到」：门户推报警默认走的就是它。
+
+        这一格是为了解决「参数设不齐」加上的 —— 公网预签名地址宏视还没给（一小时就过期），
+        本地上传又得先传一次，于是推送那一屏经常凑不出一条能跑的请求。所以清单里的每条
+        URL 都必须真能从同一个服务上下载得到，尺寸也必须是现读的（写死过一次 640×720，
+        换图之后前端换算的像素框整体偏）。
+        """
+        data = self.data(await self.client.get("/api/ai/sim/scripts"))
+        samples = data["sample_images"]
+        self.assertTrue(samples, "样张清单空了：deliverables 下那批 assets 还在不在")
+        for s in samples:
+            self.assertTrue(s["url"].startswith("/h5/assets/"), s)
+            self.assertTrue(s["width"] and s["height"], f"尺寸没读出来：{s}")
+            self.assertGreater(s["bytes"], 0, s)
+        # 路径只有一处定义：清单来自 alarm_sim.DEMO_DIR，服务挂的也是它（main.py 读同一个常量）
+        self.assertTrue(os.path.isdir(os.path.join(sim.DEMO_DIR, "assets")), sim.DEMO_DIR)
 
     async def test_region_limits_come_from_the_same_two_constants(self) -> None:
         """区域那两格的数只有一处出处：``alarm_core.REGION_LIMIT`` / ``REGION_NAME_MAX_CHARS``。

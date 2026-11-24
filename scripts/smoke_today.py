@@ -63,9 +63,14 @@ def main() -> int:
         st, b = call(base, "/api/ai/intent", {"message": "白天不用管，其他时间都要报",
                                               "session_id": f"smoke-{run}-neg"}, key)
         d = b.get("data") or {}
-        check("二 「白天不用管」不被填成检测窗",
-              st == 200 and (d.get("config") or {}).get("time_range") is None,
-              f"{st} time_range={(d.get('config') or {}).get('time_range')}")
+        tr = (d.get("config") or {}).get("time_range") or {}
+        # 11-24 下午改口：以前这条钉的是「不填」（模型给 null、我方查表会填成 08:00~18:00，
+        # 那是把「白天不推」做成「只推白天」）。现在程序取补集 —— 白天(08:00~18:00)不要，
+        # 要的就是 18:00~08:00，并且 note 必须把这一跳说出来。不填反而是漏了该做的事。
+        check("二 「白天不用管」填成补集并说出来",
+              st == 200 and tr.get("start") == "18:00" and tr.get("end") == "08:00"
+              and "取反" in (d.get("note") or ""),
+              f"{st} time_range={tr or None} note={bool(d.get('note'))}")
 
         # 三、问句只答不存（不花钱，但走真服务）
         st, b = call(base, "/api/ai/intent", {"message": "货架下面有人能看到吗",

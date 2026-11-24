@@ -10,8 +10,64 @@ ABSTRACT_MUTE_KEYWORDS 的函数。前端抄一份标签名，加一个支持事
 和之前「扇出由 dimensions.py 现算」是同一条规矩。
 """
 from datetime import datetime
+import os
+from pathlib import Path
 
 from common import alarm_core as core
+
+#: H5 设置界面模拟的目录（交付物那份，双击也能离线开）。路径只有这一处定义：
+#: 服务挂载它（``main.py``）、样张清单从它列出来（:func:`sample_images`）都读这里，
+#: 免得出现「页面能打开但接口报找不到文件」这种两份路径各自演的情形。
+#: ``app/common/alarm_sim.py`` 往上三层是仓库根，用 pathlib 写出来比套三个 dirname 好读。
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+DEMO_DIR = str(_REPO_ROOT / "deliverables" / "AI值守-H5设置界面模拟")
+#: 样张在 HTTP 上的前缀：``main.py`` 把 DEMO_DIR 挂在 ``/h5`` 下，这里必须跟它一致。
+DEMO_URL_PREFIX = "/h5"
+
+#: 样张文件名 → 界面上叫它什么。写名字而不是文件名，是因为文件名里有中文与日期，
+#: 客户在页面上要认的是「这是双目门店那张」这种说法。
+_SAMPLE_LABELS = {
+    "双目-门店广场.jpeg": "双目 · 门店广场",
+    "三目-路口.jpeg": "三目 · 路口",
+}
+
+
+def sample_images() -> list[dict]:
+    """服务自己就能下载到的真实样张（推报警时不必等宏视的预签名地址）。
+
+    为什么要有这一格：界面上「推一条报警」原来只有公网 URL 与本地上传两条路 —— 公网地址
+    宏视还没给（预签名一小时就过期），本地上传要先传一次才能框区域，于是这一屏经常
+    「参数设不齐」，看着像功能坏了。样张是同一台服务上的真图，``image_url`` 填它就能
+    端到端跑通，尺寸也一并现读带过去（``image_width/height`` 是回显给前端换算像素框用的，
+    让调用方自己填就会填错）。
+
+    尺寸用 PIL 现读，不写死：写死过一次「640×720」，换图之后前端换算的框就整体偏了。
+    """
+    out: list[dict] = []
+    assets = os.path.join(DEMO_DIR, "assets")
+    if not os.path.isdir(assets):
+        return out
+    for name in sorted(os.listdir(assets)):
+        if not name.lower().endswith((".jpg", ".jpeg", ".png")):
+            continue
+        path = os.path.join(assets, name)
+        width = height = None
+        try:
+            from PIL import Image  # 只在列清单时读一次，且失败不影响返回
+
+            with Image.open(path) as im:
+                width, height = im.size
+        except Exception:
+            pass
+        out.append({
+            "label": _SAMPLE_LABELS.get(name) or os.path.splitext(name)[0],
+            "url": f"{DEMO_URL_PREFIX}/assets/{name}",
+            "width": width,
+            "height": height,
+            "bytes": os.path.getsize(path),
+        })
+    return out
+
 
 # 空画面与抽象扰动两类：不新增标签，只把「没有事件」和「有扰动没事件」分开摆
 _EMPTY = "empty"

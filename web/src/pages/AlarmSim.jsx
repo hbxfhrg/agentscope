@@ -4,12 +4,16 @@
 //
 // 三个屏共用的是一条真实链路，不是演示脚本：配置那一屏会真的在 flow_tasks 里留下一条
 // alarm_config 任务（挂起态、确认态都能在任务运维中心查到同一条），报警那一屏留下的就是
-// 宏视将来推给我们时会出现的那条任务。所以这里不写「假如模型说……」：模型只负责感知，
-// 感知由 common/alarm_sim.py 的替身顶上，清洗、时间窗、关注/勿扰命中判定全是真规则。
+// 宏视将来推给我们时会出现的那条任务。所以这里不写「假如模型说……」。
 //
-// 为什么感知默认走替身：公网真图还没给（宏视的预签名 URL 我们这边要能下载），而每次真打
-// 视觉模型都是真花钱。勾上「用真图」才会打模型：给公网 URL，或选一张本地抓图传进服务
-// 内联送模型（不需要公网地址）。勾与不勾、图从哪来，在结果区写得明明白白。
+// 11-24 起这一屏**没有替身分支**：每条报警都真打视觉模型。抓图有三个来源，默认用
+// 「服务自带样张」（清单由 /api/ai/sim/scripts 现读，是本服务自己挂出去的真实抓图，
+// 模型侧一定下载得到）—— 之前只有公网 URL 与本地上传两条路，宏视的预签名地址还没给，
+// 于是这一屏经常「参数设不齐」，看着像功能坏了。后端仍认 perception_stand_in，那是测线
+// 与烟测不花钱的那条路，不是给人点的开关。
+//
+// 命中判定也是真的，但 11-24 起**由模型判语义、不再比字符串**：你设「人员经过」、画面报
+// 「人员出现」照样算命中，回包 focus_hit 里给的是**你自己写的那条**，依据写在 business_reason 里。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api.js";
 import { alarmConfigPayload, configSummary, timeText } from "../alarmPush.js";
@@ -124,13 +128,16 @@ function Chat({ turns, busy, catalog, onSend, onReset }) {
     <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
       <div style={{ flex: 1, minHeight: 0, overflow: "auto", paddingBottom: 8 }}>
         <div style={{ ...hint, marginBottom: 8 }}>
-          {`按 APP 侧的说法直接讲，例如「晚上10点以后有人进店提醒我，宠物不要吵」。可检测的事件共 ${
-            (catalog?.events || []).length} 个：${(catalog?.events || []).join("、") || "清单还在读…"}。`}
+          {`按 APP 侧的说法直接讲，例如「晚上10点以后有人进店提醒我，宠物不要吵」。`
+            + `画面里认得出什么就能设什么，下面这些只是常见写法示例（不是允许清单）：`
+            + `${(catalog?.events || []).join("、") || "清单还在读…"}。`}
         </div>
         {!turns.length && (
           <div style={{ fontSize: 12, color: C.mute, lineHeight: 1.9 }}>
-            这一屏真打 <code>/api/ai/intent</code>：缺时间段会反问你（等补充），配齐了会复述一遍等你确认（等确认），
-            确认之后才落成配置。超出口径的诉求不会硬凑一份配置，会把原因带出来。
+            这一屏真打 <code>/api/ai/intent</code>：只说代称（「打烊后」「上班时间」）不反问你，
+            按宏视那张默认值表先填上、并在复述里说出来让你改；说「8-10不要提醒」这类**被排除的时段**，
+            填的是它的补集（= 那两小时之外才提醒），同样会在复述里写明；两样都说不清才反问你（等补充）。
+            超出口径的诉求不会硬凑一份配置，会把原因带出来。
           </div>
         )}
         {turns.map((t, i) => (
@@ -516,10 +523,13 @@ function PushPane({
   catalog, config, setConfig, times, form, setForm, onPush, onPickTime, busy,
   localImg, onPickLocal, onUploadLocal,
 }) {
-  // 抓图来源只剩两种：宏视给的公网 URL，或本地传进服务的上传件。
+  // 抓图来源三种：服务自带的样张（默认，一定能下载到）、本地上传件、宏视给的公网 URL。
   // 替身剧本这一屏已经没有入口了（后端仍认 perception_stand_in，那是测线与烟测不花钱的
   // 那条路，不是给人点的开关）—— 界面上留一个「不打模型」的按钮，客户点了看到的就不是
   // 产品真实会给的答案，11-24 就为这个绕了一圈。
+  const samples = catalog?.sample_images || [];
+  const sample = samples[form.sampleIndex] || samples[0] || null;
+  const usingSample = form.imageSource === "sample" && !!sample;
   const local = form.imageSource === "local";
   // 尺寸闸的数只有一处权威（common/uploads.MAX_IMAGE_BYTES），随剧本清单现读带过来；
   // 清单还没读回来时不写数字，免得前端自己演一个「8MB」。
@@ -534,16 +544,36 @@ function PushPane({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <Field label="抓图从哪来">
-        <div style={{ display: "flex", gap: 6 }}>
-          <Chip text="公网 URL" on={!local} tone={C.blue}
-            title="宏视报警服务器给的预签名地址：模型侧要能自己下载得到"
-            onClick={() => setForm({ ...form, imageSource: "url" })} />
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          <Chip text="服务自带样张" on={usingSample} tone={C.blue}
+            title="本服务 /h5/assets 下的真实宏视抓图：模型侧一定下载得到，尺寸也现读带过去 —— 联调前先拿它跑通"
+            onClick={() => setForm({ ...form, imageSource: "sample" })} />
           <Chip text="本地图片" on={local} tone={C.blue}
             title="选一张本机抓图传进服务，按上传件内联送模型 —— 不需要公网地址"
             onClick={() => setForm({ ...form, imageSource: "local" })} />
+          <Chip text="公网 URL" on={form.imageSource === "url"} tone={C.blue}
+            title="宏视报警服务器给的预签名地址：模型侧要能自己下载得到（有效期一类的口径见对客稿）"
+            onClick={() => setForm({ ...form, imageSource: "url" })} />
         </div>
       </Field>
-      {local ? (
+      {usingSample ? (
+            <Field label={`样张（${samples.length} 张，清单由服务现读）`}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {samples.map((s, i) => (
+                  <Chip key={s.url}
+                    text={`${s.label}　${s.width || "?"}×${s.height || "?"}`}
+                    on={(form.sampleIndex || 0) === i} tone={C.blue}
+                    title={s.url}
+                    onClick={() => setForm({ ...form, sampleIndex: i })} />
+                ))}
+              </div>
+              <div style={{ ...hint, marginTop: 6 }}>
+                {`这条报警会带 image_url=${sample.url}，并把 image_width/height 填成 ${sample.width}×${sample.height}`
+                  + "（那两个数原样回显，前端换算像素框就靠它）。要试几何区域框选请用「本地图片」——"
+                  + "候选识别认的是上传件 file_id。"}
+              </div>
+            </Field>
+          ) : local ? (
             <Field label="本地抓图（传进服务后内联送模型）">
               <input type="file" accept="image/*"
                 onChange={(e) => onPickLocal(e.target.files && e.target.files[0])}
@@ -725,6 +755,9 @@ function ResultPane({ push, detail, err, onOpenRun }) {
         {!(m.focus_hit || []).length && !(m.mute_hit || []).length && (
           <span style={sub}>都没命中</span>
         )}
+        {/* 命中是按语义判的：这里显示的是你配置里写的那条原话，不是画面报告的那个词。
+            依据（画面里认出的那个事件）在上一行那句归因里。 */}
+        <span style={sub}> 按你写的原话回；依据写在上面那句归因里</span>
       </div>
       <KV k="画面摘要" v={m.summary} />
       <KV k="目标框" v={`${(m.targets || []).length} 个${
@@ -759,7 +792,7 @@ export default function AlarmSim() {
   const [layerErr, setLayerErr] = useState("");
   const [h5Open, setH5Open] = useState(false);
   const [form, setForm] = useState({
-    imageSource: "local", imageUrl: "", capturedAt: "",
+    imageSource: "sample", sampleIndex: 0, imageUrl: "", capturedAt: "",
     eventId: `sim-${shortId()}`, async: false,
   });
   // 本地抓图这一路：选中的 File 与上传回执单独放，切回公网 URL 再切回来不用重传。
@@ -858,21 +891,36 @@ export default function AlarmSim() {
   }, [localImg.file, catalog]);
 
   const pushAlarm = useCallback(async () => {
-    const local = form.imageSource === "local";
+    const source = form.imageSource;
+    const samples = catalog?.sample_images || [];
+    const sample = samples[form.sampleIndex || 0] || samples[0];
+    const local = source === "local";
     if (local && !localImg.uploaded) {
       setPush({ error: "本地图片还没传进服务：选完图点「传到服务器」，再推这条报警。" });
       return;
     }
-    if (!local && !form.imageUrl.trim()) {
-      setPush({ error: "没给抓图：填一条模型侧下载得到的公网 URL，或切到「本地图片」选一张传进服务。" });
+    if (source === "url" && !form.imageUrl.trim()) {
+      setPush({ error: "没给抓图：填一条模型侧下载得到的公网 URL，或切到「服务自带样张」「本地图片」。" });
+      return;
+    }
+    if (source === "sample" && !sample) {
+      setPush({ error: "样张清单还没读回来（或服务上没有 /h5/assets 那批图）：先切「本地图片」或「公网 URL」。" });
       return;
     }
     const payload = {
-      image_url: local ? "" : form.imageUrl.trim(),
+      // 样张走 URL：那是本服务自己挂出去的文件，模型侧一定下载得到 —— 「参数设不齐」
+      // 多数就是缺这一格。绝对地址由前端拼，相对地址模型那边取不到。
+      image_url: source === "sample" ? `${window.location.origin}${sample.url}`
+        : source === "url" ? form.imageUrl.trim() : "",
       captured_at: form.capturedAt || null,
       event_id: form.eventId || null,
       config: alarmConfigPayload(config),
     };
+    if (source === "sample" && sample.width) {
+      // 尺寸用现读的数带过去（原样回显给前端换算像素框用），不写死
+      payload.image_width = sample.width;
+      payload.image_height = sample.height;
+    }
     if (local) payload.image_file_id = localImg.uploaded.file_id;
     const input = { text: JSON.stringify(payload) };
 

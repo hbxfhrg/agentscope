@@ -64,6 +64,12 @@ async def understand(ctx: dict) -> StepResult:
         return StepResult.fail(f"{ec.NOT_SUPPORTED}: {core.unsupported_text(ext)}",
                                valuetype="json", data=billed(usage))
     draft = core.merge_draft(base, ext)
+    # 「8点到10点不要提醒，14点到16点也不要提醒」这类**判不准的否定**：模型给的 time_range
+    # 正是被排除的那一段，留着它往下走，挂起屏与确认屏都会带着一个反了的窗（用户点确认就存进去）。
+    # 所以在这一步、草稿刚成形的时候就摘掉 —— 后面 clarify_scope 与 clarify_time 各有多条出口，
+    # 挨个摘要改四处，而这里只有一处。能确定取补集的那种不摘，交给 clarify_time 补 note。
+    if core.negated_window(ctx.get("text") or "")[2]:
+        draft = dict(draft, time_range=None)
     return StepResult.success({"draft": draft, "summary": ext.get("summary", ""),
                                "usage": usage}, valuetype="json")
 
@@ -150,6 +156,16 @@ async def clarify_time(ctx: dict) -> StepResult:
         return StepResult.success(
             {"draft": dict(draft, time_range=tr), "clarified": True, "alias": word,
              "note": core.alias_note(word, tr, inote, core.normalize_lang(ctx.get("lang"))),
+             "answer": "", "usage": {"calls": 0}}, valuetype="json")
+    # 「8-10不要提醒」：契约里 time_range 是提醒窗，模型今天填的是 08:00~10:00 —— 用户要静音
+    # 的那两小时变成了只在那两小时打搅他。补集由程序算（查表 + 两个钟点互换），note 说清这一跳。
+    # 判不准的那三种（多段、全天、两点相同）在这里不管 —— understand 那一步已经把模型那份摘掉了。
+    lang = core.normalize_lang(ctx.get("lang"))
+    neg, neg_word, _ambiguous = core.negated_window(ctx.get("text") or "")
+    if neg:
+        return StepResult.success(
+            {"draft": dict(draft, time_range=neg), "clarified": True, "alias": neg_word,
+             "negated": True, "note": core.negated_note(neg_word, neg, lang),
              "answer": "", "usage": {"calls": 0}}, valuetype="json")
     if draft.get("time_range"):
         # 用户第一句就把时间说了，这一步没惊动模型：写 0 次而不是不给这格，

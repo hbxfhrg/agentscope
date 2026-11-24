@@ -143,6 +143,41 @@ class TenantApiTest(IsolatedAsyncioTestCase):
             resp = await self.client.get("/api/ai/tasks", headers=headers)
             self.assertEqual(resp.status_code, 401, f"{headers} 竟然过了")
 
+    async def test_non_ascii_key_is_401_not_500(self) -> None:
+        """入口密钥只要含非 ASCII，比较那一步以前直接抛 TypeError。
+
+        两条路都要钉，因为出事的两侧不一样：
+
+        1. **配错的那一侧**（``API_KEY`` 被填成带中文的值）。这是真会瘫痪服务的那条 ——
+           钥匙比对是每个请求都要过的门，所以后果不是「这把不对」，而是**整站每请求 500**，
+           连带着正确钥匙的调用一起打死。
+        2. **送错的那一侧**（``?api_key=`` 里带非 ASCII）。请求头那条路 httpx 在客户端就
+           拒了（头部值按 ASCII 编），查询参数这条路才通得到服务端。
+
+        钉的是 401 这个码，不是「别报错」：非 ASCII 只是不相等，凭证语义和别的错钥匙一样。
+        """
+        saved = os.environ.get("API_KEY")
+        try:
+            # 1) 服务端配了一把非 ASCII 密钥：拿正常钥匙去调，不该 500，也不该过。
+            os.environ["API_KEY"] = "后台填成了中文的密钥"
+            await settings.load(force=True)
+            for headers in ({"X-API-Key": API_KEY}, {"X-API-Key": "nope"}, {}):
+                resp = await self.client.get("/api/ai/tasks", headers=headers)
+                self.assertEqual(resp.status_code, 401,
+                                 f"服务端非 ASCII 密钥 + {headers} 期望 401，"
+                                 f"实为 {resp.status_code}")
+
+            # 2) 客户端从查询参数送非 ASCII：同样是「不相等」，不是崩。
+            os.environ["API_KEY"] = saved or ""
+            await settings.load(force=True)
+            for value in ("密钥带中文", "🔑-not-a-real-key", "ｆｕｌｌ－ｗｉｄｔｈ"):
+                resp = await self.client.get("/api/ai/tasks", params={"api_key": value})
+                self.assertEqual(resp.status_code, 401,
+                                 f"api_key={value!r} 期望 401，实为 {resp.status_code}")
+        finally:
+            os.environ["API_KEY"] = saved or ""
+            await settings.load(force=True)
+
     async def test_disabled_key_stops_immediately(self) -> None:
         await self._submit(self.b, biz_key="b-1")
         resp = await self.client.patch(

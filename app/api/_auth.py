@@ -47,6 +47,17 @@ _INTERNAL_PREFIXES = ("/api/flow", "/api/admin", "/api/demo")
 _LOGIN_PATHS = ("/api/admin/login", "/api/admin/session", "/api/admin/logout")
 
 
+def _same_key(provided: str, expected: str) -> bool:
+    """定长比较，两边先转字节。
+
+    ``hmac.compare_digest`` 收 ``str`` 时只接受 ASCII，任一侧含非 ASCII 就抛
+    ``TypeError`` —— 而这一串是**每个请求**都要过的门，所以入口密钥只要被填成带中文的
+    值（手输时误粘、或谁把密钥改成了中文名），整个服务就变成每请求 500，而不是「这把
+    钥匙不对、回 401」。encode 之后非 ASCII 只是不相等，走原来那条 401。
+    """
+    return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+
 def _expected_key() -> str | None:
     """期望的全局 API Key：设置中心（DB）> env > 无（= 不启用鉴权）。"""
     from common import settings
@@ -123,7 +134,7 @@ async def verify_api_key(
         return
     if request.url.path in _LOGIN_PATHS:
         return
-    if not provided or not hmac.compare_digest(provided, expected):
+    if not provided or not _same_key(provided, expected):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing API key.",

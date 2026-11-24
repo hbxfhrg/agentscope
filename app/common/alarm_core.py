@@ -969,6 +969,41 @@ def bbox_to_unit(bbox) -> list[float] | None:
     return [round(v, 4) for v in vals]
 
 
+#: 一次感知最多收多少条命中判定（关注 + 勿扰两边各 20 项，再加余量；超出的按模型输出顺序丢）。
+RULE_HITS_MAX = 60
+
+
+def _clean_rule_hits(raw, detected: list[str]) -> list[dict]:
+    """洗模型给的 ``rule_hits``，并把「依据必须落在 detected_events 里」这道闸执行掉。
+
+    没有这一格是正常路径（替身感知、没配规则的请求都不会给），不是错误，所以这里不抛。
+    形状不合的项（不是对象、kind 认不出、rule 不是文本）整条丢掉 —— 丢掉的方向是
+    **不命中**：宁可少推一条，不能拿一条没法解释的依据去推。
+    """
+    if not isinstance(raw, list):
+        return []
+    known = set(detected)
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for item in raw[:RULE_HITS_MAX]:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("kind") or "").strip().lower()
+        if kind not in ("focus", "mute"):
+            continue
+        rule = norm_label(item.get("rule"))
+        if not rule or (kind, rule) in seen:
+            continue
+        seen.add((kind, rule))
+        basis = norm_label(item.get("basis"))
+        hit = bool(item.get("hit"))
+        if hit and basis not in known:
+            # 依据不在这一帧报告过的事件里 —— 这条命中没有事实撑着，退回不命中。
+            hit, basis = False, ""
+        out.append({"rule": rule, "kind": kind, "hit": hit, "basis": basis})
+    return out
+
+
 def validate_perception(d) -> dict:
     """校验并清洗感知输出（含 0~1000 相对坐标自动归一化）。
 
@@ -989,6 +1024,21 @@ def validate_perception(d) -> dict:
                             f"detected_events 必须是数组，现在是 {type(ev).__name__}")
     kept = dedupe_labels(ev)
     d["detected_events"] = kept
+    # 命中判定那一格：模型给就收，不给也当正常（替身路径、没配规则的请求都不会给）。
+    # 这里只洗形状，**依据校验也在这里做**：basis 必须逐字出现在清洗后的 detected_events 里，
+    # 对不上就把这条命中退回 false。放在清洗这一步而不是比对那一步，是因为回灌重试拿到的是
+    # 新一份输出，两份都得走同一把尺子；也保证 match() 拿到的 hits 已经是可信的，
+    # 不会出现「依据是一个画面里没报告过的词」这种没法向客户解释的命中。
+    #
+    # 洗完全空就**不写这一格**：替身剧本的正文本来没有它，凭空补一个空数组会让
+    # 「剧本正文本身就是合规输出」那条测线报红（11-24 就是这么抓到的），存储里也多一格。
+    # 注意这不是把「模型明确判不成立」丢掉：那种项仍然留在表里（hit=false），match() 看得到
+    # 就不退回字符串比对；只有整格缺失（没答、答得全是畸形项）才走老判据。
+    hits = _clean_rule_hits(d.get("rule_hits"), kept)
+    if hits:
+        d["rule_hits"] = hits
+    else:
+        d.pop("rule_hits", None)
     # 写法不合形状的项（空串、非文本、超 12 字、超 20 条多出来的）在这里就地丢弃，
     # **不再另起一格回显**：dev 库最近 200 条真任务与今天 12 次真机识别里，那一格从没非空过，
     # 留着就是契约里一个永远为空的字段。真出现畸形输出时，rationale 与 summary 会带着模型
@@ -1029,12 +1079,30 @@ async def inline_image(image_url: str) -> str:
     return alarm_tiles.data_url(await alarm_tiles.frame_bytes(url))
 
 
+def _rule_hits_note(rules: dict | None) -> str:
+    """把用户设的关注/勿扰原话拼成附加句；两边都空就不追加（省那次输出开销）。
+
+    填进去的是**原话**、不是归一后的写法：这一格的用途就是让模型按用户怎么说去判，
+    归一一次就等于我们自己又造了一层码表。空项与非文本由 :func:`dedupe_labels` 顺手清掉，
+    和入参闸门同一把尺子，不出现「闸门放过、提示词里又消失」那种两套判据。
+    """
+    cfg = rules or {}
+    focus = dedupe_labels(cfg.get("focus_events") or [])
+    mute = dedupe_labels(cfg.get("mute_events") or [])
+    if not focus and not mute:
+        return ""
+    return ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "rule_hits_note",
+                   focus="、".join(f'"{w}"' for w in focus) or "（无）",
+                   mute="、".join(f'"{w}"' for w in mute) or "（无）")
+
+
 async def perceive(image_url: str, region: str | None = None,
                    model: str | None = None,
                    lang: str = "",
                    enable_thinking: bool | None = None,
                    fallback: str | None = None,
-                   usage_out: dict | None = None) -> dict:
+                   usage_out: dict | None = None,
+                   rules: dict | None = None) -> dict:
     """视觉感知：报警抓图 → 场景/事件/目标归一化坐标。非法输出回灌重试 3 次。
 
     抛 :class:`common.error_codes.AlarmError`：调用方的异常一类归一类（超时、下载不到图、
@@ -1063,6 +1131,14 @@ async def perceive(image_url: str, region: str | None = None,
         note = ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "region_note", region=region)
         if note:
             user += "\n" + note
+    # 命中判定交给这一次调用：把用户设的关注/勿扰原话附进去，模型回 rule_hits。
+    # 为什么不在代码里比字符串（那是今天的行为）：客户写「人员经过」、模型给「人员出现」，
+    # 字面不等就落空 —— 11-24 实测这种写法在代码臂上 0/6 全灭。也不是加一张别名表能收的：
+    # 自然语言写法是开放集合，还要乘 24 种语言，那张表维护不动，而且等于把宏视刚换掉的
+    # 码表捡回来。成本实测 +0~3%（只有带规则的请求多吐那几十到几百个输出 token）。
+    hits_note = _rule_hits_note(rules)
+    if hits_note:
+        user += "\n" + hits_note
     # 取图统一在我方这一侧完成：甲方给的是 OSS 内网端点的预签名地址，阿里云的抓取服务
     # 不在他们的 VPC 里，把地址原样递过去必然取不到（11-20 实测：同地域 ECS 0.006 秒拿到
     # 403、公网侧连接超时）。下载只做一次，回灌重试与换备用档都复用这一份字节。
@@ -1360,6 +1436,43 @@ def suspect_note(perception: dict, decided: bool, lang: str = "") -> str:
     return f"（疑似：这一帧最确定的目标置信度 {top:.2f}，低于 {floor:.2f}；夜里红外、远处小目标、被遮挡时常见）"
 
 
+def _basis_suffix(words: list[str], basis: dict[str, str]) -> str:
+    """归因里那句「依据：X」——只在**用户写的词和画面报告过的词不是同一个**时才加。
+
+    全等命中时这一格是纯噪音（「人员出现（依据：人员出现）」），所以按值判、不按有没有写。
+    这句是给宏视排障用的：他们看到「人员经过」命中了，需要知道我们认的是画面里有人，
+    不是我们真的看出他在走 —— 单帧判不出方向这件事，说清比藏住好。
+    """
+    extra = []
+    for w in words:
+        b = basis.get(w) or w
+        if b != w and b not in extra:
+            extra.append(b)
+    return f"（依据：{'、'.join(extra)}）" if extra else ""
+
+
+def _hit_rules(cfg_words: list[str], detected: list[str],
+               answered: dict[str, dict]) -> tuple[list[str], dict[str, str]]:
+    """一条规则一条结论：模型答过的按模型，没答过的退回字符串比对。
+
+    返回 ``(命中的规则原话, 规则 -> 依据标签)``。依据只在「命中的原话与依据不是同一个词」时
+    才需要往归因里写，所以这里原样带出去，由调用方决定怎么说。
+    """
+    hit: list[str] = []
+    basis: dict[str, str] = {}
+    for word in cfg_words:
+        got = answered.get(word)
+        if got is not None:
+            if got["hit"]:
+                hit.append(word)
+                basis[word] = got.get("basis") or word
+        elif word in detected:
+            # 模型这条没答（漏写、kind 填错、整格没给）：按老判据算，别让它白丢一次命中。
+            hit.append(word)
+            basis[word] = word
+    return hit, basis
+
+
 def match(perception: dict, config: dict, captured_at: str | None = None,
           *, tz: str | None = None, lang: str = "") -> dict:
     """感知结果 + 用户配置 → 命中/时间窗/告警建议。
@@ -1385,8 +1498,16 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     focus_cfg = dedupe_labels(raw_focus)
     mute_cfg = dedupe_labels(raw_mute)
     detected = dedupe_labels(perception.get("detected_events") or [])
-    focus_hit = [e for e in detected if e in focus_cfg]
-    mute_hit = [e for e in detected if e in mute_cfg]
+    # 命中按**模型给的判定**收，模型没答的那条退回字符串比对 —— 退回的方向是「不丢原来
+    # 能中的」：字符串比对在今天本来就是唯一判据，模型漏答一条规则时不能反而把原来会中的
+    # 判成不中。收进 focus_hit 的是用户自己写的那条（不是规范词），他配的是什么就看到什么，
+    # 规范词只出现在依据那一格里。
+    answered: dict[str, dict[str, dict]] = {}
+    for kind in ("focus", "mute"):
+        answered[kind] = {h["rule"]: h for h in (perception.get("rule_hits") or [])
+                          if h.get("kind") == kind}
+    focus_hit, focus_basis = _hit_rules(focus_cfg, detected, answered["focus"])
+    mute_hit, mute_basis = _hit_rules(mute_cfg, detected, answered["mute"])
     tir = in_time_range(captured_at, cfg.get("time_range"), tz)
     # 关键词要拿**归一前**的原始列表去认：起雾、反光这些写法千奇百怪（「镜头起雾」「有雾」），
     # 归一/过滤后再猜等于永远猜不中，宏视直传的「镜头起雾」会被静默丢掉。
@@ -1395,7 +1516,8 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     # 括弧里放时段：这句会拼成「…不在检测时间段 当天 22:00 至次日 08:00 内」那种两个「内」叠在一起
     # 的读法，跨天串本身已经带了「当天」。
     out_of_window = f"拍摄时间不在检测时间段内（{tr_text(tr)}）"
-    mute_text = f"命中勿扰事件：{'、'.join(mute_hit)}"
+    mute_text = (f"命中勿扰事件：{'、'.join(mute_hit)}"
+                 f"{_basis_suffix(mute_hit, mute_basis)}")
 
     if not perception.get("has_valuable_target"):
         # 文档 5.2.4.2 第二类勿扰落在这一格：用户说「起雾/反光/风吹草动别提醒」，意思是
@@ -1406,7 +1528,7 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
                   if abstract_mute else "画面无有价值目标或有效事件（勿扰兜底）")
     elif focus_hit:
         suggest = True
-        reason = f"命中重点关注事件：{'、'.join(focus_hit)}"
+        reason = f"命中重点关注事件：{'、'.join(focus_hit)}{_basis_suffix(focus_hit, focus_basis)}"
         if mute_hit:
             reason += f"；同时{mute_text}"
         if tir is False:

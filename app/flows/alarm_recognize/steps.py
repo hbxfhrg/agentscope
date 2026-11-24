@@ -166,10 +166,13 @@ async def perceive_image(ctx: dict) -> StepResult:
                                    f"图片件（{a['image_file_id']}），重传一次再推")
     usage: dict = {}
     llm = pp.llm_args("perceive_image", tier=a.get("model_tier") or "")
-    region = (a["config"] or {}).get("region")
+    cfg = a["config"] or {}
+    region = cfg.get("region")
     try:
         p = await core.perceive(image_url, region=region, usage_out=usage,
-                                  lang=core.normalize_lang(a.get("lang")), **llm)
+                                  lang=core.normalize_lang(a.get("lang")),
+                                  # 命中判定交给这一次调用：带规则才追加那段附加句
+                                  rules=cfg, **llm)
     except ec.AlarmError as e:
         # 三次都没出合规结果 = 三次真打了模型。桶在调用方手里，异常照样把钱留在原地。
         return StepResult.fail(e.as_text(), valuetype="json", data=billed(usage))

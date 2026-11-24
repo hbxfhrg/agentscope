@@ -98,7 +98,7 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
   <p class="sub">你们只需要接两个 HTTP 接口：一个把用户说的人话换成告警规则，一个把一帧抓图换成「这一帧看到了什么」。<br>
      这份稿子按这两个接口讲，中间插的报文全部是真跑出来的原文，不是照着文档写的示意。</p>
   <div class="meta">
-    <span>代码口径 fc19cd7a36d4（2026-11-24 本机现算，已提交）；上一版 f286bf8e52dc（11-20 那两节能力口径）</span>
+    <span>代码口径 4656cbeb7e80（2026-11-24 本机现算，已提交，本机与宏视测试 ECS 同一枚）；上一版 fc19cd7a36d4（11-24 上午），再上一版 f286bf8e52dc（11-20 那两节能力口径）</span>
     <span>报文为 2026-11-18 本机实跑原文</span>
     <span>接口二的识别报文这次是<b>真打模型</b>跑出来的（产生了调用费，也带回了 token 读数）；接口一的对话报文仍是打桩链</span>
     <span>要你们今天定的：5 件</span>
@@ -120,7 +120,7 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
   <div class="speak">
     <ol>
       <li><b>两个接口。</b>配置接口 <code>POST /api/ai/intent</code>：APP 里用户怎么说的，我们换成一份结构化规则（场景、关注事件、勿扰事件、时间段、区域）。告警接口 <code>POST /api/ai/recognize</code>：你们推一帧抓图，我们回这一帧看到了什么、命中了这份规则的哪几条。</li>
-      <li><b>告警接口有两种用法，你们挑一种。</b>请求里不带 <code>callback_url</code> 就同步等结果（默认最多等 90 秒，可调）；带上就立刻回一个「已受理」，结果跑完后我们 POST 推给你们，任何时候也可以按 <code>event_id</code> 主动查。</li>
+      <li><b>告警接口有两种用法，你们挑一种。</b>请求里不带 <code>callback_url</code> 就同步等结果（默认最多等 90 秒，可调）；带上就立刻回一个「已受理」，结果跑完后我们 POST 推给你们，任何时候也可以按 <code>event_id</code> 主动查。<b>没带 <code>event_id</code> 的那几条，凭回包里的 <code>task_id</code> 查</b>——对账、轮询、取消都在第 5 节那四条口上。</li>
       <li><b>「这条要不要弹通知」的最终决定在你们那边。</b>我们只给事实（看到了哪些事件、命中了关注还是勿扰、拍摄时间在不在时段内）加一个建议位 <code>suggest_alarm</code>，不替你们的规则引擎排优先级——这是需求文档 §5.4.1 划的边界。</li>
     </ol>
   </div>
@@ -154,7 +154,7 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
   <table>
     <thead><tr><th>字段</th><th>类型</th><th>必填</th><th>说明</th></tr></thead>
     <tbody>
-      <tr><td><code>message</code></td><td>string</td><td>是</td><td>用户原话，<b>最长 200 字</b>（中文一个字算一个，标点也算）；反问之后就是用户对反问的回答；点「确认」按钮时可以直接传「确认」。超了就在登记之前拦下：HTTP 400 + <code>code:"FIELD_MISSING"</code>，<code>error</code> 里点明「字段 message 超过 200 字上限（本次 N 字）」，一次模型都不打。这个上限不是随手取的——我们手上 16 条真实配置需求的中位数是 21 字、最长的一条 32 字，200 字留了六倍余量，够一句话把场景、时段、多个事件、区域说全；再长就不是在描述一条规则了（那一段是要原样进提示词的，几千 token 白烧）</td></tr>
+      <tr><td><code>message</code></td><td>string</td><td>是</td><td>用户原话，<b>最长 200 字</b>（中文一个字算一个，标点也算）；反问之后就是用户对反问的回答；点「确认」按钮时可以直接传「确认」。超了就在登记之前拦下：HTTP 400 + <code>code:"FIELD_MISSING"</code>，<code>error</code> 里点明「字段 message 超过 200 字上限（本次 N 字）」，一次模型都不打。<b>给空串也是同一种错</b>（11-24 起）：400 +「字段 message 不能为空」，不再放进流程里报一个内部字段名。这个上限不是随手取的——我们手上 16 条真实配置需求的中位数是 21 字、最长的一条 32 字，200 字留了六倍余量，够一句话把场景、时段、多个事件、区域说全；再长就不是在描述一条规则了（那一段是要原样进提示词的，几千 token 白烧）</td></tr>
       <tr><td><code>session_id</code></td><td>string</td><td>否</td><td>不传我们会生成一个并在回包里给出。同一轮对话请复用同一个，换了就等于重新开始</td></tr>
       <tr><td><code>action</code></td><td>string</td><td>否</td><td><code>confirm</code> = 确认保存。不给也行，<code>message</code> 命中「确认 / 保存 / 确定 / 是 / ok」同样算确认</td></tr><tr><td><code>lang</code></td><td>string</td><td>否</td><td><b>11-19 起新增的一格</b>：这一轮<b>给人看的文字</b>用哪种语言 —— <code>cn</code>（默认）/ <code>cht</code> / <code>en</code> / <code>ja</code> / <code>ko</code> / <code>ru</code> / <code>uk</code> / <code>es</code> / <code>pt</code> / <code>fr</code> / <code>de</code> / <code>ita</code> / <code>id</code> / <code>th</code> / <code>vi</code> / <code>ar</code> / <code>fa</code> / <code>pl</code> / <code>tr</code> / <code>hu</code> / <code>ro</code> / <code>kd</code> / <code>cs</code> / <code>sk</code> —— 共 24 个，<b>就是你们系统里那套语言码</b>（<code>cn</code> 简体、<code>cht</code> 繁体、<code>ita</code> 意大利、<code>kd</code> 丹麦）；另外 <code>zh</code>→<code>cn</code>、<code>it</code>→<code>ita</code>、<code>da</code>→<code>kd</code>、<code>zh-tw</code>/<code>zh-hant</code>→<code>cht</code>、<code>pt-br</code>→<code>pt</code> 这些写法我们也认。<b>不传就是中文，发给模型的文字与今天逐字节相同</b>；拼错或不认的值按「这次没带」处理，不会因为一个文案参数把整条需求判成入参错误，实际生效值由响应里的 <code>lang</code> 回显。<b>这一格只管文案，不管取值</b>：<code>scene</code> / <code>focus_events</code> / <code>mute_events</code> 以及追问给出的候选项，仍然是配置清单里的中文原词——那些词同时是你们回传时要精确比对的键，翻译了就对不上。同一会话的第二轮不必重传：我们按上一行的生效语言继续（英文第一轮、中文第二轮追问那种漂已经钉在测线里）。<b>服务端没有任何默认语言配置</b>（设置中心和租户表里都没有这一格）：要非中文，每次请求都得带 <code>lang</code>。唯一的例外是<b>同一会话的第二轮</b>——你们只回一句答案、不带 <code>lang</code> 时，我们沿用它第一轮那门语言；换个 <code>session_id</code> 就不继承了。</td></tr>
       <tr><td><code>wait_secs</code></td><td>int</td><td>否</td><td>同步等结果的秒数，1~120，默认 60。超时不回错误，回 <code>status:"running"</code> + <code>task_id</code>，你们接着查</td></tr>
@@ -445,7 +445,7 @@ HTTP 200
     <thead><tr><th>字段</th><th>类型</th><th>空值</th><th>口径</th></tr></thead>
     <tbody>
       <tr><td><code>scene</code></td><td>string</td><td>「未提及」</td><td>值域 10 个场景（附录）。用户没说就按「未提及」回，落进规则时由前端或你们决定用不用</td></tr>
-      <tr><td><code>focus_events</code></td><td>string[]</td><td>空数组</td><td>重点关注事件。<b>11-23 起不再有事件值域</b>：画面里识别得出什么就能关注什么，「火焰出现」「叉车进场」「货物倒塌」都是合法写法，我们不再拿一份清单把陌生标签削掉或拒收。<b>这一份是识别对象开放之后的新口径</b>，之前你们见过的「取值只能在 7 个事件里」作废，那 7 个今天只是写法示例（附录那份），用来统一同名事件的叫法。仍然会 400 的只剩没法比对的写法：空项、非文本、超过 12 个字、条数超过 20。首尾空白、全角写法和重复项我们顺手补正、合并，不算错</td></tr>
+      <tr><td><code>focus_events</code></td><td>string[]</td><td>空数组</td><td>重点关注事件。<b>11-23 起不再有事件值域</b>：画面里识别得出什么就能关注什么，「火焰出现」「叉车进场」「货物倒塌」都是合法写法，我们不再拿一份清单把陌生标签削掉或拒收。<b>这一份是识别对象开放之后的新口径</b>，之前你们见过的「取值只能在 7 个事件里」作废，那 7 个今天只是写法示例（附录那份），用来统一同名事件的叫法。仍然会 400 的只剩没法比对的写法：空项、非文本、超过 12 个字。首尾空白、全角写法和重复项我们顺手补正、合并，不算错。<b>条数超过 20 不报错</b>：只留前 20 条，多出来的就地丢掉（和上面那三类不一样，那是写法本身没法比对）</td></tr>
       <tr><td><code>mute_events</code></td><td>string[]</td><td>空数组</td><td>勿扰事件，同一把尺子；这一格另外<b>收环境/画面质量类的说法</b>（起雾、反光、风吹晃动…），那是文档 §5.2.4.2 的第二类勿扰，不算笔误。两类都不沾的词才 400。允许和 <code>focus_events</code> 重合，重合时 <code>confirm_text</code> 会点明「同时写在关注与勿扰里，命中关注时勿扰不压提醒」，接口二也把两边命中都回给你并说明冲突</td></tr>
       <tr><td><code>mute_abstract</code></td><td>bool</td><td>false</td><td>用户说「起雾、反光、有人就不提醒」这类不带事件名的勿扰意图时置 true</td></tr>
       <tr><td><code>time_range</code></td><td>{start,end,cross_day}</td><td>null</td><td>「HH:MM」两个时刻，<b>小时和分钟都要两位</b>；<b>start &gt; end 表示跨天</b>（<code>cross_day:true</code> 就是这个）。<b>你们推报警时只填 start / end</b>；<code>cross_day</code> 是我们在配置返回里补的展示格，随 start / end 现算，回传了也一律不看、不参与判定。全天不限制时整格为 null。写法上请一律补零（<code>8:00</code> 我们会补成 <code>08:00</code> 再用）：这一对钟点是按字符串比的，少一个 0 不是难看而是<b>判反</b>——<code>22:00~8:00</code> 会被读成不跨天、凌晨算窗外（夜窗少一半），<code>8:00~18:00</code> 会被读成跨天、凌晨和深夜都算窗内。<code>25:00</code>、<code>9:5</code> 这种补不出唯一值的，登记前直接 400</td></tr>
@@ -521,7 +521,7 @@ HTTP 200
   <table>
     <thead><tr><th>字段</th><th>类型</th><th>必填</th><th>说明</th></tr></thead>
     <tbody>
-      <tr><td><code>image_url</code></td><td>string</td><td>是</td><td>抓图地址。<b>由我方下载后再转 base64 内联送模型</b>，所以 OSS 的内网端点（<code>oss-cn-xxx-internal</code>）也能用，条件是部署所在与 bucket 同地域；单张上限 8 MB。取不到就是 <code>IMAGE_UNAVAILABLE</code>（预签名过期、防盗链、跨地域内网不可达都算这一类），不会报成模型调用失败，也不会打模型。签名有效期要多长见第 3 节第 2 条</td></tr>
+      <tr><td><code>image_url</code></td><td>string</td><td>是</td><td>抓图地址。<b>由我方下载后再转 base64 内联送模型</b>，所以 OSS 的内网端点（<code>oss-cn-xxx-internal</code>）也能用，条件是部署所在与 bucket 同地域；单张上限 8 MB。取不到就是 <code>IMAGE_UNAVAILABLE</code>（预签名过期、防盗链、跨地域内网不可达都算这一类），不会报成模型调用失败，也不会打模型。签名有效期要多长见第 3 节第 2 条。<b>这一格给空串和缺这一格是同一种错</b>：11-24 起 <code>""</code> 在门口就 400 + <code>FIELD_MISSING</code>，句子是「字段 image_url 不能为空」——以前空串会被放进流程，回 200 且原因里写一个你们契约里没有的内部字段名</td></tr>
       <tr><td><code>event_id</code></td><td>string</td><td>建议必给</td><td>你们这边的报警事件号，用来去重和回调对账。≤118 个 ASCII 字符（第 3 节第 3 条）</td></tr>
       <tr><td><code>device_id</code></td><td>string</td><td>否</td><td>设备号，回显在 <code>result.device_id</code>，对账用；长度没有上限要求，也不占用我们内部的会话列——那一列只留给配置链的一轮对话</td></tr>
       <tr><td><code>captured_at</code></td><td>string</td><td>否</td><td>拍摄时间，ISO 8601。带不带时区偏移决定时间段判断准不准，是第 3 节第 4 条</td></tr>
@@ -700,7 +700,7 @@ HTTP 200
   "error": null,
   "code": "SUCCESS"
 }</pre></div>
-    <p class="cap">结果就绪后，我们 POST 到这个地址的原文。外层固定 8 个键（成功的那一条多一个 <code>usage</code>），业务字段全在 <code>result</code> 里：</p>
+    <p class="cap">结果就绪后，我们 POST 到这个地址的原文。外层是 <b>7 个键 + 按条结算的流程多 1 个 <code>usage</code>，共 8 个</b>（<code>usage</code> 这一格跟着<b>流程</b>走、不分成败：这一条流程是给你们按条对账的，所以跑失败的也带账 —— 那几遍真花掉的调用要能对上），业务字段全在 <code>result</code> 里：</p>
     <div class="codebox"><pre>POST https://alarm-gw.hongshi.example/api/ai/alarm/callback
 
 {
@@ -941,9 +941,9 @@ HTTP 200
       码的名字和动作是我们定的，<b>要不要按这四行写兜底请你们点头</b>——你们的兜底表是按七类评审的，多出来的行得你们认了才算数。
     </div>
     <div class="callout warn">
-      <b>表外只剩一种情况，先说清楚：钥匙不对时的 401 / 403 现在不走这套信封。</b>
-      鉴权失败回的是框架那份 <code>{"detail": "Invalid or missing API key."}</code>（401；拿租户钥匙走后台口是 403），体里<b>没有</b> <code>ok</code>、也没有 <code>code</code>。
-      这不是漏写：这一层挡在业务路由之前，把它并进来要同时改全站所有接口（含我们自己后台那批），所以我们没有擅自动它。<b>要你们定一句</b>：401/403 要不要也并成同一套五个键——要，我们改，改完这一格也进表；不要，你们这侧对 401/403 就按 HTTP 状态码分支、<code>ok</code> 那条判据只管 200 那些包。
+      <b>表外只剩一类情况，先说清楚：没进业务路由的那几种拒绝不走这套信封。</b>
+      钥匙没带或不对（401）、拿租户钥匙走我们后台面或那五条排障面（403）、路径或方法不对（404 / 405）、按 <code>task_id</code> 查不到那条任务（404），回的都是框架那份 <code>{"detail": "…"}</code>，体里<b>没有</b> <code>ok</code>、也没有 <code>code</code>。
+      这不是漏写：这一层挡在业务路由之前，把它并进来要同时改全站所有接口（含我们自己后台那批），所以我们没有擅自动它。<b>要你们定一句</b>：这几种要不要也并成同一套五个键——要，我们改，改完这一格也进表；不要，你们这侧对非 2xx 就按 HTTP 状态码分支、<code>ok</code> 与 <code>code</code> 那两条判据只管 200 那些包。<b>判据写成两句就够用：先看 HTTP 码，200 才读 <code>code</code>；非 2xx 且拿不到 <code>code</code> 时读 <code>detail</code>。</b>
     </div>
   </div>
 
@@ -961,16 +961,13 @@ HTTP 200
   "error": "入参不符合约定：缺少必要字段 image_url",
   "code": "FIELD_MISSING"
 }</pre></div>
-    <p class="cap">类型不对走同一条路（<code>wait_secs</code> 传了字符串）：区别只在 <code>error</code> 文案里点出是哪个字段。</p>
-    <div class="codebox"><pre>HTTP 400
-
-{
-  "ok": false,
-  "valuetype": "json",
-  "data": null,
-  "error": "入参不符合约定：字段 wait_secs 不合约定（Input should be a valid number, unable to parse string as a number）",
-  "code": "FIELD_MISSING"
-}</pre></div>
+    <p class="cap">类型不对走同一条路，但<b>句子整份是中文的</b>——括号里不再是框架那句英文，而是「要什么、本次给了什么」。下面五条是 11-24 在本机活服务上逐条打出来的原文：</p>
+    <div class="codebox"><pre>字段 wait_secs 要的是数字，本次给的值读不成数字（'abc'）
+字段 config 类型不对：这一格要的是对象（花括号那种键值结构），不是文本或数组，本次给的是文本
+字段 config.focus_events 类型不对：这一格要的是数组（一组值，用方括号括起来），本次给的是文本
+字段 config.regions.0.bbox 个数不够（要 4 个，本次 3 个）
+字段 model_tier 只能填 high / mid / low（本次 'medium'）</pre></div>
+    <div class="callout"><b>有一条要提醒：数字写成字符串是被接受的，不是错误。</b><code>"wait_secs": "30"</code> 实测照常跑完并回 <code>SUCCESS</code>（框架按数字读进去了），<code>bbox</code> 里写 <code>"0"</code> 也一样。<b>只有读不成数字的那一种才拒</b>。所以这一格别指望「传字符串一定报错」来当自检信号；<code>bbox</code> 那格仍然要四个数、<code>x1&lt;x2</code> 且 <code>y1&lt;y2</code>，少一个就是上面那条 400。</div>
     <p class="cap">规则写法不合形状也是同一条路（11-23 起这一格拦在<b>登记之前</b>）：<code>focus_events</code> 里出现没法比对的写法（空项、非文本、超过 12 字的句子）直接 400 并点出是哪一条；<b>陌生标签不再是被拒的理由</b>。</p>
     <div class="codebox"><pre>POST /api/ai/recognize        X-API-Key: ***
 
@@ -1011,7 +1008,7 @@ HTTP 400
 }</pre></div>
     <div class="callout ok">
       入参没给对只有这一套形状：状态码 400，<code>code</code> 统一 <code>FIELD_MISSING</code>，<code>error</code> 是人话，字段名写在文案里；不会再出现框架 422 那种 <code>detail</code> 数组，客户端只有一条解析分支。
-      括号里那串是框架原始 <code>msg</code>，留着是为了你们改了字段名我们能对上号；解析请只读 <code>ok</code> / <code>code</code>，别去 <code>split</code> 这句文案。
+      括号里那一串<b>不是框架的原始英文句子</b>：11-24 起这一层逐类翻成了中文，写的是「这一格要什么、本次给了什么」（数字读不成、要 4 个数给了 3 个、只能填 high / mid / low…），我方自己那条规则（时段要 <code>HH:MM</code>、框要 <code>x1&lt;x2</code> 且 <code>y1&lt;y2</code>、区域提示不超 200 字）原样留在括号里。解析请只读 <code>ok</code> / <code>code</code>，别去 <code>split</code> 这句文案 —— 文案会为了让人看懂而改，改了就不能当条件用。
       接口一、接口二，以及站内所有 POST/PUT 的校验失败都是这一套，OpenAPI 里也只描述这一套。
     </div>
   </div>
@@ -1036,7 +1033,7 @@ HTTP 200
     <p class="legend">前三格和同步回执、异步受理回执里的是同一个数（同一处代码算出来的，不会两处不一致）；<code>worker_slots</code> 是我们当前吃这条链的并发上限，你们的推图速率按它和 <code>throttle</code> 调。<b>样例里这个 2 是跑这份报文时那套临时夹具的池大小</b>，生产环境的 worker 数由我们的部署配置给，联调时以接口实际回的值为准——11-18 另起一个不走夹具的服务真打了一次 curl，那一格回的是 3。这是给「只走异步」那套用法兜底的，不是必须轮询的接口——积压到告警线（我们侧配置项，默认 20 条）以上 <code>throttle</code> 才置 true。要不要按它做自适应推图，等第 4 节第 3 份材料跑出真实耗时再定。</p>
   </div>
 
-  <h3>输出里的业务字段<span class="tagline">同步回执的 <code>data</code>、回调体的 <code>result</code>、查询出口的 <code>result</code>，都是这同一份 17 格；末尾两格是尺寸回显，倒数第三格是这一帧实际跑的型号</span></h3>
+  <h3>输出里的业务字段<span class="tagline">同步回执的 <code>data</code>、回调体的 <code>result</code>、查询出口的 <code>result</code>，都是这同一份；声明是 <b>18 格</b>（末尾那格是 <code>display</code>），<b>不带 <code>lang</code> 时出现 17 格</b> —— 那一份报文里就是没有 <code>display</code> 这个键，不是回了一个空值</span></h3>
   <table>
     <thead><tr><th>字段</th><th>类型</th><th>口径</th></tr></thead>
     <tbody>
@@ -1046,8 +1043,8 @@ HTTP 200
       <tr><td><code>scene</code></td><td>string</td><td>模型判定的场景；<b>不在 10 个值域内时统一归为「其他」</b>，不会返回一个你们没见过的场景名</td></tr>
       <tr><td><code>has_valuable_target</code></td><td>bool</td><td>这一帧里有没有值得看的主体（人、车、宠物、包裹）。「起雾了、反光了、画面在晃」这类不带事件名的勿扰全靠它承接</td></tr>
       <tr><td><code>detected_events</code></td><td>string[]</td><td>这一帧看到的事件，<b>识别出什么就回什么，不再削成 7 个</b>；写法没法比对的（空、非文本、超 12 字）不进来，改到下一格去说</td></tr>
-      <tr><td><code>focus_hit</code></td><td>string[]</td><td><code>detected_events</code> 与请求 <code>config.focus_events</code> 的交集。没带 config 就是空数组</td></tr>
-      <tr><td><code>mute_hit</code></td><td>string[]</td><td>同上，对 <code>mute_events</code> 取交集。允许和 <code>focus_hit</code> 同时非空</td></tr>
+      <tr><td><code>focus_hit</code></td><td>string[]</td><td><b>你们设的那几条关注里，这一帧成立的是哪几条</b>——回的是<b>你们配置里的原话</b>。11-24 起由模型按语义判，不再比字符串：写「人员经过」、画面报「人员出现」也算命中，依据写在 <code>business_reason</code> 的「（依据：…）」里。没带 config 就是空数组。<b>下游别拿这一格与 <code>detected_events</code> 求交集</b>，那是旧做法，会把新判出来的命中筛掉</td></tr>
+      <tr><td><code>mute_hit</code></td><td>string[]</td><td>同上，对 <code>mute_events</code> 判。允许和 <code>focus_hit</code> 同时非空</td></tr>
       <tr><td><code>targets</code></td><td>object[]</td><td>每个目标三格，各管一件事：<code>label</code> 是什么、<code>bbox</code> 在画面哪儿、<code>confidence</code> 有多大把握。<b><code>bbox</code> 是位置，<code>confidence</code> 是把握度，两者都落在 0~1 但没有任何换算关系</b>。<code>bbox</code> = <code>[x1,y1,x2,y2]</code> 四个比例值（左上角 0,0、右下角 1,1，4 位小数），乘上你们自己的显示宽/高就是像素框。请求里带了 <code>config.regions</code> 时，每个目标再多两格：<code>in_region</code>（布尔，中心点是否落在任一区域内）与 <code>in_region_names</code>（命中的区域名，按你们配置区域的顺序，没命中就是空数组）；没带 <code>regions</code> 时这两格不出现</td></tr>
       <tr><td><code>summary</code></td><td>string</td><td>一句话描述这一帧。缺了会直接判失败（<code>FIELD_MISSING</code>），不会出现空串糊过去</td></tr>
       <tr><td><code>rationale</code></td><td>string</td><td>判断依据（看到了什么线索）。模型没给时为空串</td></tr>
@@ -1059,7 +1056,7 @@ HTTP 200
     </tbody>
   </table>
   <div class="callout warn">
-    <b><code>dropped_events</code> 这一格从回包里撤掉了，输出字段现在是 17 格。</b>它最初是「被值域削掉的标签」的回显；11-23 标签放开值域之后改成「写法没法比对的原文」，接着查了 dev 库最近 200 条真任务加当天 12 次真机识别——<b>这一格一次都没有非空过</b>。契约里留一个恒为空的字段没有价值，所以整格下掉。
+    <b><code>dropped_events</code> 这一格从回包里撤掉了：业务字段声明 18 格，不带 <code>lang</code> 的那份报文里出现 17 格。</b>它最初是「被值域削掉的标签」的回显；11-23 标签放开值域之后改成「写法没法比对的原文」，接着查了 dev 库最近 200 条真任务加当天 12 次真机识别——<b>这一格一次都没有非空过</b>。契约里留一个恒为空的字段没有价值，所以整格下掉。
     畸形写法（空串、非文本、超过 12 个字的整句话、超过 20 条多出来的）仍然就地丢弃，只是不再单独回显；真出现时任务详情里的 <code>rationale</code> 和 <code>summary</code> 还是模型原话，排障不缺信息。<b>如果你们已经在解析这一格，把那段删掉就行</b>：它此前恒为空数组，删掉不会改变任何判断分支。
   </div>
   <div class="callout">
@@ -1236,6 +1233,28 @@ HTTP 200
 </section>
 
 <section id="g">
+  <h2><span class="no">5</span>任务口：按 <code>task_id</code> 做的四件事</h2>
+  <p>接口一、接口二每次回包都带 <code>task_id</code>，这一组就是拿它做后续动作的。它不算第三个业务接口，但对账、轮询、取消都在这上面，所以这一版起写进契约。</p>
+  <table>
+    <thead><tr><th>口</th><th>用途</th><th>回包 <code>data</code></th><th>实测（11-24 本机活服务）</th></tr></thead>
+    <tbody>
+      <tr><td><code>GET /api/ai/tasks</code></td><td>列<b>你们这一家</b>的任务。可选：<code>type</code>、<code>status</code>、<code>limit</code>（默认 50）、<code>offset</code></td><td><code>total</code>（这一家共多少条，不是本页行数）、<code>items</code>、<code>counts</code>（按状态各几条）</td><td>五键 + <code>code:"SUCCESS"</code>；<code>items[0]</code> 是下面那 19 格</td></tr>
+      <tr><td><code>GET /api/ai/tasks/{task_id}</code></td><td>一条任务的状态与账</td><td>19 格：<code>task_id</code> <code>flow_type</code> <code>biz_key</code> <code>session_id</code> <code>user_id</code> <code>tenant_id</code> <code>status</code> <code>attempt</code> <code>max_attempts</code> <code>priority</code> <code>suspend_step</code> <code>error</code> <code>callback_status</code> <code>callback_code</code> <code>usage</code> <code>created_at</code> <code>started_at</code> <code>finished_at</code> <code>elapsed_ms</code></td><td>同上；<b>不带</b> <code>input</code>/<code>result</code>/<code>trace</code> 那五格（见下）</td></tr>
+      <tr><td><code>GET /api/ai/tasks/{task_id}/result</code></td><td>取这条任务的<b>成品结果</b></td><td><code>task_id</code> <code>flow_type</code> <code>status</code> <code>result</code>；跑成了却空时多一格 <code>note</code> 说明为什么</td><td>4 格；<code>result</code> 与回调体里那份<b>同一个算法</b>，两边不会漂</td></tr>
+      <tr><td><code>POST /api/ai/tasks/{task_id}/cancel</code></td><td>取消一条还在排队/在跑的；已终态的不改、也不报错</td><td><code>task_id</code>、<code>status</code></td><td>2 格</td></tr>
+    </tbody>
+  </table>
+  <div class="callout">
+    <b>这一版起这四条口的成功回包补齐了 <code>code</code>（值 <code>SUCCESS</code>），和两个业务口同一套判据。</b>此前那一份只有四个键、没有 <code>code</code>——按 <code>code</code> 分支的客户端在这里会读到空值，看着像「服务答了但没分类」。<br>
+    <b>查不存在、或不属于你们那条任务的号，回 404 + <code>{"detail":"任务不存在: …"}</code></b>：那是框架那份、没有 <code>code</code> 键，和 401/403/405 同一类。判据两句就够：HTTP 200 才按 <code>code</code> 走；非 2xx 且拿不到 <code>code</code> 时按 <code>detail</code> 兜底。
+  </div>
+  <div class="callout warn">
+    <b>这五条对你们的 <code>qk-</code> 钥匙关闭，打了回 403：</b><code>/api/ai/tasks/{id}/steps</code>、<code>/api/ai/tasks/{id}/steps/{名称}</code>、<code>/api/ai/tasks/{id}/events</code>、<code>/api/ai/tasks/{id}/stream</code>、<code>/api/ai/runtime</code>。
+    不是遮数据——它们回的是<b>我方流程的内部信息</b>：步骤名（<code>understand</code>、<code>perceive_image</code> 这一类，是我们编排里的节点名）、逐步事件流、以及 worker 的主机名与并发计数。写进对接文档就等于把它变成契约，以后我方改一个节点名、挪一台机器，都成了把你们的兼容打破。
+    同理，<code>GET /api/ai/tasks/{id}</code> 在你们这一侧看不到 <code>input</code>（你们发来的正文回显）、按步骤名组织的 <code>result</code>、<code>background</code>、<code>trace</code>、<code>payload_keys</code> 这五格；<b>要成品走 <code>/result</code></b>。
+  </div>
+  <p class="legend">续跑没关：<code>POST /api/ai/tasks/{id}/resume</code> 照旧可用，「挂在哪一步」在 <code>suspend_step</code> 那一格、「该回什么」在接口一自己的 <code>clarify</code> / <code>confirm_text</code> 里，所以配规则那条链路不需要上面任何一条排障面。<b>另外要说清：这套编排没有「只重跑中间某一步」的接口</b>——续跑是整条任务从挂起那一步接着走，不是按步重放。</p>
+
   <h2><span class="no">附</span>值域、约定与出处</h2>
 
   <h3>值域<span class="tagline">都是代码默认值，除最后四行（写死的条数/字数上限与环境类词表）外运行期从设置中心热读，你们给新口径后改配置不改代码</span></h3>

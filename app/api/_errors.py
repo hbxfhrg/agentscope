@@ -31,6 +31,37 @@ _MISSING = "missing"
 _TOO_LONG = "string_too_long"
 _TOO_SHORT = "string_too_short"
 
+#: pydantic 那几句英文 → 对客那一句中文。逐类列出来而不是只兜一句，是因为漏一条就会在整份
+#: 中文报文里冒出一句英文。**枚举要从真请求那条路取**（``RequestValidationError.errors()``），
+#: 不能只在模型层 ``Model(**bad)`` 试：同一种错两层名字不一样，见下面那条注释。
+#: 其中 ``region_limit`` 这类自定义校验本来就写中文，走不到这张表。
+_TYPE_TEXT = {
+    "string_type": "文本",
+    "list_type": "数组（一组值，用方括号括起来）",
+    "dict_type": "对象（花括号那种键值结构），不是文本或数组",
+    # 同一个「对象传成了别的」在两层是两个名字：直接 ``Model(**bad)`` 报 ``model_type``，
+    # 走 FastAPI 的 body 校验报 ``model_attributes_type``。11-24 那条测线先只按模型层枚举，
+    # 结果客户真打的那一条路漏在表外 —— 两个都收，别指望只有一个。
+    "model_type": "对象（花括号那种键值结构），不是文本或数组",
+    "model_attributes_type": "对象（花括号那种键值结构），不是文本或数组",
+    "int_type": "整数",
+    "float_type": "数字",
+    "bool_type": "true / false",
+}
+
+#: 「给了个数字读不出来的字符串」这一类单独列：句子要带**本次那个值**，
+#: 而不是「类型不对 + 本次给的是文本」两段拼起来 —— 11-24 第一版就是那么拼的，
+#: 实测出来的报文读起来是「这一格要的是数字，本次给的值读不成数字，本次给的是文本」，
+#: 同一件事说了两遍，还漏了对方真正要看的那个值。
+_PARSE_TEXT = {"float_parsing": "数字", "int_parsing": "整数"}
+
+_KIND_TEXT = {str: "文本", int: "数字", float: "数字", bool: "true/false",
+              list: "数组", dict: "对象", type(None): "空"}
+
+
+def _kind(value: object) -> str:
+    return _KIND_TEXT.get(type(value), type(value).__name__)
+
 
 def _field(err: dict) -> str:
     """``loc`` 去掉框架放的前缀（body/query/path/header），拼成调用方看得懂的名字。"""
@@ -40,25 +71,61 @@ def _field(err: dict) -> str:
 
 def _describe(err: dict) -> str:
     name = _field(err)
-    if err.get("type") == _MISSING or str(err.get("msg", "")).lower().startswith("field required"):
+    t = err.get("type")
+    ctx = err.get("ctx") or {}
+    raw = err.get("input")
+    if t == _MISSING or str(err.get("msg", "")).lower().startswith("field required"):
         return f"缺少必要字段 {name}"
-    if err.get("type") == _TOO_LONG:
+    if t == _TOO_LONG:
         # 框架那句是英文的 "String should have at most 200 characters"，直接抄进对客
         # 句子会让中文报文里冒出一句英文；上限和本次字数都报出来，改的人不用再数一遍。
-        limit = (err.get("ctx") or {}).get("max_length")
-        raw = err.get("input")
+        limit = ctx.get("max_length")
         used = f"（本次 {len(raw)} 字）" if isinstance(raw, str) else ""
         return f"字段 {name} 超过 {limit} 字上限{used}"
-    if err.get("type") == _TOO_SHORT:
+    if t == _TOO_SHORT:
         # 同上，框架那句是英文的 "String should have at least 1 character"。这一类现在只有
         # 「必填格给了空串」用到（message、image_url 都只设 min_length=1），所以说人话：
         # 空串不是「短」，是根本没填 —— 报成「至少 1 个字符」对方会以为自己填了但不够长。
-        low = (err.get("ctx") or {}).get("min_length") or 1
-        raw = err.get("input")
+        low = ctx.get("min_length") or 1
         if low <= 1 and not (isinstance(raw, str) and raw.strip()):
             return f"字段 {name} 不能为空"
         return f"字段 {name} 太短（至少 {low} 字）"
-    return f"字段 {name} 不合约定（{err.get('msg')}）"
+    if t == "too_short" and ctx.get("field_type") == "List":
+        # bbox 只给了 3 个数这一类：框架那句是 "List should have at least 4 items …"。
+        # 把「要几个、本次几个」都写出来，改的人不用回头数。
+        return f"字段 {name} 个数不够（要 {ctx.get('min_length')} 个，本次 {ctx.get('actual_length')} 个）"
+    if t == "too_long" and ctx.get("field_type") == "List":
+        return f"字段 {name} 个数超了（上限 {ctx.get('max_length')} 个，本次 {len(raw or [])} 个）"
+    if t in ("greater_than", "greater_than_equal", "less_than", "less_than_equal"):
+        bound = ctx.get("ge", ctx.get("gt", ctx.get("le", ctx.get("lt"))))
+        word = "不能小于" if t.startswith("greater") else "不能大于"
+        return f"字段 {name} 超出范围（{word} {bound}，本次 {raw}）"
+    if t == "string_pattern_mismatch":
+        # 候选值从 pattern 里抽（^(?:high|mid|low)$ 这种），抽不出来就只说「取值不合约定」，
+        # 不把正则原样吐给客户 —— 那等于让对方读我们的元字符。
+        # 剥的顺序不能图省事用 strip("()")：那句对 `^(?:high|mid|low)$` 两头都剥不动
+        # （首字符是 ^、尾字符是 $），剩下的 `(high` 与 `low)` 过不了 isalnum，
+        # 11-24 第一版就是这么把「high / mid / low」报成了「只能填 mid」。
+        inner = str(ctx.get("pattern") or "")
+        for mark in ("^", "$", "(?:", "(", ")"):
+            inner = inner.replace(mark, "")
+        choices = [c.strip() for c in inner.split("|")
+                   if c.strip() and c.isascii() and c.isalnum()]
+        if choices:
+            return f"字段 {name} 只能填 {' / '.join(choices)}（本次 {raw!r}）"
+        return f"字段 {name} 的写法不合约定（本次 {raw!r}）"
+    if t in _PARSE_TEXT:
+        return f"字段 {name} 要的是{_PARSE_TEXT[t]}，本次给的值读不成{_PARSE_TEXT[t]}（{raw!r}）"
+    if t in _TYPE_TEXT:
+        return f"字段 {name} 类型不对：这一格要的是{_TYPE_TEXT[t]}，本次给的是{_kind(raw)}"
+    # 走到这里的是**我方自定义校验**（PydanticCustomError）：它的 msg 本来就是写给客户看的中文，
+    # 里面带着那条规则本身（时段要 HH:MM、框要 x1<x2 且 y1<y2、区域提示不超 200 字…）。
+    # 这句兜底不能把 msg 换成「本次给的是什么类型」—— 那等于把规则删了，只留下类型。
+    # 判据用「有没有中文」而不是列类型名：新加一条自定义校验不需要回来改这里。
+    msg = str(err.get("msg") or "")
+    if any("\u4e00" <= ch <= "\u9fff" for ch in msg):
+        return f"字段 {name} 不合约定（{msg}）"
+    return f"字段 {name} 不合约定（本次给的是{_kind(raw)}）"
 
 
 def envelope(exc: RequestValidationError) -> dict:

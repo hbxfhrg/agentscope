@@ -499,7 +499,8 @@ func (c *Client) PushAlarm(ctx context.Context, in RecognizeRequest) (*Result, e
 	return &amp;data.Result, nil
 }
 
-// 命中判读建议这么写：事件标签不再限清单，规则比对请锚「规范层」那几个词。
+// 命中判读：11-24 起由模型按语义判，不再比字符串 —— 你们写「人员经过」、画面报「人员出现」也算命中。
+// focus_hit 里回的是你们配置里那条原话，所以判读只看这一格空不空，别再去和 detected_events 求交。
 func ShouldPush(r *Result) bool {
 	// 我们只给建议；最终推不推由你们规则引擎判（文档 §5.4.1 定的分工）。
 	// 关注命中时，勿扰与时段都不会压掉它 —— 两边命中会同时出现在 FocusHit / MuteHit 里。
@@ -858,7 +859,7 @@ func (h *Handler) HandleAlarm(w http.ResponseWriter, r *http.Request) {
   <li><b>别按 <code>business_reason</code> 做判断</b>，它是给人看的一句话（低置信度时还会追加「疑似」那半句）。机器判读用 <code>suggest_alarm</code> / <code>focus_hit</code> / <code>time_in_range</code>。</li>
   <li><b><code>time_in_range</code> 是三态</b>：<code>null</code> 是判不了（没带 <code>captured_at</code>、没配时段、格式认不出、只有日期没时刻），既不是"在窗内"也不是"窗外"。Go 里用 <code>*bool</code>。</li>
   <li><b>钟点必须补零</b>：<code>8:00</code> 我方会补成 <code>08:00</code> 再用，<code>25:00</code> / <code>9:5</code> 直接 400。跨天写 <code>start&gt;end</code>，回传 <code>cross_day</code> 不看。</li>
-  <li><b>事件标签不再限清单</b>，但规则比对请锚规范词（人员出现 / 车辆出现 / 宠物出现 / 包裹出现）；细节写法（行人路过、三轮车停靠）跨帧会漂。</li>
+  <li><b>事件标签不再限清单</b>，而 11-24 起<b>命中也不再比字符串</b>：你们写「人员经过」、画面报「人员出现」照样命中（依据写在 <code>business_reason</code> 里）。<code>focus_hit</code> 装的是<b>你们自己写的那条</b>，所以判读只看它空不空，别再拿它去和 <code>detected_events</code> 求交集 —— 那是旧做法，会把新命中的那些判成不中。</li>
   <li><b><code>dropped_events</code> 本版已撤</b>。如果你们已经在解析它，删掉那段即可 —— 此前恒为空数组，删掉不改变任何判断分支。</li>
   <li><b><code>frame_layout</code> 不再参与处理</b>：拼接图整张按一次算，<code>usage.llm_calls</code> 恒为 1（除回灌重问）。配额和用量按<b>条数</b>算，不用乘片数。</li>
   <li><b>区域坐标只在告警请求里由你们带</b>：配置接口不产坐标（回包的 <code>config</code> 里没有 <code>regions</code>）。要候选框调 <code>POST /api/ai/regions</code>（认上传件 <code>file_id</code>），要 <code>in_region</code> 就得带 <code>config.regions</code>。</li>

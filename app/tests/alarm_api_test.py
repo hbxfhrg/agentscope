@@ -1201,6 +1201,52 @@ class RecognizeContractTest(_AlarmBase):
         self.assertEqual(ok.status_code, 200, ok.text)
         self.assertEqual(ok.json()["code"], ec.SUCCESS)
 
+    async def test_validation_messages_never_leak_english(self) -> None:
+        """两个对客入参模型能打出的每一类校验错，句子都必须是中文。
+
+        11-24 把 ``_describe`` 从「三类本地化 + 其余原样带出框架 msg」改成逐类覆盖，
+        漏的那几类实测在报文里是这样的：``config`` 传字符串 → "Input should be a valid
+        dictionary or instance of AlarmConfig"；``bbox`` 给 3 个数 → "List should have at
+        least 4 items after validation, not 3"；``wait_secs`` 给 -1 → "Input should be
+        greater than or equal to 0"；``model_tier`` 给 medium → 直接把我们的正则吐出去。
+        整份报文是中文的，中间夹一句英文等于让对方猜我们的元字符。
+
+        反向也要钉住：我方自定义校验那句中文里带着**规则本身**（HH:MM、x1<x2、200 字上限），
+        本地化不能把它换成「本次给的是文本」—— 那是把规则删了只剩类型。
+        """
+        english = ("Input should", "should have", "unable to parse", "instance of",
+                   "match pattern", "greater than", "less than", "^(", "(?:")
+        cases = [
+            ({"image_url": "http://x/y.jpg", "config": "y"}, "config", "对象"),
+            ({"image_url": "http://x/y.jpg", "config": {"focus_events": "人员出现"}},
+             "config.focus_events", "数组"),
+            ({"image_url": "http://x/y.jpg", "config": {"regions": [{"bbox": [0, 0, 1]}]}},
+             "config.regions.0.bbox", "个数不够"),
+            ({"image_url": "http://x/y.jpg", "captured_at": 123}, "captured_at", "文本"),
+            ({"image_url": "http://x/y.jpg", "wait_secs": -1}, "wait_secs", "不能小于"),
+            ({"image_url": "http://x/y.jpg", "wait_secs": 999}, "wait_secs", "不能大于"),
+            ({"image_url": "http://x/y.jpg", "model_tier": "medium"}, "model_tier", "high / mid / low"),
+            ({"image_url": "http://x/y.jpg", "wait_secs": "abc"}, "wait_secs", "读不成数字"),
+            ({"image_url": "http://x/y.jpg", "config": {"time_range": {"start": "8:0"}}},
+             "config.time_range.start", "HH:MM"),
+            ({"image_url": "http://x/y.jpg", "config": {"regions": [{"bbox": [0.5, 0.5, 0.2, 0.9]}]}},
+             "config.regions.0.bbox", "x1<x2"),
+            ({"image_url": "http://x/y.jpg", "config": {"region": "区" * 201}},
+             "config.region", "200"),
+        ]
+        for body, field, expect in cases:
+            resp = await self.client.post("/api/ai/recognize", json=body)
+            self.assertEqual(resp.status_code, 400, f"{field} 竟然没在门口拦：{resp.text[:80]}")
+            got = resp.json()["error"]
+            self.assertIn(field, got, f"{field} 的句子没点出是哪一格：{got}")
+            self.assertIn(expect, got, f"{field} 该说「{expect}」：{got}")
+            for frag in english:
+                self.assertNotIn(frag, got, f"{field} 把框架那句英文吐给客户了：{got}")
+            # 本地化不能把同一件事说两遍：11-24 第一版的 float_parsing 那句是
+            # 「要的是数字，本次给的值读不成数字，本次给的是文本」—— 后半句是拼上去的废话，
+            # 而且把对方真正要看的值挤掉了。
+            self.assertLessEqual(got.count("本次"), 1, f"{field} 同一句里说了两遍「本次」：{got}")
+
     async def test_empty_required_field_is_400_with_the_public_name(self) -> None:
         """空串以前放得进来：状态码 200，原因里还写着内部字段名。
 
@@ -1622,6 +1668,130 @@ class StandInRecognizeTest(_AlarmBase):
 # ===========================================================================
 # 登记/保存前的闸门：必备要素、区域、规则（11-23 上午一起收的权，下午放开事件值域）
 # ===========================================================================
+class RuleHitJudgmentTest(_AlarmBase):
+    """命中判定交给模型：客户写「人员经过」，画面给「人员出现」，也算命中。
+
+    11-24 宏视拿真图打出来的那条就是这一类：``focus_events=["人员经过"]``、
+    ``detected_events=["人员出现", …]`` → ``focus_hit`` 为空、归因写「未命中任何重点关注事件」。
+    代码臂上这种写法 6 张全灭（0/6），改由模型判之后 6/6，同图连打三次一次不漂，成本 +0~3%。
+
+    这一屏钉的是**换判据之后不能丢的四件事**：依据必须落在画面报告过的事件里；模型漏答的规则
+    退回老判据（不能反而把原来会中的判成不中）；替身路径行为不变；对外字段一格不多。
+    """
+
+    async def _recognize(self, focus, perception_over=None):
+        self.script_vl(_perception_json(**(perception_over or {})))
+        body = self.body_of(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img.invalid/x.jpg", "event_id": "rh-" + str(len(focus)),
+            "captured_at": "2026-11-24T15:07:26+08:00",
+            "config": {"focus_events": focus}}))
+        self.assertTrue(body["ok"], body.get("error"))
+        return body["data"]
+
+    async def test_model_judged_hit_replaces_string_equality(self) -> None:
+        """客户今天那一条：规则「人员经过」、画面「人员出现」，要算命中。"""
+        d = await self._recognize(["人员经过"], {
+            "detected_events": ["人员出现", "车辆出现"],
+            "rule_hits": [{"rule": "人员经过", "kind": "focus", "hit": True,
+                           "basis": "人员出现"}]})
+        # 回的是**用户自己写的那条**，不是规范词 —— 他配的是什么就看到什么
+        self.assertEqual(d["focus_hit"], ["人员经过"])
+        self.assertTrue(d["suggest_alarm"])
+        self.assertIn("依据：人员出现", d["business_reason"])
+
+    async def test_basis_outside_detected_events_is_dropped(self) -> None:
+        """依据造假必须拦得住：命中的事实依据没在 detected_events 里，就不算命中。"""
+        d = await self._recognize(["人员经过"], {
+            "detected_events": ["人员出现"],
+            "rule_hits": [{"rule": "人员经过", "kind": "focus", "hit": True,
+                           "basis": "飞机起飞"}]})
+        self.assertEqual(d["focus_hit"], [], "拿画面没报告过的词算了一次命中")
+        self.assertIn("未命中任何重点关注事件", d["business_reason"])
+
+    async def test_rule_the_model_skipped_falls_back_to_string(self) -> None:
+        """模型漏答一条规则时退回老判据 —— 换判据不能把本来会中的判成不中。"""
+        d = await self._recognize(["人员经过", "车辆出现"], {
+            "detected_events": ["人员出现", "车辆出现"],
+            "rule_hits": [{"rule": "人员经过", "kind": "focus", "hit": True,
+                           "basis": "人员出现"}]})
+        self.assertEqual(sorted(d["focus_hit"]), ["人员经过", "车辆出现"])
+
+    async def test_stand_in_perception_keeps_the_old_behavior(self) -> None:
+        """替身感知没有 rule_hits 这一格：走字符串比对，行为和今天一致。"""
+        d = await self._recognize(["人员出现"], {"detected_events": ["人员出现"]})
+        self.assertEqual(d["focus_hit"], ["人员出现"])
+        self.assertNotIn("依据", d["business_reason"], "全等命中不该多念一句依据")
+
+    async def test_mute_side_uses_the_same_judgment(self) -> None:
+        """勿扰侧同一套判据，归因里也写依据 —— 被压掉的那条要说清是按什么压的。"""
+        self.script_vl(_perception_json(
+            detected_events=["宠物出现", "人员出现"],
+            rule_hits=[{"rule": "猫狗走动", "kind": "mute", "hit": True, "basis": "宠物出现"},
+                       {"rule": "人员进入", "kind": "focus", "hit": False, "basis": ""}]))
+        body = self.body_of(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img.invalid/x.jpg", "event_id": "rh-mute",
+            "captured_at": "2026-11-24T15:07:26+08:00",
+            "config": {"focus_events": ["人员进入"], "mute_events": ["猫狗走动"]}}))
+        d = body["data"]
+        self.assertEqual(d["mute_hit"], ["猫狗走动"])
+        self.assertEqual(d["focus_hit"], [])
+        self.assertFalse(d["suggest_alarm"])
+        self.assertIn("依据：宠物出现", d["business_reason"])
+
+    async def test_rule_hits_never_reach_the_outward_payload(self) -> None:
+        """这一格是内部判定，不进对外契约。
+
+        同步回执的 ``data`` 是 **23 格 = 17 业务 + 6 计量**（``task_id``/``elapsed_ms``/
+        ``queue_pending``/``queue_running``/``throttle``/``usage``），别按 17 去数 ——
+        第一版我就是这么写错的，报出来的 23 其实是对的。业务那 17 格由
+        ``FLOW_META["output"]`` 声明，``rule_hits`` 不在里面，出口那一步会被挑掉。
+        """
+        d = await self._recognize(["人员经过"], {
+            "detected_events": ["人员出现"],
+            "rule_hits": [{"rule": "人员经过", "kind": "focus", "hit": True,
+                           "basis": "人员出现"}]})
+        self.assertNotIn("rule_hits", d)
+        self.assertEqual(len(d), 23, f"对外字段格数变了：{sorted(d)}")
+        # 查询口那份只剩业务 17 格，两处加起来才说明「没多塞字段」而不是「数错了一处」
+        q = self.body_of(await self.client.get("/api/ai/recognize/rh-1"))["data"]["result"]
+        self.assertNotIn("rule_hits", q)
+        self.assertEqual(len(q), 17, sorted(q))
+
+    async def test_explicit_denial_is_not_overridden_by_string_match(self) -> None:
+        """模型明确判「不成立」的那条，不能因为清洗后表里还有项就退回字符串比对。
+
+        这条是上一处改动的反面：清洗把空表整格删掉是对的（替身路径不该多一格），
+        但**模型答过、答的是 false** 的那种项必须留在表里 —— 否则画面里恰好有同名标签时，
+        老判据会把它的否决翻成命中。
+        """
+        d = await self._recognize(["人员出现"], {
+            "detected_events": ["人员出现"],
+            "rule_hits": [{"rule": "人员出现", "kind": "focus", "hit": False, "basis": ""}]})
+        self.assertEqual(d["focus_hit"], [], "模型判不成立，却被字符串比对翻成了命中")
+        self.assertIn("未命中任何重点关注事件", d["business_reason"])
+
+    async def test_note_is_appended_only_when_rules_exist(self) -> None:
+        """没配规则的请求不该多付那段输出：附加句只在真带关注/勿扰时拼进去。"""
+        seen = []
+
+        async def spy(system, user, image_url, **kw):
+            seen.append(user)
+            return _perception_json(detected_events=["人员出现"])
+
+        with mock.patch("common.alarm_core.vl_completion", new=spy):
+            await self.client.post("/api/ai/recognize", json={
+                "image_url": "http://img.invalid/x.jpg", "event_id": "rh-note-0"})
+            await self.client.post("/api/ai/recognize", json={
+                "image_url": "http://img.invalid/x.jpg", "event_id": "rh-note-1",
+                "config": {"focus_events": ["人员经过"], "mute_events": ["宠物出现"]}})
+        self.assertNotIn("rule_hits", seen[0], "没配规则也追加了那段（每条白付输出 token）")
+        self.assertIn("rule_hits", seen[1])
+        # 原话照抄：这句里出现的必须是用户写的那个词，不是我们归一后的规范说法
+        self.assertIn('"人员经过"', seen[1], seen[1][-200:])
+        self.assertIn('"宠物出现"', seen[1])
+        self.assertIn("静帧", seen[1], "少了那句「单帧判不出方向」的口径，实测会漏判")
+
+
 class ConfigGateTest(_AlarmBase):
     """``config`` 的每一格在**花钱之前**过尺子；不合规回 400，不许静默削掉。
 

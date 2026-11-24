@@ -60,17 +60,26 @@ def main() -> int:
               f"{st} {d.get('status')} note={bool(d.get('note'))}")
 
         # 二、否定跟着的代称一律不填
-        st, b = call(base, "/api/ai/intent", {"message": "白天不用管，其他时间都要报",
+        st, b = call(base, "/api/ai/intent", {"message": "白天不用管，有人进店就提醒我",
                                               "session_id": f"smoke-{run}-neg"}, key)
         d = b.get("data") or {}
         tr = (d.get("config") or {}).get("time_range") or {}
-        # 11-24 下午改口：以前这条钉的是「不填」（模型给 null、我方查表会填成 08:00~18:00，
-        # 那是把「白天不推」做成「只推白天」）。现在程序取补集 —— 白天(08:00~18:00)不要，
-        # 要的就是 18:00~08:00，并且 note 必须把这一跳说出来。不填反而是漏了该做的事。
+        # 11-24 改过两次口径：上午钉的是「否定代称一律不填」（不填只是不犯错），下午改成
+        # 「填补集并说出来」（这才是做对事）。句子必须带事件 —— 不带事件时流程会先追问事件，
+        # 根本走不到时间那一步（第一版我就用了那句没有事件的，红了半天）。
         check("二 「白天不用管」填成补集并说出来",
               st == 200 and tr.get("start") == "18:00" and tr.get("end") == "08:00"
               and "取反" in (d.get("note") or ""),
-              f"{st} time_range={tr or None} note={bool(d.get('note'))}")
+              f"{st} time_range={tr or None} note={str(d.get('note'))[:26]}")
+
+        # 顺序也钉住：一句里既没说事件、又给了否定时间，先问事件 —— 一次只问一件事
+        st2, b2 = call(base, "/api/ai/intent", {"message": "白天不用管，其他时间都要报",
+                                               "session_id": f"smoke-{run}-neg2"}, key)
+        d2 = b2.get("data") or {}
+        check("二b 没有事件时先追问事件，不先补时间",
+              st2 == 200 and d2.get("status") == "clarify"
+              and (d2.get("config") or {}).get("time_range") is None,
+              f"{st2} {d2.get('status')} tr={(d2.get('config') or {}).get('time_range')}")
 
         # 三、问句只答不存（不花钱，但走真服务）
         st, b = call(base, "/api/ai/intent", {"message": "货架下面有人能看到吗",

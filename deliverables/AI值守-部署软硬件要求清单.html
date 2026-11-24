@@ -60,7 +60,7 @@
 按这张表报就够。<b>本清单的范围是 AI 值守这条链路</b>（两个接口 + 后台编排台 + H5 演示页），
 PIA 那四条能力不在本项目里，差异全部收在第 8 节。</p>
 <div class="chips">
-  <span class="chip hot">代码口径 <code>fc19cd7a36d4</code>（102 个 .py 现算，2026-11-24）</span>
+  <span class="chip hot">代码口径 <code>77866f3028e9</code>（102 个 .py 现算，2026-11-24）</span>
   <span class="chip">Python 3.13.14（实测组合）</span>
   <span class="chip">MySQL 8.0.28（实测）</span>
   <span class="chip">Redis / Qdrant 服务 <b>不需要</b></span>
@@ -419,7 +419,7 @@ curl -s http://127.0.0.1:8000/web/ -o /dev/null -w "%{http_code}\n"
   模型三档：<code>app/common/node_runtime.py:55-60</code> · 实测：<code>logs/live_usage_tiers_1118.out</code>、<code>logs/live_usage_1118.out</code>、<code>logs/live_usage_tiles_1118.out</code>、<code>logs/live_recognize_doc_1118.out</code>（脚本同名 .py）<br>
   压测：<code>scripts/loadtest.py</code>，报表 <code>logs/lt_all_1111b.json</code>，读法与边界在 <code>deliverables/AI值守-部署与压测说明.md</code> 第十一节<br>
   落库行数与字节：<code>logs/live_usage_tiles_1118.db</code>、<code>logs/live_recognize_doc_1118.db</code> 里现数（1 任务 / 4 步骤 / 6~6.5 事件；≈6.4KB/条）<br>
-  代码口径指纹：<b>fc19cd7a36d4</b>（<code>common/code_stamp.compute()['stamp']</code>，入口 + <code>api/</code> + <code>common/</code> + <code>flows/</code> 的 .py 内容指纹，不是提交号）—— 这一枚跟到 2026-11-24 那一版。两批改动和部署有关：登录那批只动后台与门户的进门方式，接口面照旧只认 <code>qk-</code> 密钥；11-24 这批把<b>拼接图改成整张按一次调用</b>（双目三目都不切），所以机器侧不再需要为我方解码像素留内存余量（原来那条像素护栏今天不在活路径上），带宽与并发按「一条报警一次取图、一次调用」算，和这一页原先写的数一致<br>
+  代码口径指纹：<b>77866f3028e9</b>（<code>common/code_stamp.compute()['stamp']</code>，入口 + <code>api/</code> + <code>common/</code> + <code>flows/</code> 的 .py 内容指纹，不是提交号）—— 这一枚跟到 2026-11-24 那一版。两批改动和部署有关：登录那批只动后台与门户的进门方式，接口面照旧只认 <code>qk-</code> 密钥；11-24 这批把<b>拼接图改成整张按一次调用</b>（双目三目都不切），所以机器侧不再需要为我方解码像素留内存余量（原来那条像素护栏今天不在活路径上），带宽与并发按「一条报警一次取图、一次调用」算，和这一页原先写的数一致<br>
   第九处是这层显示名本身（11-19）：规范值一格都没换语言，显示名走设置中心新增的那格 <code>ALARM_LABEL_I18N</code>（一行一门语言，写法 <code>en: 人员进入=Person entering</code>，留空 = 用代码里那份英文默认），出口三处贴上去 —— 接口一的 <code>display</code>、接口一追问的 <code>clarify.options_display</code>、接口二结果的 <code>display</code>（三个出口一起带上）；<b>不传 <code>lang</code> 或 <code>zh</code> 时这三格压根不出现</b>，老调用方读到的字段集合与今天一致。公网那台上复验时抓到并修掉了两个接线断点：<code>match_rules</code> 读的是 <code>receive_alarm</code> 的输出而不是请求体，<code>lang</code> 没带下来导致接口二的 <code>display</code> 一直缺失；时间那一问的两条硬编候选和感知兜底场景「其他」不在显示名表里 —— 三条都已钉进测线。<br>
   最后两处是租户侧的：<b>一家租户可以多把 API Key</b>（新表 <code>flow_tenant_keys</code>，一行一把、带用途说明、可单独停用；<b>轮换 = 这家所有旧钥匙一起停</b>，保住老版「旧钥匙当场认不出来」的语义；<code>flow_tenants.key_hash/key_hint</code> 降级为遗留镜像，读路径一条都不看它，所以镜像漂了也不影响鉴权）与<b>租户管理员用登录名登录</b>（<code>flow_admin_accounts.username</code> 全局唯一，登录页不再要求人记 <code>tn_xxx</code>；后端仍收旧的 <code>tenant</code> 写法，已发出去的对接文档和脚本不受影响）。升级语句在 <code>deliverables/AI值守-升级语句-1119.sql</code>，<b>开发库与宏视那台都要跑</b>（<code>username</code> 的具名唯一索引 <code>_ensure_schema</code> 认不到，不会自动补）；数据结构清单已重导为 <b>18 张表</b>。<br>
   另外三处是 11-19 那份渗透测试报告里属于我方代码的部分（口令强弱是人设的，不算漏洞，没动）：<b>入口面改成白名单</b>（<code>app/api/_surface.py</code>）—— 只有 <code>/api/*</code>、<code>/web</code>、<code>/h5</code>、<code>/healthz</code> 进得来，上游 <code>create_app</code> 顺带挂出来的 <code>/agent/</code>、<code>/credential/</code>、<code>/sessions/</code>、<code>/chat/</code>、<code>/health</code>、<code>/docs</code>、<code>/openapi.json</code> 等二十多个开发期端点在中间件这一层直接 404（公网实测 13 条全 404，探活改用只回 <code>ok</code> 的 <code>/healthz</code>）；<b>跨域不再通配</b>，默认不加 CORS 中间件，要跨域用 <code>CORS_ALLOW_ORIGINS</code> 显式列来源；<b>后台口令那道门补了两格</b> —— 连续 10 次失败锁 15 分钟（回 429 带 <code>Retry-After</code>，实测第 11 次命中），PBKDF2 校验从事件循环挪进线程（原来单次 37~600ms 占着循环算，几个人同时输错就能拖住整台服务），且 <code>GET /api/admin/session</code> 对匿名调用不再回答「口令设过没有」。<br>
@@ -430,7 +430,7 @@ curl -s http://127.0.0.1:8000/web/ -o /dev/null -w "%{http_code}\n"
 接口文档（<code>python scripts/export_openapi.py</code>）、指纹（<code>python -c "from common import code_stamp as C; print(C.compute()['stamp'])"</code>）。
 这份清单本身是手写文本，但每个数都出自上面那几处，搬去客户环境前请按第 9 节把那几条未验项补测一遍。</p>
 
-<footer>AI 值守 · 部署软硬件要求清单 ｜ 2026-11-24 按当前磁盘代码现读整理 ｜ 范围：两个接口 + 后台编排台 + H5，不含 PIA ｜ 代码口径 fc19cd7a36d4</footer>
+<footer>AI 值守 · 部署软硬件要求清单 ｜ 2026-11-24 按当前磁盘代码现读整理 ｜ 范围：两个接口 + 后台编排台 + H5，不含 PIA ｜ 代码口径 77866f3028e9</footer>
 </div>
 </body>
 </html>

@@ -39,8 +39,8 @@
 <table>
   <thead><tr><th>项</th><th>值</th></tr></thead>
   <tbody>
-    <tr><td>Base URL</td><td>由你们环境给定，本文记作 <code>https://ai.example.com</code></td></tr>
-    <tr><td>鉴权</td><td>机器调用带请求头 <code>X-API-Key: ***</code>（我方在「设置 → 租户与密钥」里发）。这把钥匙只能打业务面，编排台/后台那一面会 403。</td></tr>
+    <tr><td>Base URL</td><td>自测环境 <code>http://8.136.226.220:8000</code>（跑的就是本文对应的构建）。<b>这台是明文 HTTP</b>，只用来联调形状与链路；生产环境的域名 + HTTPS 待定，定了以后本文这一行换成域名。</td></tr>
+    <tr><td>鉴权</td><td>机器调用带请求头 <code>X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484</code>。<b>这把是给这份示例新发的专用钥匙</b>（挂在你们「宏视科技」这家名下，前缀 <code>qk-eb83e5a5</code>，标签「对客示例-1124」），和你们已有的那把 <code>qk-5e503e42</code> 互不影响，随时可以单独吊销这一把。这把钥匙只能打业务面，编排台/后台那一面会 403。</td></tr>
     <tr><td>Content-Type</td><td><code>application/json; charset=utf-8</code></td></tr>
     <tr><td>建议超时</td><td>识别接口同步用法 <b>≥ 60s</b>（一条实测 10~13 秒，排队时更久）；配置接口 ≥ 30s。超时了别直接重发新 <code>event_id</code>，用同一个 <code>event_id</code> 重推或走查询口。</td></tr>
     <tr><td>Go 版本</td><td>1.21+（示例只用标准库：<code>net/http</code>、<code>encoding/json</code>、<code>crypto/hmac</code>、<code>context</code>）</td></tr>
@@ -48,7 +48,7 @@
 </table>
 
 <h2><span class="no">1</span>信封与错误分支</h2>
-<p><b>业务层的回包</b>都是五个键，<code>code</code> 恒有值。判据一句：<b><code>code == "SUCCESS"</b></code> 就按 <code>data.status</code> 走对话；不是就按码兜底，这一轮没有结果。<b>入参写错是 HTTP 400 + <code>FIELD_MISSING</code></b>，中文原因在 <code>error</code> 里，拦在扣费之前。</p>
+<p><b>业务层的回包</b>都是五个键，<code>code</code> 恒有值。判据一句：<b><code>code == "SUCCESS"</code></b> 就按 <code>data.status</code> 走对话；不是就按码兜底，这一轮没有结果。<b>入参写错是 HTTP 400 + <code>FIELD_MISSING</code></b>，中文原因在 <code>error</code> 里，拦在扣费之前。</p>
 <div class="callout warn"><b>但「没进业务层」的那几种不是这个形状。</b>没带钥匙 / 钥匙不对（401）、方法不对（405）、路径不存在（404）由框架直接答，body 是 <code>{"detail":"Invalid or missing API key."}</code> —— <b>没有 <code>code</code> 这个键</b>。所以判据要写成两句：先看 HTTP 码，200 才按 <code>code</code> 走；非 2xx 且 body 里 <code>code</code> 为空串时，按 <code>detail</code> 兜底。上面那个 <code>Envelope</code> 在这种回包上 <code>Code</code> 会是 <code>""</code>、<code>Error</code> 是 <code>nil</code>，只读 <code>code</code> 会看不出发生了什么。</div>
 <div class="filetag">client.go</div>
 <pre>package aiz
@@ -186,6 +186,7 @@ func normalize(env *Envelope, statusCode int) {
 	CodeModelTimeout    = "MODEL_TIMEOUT"
 	CodeProviderError   = "PROVIDER_ERROR"
 	CodeCanceled        = "CANCELED"        // 人驳回了：别再重推，也不是故障
+	CodeNotFound        = "NOT_FOUND"       // 查询口专用：那个 event_id 没推过、写错了，或还没落库
 )
 
 // Retryable 说清「同一份输入再推一次有没有用」。非 2xx 时我方内部已按码表自动重试过，

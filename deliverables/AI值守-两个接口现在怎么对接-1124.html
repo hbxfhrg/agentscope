@@ -46,13 +46,46 @@
 <table>
   <thead><tr><th>项</th><th>现在怎么定</th></tr></thead>
   <tbody>
-    <tr><td>鉴权</td><td>机器调用用租户密钥 <code>qk-…</code>，放请求头 <code>X-API-Key</code>；后台与门户用登录名+密码换的会话 cookie。密钥调不到后台接口（编排台、设置、租户管理那一面是 403）。</td></tr>
+    <tr><td>服务地址</td><td>自测环境 <code>http://8.136.226.220:8000</code>（现在跑的就是这份文档对应的构建）。<b>这一台是明文 HTTP</b>：钥匙、告警正文、回调体都明文过公网，所以只拿来联调形状与链路，<b>不要把生产钥匙拿到这台打</b>。生产环境的域名 + HTTPS 待定，定了以后本行改成域名。</td></tr>
+    <tr><td>鉴权</td><td>机器调用用租户密钥 <code>qk-…</code>，放请求头 <code>X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484</code>；后台与门户用登录名+密码换的会话 cookie。密钥调不到后台接口（编排台、设置、租户管理那一面是 403）。<b>这把是给这份文档新发的示例专用钥匙</b>（挂在「宏视科技」名下，前缀 <code>qk-eb83e5a5</code>，标签「对客示例-1124」），和你们已有的 <code>qk-5e503e42</code> 互不影响，随时能单独吊销这一把。库里存的是哈希，钥匙明文只在这次给出，弄丢了我们不再找回来，直接再发一把新的。</td></tr>
     <tr><td>信封</td><td><b>进了业务层的回包</b>都是五个键：<code>ok</code> / <code>valuetype</code> / <code>data</code> / <code>error</code> / <code>code</code>。<code>code</code> 恒有值，成功是 <code>SUCCESS</code>；判据一句：<code>code</code> 是 <code>SUCCESS</code> 就按 <code>data.status</code> 走，不是就按码兜底、这一轮没有结果。<b>没进业务层的那几种不是这个形状</b>：没带钥匙或钥匙不对（401）、方法不对（405）、路径不存在（404）由框架直接答 <code>{"detail":"Invalid or missing API key."}</code>，<b>没有 <code>code</code> 这个键</b>。所以先看 HTTP 码，200 才按 <code>code</code> 走；非 2xx 且拿不到 <code>code</code> 时按 <code>detail</code> 兜底。</td></tr>
     <tr><td>入参写错</td><td>HTTP 400 + <code>code:"FIELD_MISSING"</code>，中文原因写在 <code>error</code> 里并点明是哪一格、怎么不合约定。<b>拦在登记之前，一次模型都不打</b>。</td></tr>
     <tr><td>幂等</td><td><code>event_id</code> 是幂等键：同一条重复推送命中同一任务，不会二次计费。改对了入参重推同一个 <code>event_id</code> 即可。</td></tr>
     <tr><td>耗时量级</td><td>识别接口一条 <b>10~13 秒</b>（本机现测 12.4 秒，低档模型、单张图）；配置接口一句 <b>2~12 秒</b>（同页四段实测 2.6 / 3.1 / 7.0 / 11.3 秒）。这是模型本身的耗时，与拆不拆片无关。</td></tr>
   </tbody>
 </table>
+
+<h3>两条 curl：把该填的填在这一处</h3>
+<p class="legend">下面两条已经带上自测环境的地址与示例专用钥匙，<b>只有 <code>image_url</code> 要换成你们自己的一条有效抓图地址</b>。第一条不花钱（一句话配置），第二条打一次模型（约 0.01~0.03 元/条）。</p>
+<pre># 接口一 · 一句话配规则（先看回包 status=pending_confirm，再发一句「确认」才落库）
+curl -sS -X POST http://8.136.226.220:8000/api/ai/intent \
+  -H 'Content-Type: application/json' \
+  -H 'X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484' \
+  -d '{"message":"打烊后有人进店提醒我","session_id":"hs-001"}'
+
+# 接口二 · 一帧告警图出结果（同步等，实测 10~13 秒）
+curl -sS -X POST http://8.136.226.220:8000/api/ai/recognize \
+  -H 'Content-Type: application/json' \
+  -H 'X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484' \
+  -d '{
+    "image_url": "https://<换成你们的一条有效抓图地址>",
+    "event_id": "hs-ev-0001",
+    "device_id": "94036568",
+    "captured_at": "2026-11-24T22:30:00+08:00",
+    "image_width": 640,
+    "image_height": 720,
+    "config": {
+      "focus_events": ["人员出现"],
+      "mute_events": [],
+      "time_range": {"start": "22:00", "end": "08:00"},
+      "regions": [{"name": "店门口", "bbox": [0.0, 0.2, 0.5, 0.6]}]
+    }
+  }'
+
+# 查同一条（event_id 就是查询凭据，也是幂等键：重推同一个号不会二次计费）
+curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
+  -H 'X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484'</pre>
+<p class="legend">判读一句：<code>code</code> 是 <code>SUCCESS</code> 才看 <code>data</code>；<code>SUCCESS</code> 之外的码这一轮没有结果，中文原因在 <code>error</code> 里。<b>没带钥匙或钥匙不对回的是 <code>{"detail":"…"}</code>，没有 <code>code</code> 键</b>，别看错成「服务答了但什么都没写」。</p>
 
 <h2><span class="no">2</span>接口一 · 配置：<code>POST /api/ai/intent</code></h2>
 <h3>入参（5 格，一次调用只需要 <code>message</code>）</h3>
@@ -265,6 +298,7 @@ HTTP 400
     <tr><td><code>AI_PARSE_FAILED</code> / <code>RESULT_INVALID</code></td><td>模型答的不是 JSON / 缺必填字段 / 结果不合约定（内部已自动回灌三遍）。</td><td>可能有用</td></tr>
     <tr><td><code>MODEL_CALL_FAILED</code> / <code>MODEL_TIMEOUT</code></td><td>模型侧失败或超时（含限流，已按对照表换过备用档）。</td><td>可能有用</td></tr>
     <tr><td><code>PROVIDER_ERROR</code></td><td>摘不出码的内部故障，兜给这一类。</td><td>按状态查一次再说</td></tr>
+    <tr><td><code>NOT_FOUND</code></td><td><b>查询口专用</b>：按 <code>event_id</code> 查不到任务 —— 要么那个号没推过、写错了，要么推得太早还没落库。</td><td>先确认那条真推过、号没写错；不是重试信号</td></tr>
     <tr><td><code>CANCELED</code></td><td>人驳回 / 取消这一轮。是决定，不是故障。</td><td>别重推</td></tr>
   </tbody>
 </table>

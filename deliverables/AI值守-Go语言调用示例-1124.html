@@ -48,7 +48,8 @@
 </table>
 
 <h2><span class="no">1</span>信封与错误分支</h2>
-<p>每个回包都是五个键，<code>code</code> 恒有值。判据一句：<b><code>code == "SUCCESS"</b></code> 就按 <code>data.status</code> 走对话；不是就按码兜底，这一轮没有结果。<b>入参写错是 HTTP 400 + <code>FIELD_MISSING</code></b>，中文原因在 <code>error</code> 里，拦在扣费之前。</p>
+<p><b>业务层的回包</b>都是五个键，<code>code</code> 恒有值。判据一句：<b><code>code == "SUCCESS"</b></code> 就按 <code>data.status</code> 走对话；不是就按码兜底，这一轮没有结果。<b>入参写错是 HTTP 400 + <code>FIELD_MISSING</code></b>，中文原因在 <code>error</code> 里，拦在扣费之前。</p>
+<div class="callout warn"><b>但「没进业务层」的那几种不是这个形状。</b>没带钥匙 / 钥匙不对（401）、方法不对（405）、路径不存在（404）由框架直接答，body 是 <code>{"detail":"Invalid or missing API key."}</code> —— <b>没有 <code>code</code> 这个键</b>。所以判据要写成两句：先看 HTTP 码，200 才按 <code>code</code> 走；非 2xx 且 body 里 <code>code</code> 为空串时，按 <code>detail</code> 兜底。上面那个 <code>Envelope</code> 在这种回包上 <code>Code</code> 会是 <code>""</code>、<code>Error</code> 是 <code>nil</code>，只读 <code>code</code> 会看不出发生了什么。</div>
 <div class="filetag">client.go</div>
 <pre>package aiz
 
@@ -62,14 +63,17 @@ import (
 	"time"
 )
 
-// Envelope 是所有接口共用的五键信封。
+// Envelope 是业务层回包共用的五键信封。
 // 注意 Code 在成功时也存在（值为 "SUCCESS"），不要按「有没有这个键」分支。
+// Detail 只有框架层那几种回包（401/404/405，body 是 {"detail":"…"}）才有值，
+// 那种回包没有 code 键 —— Do 里已经把它归一成 Code="HTTP_<状态码>"，调用方仍按 Code 判。
 type Envelope struct {
 	OK        bool            `json:"ok"`
 	ValueType string          `json:"valuetype"`
 	Data      json.RawMessage `json:"data"` // 各接口不同，用完后 Unmarshal
 	Error     *string         `json:"error"`
 	Code      string          `json:"code"`
+	Detail    *string         `json:"detail"`
 }
 
 type Client struct {
@@ -115,6 +119,7 @@ func (c *Client) Do(ctx context.Context, path string, in, out any) (*Envelope, e
 	if err := json.Unmarshal(raw, &amp;env); err != nil {
 		return nil, fmt.Errorf("decode envelope (http %d): %w; body=%s", resp.StatusCode, err, raw)
 	}
+	normalize(&amp;env, resp.StatusCode)
 	if out != nil &amp;&amp; len(env.Data) &gt; 0 {
 		if err := json.Unmarshal(env.Data, out); err != nil {
 			return &amp;env, fmt.Errorf("decode data: %w", err)
@@ -147,12 +152,26 @@ func (c *Client) Get(ctx context.Context, path string, out any) (*Envelope, erro
 	if err := json.Unmarshal(raw, &amp;env); err != nil {
 		return nil, fmt.Errorf("decode envelope (http %d): %w; body=%s", resp.StatusCode, err, raw)
 	}
+	normalize(&amp;env, resp.StatusCode)
 	if out != nil &amp;&amp; len(env.Data) &gt; 0 {
 		if err := json.Unmarshal(env.Data, out); err != nil {
 			return &amp;env, fmt.Errorf("decode data: %w", err)
 		}
 	}
 	return &amp;env, nil
+}
+
+// normalize 把框架层那几种回包（401/404/405，body 只有 detail）折进同一套判据：
+// 没有 code 键就按 HTTP 码补一个 HTTP_&lt;code&gt;，detail 挪进 error。
+// 少了这一步，拿错钥匙的调用会拿到 Code=""、Error=nil，看着像「服务答了但什么都没写」。
+func normalize(env *Envelope, statusCode int) {
+	if env.Code != "" {
+		return
+	}
+	env.Code = fmt.Sprintf("HTTP_%d", statusCode)
+	if env.Error == nil &amp;&amp; env.Detail != nil {
+		env.Error = env.Detail
+	}
 }</pre>
 <div class="filetag">错误码分支（两个接口共用一张表）</div>
 <pre>const (
@@ -700,7 +719,7 @@ func (h *Handler) HandleAlarm(w http.ResponseWriter, r *http.Request) {
 
 <h2><span class="no">7</span>八条容易踩的</h2>
 <ul>
-  <li><b>入参写错是 HTTP 400</b>，但信封形状不变（五键 + <code>code:"FIELD_MISSING"</code>），别只按 HTTP 状态码走分支。</li>
+  <li><b>入参写错是 HTTP 400</b>，但信封形状不变（五键 + <code>code:"FIELD_MISSING"</code>），别只按 HTTP 状态码走分支。<b>反过来，401/404/405 不是这个形状</b>：那是框架层直接答的 <code>{"detail":"…"}</code>，没有 <code>code</code> 键 —— 上面 <code>normalize</code> 把它补成 <code>HTTP_401</code> 这类值，你们的客户端也需要做这一步，否则钥匙配错时读到的是空串。</li>
   <li><b>别按 <code>business_reason</code> 做判断</b>，它是给人看的一句话（低置信度时还会追加「疑似」那半句）。机器判读用 <code>suggest_alarm</code> / <code>focus_hit</code> / <code>time_in_range</code>。</li>
   <li><b><code>time_in_range</code> 是三态</b>：<code>null</code> 是判不了（没带 <code>captured_at</code>、没配时段、格式认不出、只有日期没时刻），既不是"在窗内"也不是"窗外"。Go 里用 <code>*bool</code>。</li>
   <li><b>钟点必须补零</b>：<code>8:00</code> 我方会补成 <code>08:00</code> 再用，<code>25:00</code> / <code>9:5</code> 直接 400。跨天写 <code>start&gt;end</code>，回传 <code>cross_day</code> 不看。</li>

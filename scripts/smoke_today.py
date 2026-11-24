@@ -9,7 +9,7 @@
 七条都是「发一次请求看回什么」，其中四条走替身（不打模型、不花钱）；三条真打模型的
 只打一句话的成本（约 0.01 元/次），要省钱就 `--offline` 跳过它们。
 """
-import argparse, json, os, sys, urllib.request
+import argparse, json, os, sys, time, urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app"))
 
@@ -37,6 +37,11 @@ def main() -> int:
         load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"))
         key = os.environ.get("API_KEY") or ""
     base, fails = args.base, []
+    # 每次运行换一批 id。写死的 id 会让这一套自欺：同一个 ``event_id`` 命中幂等键就回放
+    # 上一条的结果，同一个 ``session_id`` 会续上上一次那条会话 —— 于是判的是「三天前那一版
+    # 留下的答案」，不是今天这个进程的答案。11-24 重启后三条红（一、三、五）就是这么来的：
+    # 第五条在现跑构建上单独打一遍是 tir=True、疑似那句也在，回放的那条才是旧答案。
+    run = time.strftime("%m%d%H%M%S")
 
     def check(name, ok, detail=""):
         print(("  OK   " if ok else "  RED  ") + name + ("  " + detail if detail else ""), flush=True)
@@ -46,7 +51,7 @@ def main() -> int:
     # 一、代称套默认值并说出来（真模型一次）
     if not args.offline:
         st, b = call(base, "/api/ai/intent", {"message": "打烊后有人进店提醒我",
-                                              "session_id": "smoke-alias"}, key)
+                                              "session_id": f"smoke-{run}-alias"}, key)
         d = b.get("data") or {}
         check("一 代称不追问、套 22:00~次日08:00、note 发得出去",
               st == 200 and d.get("status") == "pending_confirm"
@@ -56,7 +61,7 @@ def main() -> int:
 
         # 二、否定跟着的代称一律不填
         st, b = call(base, "/api/ai/intent", {"message": "白天不用管，其他时间都要报",
-                                              "session_id": "smoke-neg"}, key)
+                                              "session_id": f"smoke-{run}-neg"}, key)
         d = b.get("data") or {}
         check("二 「白天不用管」不被填成检测窗",
               st == 200 and (d.get("config") or {}).get("time_range") is None,
@@ -64,7 +69,7 @@ def main() -> int:
 
         # 三、问句只答不存（不花钱，但走真服务）
         st, b = call(base, "/api/ai/intent", {"message": "货架下面有人能看到吗",
-                                              "session_id": "smoke-q"}, key)
+                                              "session_id": f"smoke-{run}-q"}, key)
         d = b.get("data") or {}
         opts = ((d.get("clarify") or {}).get("options")) or []
         check("三 问句回能力问答、选项里给「先不设」",
@@ -76,7 +81,7 @@ def main() -> int:
                                          "max_attempts": 1,
                                          "input": {"text": json.dumps({
                                              "captured_at": "2026-11-23T23:00:00",
-                                             "event_id": "smoke-open-" + ("o" if args.offline else "n"),
+                                             "event_id": f"smoke-{run}-open-" + ("o" if args.offline else "n"),
                                              "config": {"focus_events": ["火焰出现"]}}, ensure_ascii=False),
                                              "perception_stand_in": {
                                                  "scene": "仓库", "has_valuable_target": True,
@@ -101,7 +106,7 @@ def main() -> int:
                                          "max_attempts": 1,
                                          "input": {"text": json.dumps({
                                              "captured_at": "2026-11-23T03:00:00",
-                                             "event_id": "smoke-suspect",
+                                             "event_id": f"smoke-{run}-suspect",
                                              "config": {"focus_events": ["人员出现"],
                                                         "time_range": {"start": "22:00",
                                                                        "end": "8:00"}}},
@@ -123,10 +128,12 @@ def main() -> int:
 
     # 六、整张一次：3×3 布局照收、不切、llm_calls 为 1
     st, b = call(base, "/api/ai/recognize", {
-        "image_url": "http://img.invalid/x.jpg", "event_id": "smoke-grid",
+        "image_url": "http://img.invalid/x.jpg", "event_id": f"smoke-{run}-grid",
         "frame_layout": {"rows": 3, "cols": 3}}, key)
     check("六 3×3 布局不再拒（图取不到才是失败理由）",
-          st == 200 or (b.get("code") or "") != "FIELD_MISSING" or "frame_layout" not in str(b),
+          # 原来写的是 ``st == 200 or …``：400/200 都算过，等于没判。这一条要看的是**拒的理由**
+          # —— 旧构建会按片数硬拒（FIELD_MISSING「超过上限 4 片」），新构建照收、失败只该来自取图。
+          (b.get("code") or "") != "FIELD_MISSING" and "片" not in str(b.get("error") or ""),
           f"{st} code={b.get('code')} err={str(b.get('error'))[:44]}")
 
     # 七、形状闸门还在：超 12 字的标签、坏框、坏钟点都在门口拒
@@ -135,7 +142,7 @@ def main() -> int:
            ("坏钟点", {"time_range": {"start": "25:00", "end": "08:00"}})]
     for name, cfg in bad:
         st, b = call(base, "/api/ai/recognize",
-                     {"image_url": "http://img/x.jpg", "event_id": "smoke-shape-" + name,
+                     {"image_url": "http://img/x.jpg", "event_id": f"smoke-{run}-shape-" + name,
                       "config": cfg}, key)
         check(f"七 {name}在登记前就拒", st == 400 and b.get("code") == "FIELD_MISSING",
               f"{st} {str(b.get('error'))[:40]}")

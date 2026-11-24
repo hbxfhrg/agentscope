@@ -54,7 +54,10 @@ MESSAGE_MAX_CHARS = 200
 
 
 class IntentRequest(BaseModel):
-    message: str = Field(max_length=MESSAGE_MAX_CHARS,
+    # min_length=1：空句子以前放进流程，由流程内部的入参校验报「缺少必要字段 text」——
+    # 状态码是 200（和接口二同类错回 400 不一致），而且 `text` 是 ctx 里的内部名，
+    # 对外契约里根本没有这一格，对方看了会去 body 里找一个用不了的字段。
+    message: str = Field(min_length=1, max_length=MESSAGE_MAX_CHARS,
                          description=f"用户自然语言输入，最长 {MESSAGE_MAX_CHARS} 字")
     session_id: Optional[str] = None
     action: Optional[str] = Field(default=None, description="confirm=确认保存")

@@ -212,6 +212,7 @@ class AlarmConfig(BaseModel):
 class RecognizeRequest(BaseModel):
     """宏视报警服务器 -> AI 识别服务的入参。"""
     image_url: str = Field(
+        min_length=1,
         description="报警抓图地址。由**我方**下载后转 base64 内联送模型，所以内网端点"
         "（如 oss-cn-xxx-internal）也可用，前提是部署所在与 bucket 同地域；单张上限 8 MB。"
         "取不到就是 IMAGE_UNAVAILABLE（预签名过期、防盗链、跨地域内网不可达都算这一类），"

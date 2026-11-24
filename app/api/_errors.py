@@ -29,6 +29,7 @@ from common import error_codes as ec
 
 _MISSING = "missing"
 _TOO_LONG = "string_too_long"
+_TOO_SHORT = "string_too_short"
 
 
 def _field(err: dict) -> str:
@@ -48,6 +49,15 @@ def _describe(err: dict) -> str:
         raw = err.get("input")
         used = f"（本次 {len(raw)} 字）" if isinstance(raw, str) else ""
         return f"字段 {name} 超过 {limit} 字上限{used}"
+    if err.get("type") == _TOO_SHORT:
+        # 同上，框架那句是英文的 "String should have at least 1 character"。这一类现在只有
+        # 「必填格给了空串」用到（message、image_url 都只设 min_length=1），所以说人话：
+        # 空串不是「短」，是根本没填 —— 报成「至少 1 个字符」对方会以为自己填了但不够长。
+        low = (err.get("ctx") or {}).get("min_length") or 1
+        raw = err.get("input")
+        if low <= 1 and not (isinstance(raw, str) and raw.strip()):
+            return f"字段 {name} 不能为空"
+        return f"字段 {name} 太短（至少 {low} 字）"
     return f"字段 {name} 不合约定（{err.get('msg')}）"
 
 

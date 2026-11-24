@@ -1017,13 +1017,24 @@ class RecognizeContractTest(_AlarmBase):
         self.assertEqual(vl.n, 1)
 
     async def test_empty_image_url_never_reaches_model(self) -> None:
-        """没有图片地址就在接收步骤拒掉，一次模型都不该打。"""
+        """空图片地址现在在门口就拒，不再进到接收步骤里报内部字段名。
+
+        以前这条是 200 + 「缺少必要字段 image_url 或 image_file_id」：状态码和「缺 image_url」
+        那条（400）不一致，而且 `image_file_id` 是我们 ctx 里的名字，对外契约没这一格，
+        对方照着去 body 找一个用不了的字段。加 ``min_length=1`` 之后走同一条 400 分支，
+        句子换成中文的「不能为空」，也不吐英文的 "at least 1 character"。
+        """
         vl = self.script_vl(_perception_json())
-        body = self.body_of(await self.client.post("/api/ai/recognize", json={
-            "image_url": "", "event_id": "ev-noimg"}))
+        resp = await self.client.post("/api/ai/recognize",
+                                      json={"image_url": "", "event_id": "ev-noimg"})
+        self.assertEqual(resp.status_code, 400, resp.text)
+        body = resp.json()
         self.assertFalse(body["ok"])
         self.assertEqual(body["code"], ec.FIELD_MISSING)
         self.assertIn("image_url", body["error"])
+        self.assertIn("不能为空", body["error"], body["error"])
+        self.assertNotIn("image_file_id", body["error"], "内部字段名不该出现在对客报文里")
+        self.assertNotIn("at least", body["error"], "框架那句英文不该出现在对客报文里")
         self.assertEqual(vl.n, 0)
 
     async def test_seven_error_codes_are_machine_readable(self) -> None:
@@ -1189,6 +1200,39 @@ class RecognizeContractTest(_AlarmBase):
         ok = await self.client.post("/api/ai/intent", json={"message": "晚" * 200})
         self.assertEqual(ok.status_code, 200, ok.text)
         self.assertEqual(ok.json()["code"], ec.SUCCESS)
+
+    async def test_empty_required_field_is_400_with_the_public_name(self) -> None:
+        """空串以前放得进来：状态码 200，原因里还写着内部字段名。
+
+        11-24 公网实测抓到的两条：``{"message":""}`` 回 200 + FIELD_MISSING +
+        「缺少必要字段 **text**（自然语言输入）」，``{"image_url":""}`` 回 200 +
+        「缺少必要字段 image_url 或 **image_file_id**」。两个毛病一起钉住：
+
+        1. 同类错两个接口状态码不一样（接口二缺 image_url 是 400，空 image_url 却是 200），
+           对客文档那句「入参写错是 HTTP 400 + FIELD_MISSING」就不成立了；
+        2. `text` / `image_file_id` 是 ctx 与流程内部的名，对外契约里没有这一格，
+           对方照着报错去 body 找一个用不了的字段。
+
+        修法是这两格加 ``min_length=1``：门口就 400，原因里写的是对外的字段名。
+        """
+        chat = self.script_chat(_intent_json())
+
+        for path, body, public, internal in (
+                ("/api/ai/intent", {"message": ""}, "message", "text"),
+                ("/api/ai/recognize", {"image_url": "", "event_id": "empty-url"},
+                 "image_url", "image_file_id")):
+            resp = await self.client.post(path, json=body)
+            self.assertEqual(resp.status_code, 400, f"{path} 空串竟然 {resp.status_code}")
+            got = resp.json()
+            self.assertEqual(got["code"], ec.FIELD_MISSING, path)
+            self.assertIn(public, got["error"], f"{path} 原因里该出现对外字段名 {public}")
+            self.assertIn("不能为空", got["error"], f"{path} 空串要说人话：{got['error']}")
+            self.assertNotIn(internal, got["error"],
+                             f"{path} 又把内部名 {internal} 吐给调用方了")
+            self.assertNotIn("at least", got["error"],
+                             f"{path} 把框架那句英文原样吐给客户了")
+
+        self.assertEqual(chat.n, 0, "空串拦在登记之前，一次模型都不该打")
 
     async def test_validation_failure_uses_the_same_envelope(self) -> None:
         """入参没写对不再吐框架那份 422：同一套五键信封 + FIELD_MISSING + HTTP 400。

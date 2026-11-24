@@ -205,9 +205,8 @@ class RecognizeLangTest(unittest.TestCase):
         import hashlib
 
         got = core._perceive_system()
-        # 与 alarm_prompts_test 冻结的 perceive.system 同一枚指纹（11-23 开放事件标签 +
-        # 聚集阈值填进正文那一版）
-        self.assertEqual(hashlib.sha1(got.encode("utf-8")).hexdigest()[:12], "f17b5b269054")
+        # 与 alarm_prompts_test 冻结的 perceive.system 同一枚指纹（两层标签写法那一版）
+        self.assertEqual(hashlib.sha1(got.encode("utf-8")).hexdigest()[:12], "347b9d632603")
         self.assertNotIn("补充：summary", got)
 
     def test_perceive_suffix_keeps_labels_chinese(self) -> None:

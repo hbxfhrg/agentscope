@@ -104,11 +104,12 @@ class PromptBaselineTest(_Clean):
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),
         "time.system": ("20ce388b723b", 205),
-        # 11-23 开放事件标签 + 聚集阈值入正文后的新基线（上一版 042d398c26b7/966 = 还写着
-        # 「只能输出以下事件标签」那一版；再加一版是 5dc1402e8fd5，那一次 {crowd_min} 没填、
-        # 花括号原样发给了模型 —— 基线能挡住这种「句子写了但值没填」的错）。
-        "perceive.system": ("f17b5b269054", 1059),
-        "perceive.schema": ("d1b7e30d34dd", 240),
+        # 11-23 开放事件标签 + 聚集阈值 + 标签两层写法之后的基线。往前几版分别是
+        # f17b5b269054（两层还没写）、5dc1402e8fd5（{crowd_min} 忘了填值，花括号原样发给模型）、
+        # 042d398c26b7（还写着「只能输出以下事件标签」）。基线换钉都是正文按口径改的结果，
+        # 不是漂移 —— 漂移应当由这条测线报红，而不是靠人记。
+        "perceive.system": ("347b9d632603", 1314),
+        "perceive.schema": ("c154643c94c0", 262),
         "perceive.user.0": ("79d984b147a2", 10),
         "perceive.user.1": ("df62649d11e1", 36),
         "perceive.user.2": ("88526d637996", 107),
@@ -155,6 +156,25 @@ class PromptBaselineTest(_Clean):
         base = ac.merge_draft(ac.draft_default(), {})
         self.assertEqual(base, ac.draft_default())
         self.assertEqual(ac._intent_system(base, None), self.sites()["intent.system"])
+
+    def test_two_layer_label_rule_is_still_in_the_body(self):
+        """标签两层写法必须在正文里，且是硬要求而不是建议。
+
+        放开值域之后，命中判断只剩字符串相等，写法一漂用户的关注事件就落空 —— 实测同一张
+        三目图连打三次，第一次报「人员过街/车辆行驶」，规则「人员出现/车辆出现」整次落空。
+        修法不是把清单收回去，而是要求规范层逐字照抄、细节层另给。这句话被改软（例如退回
+        「供你优先对齐用」）就等于把那个落空又放回来，所以钉在这儿。
+        """
+        sys_txt = ac._perceive_system()
+        self.assertIn("逐字照抄", sys_txt)
+        self.assertIn("规范层", sys_txt)
+        self.assertIn("细节层", sys_txt)
+        self.assertIn("用户的关注/勿扰就是按这几个词比对", sys_txt)
+        for word in ("人员出现", "车辆出现", "宠物出现", "包裹出现"):
+            self.assertIn(word, sys_txt)
+        # 「不限于」和「逐字照抄」必须同时在场：只留前者等于回到自由写法，只留后者等于又收成值域
+        self.assertIn("不限于", sys_txt)
+        self.assertNotIn("供你优先对齐用", sys_txt, "这句软写法是实测落空的来源，不能留在正文里")
 
     def test_the_slots_are_still_filled_from_settings(self):
         """值域三张清单仍然是程序现填的，不是抄进正文的第二份事实。"""

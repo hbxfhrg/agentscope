@@ -92,8 +92,9 @@ def main() -> int:
     r = (b2.get("data") or {}).get("result") or {}
     check("四 陌生标签存得下、命中得了（火焰出现）",
           r.get("focus_hit") == ["火焰出现"] and r.get("suggest_alarm") is True
-          and r.get("detected_events") == ["火焰出现", "烟雾出现"],
-          f"hit={r.get('focus_hit')} dropped={r.get('dropped_events')}")
+          and r.get("detected_events") == ["火焰出现", "烟雾出现"]
+          and "dropped_events" not in r,
+          f"hit={r.get('focus_hit')} 字段数={len(r)}")
 
     # 五、低置信度按「疑似」说
     st, b = call(base, "/api/ai/tasks", {"type": "alarm_recognize", "wait_secs": 25,

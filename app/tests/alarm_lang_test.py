@@ -451,7 +451,7 @@ class RecognizeDisplayApiTest(IsolatedAsyncioTestCase):
 
     def _perception(self) -> str:
         return json.dumps({"scene": "商铺/门店", "has_valuable_target": True,
-                           "detected_events": ["人员进入"], "dropped_events": [],
+                           "detected_events": ["人员进入"],
                            "targets": [{"label": "人", "bbox": [0.1, 0.2, 0.3, 0.6],
                                         "confidence": 0.9}],
                            "summary": "一名人员进入店内", "rationale": "跨入门槛"},

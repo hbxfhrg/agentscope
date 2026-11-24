@@ -277,7 +277,7 @@ class RemapTest(unittest.TestCase):
 class MergeTest(unittest.TestCase):
     def _p(self, **over):
         base = {"scene": "商铺/门店", "has_valuable_target": True,
-                "detected_events": ["人员进入"], "dropped_events": [],
+                "detected_events": ["人员进入"],
                 "targets": [{"label": "人", "bbox": [0.1, 0.1, 0.2, 0.2], "confidence": 0.9}],
                 "summary": "上半画面有一名人员", "rationale": "跨入门槛"}
         base.update(over)
@@ -296,11 +296,11 @@ class MergeTest(unittest.TestCase):
 
     def test_events_are_the_union_in_tile_order_without_duplicates(self):
         merged = tiles.merge_tiles(
-            [self._p(detected_events=["人员进入", "快递送达"], dropped_events=["徘徊"]),
-             self._p(detected_events=["车辆出现", "人员进入"], dropped_events=["徘徊", "打架"])],
+            [self._p(detected_events=["人员进入", "快递送达"]),
+             self._p(detected_events=["车辆出现", "人员进入"])],
             tiles.tile_rects(4, 4, 2, 1), 2, 1)
         self.assertEqual(merged["detected_events"], ["人员进入", "快递送达", "车辆出现"])
-        self.assertEqual(merged["dropped_events"], ["徘徊", "打架"])
+        self.assertNotIn("dropped_events", merged, "那一格已从契约下掉，合并层也不该再造一个")
 
     def test_one_tile_with_a_target_is_enough_to_have_a_target(self):
         merged = tiles.merge_tiles([self._p(has_valuable_target=False),
@@ -695,7 +695,7 @@ class TriLensStitchedTest(unittest.IsolatedAsyncioTestCase):
             except asyncio.TimeoutError:
                 raise AssertionError("三片没凑齐 = 在串行跑") from None
             return {"scene": "客厅", "has_valuable_target": True,
-                    "detected_events": ["人员进入"], "dropped_events": [],
+                    "detected_events": ["人员进入"],
                     "targets": [{"label": "人", "bbox": [0.1, 0.1, 0.4, 0.4],
                                  "confidence": 0.8}],
                     "summary": "有人", "rationale": "画面里有人", "model": "m"}

@@ -989,10 +989,10 @@ def validate_perception(d) -> dict:
                             f"detected_events 必须是数组，现在是 {type(ev).__name__}")
     kept = dedupe_labels(ev)
     d["detected_events"] = kept
-    # 回显「原始数组里有、结果里没有」的那几项：形状不合（空串、非字符串、超 12 字）和
-    # 被条数上限截断的都算进来。以前这里削的是**清单外的标签** —— 模型认出「叉车进场」而
-    # 清单里没有，出口就把它抹平，外面看到的是空数组，跟画面里什么都没发生一模一样。
-    d["dropped_events"] = [e for e in ev if e not in kept][:EVENT_MAX_COUNT]
+    # 写法不合形状的项（空串、非文本、超 12 字、超 20 条多出来的）在这里就地丢弃，
+    # **不再另起一格回显**：dev 库最近 200 条真任务与今天 12 次真机识别里，那一格从没非空过，
+    # 留着就是契约里一个永远为空的字段。真出现畸形输出时，rationale 与 summary 会带着模型
+    # 自己的话说清看到了什么，排障看任务详情那一格就够。
     targets = []
     for t in d.get("targets") or []:
         if not isinstance(t, dict):
@@ -1439,9 +1439,6 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
         "scene": perception.get("scene"),
         "has_valuable_target": perception.get("has_valuable_target"),
         "detected_events": detected,
-        # 值域外、被这把尺子削掉的那几个标签（见 validate_perception）：不进任何判定，
-        # 只让调用方看见「模型认出来了，但那不是我们的值域」，而不是以为画面是空的。
-        "dropped_events": perception.get("dropped_events") or [],
         "focus_hit": focus_hit,
         "mute_hit": mute_hit,
         "targets": targets,

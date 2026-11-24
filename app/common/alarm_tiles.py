@@ -252,8 +252,8 @@ def merge_tiles(perceptions: list[dict], rects: list[list[float]],
 
     合并规则都是「按片如实汇总」，不做任何跨片判断：
       * ``scene``：出现最多的那个非「其他」场景，打平按片的先后 —— 认得出哪一片算哪片；
-      * ``has_valuable_target`` / ``detected_events`` / ``dropped_events``：有一片算有、
-        并集按片序去重。标签值域清洗在每片里已经做过（``core.perceive`` 内），这里不重做；
+      * ``has_valuable_target`` / ``detected_events``：有一片算有、并集按片序去重。
+        标签形状清洗在每片里已经做过（``core.perceive`` 内），这里不重做；
       * ``targets``：框还原到整图后按片序接起来，不跨片去重 —— 同一个人在两片里都出现是
         设备视野重叠的事，程序按框猜「是不是同一个」只会把两个真目标并成一个假目标；
       * ``summary`` / ``rationale``：每片原话前面冠一个位置词再用分号接起来。不重写成一句
@@ -261,16 +261,14 @@ def merge_tiles(perceptions: list[dict], rects: list[list[float]],
     """
     scenes = [p.get("scene") for p in perceptions if p.get("scene") not in (None, "", "其他")]
     events: list[str] = []
-    dropped: list[str] = []
     targets: list[dict] = []
     summaries: list[str] = []
     rationales: list[str] = []
     has_target = False
     for i, p in enumerate(perceptions):
-        for key, bucket in (("detected_events", events), ("dropped_events", dropped)):
-            for e in p.get(key) or []:
-                if e not in bucket:
-                    bucket.append(e)
+        for e in p.get("detected_events") or []:
+            if e not in events:
+                events.append(e)
         for t in p.get("targets") or []:
             box = remap_bbox(t.get("bbox"), rects[i])
             if box is None:
@@ -287,7 +285,6 @@ def merge_tiles(perceptions: list[dict], rects: list[list[float]],
         "scene": max(scenes, key=scenes.count) if scenes else "其他",
         "has_valuable_target": has_target,
         "detected_events": events,
-        "dropped_events": dropped,
         "targets": targets,
         "summary": "；".join(summaries),
         "rationale": "；".join(rationales),

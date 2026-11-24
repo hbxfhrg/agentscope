@@ -98,7 +98,7 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
   <p class="sub">你们只需要接两个 HTTP 接口：一个把用户说的人话换成告警规则，一个把一帧抓图换成「这一帧看到了什么」。<br>
      这份稿子按这两个接口讲，中间插的报文全部是真跑出来的原文，不是照着文档写的示意。</p>
   <div class="meta">
-    <span>代码口径 f286bf8e52dc + 后续改动（本机，未提交）；2026-11-20 增两节能力口径，那一版是 51c566d0d07c</span>
+    <span>代码口径 fc19cd7a36d4（2026-11-24 本机现算，已提交）；上一版 f286bf8e52dc（11-20 那两节能力口径）</span>
     <span>报文为 2026-11-18 本机实跑原文</span>
     <span>接口二的识别报文这次是<b>真打模型</b>跑出来的（产生了调用费，也带回了 token 读数）；接口一的对话报文仍是打桩链</span>
     <span>要你们今天定的：5 件</span>
@@ -569,7 +569,7 @@ HTTP 200
   </div>
 
   <div class="pane on">
-    <p class="cap">不带 <code>callback_url</code>：一次调用拿到结果。<code>data</code> 里前 18 格是业务字段（末尾那格 <code>model</code> 是这一帧实际按哪一档认的），后面 6 格是这次调用的运行时信息（<code>usage</code> 是这一条真烧掉的账）。这份是 2026-11-18 本机真打模型跑出来的原文，图片是本地一张双目样张。</p>
+    <p class="cap">不带 <code>callback_url</code>：一次调用拿到结果。<code>data</code> 里前 17 格是业务字段（末尾那格 <code>model</code> 是这一帧实际按哪一档认的），后面 6 格是这次调用的运行时信息（<code>usage</code> 是这一条真烧掉的账）。这份是 2026-11-18 本机真打模型跑出来的原文，图片是本地一张双目样张。</p>
     <div class="codebox"><pre>POST /api/ai/recognize        X-API-Key: ***
 
 {
@@ -600,7 +600,6 @@ HTTP 200
     "scene": "商铺/门店",
     "has_valuable_target": true,
     "detected_events": ["人员出现", "车辆出现"],
-    "dropped_events": [],
     "focus_hit": ["人员出现"],
     "mute_hit": ["车辆出现"],
     "targets": [
@@ -714,7 +713,6 @@ HTTP 200
     "scene": "商铺/门店",
     "has_valuable_target": true,
     "detected_events": ["人员出现", "车辆出现"],
-    "dropped_events": [],
     "focus_hit": ["人员出现"],
     "mute_hit": ["车辆出现"],
     "targets": [
@@ -747,7 +745,7 @@ HTTP 200
       外层固定这 8 个键，不会多出别的：<code>flow_type</code>、<code>biz_key</code>、<code>attempt</code> 这些我们自己任务表里的列（流程类型、幂等键、第几次投递）不到你们这边来。
       你们要定位一条回调对应哪次调用，读 <code>task_id</code> 就够了。
       设备号只在 <code>result.device_id</code> 一处，顶层没有第二个和它同值的键，对账不存在歧义源。
-      <code>result</code> 里那 18 格一个都没动，和同步回执、查询口是同一份；<code>usage</code> 和同步回执、查询口也是同一份（同一行任务的那四列，三个出口不会各说一个数）。
+      <code>result</code> 里那 17 格一个都没动，和同步回执、查询口是同一份；<code>usage</code> 和同步回执、查询口也是同一份（同一行任务的那四列，三个出口不会各说一个数）。
     </div>
     <h3>回调的固定参数</h3>
     <table>
@@ -783,7 +781,6 @@ HTTP 200
       "scene": "商铺/门店",
       "has_valuable_target": true,
       "detected_events": ["人员出现", "车辆出现"],
-      "dropped_events": [],
       "focus_hit": ["人员出现"],
       "mute_hit": ["车辆出现"],
       "targets": [
@@ -830,7 +827,6 @@ HTTP 200
   "scene": "商铺/门店",
   "has_valuable_target": true,
   "detected_events": ["人员出现", "车辆出现"],
-  "dropped_events": [],
   "focus_hit": ["人员出现"],
   "mute_hit": ["人员出现"],
   "targets": [
@@ -1040,7 +1036,7 @@ HTTP 200
     <p class="legend">前三格和同步回执、异步受理回执里的是同一个数（同一处代码算出来的，不会两处不一致）；<code>worker_slots</code> 是我们当前吃这条链的并发上限，你们的推图速率按它和 <code>throttle</code> 调。<b>样例里这个 2 是跑这份报文时那套临时夹具的池大小</b>，生产环境的 worker 数由我们的部署配置给，联调时以接口实际回的值为准——11-18 另起一个不走夹具的服务真打了一次 curl，那一格回的是 3。这是给「只走异步」那套用法兜底的，不是必须轮询的接口——积压到告警线（我们侧配置项，默认 20 条）以上 <code>throttle</code> 才置 true。要不要按它做自适应推图，等第 4 节第 3 份材料跑出真实耗时再定。</p>
   </div>
 
-  <h3>输出里的业务字段<span class="tagline">同步回执的 <code>data</code>、回调体的 <code>result</code>、查询出口的 <code>result</code>，都是这同一份 18 格；末尾两格是尺寸回显，倒数第三格是这一帧实际跑的型号</span></h3>
+  <h3>输出里的业务字段<span class="tagline">同步回执的 <code>data</code>、回调体的 <code>result</code>、查询出口的 <code>result</code>，都是这同一份 17 格；末尾两格是尺寸回显，倒数第三格是这一帧实际跑的型号</span></h3>
   <table>
     <thead><tr><th>字段</th><th>类型</th><th>口径</th></tr></thead>
     <tbody>
@@ -1050,7 +1046,6 @@ HTTP 200
       <tr><td><code>scene</code></td><td>string</td><td>模型判定的场景；<b>不在 10 个值域内时统一归为「其他」</b>，不会返回一个你们没见过的场景名</td></tr>
       <tr><td><code>has_valuable_target</code></td><td>bool</td><td>这一帧里有没有值得看的主体（人、车、宠物、包裹）。「起雾了、反光了、画面在晃」这类不带事件名的勿扰全靠它承接</td></tr>
       <tr><td><code>detected_events</code></td><td>string[]</td><td>这一帧看到的事件，<b>识别出什么就回什么，不再削成 7 个</b>；写法没法比对的（空、非文本、超 12 字）不进来，改到下一格去说</td></tr>
-      <tr><td><code>dropped_events</code></td><td>string[]</td><td>这一帧模型给了、但<b>写法没法比对</b>因而没进 <code>detected_events</code> 的原文（空串、非文本、超长句、超过 20 条时多出来的）。<b>正常情况是空数组</b>。11-23 之前这一格装的是「被值域削掉的标签」，那个含义已经作废；留着它是因为它还能分开两种空结果：画面里真没事件，和模型给的内容全都用不上</td></tr>
       <tr><td><code>focus_hit</code></td><td>string[]</td><td><code>detected_events</code> 与请求 <code>config.focus_events</code> 的交集。没带 config 就是空数组</td></tr>
       <tr><td><code>mute_hit</code></td><td>string[]</td><td>同上，对 <code>mute_events</code> 取交集。允许和 <code>focus_hit</code> 同时非空</td></tr>
       <tr><td><code>targets</code></td><td>object[]</td><td>每个目标三格，各管一件事：<code>label</code> 是什么、<code>bbox</code> 在画面哪儿、<code>confidence</code> 有多大把握。<b><code>bbox</code> 是位置，<code>confidence</code> 是把握度，两者都落在 0~1 但没有任何换算关系</b>。<code>bbox</code> = <code>[x1,y1,x2,y2]</code> 四个比例值（左上角 0,0、右下角 1,1，4 位小数），乘上你们自己的显示宽/高就是像素框。请求里带了 <code>config.regions</code> 时，每个目标再多两格：<code>in_region</code>（布尔，中心点是否落在任一区域内）与 <code>in_region_names</code>（命中的区域名，按你们配置区域的顺序，没命中就是空数组）；没带 <code>regions</code> 时这两格不出现</td></tr>
@@ -1063,14 +1058,10 @@ HTTP 200
       <tr><td><code>image_width</code><br><code>image_height</code></td><td>int / null</td><td><b>原样回显请求里传进来的值</b>，我们不解码图片也不校验。没传（或传非正数）时是 <code>null</code>，键恒在。用途只有一个：前端把 <code>bbox</code> 的比例值换算成像素框时当尺子；不传的话前端用 <code>&lt;img&gt;</code> 自己的 <code>naturalWidth</code> 也一样算得出</td></tr>
     </tbody>
   </table>
-  <p class="cap">这一格现在装什么：模型给了一个<b>没法当标签比对</b>的写法（空串、非文本、超过 12 个字的句子），它进不了 <code>detected_events</code>，但原文会留在 <code>dropped_events</code> 里（下面只截这四格，其余照旧）。11-23 之前这里装的是「清单外被削掉的标签」，那天起标签不再削，这个含义作废。</p>
-  <div class="codebox"><pre>{
-  "detected_events": ["人员进入", "火焰出现"],
-  "dropped_events": ["画面右侧有浓烟冒出并且火势正在蔓延到隔壁"],
-  "focus_hit": ["火焰出现"],
-  "suggest_alarm": true
-}</pre></div>
-  <p class="legend">留着这一格的理由不变：它分开两种「结果里事件是空的」——画面里真没事件（两格都空），和模型给的内容全都用不上（前格空、后格非空）。变的只是被剔的原因：从「不在我们清单里」换成「写法不能用」。新标签本身不再是信号——「火焰出现」「叉车进场」今天直接进 <code>detected_events</code>，你们把它设成关注就命中（上面那条例子走的就是这条口子）。等第 4 节第 2 份正式标签表到位后，这一格应该会长期是空数组。</p>
+  <div class="callout warn">
+    <b><code>dropped_events</code> 这一格从回包里撤掉了，输出字段现在是 17 格。</b>它最初是「被值域削掉的标签」的回显；11-23 标签放开值域之后改成「写法没法比对的原文」，接着查了 dev 库最近 200 条真任务加当天 12 次真机识别——<b>这一格一次都没有非空过</b>。契约里留一个恒为空的字段没有价值，所以整格下掉。
+    畸形写法（空串、非文本、超过 12 个字的整句话、超过 20 条多出来的）仍然就地丢弃，只是不再单独回显；真出现时任务详情里的 <code>rationale</code> 和 <code>summary</code> 还是模型原话，排障不缺信息。<b>如果你们已经在解析这一格，把那段删掉就行</b>：它此前恒为空数组，删掉不会改变任何判断分支。
+  </div>
   <div class="callout">
     <b>坐标为什么用比例、不用像素。</b>三条原因，都影响你们前端的写法：
     ① 同一帧在你们侧的尺寸不一定——原图和下发的子码流可能是两种分辨率，像素框换尺寸就整体偏移画歪；比例值乘上当前显示宽/高永远是对的。
@@ -1284,11 +1275,11 @@ HTTP 200
     接口层：app/api/intent.py:47（<code>message</code> 200 字上限）, 50-56（入参模型）, 65-153（各状态出口） · app/api/recognize.py:53-69, 75-80, 93-115, 117-132, 147-192, 194-213 · app/api/recommend.py:16-35 · app/api/regions.py:34-40 · app/api/upload.py:30-56<br>
     校验形状：app/api/_errors.py:34-62（中文原因与五键信封）, 93-107（422 换成 400） · app/main.py:182-188<br>
     流程层：app/flows/alarm_config/steps.py:73-86 · app/flows/alarm_recognize/steps.py:39-47, 50-57, 60-93, 146-153 · app/flows/alarm_recognize/__init__.py:19-32（三个出口共用的字段清单）<br>
-    业务口径：app/common/alarm_core.py:27-48（值域与不做清单）, 300-316（坐标归一）, 319（清洗入口）, 341（<code>dropped_events</code> 回显）, 349-354（置信度）, 397（区域提示）, 535（时段判定）, 578-647（命中匹配）<br>
+    业务口径：app/common/alarm_core.py:27-48（常见标签与判不了的五类）, 300-316（坐标归一）, 319（清洗入口）, 349-354（置信度）, 397（区域提示）, 535（时段判定）, 578-647（命中匹配）<br>
     投递与幂等：app/common/callback.py:20-32（三条验签口径）, 75-122（回调体）, 125-165（签名与投递） · app/common/error_codes.py（<code>split_for_outward</code> 与码表） · app/common/task_repo.py:84-104 · app/common/task_db.py:190-202（用量那四列） · app/common/outward.py:37-58（对外的四格键名）<br>
     用量怎么记：app/common/llm_client.py:129-217（每次网关回执结算一处） · app/common/task_repo.py:432-459, 489（按执行遍数累加那四列） · app/common/task_db.py:190-202（用量四列的定义） · app/common/flow_runner.py:118, 136（<code>_usage</code> 随结果一起回、失败也带） · app/common/node_runtime.py:55-60（三档对照）<br>
     配置项：app/common/settings.py:98-127（两张退避表）, 333-385（AI 值守组） · app/api/_auth.py<br>
-    代码口径指纹：<b>f286bf8e52dc</b>（入口 + <code>api/</code> + <code>common/</code> + <code>flows/</code> 共 98 个 .py 的内容指纹，不是提交号；改动仍在工作区，提交后本行与页首、页脚一起换新值）。2026-11-20 在第 1 节加的那两节（一条规则能说到什么程度、652 条语料判定）代码口径是 <b>51c566d0d07c</b>：两枚指纹之间两个接口的字段、报文与判定逻辑一格未动，差的只是任务库侧与传输侧的处理。判定用的实测原文在 <code>logs/reltime_probe.out</code> 与 <code>logs/reltime_probe2.out</code>（时段那 11 种说法真打模型）、<code>logs/parse_probe2.out</code> 与 <code>logs/parse_probe3.out</code>（拼音、中英混输、错别字、末尾简写、URL 噪声、空与畸形输入、超长文本这 30 余条），逐条判定与理由写在语料表新增那一列里。
+    代码口径指纹：<b>fc19cd7a36d4</b>（入口 + <code>api/</code> + <code>common/</code> + <code>flows/</code> 共 102 个 .py 的内容指纹，不是提交号；2026-11-24 本机现算，两台部署都是这一枚）。<b>上面那些行号是按 11-20 那一版写的</b>，之后代码又改了四批（事件标签放开值域、标签两层写法、代称套默认值与 <code>note</code>、问句只答不存、整图不拆片、<code>dropped_events</code> 下掉），行号会有偏移 —— 对不上时以这枚指纹和仓库提交号为准，别按行号找代码。2026-11-20 在第 1 节加的那两节（一条规则能说到什么程度、652 条语料判定）代码口径是 <b>51c566d0d07c</b>：两枚指纹之间两个接口的字段、报文与判定逻辑一格未动，差的只是任务库侧与传输侧的处理。判定用的实测原文在 <code>logs/reltime_probe.out</code> 与 <code>logs/reltime_probe2.out</code>（时段那 11 种说法真打模型）、<code>logs/parse_probe2.out</code> 与 <code>logs/parse_probe3.out</code>（拼音、中英混输、错别字、末尾简写、URL 噪声、空与畸形输入、超长文本这 30 余条），逐条判定与理由写在语料表新增那一列里。
   </p>
   <div class="callout bad">
     <b>这份稿里没验的东西，说清楚。</b>
@@ -1297,7 +1288,7 @@ HTTP 200
     ③ 本稿报文全部按本机实跑重贴，39 个测试模块 exit=0（共 1,277 项；其中 <code>alarm_sanitize_test</code> 是把回调体那一格断言补上 <code>usage</code> 之后单独复跑绿的）。和这一版「用量与档位」直接对得上的是四套：<code>alarm_api_test</code> 119 项（两个接口的报文形状、码表、<code>usage</code> 那一格）、<code>alarm_usage_account_test</code> 22 项（哪一遍算钱、失败也带账、任务行四列按执行遍数累加）、<code>alarm_sanitize_test</code> 27 项（回调体外层八个键、发出去的产品结论不被遮）、<code>tenant_test</code> 12 项（租户链上还是同一份账）；返回码这一格和 <code>message</code> 200 字上限这四处，还另起一个不走测试夹具的服务用 curl 真打了一遍，原文在 <code>logs/live_curl_1118.out</code>。<b>没跑的是这三样</b>：真库 MySQL 上的回归（测试跑的是临时 SQLite 任务库，列宽与索引行为可能有差异）、回调签名的跨端联调（±300 秒容差，以及轮换期用新旧两把并行验签 —— 这一条是我方口径、动作在你们接收侧，我们每次只发一把当前密钥的签名，宏视那边一次也没实测过）、以及 <code>GET /api/ai/queue</code> 在积压真实发生时的读数（现在这套夹具造不出真积压）。
     ④ 页面只做了浏览器里的结构校验（标签块、页签切换、复制按钮），像素级观感未逐屏确认。
   </div>
-  <footer>AI 值守 · 两个接口怎么对接 ｜ 接口二报文 2026-11-18 本机真打模型实跑，接口一报文同日打桩实跑（上一版 2026-11-16）｜ 代码口径 f286bf8e52dc + 后续改动（工作区，未提交）｜ 2026-11-20 只在第 1 节增两节能力口径，报文与字段未动 ｜ 本稿整体换版、不做局部修订</footer>
+  <footer>AI 值守 · 两个接口怎么对接 ｜ 接口二报文 2026-11-18 本机真打模型实跑，接口一报文同日打桩实跑（上一版 2026-11-16）｜ 代码口径 fc19cd7a36d4（2026-11-24 现算，已提交，两台部署一致）｜ 11-23/11-24 改的四处已在正文各节写明：事件标签不再限清单、标签两层写法、代称套默认值并新增 <code>note</code>、问句只答不存、整图不拆片、<code>dropped_events</code> 下掉 ｜ 本稿整体换版、不做局部修订</footer>
 </section>
 
 </div>

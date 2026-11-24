@@ -1095,7 +1095,7 @@ class RecognizeContractTest(_AlarmBase):
             "image_url": "http://img/12.jpg", "event_id": "ev-label",
             "config": {"focus_events": ["人员进入"]}}))
         self.assertEqual(data["detected_events"], ["人员进入", "有人跌倒"])
-        self.assertEqual(data["dropped_events"], [])
+        self.assertNotIn("dropped_events", data, "这一格已从对客契约里下掉")
 
     async def test_result_query_reports_error_for_failed_task(self) -> None:
         """异步模式下按 event_id 查询：失败任务要把码和原因分两格带回去，而不是空结果。
@@ -1236,12 +1236,13 @@ class RecognizeContractTest(_AlarmBase):
             (data["queue_pending"], data["queue_running"], data["throttle"]),
             (again["queue_pending"], again["queue_running"], again["throttle"]))
 
-    async def test_dropped_events_now_reports_unusable_shapes(self) -> None:
-        """``dropped_events`` 换含义：不再回显「被值域削掉的」，而是「写法没法比对的」。
+    async def test_unusable_label_shapes_are_dropped_without_a_field(self) -> None:
+        """写法不合形状的项就地丢掉，**不再回显任何一格**。
 
-        11-23 起标签不削，所以这格只在模型给出空串、非字符串、超过 12 字的句子、或条数超过
-        ``EVENT_MAX_COUNT`` 时才有内容。留着这一格是因为**它仍然区分两种「空结果」**：画面里
-        真没事件（空数组 + 空 dropped）和模型乱写一通（数组里有东西但一个都用不上）。
+        原来这里钉的是 ``dropped_events``：11-23 先把它从「被值域削掉的标签」改成「写法没法比的
+        原文」，接着查了 dev 库最近 200 条真任务 + 当天 12 次真机识别 —— 那一格**一次都没非空过**。
+        契约里留一个恒为空的字段没有价值，所以整格下掉；模型真给出畸形项时，任务详情里的
+        rationale/summary 仍然看得到它原话说了什么，排障不缺信息。
         """
         self.script_vl(_perception_json(detected_events=[
             "人员进入", "", "   ", "这句话太长已经没法当事件标签了宏视也不会这么填", 123]))
@@ -1249,18 +1250,18 @@ class RecognizeContractTest(_AlarmBase):
             "image_url": "http://img/dropped.jpg", "event_id": "ev-dropped",
             "config": {"focus_events": ["人员进入"]}}))
         self.assertEqual(data["detected_events"], ["人员进入"])
-        self.assertEqual(len(data["dropped_events"]), 4, data["dropped_events"])
+        self.assertNotIn("dropped_events", data, "这一格已从对客契约里下掉")
         self.assertTrue(data["suggest_alarm"])
 
         got = self.data(await self.client.get("/api/ai/recognize/ev-dropped"))
-        self.assertEqual(len(got["result"]["dropped_events"]), 4)
+        self.assertNotIn("dropped_events", got["result"], "查询出口同一份字段集")
 
-        # 反向：写法全合规时这格是空数组，意思是「一个都没被剔」，不是「没认出来」
+        # 反向：写法全合规时结果照原样给，字段集里也没有那一格
         self.script_vl(_perception_json(detected_events=["人员进入", "火焰出现"]))
         clean = self.data(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img/clean.jpg", "event_id": "ev-clean",
             "config": {"focus_events": ["人员进入"]}}))
-        self.assertEqual(clean["dropped_events"], [])
+        self.assertNotIn("dropped_events", clean)
         self.assertEqual(clean["detected_events"], ["人员进入", "火焰出现"])
 
     async def test_alarm_task_row_leaves_session_id_for_dialogue(self) -> None:
@@ -1471,7 +1472,7 @@ class StandInRecognizeTest(_AlarmBase):
         _, match = await self._run(dirty, config={"focus_events": ["UFO"]})
         self.assertEqual(match["scene"], "其他")
         self.assertEqual(match["detected_events"], ["人员进入", "UFO"])
-        self.assertEqual(len(match["dropped_events"]), 2, match["dropped_events"])
+        self.assertNotIn("dropped_events", match, "畸形写法就地丢，不再回显一格")
         self.assertEqual(match["focus_hit"], ["UFO"], "新标签要能真的命中，不只是显示出来")
         self.assertEqual(match["targets"][0]["bbox"], [0.1, 0.2, 0.3, 0.6])
 
@@ -1498,7 +1499,7 @@ class StandInRecognizeTest(_AlarmBase):
     def _two_targets(self) -> dict:
         """一个中心落在区域内、一个落在区域外，用来断言「区域外没被剔掉」。"""
         return {"scene": "商铺/门店", "has_valuable_target": True,
-                "detected_events": ["人员进入"], "dropped_events": [],
+                "detected_events": ["人员进入"],
                 "targets": [{"label": "人", "bbox": [0.10, 0.10, 0.30, 0.30], "confidence": 0.9},
                             {"label": "人", "bbox": [0.70, 0.70, 0.90, 0.90], "confidence": 0.8}],
                 "summary": "两人进店", "rationale": "画面里有两个人"}
@@ -1604,7 +1605,7 @@ class ConfigGateTest(_AlarmBase):
             "config": {"focus_events": ["火焰出现"]}}))
         self.assertEqual(ok["detected_events"], ["火焰出现", "烟雾出现"])
         self.assertEqual(ok["focus_hit"], ["火焰出现"])
-        self.assertEqual(ok["dropped_events"], [], "形状都合规，不该有任何东西被剔")
+        self.assertNotIn("dropped_events", ok, "新标签照收，也不再需要一格来解释「谁被削了」")
         self.assertTrue(ok["suggest_alarm"])
         self.assertEqual(vl.n, 1)
 
@@ -2021,16 +2022,16 @@ class AlarmSimCatalogTest(_AlarmBase):
         self.assertEqual(data["events"], events)
 
     async def test_every_script_body_is_already_valid(self) -> None:
-        """页面拿到的剧本必须过得了清洗尺子：清洗只许补「削掉了什么」这一格记账。
+        """页面拿到的剧本必须过得了清洗尺子：清洗后逐字节不变。
 
-        ``dropped_events`` 是清洗这一层加的（值域外的标签回显），不是模型该输出的东西，
-        所以剧本里没有它。除了这一格，其余每格都必须逐字节相同 —— 否则页面展示的和
-        真推出来的不是同一份判定。顺带这一断也证明了：现有剧本没有一个越界的标签。
+        以前这里还要先剥一格 ``dropped_events``（清洗层加的记账），因为清洗会往剧本 dict 里
+        多写一格。11-24 那一格下掉之后，清洗只做归一与去重，剧本必须一个字都不变 ——
+        变了就说明页面展示的和真推出来的不是同一份判定。顺带这一断也证明了：
+        现有剧本没有一个越界或畸形的标签。
         """
         for item in sim.scripts("商铺/门店"):
             body = item["perception"]
             cleaned = core.validate_perception(dict(body))
-            self.assertEqual(cleaned.pop("dropped_events"), [], item["key"])
             self.assertEqual(cleaned, body, item["key"])
 
     async def test_unsupported_scene_falls_back_to_the_default_one(self) -> None:

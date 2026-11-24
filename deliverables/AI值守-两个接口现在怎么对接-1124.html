@@ -286,7 +286,24 @@ HTTP 400
  "error":"入参不符合约定：字段 config.regions.0.bbox 不合约定（regions[].bbox 要的是 [x1, y1, x2, y2] 四个数、x1&lt;x2 且 y1&lt;y2（0~1 归一化或 0~1000 相对坐标都收），实为 [0.5, 0.5, 0.2, 0.9]）",
  "code":"FIELD_MISSING"}</pre>
 
-<h2><span class="no">4</span>返回码（两个接口共用一张表）</h2>
+<h2><span class="no">4</span>任务口：这四条给你们用</h2>
+<p>上面两个接口每次回包都带 <code>task_id</code>，这一组就是拿它做后续动作的：<b>不带 <code>event_id</code> 时，唯一的查法是按 <code>task_id</code></b>；回调没配好的那段时间，靠这里轮询到终态；月底对账按这一组数条数与 token。</p>
+<table>
+  <thead><tr><th>口</th><th>干什么</th><th>回包 <code>data</code> 里有什么</th></tr></thead>
+  <tbody>
+    <tr><td><code>GET /api/ai/tasks</code></td><td>列<b>你们这一家</b>的任务。可选参数：<code>type</code>（<code>alarm_recognize</code> / <code>alarm_config</code>）、<code>status</code>、<code>limit</code>（默认 50）、<code>offset</code>。</td><td><code>total</code>（这一家一共多少条，不是本页行数）、<code>items</code>、<code>counts</code>（按状态各几条）</td></tr>
+    <tr><td><code>GET /api/ai/tasks/{task_id}</code></td><td>一条任务的状态与账。</td><td>19 格：<code>task_id</code> <code>flow_type</code> <code>biz_key</code> <code>session_id</code> <code>user_id</code> <code>tenant_id</code> <code>status</code> <code>attempt</code> <code>max_attempts</code> <code>priority</code> <code>suspend_step</code> <code>error</code> <code>callback_status</code> <code>callback_code</code> <code>usage</code> <code>created_at</code> <code>started_at</code> <code>finished_at</code> <code>elapsed_ms</code></td></tr>
+    <tr><td><code>GET /api/ai/tasks/{task_id}/result</code></td><td>取这条任务的<b>成品结果</b>。</td><td><code>task_id</code> <code>flow_type</code> <code>status</code> <code>result</code>；跑成了却 <code>result</code> 为空时多一格 <code>note</code> 说明原因（多半是步骤正文被保留策略清掉了，要结果得重新提交一条）</td></tr>
+    <tr><td><code>POST /api/ai/tasks/{task_id}/cancel</code></td><td>取消一条还在排队或还在跑的。已经到终态的不改。</td><td><code>task_id</code>、<code>status</code></td></tr>
+  </tbody>
+</table>
+<p class="legend"><code>status</code> 的取值：<code>pending</code>（排队）/ <code>running</code> / <code>succeeded</code> / <code>failed</code> / <code>canceled</code>。判「要不要重推」看 <code>error</code> 前面那个码，和 §5 那张表同一套。</p>
+<div class="callout">
+<b>三条明确不在契约里，用你们那把 <code>qk-</code> 钥匙打会回 403：</b><code>/api/ai/tasks/{id}/steps</code>、<code>/api/ai/tasks/{id}/events</code>（含 <code>/stream</code>）、<code>/api/ai/runtime</code>。理由是它们回的是<b>我方流程的内部信息</b>：步骤名（<code>understand</code>、<code>perceive_image</code> 这类）、逐步事件、以及 worker 的主机名与并发计数。写进文档就成了契约，以后我方改一个节点名、挪一台机器，都变成把兼容打破。<b>要成品请用 <code>/result</code></b> —— 那一份和回调体里的 <code>result</code> 是同一个算法出的，两边不会漂。<br>
+同一份任务档案在两侧看到的格数也不同：超管那一侧还看得到 <code>input</code>（你们发来的正文回显）、按步骤名组织的 <code>result</code>、<code>trace</code>、<code>payload_keys</code>，你们这一侧不给 —— 这不是遮数据，那五格没有一格是业务结论。</div>
+<p class="legend">信封这一条对任务口同样成立：四条口的成功回包都是五键、<code>code</code> 是 <code>SUCCESS</code>（本版起补齐，此前那一份没有 <code>code</code>）。<b>查不存在或不属于你们那条任务的号，回 404 + <code>{"detail":"任务不存在: …"}</code></b>，那是框架那份、没有 <code>code</code>，按 §1 那句判据走「非 2xx 拿不到 code 就按 detail 兜底」。</p>
+
+<h2><span class="no">5</span>返回码（两个接口共用一张表）</h2>
 <table>
   <thead><tr><th>码</th><th>什么意思</th><th>重推同一份有没有用</th></tr></thead>
   <tbody>
@@ -303,7 +320,7 @@ HTTP 400
   </tbody>
 </table>
 
-<h2><span class="no">5</span>相对上一版，对外的变化就这六条</h2>
+<h2><span class="no">6</span>相对上一版，对外的变化就这八条</h2>
 <ul>
   <li>事件标签<b>不再是封闭清单</b>，入参不再因"不在清单里"被拒或被削；只校验写法（≤12 字 / ≤20 项）。</li>
   <li><b>撤掉 <code>dropped_events</code></b>（此前恒为空数组）。</li>
@@ -311,9 +328,11 @@ HTTP 400
   <li>接口一新增 <code>data.note</code>（我方替用户补的话）；没有可补时整个键不给，老调用方键集不变。</li>
   <li>接口一三条交互变化：代称套默认值不再追问、问句只答不存、拒绝话术先说能认什么。</li>
   <li>命中归因在低置信度时追加「疑似」那半句（写在 <code>business_reason</code> 里，不加新字段）。</li>
+  <li><b>任务口四条进契约</b>（§4）：列任务、按 <code>task_id</code> 查状态、取结果、取消。同时把它们的成功回包<b>补齐 <code>code</code></b> —— 此前那一份没有 <code>code</code> 键，客户端按码分支会拿到空值。另外三条排障面（<code>/steps</code>、<code>/events</code>、<code>/stream</code>、<code>/api/ai/runtime</code>）对 <code>qk-</code> 钥匙改回 403，不进契约。</li>
+  <li><b>必填格给空串现在回 400</b>：<code>{"message":""}</code>、<code>{"image_url":""}</code> 以前是放进流程、由内部校验报「缺少必要字段 text / image_file_id」（状态码还是 200，原因里写的名字你们契约里根本没有）；现在门口就 400 + <code>FIELD_MISSING</code>，原因写「字段 message 不能为空」。和「缺字段」那一类彻底对齐。</li>
 </ul>
 
-<p class="legend">本页测量条件：本机活服务 <code>fc19cd7a36d4</code>（102 个 .py 现算，与宏视测试 ECS 同一枚）；识别用的图是宏视那张 640×720 双目真实抓图，由我方下载后内联；型号是设置中心默认档 <code>qwen3.8-flash</code>（低档）；报文逐字出自 <code>logs/live_doc_1124.json</code>，未手写、未改键名。接口字段、错误码、回调格式的细节仍以《AI 值守 · 接口与回调格式核对》为准，本页是"现在怎么对接"的当前版。</p>
+<p class="legend">本页测量条件：本机活服务与宏视测试 ECS 同一枚指纹 <code>f22be1cc78bb</code>（102 个 .py 现算）；识别用的图是宏视那张 640×720 双目真实抓图，由我方下载后内联；型号是设置中心默认档 <code>qwen3.8-flash</code>（低档）；报文逐字出自 <code>logs/live_doc_1124.json</code>，未手写、未改键名。文中那条 curl 与那把示例专用钥匙在自测环境 <code>http://8.136.226.220:8000</code> 上原样跑通过（接口一实测 <code>200 SUCCESS / pending_confirm</code>）。接口字段、错误码、回调格式的细节仍以《AI 值守 · 接口与回调格式核对》为准，本页是"现在怎么对接"的当前版。</p>
 
 </div></body>
 </html>

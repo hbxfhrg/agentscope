@@ -33,7 +33,7 @@
 <body><div class="wrap">
 
 <h1>Go 语言调用示例</h1>
-<p class="sub">对应代码口径 <code>fc19cd7a36d4</code>（本机 11-24 现跑的那一版；仓库已到 <code>2db32136fbd4</code>，两次之间只动了门户页与常量出处，<b>字段一张表没变</b>）。覆盖三件事：<b>配置接口</b>（一句话 → 规则）、<b>识别接口</b>（一帧图 → 结果，同步与异步两种用法）、<b>回调接收端</b>（验签与去重）。字段名不是照文档抄的，是从本机活服务的真报文逐格比出来的（<code>logs/live_doc_1124.json</code>），比对脚本见文末。</p>
+<p class="sub">对应代码口径 <code>f22be1cc78bb</code>（本机与宏视测试 ECS 现在跑的就是这一枚；本文成稿时两枚指纹逐字节相同）。覆盖四件事：<b>配置接口</b>（一句话 → 规则）、<b>识别接口</b>（一帧图 → 结果，同步与异步两种用法）、<b>任务口</b>（按 <code>task_id</code> 查状态/取结果/对账/取消）、<b>回调接收端</b>（验签与去重）。字段名不是照文档抄的，是从本机活服务的真报文逐格比出来的（<code>logs/live_doc_1124.json</code>），比对脚本见文末。</p>
 
 <h2><span class="no">0</span>前置</h2>
 <table>
@@ -605,7 +605,141 @@ func (c *Client) PushWithRetry(ctx context.Context, in RecognizeRequest, tries i
 	return nil, lastErr
 }</pre>
 
-<h2><span class="no">6</span>回调接收端：验签、去重、2xx 语义</h2>
+<h2><span class="no">6</span>任务口：查状态、取结果、对账、取消</h2>
+<p>两个接口每次回包都带 <code>task_id</code>，这一组就是拿它做后续动作的。<b>不带 <code>event_id</code> 时，唯一的查法就是按 <code>task_id</code></b>；回调没配好那段时间靠它轮询到终态；月底对账按 <code>ListTasks</code> 数条数与 token。</p>
+<div class="filetag">tasks.go</div>
+<pre>package aiz
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strconv"
+)
+
+// TaskBrief 是一条任务的档案（列表与详情同一份，19 格）。
+// 注意这一份里**没有** input / result / trace 那几格 —— 那是我方编排台看的形状，
+// 按流程内部步骤名组织；成品请用 TaskResult 取。
+type TaskBrief struct {
+	TaskID        string `json:"task_id"`
+	FlowType      string `json:"flow_type"`
+	BizKey        string `json:"biz_key"`
+	SessionID     string `json:"session_id"`
+	UserID        string `json:"user_id"`
+	TenantID      string `json:"tenant_id"`
+	Status        string `json:"status"` // pending / running / succeeded / failed / canceled
+	Attempt       int    `json:"attempt"`
+	MaxAttempts   int    `json:"max_attempts"`
+	Priority      int    `json:"priority"`
+	SuspendStep   string `json:"suspend_step"`
+	Error         string `json:"error"`
+	CallbackStatus string `json:"callback_status"`
+	CallbackCode  string `json:"callback_code"`
+	Usage         *Usage `json:"usage"`
+	CreatedAt     string `json:"created_at"`
+	StartedAt     string `json:"started_at"`
+	FinishedAt    string `json:"finished_at"`
+	ElapsedMS     int    `json:"elapsed_ms"`
+}
+
+type TaskList struct {
+	Total  int         `json:"total"` // 这一家一共多少条，不是本页行数
+	Items  []TaskBrief `json:"items"`
+	Counts map[string]int `json:"counts"`
+}
+
+// TaskResult 是成品结果那一格。Result 用 RawMessage 是有原因的：
+// 它按 flow_type 变形状 —— alarm_recognize 那份就是识别结果那 17/18 格，
+// alarm_config 那份是配置。写成固定 struct 等于替对方猜，取出来再按类型解。
+type TaskResult struct {
+	TaskID   string          `json:"task_id"`
+	FlowType string          `json:"flow_type"`
+	Status   string          `json:"status"`
+	Result   json.RawMessage `json:"result"`
+	Note     string          `json:"note,omitempty"` // 跑成了却空：多半步骤正文被保留策略清了
+}
+
+// ListTasks 列这一家的任务。fType / status 传空串就是不筛。
+func (c *Client) ListTasks(ctx context.Context, fType, status string, limit, offset int) (*TaskList, error) {
+	q := url.Values{}
+	if fType != "" {
+		q.Set("type", fType)
+	}
+	if status != "" {
+		q.Set("status", status)
+	}
+	if limit &gt; 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if offset &gt; 0 {
+		q.Set("offset", strconv.Itoa(offset))
+	}
+	var out TaskList
+	env, err := c.Get(ctx, "/api/ai/tasks?"+q.Encode(), &amp;out)
+	if err != nil {
+		return nil, err
+	}
+	if env.Code != CodeSuccess {
+		return nil, fmt.Errorf("列任务没成（%s）：%s", env.Code, derefStr(env.Error))
+	}
+	return &amp;out, nil
+}
+
+func (c *Client) TaskStatus(ctx context.Context, taskID string) (*TaskBrief, error) {
+	var out TaskBrief
+	env, err := c.Get(ctx, "/api/ai/tasks/"+taskID, &amp;out)
+	if err != nil {
+		return nil, err
+	}
+	if env.Code != CodeSuccess {
+		return nil, fmt.Errorf("查状态没成（%s）：%s", env.Code, derefStr(env.Error))
+	}
+	return &amp;out, nil
+}
+
+// TaskRecognizeResult 是「这条识别任务的结果」那一层便捷解法：先取档案再按 flow_type 解。
+func (c *Client) TaskRecognizeResult(ctx context.Context, taskID string) (*Result, error) {
+	var out TaskResult
+	env, err := c.Get(ctx, "/api/ai/tasks/"+taskID+"/result", &amp;out)
+	if err != nil {
+		return nil, err
+	}
+	if env.Code != CodeSuccess {
+		return nil, fmt.Errorf("取结果没成（%s）：%s", env.Code, derefStr(env.Error))
+	}
+	if len(out.Result) == 0 || string(out.Result) == "null" {
+		if out.Note != "" {
+			return nil, fmt.Errorf("结果为空：%s", out.Note)
+		}
+		return nil, fmt.Errorf("结果为空（status=%s），这一条没出成品", out.Status)
+	}
+	var r Result
+	if err := json.Unmarshal(out.Result, &amp;r); err != nil {
+		return nil, fmt.Errorf("decode result: %w", err)
+	}
+	return &amp;r, nil
+}
+
+// CancelTask 取消一条还在排队/在跑的。已经终态的，这一句不改状态、也不报错。
+func (c *Client) CancelTask(ctx context.Context, taskID string) (string, error) {
+	var out struct {
+		TaskID string `json:"task_id"`
+		Status string `json:"status"`
+	}
+	env, err := c.Do(ctx, "/api/ai/tasks/"+taskID+"/cancel", struct{}{}, &amp;out)
+	if err != nil {
+		return "", err
+	}
+	if env.Code != CodeSuccess {
+		return "", fmt.Errorf("取消没成（%s）：%s", env.Code, derefStr(env.Error))
+	}
+	return out.Status, nil
+}</pre>
+<div class="callout warn"><b>这三条别打，打了是 403：</b><code>/api/ai/tasks/{id}/steps</code>、<code>/api/ai/tasks/{id}/events</code>（含 <code>/stream</code>）、<code>/api/ai/runtime</code>。它们回的是我方流程的<b>内部步骤名</b>与 worker 运行时（主机名、DB 驱动、并发计数）——不是遮数据，是那些格一旦进了你们的代码，我方改一个节点名就成了破坏兼容。成品走 <code>TaskRecognizeResult</code>，那一份和回调体里的 <code>result</code> 是同一个算法出的。</div>
+<p class="legend">信封：这四条口的成功回包都是五键、<code>code</code> 是 <code>SUCCESS</code>（本版起补齐，此前那一份没有 <code>code</code> 键）。<b>查不存在或不属于你们那条任务的号回 404 + <code>{"detail":"任务不存在: …"}</code></b>，是框架那份、没有 <code>code</code> —— 上面 <code>normalize</code> 会把它补成 <code>HTTP_404</code>，所以你们的分支只需要判 <code>Code</code> 一个值。</p>
+
+<h2><span class="no">7</span>回调接收端：验签、去重、2xx 语义</h2>
 <table>
   <thead><tr><th>项</th><th>约定</th></tr></thead>
   <tbody>
@@ -718,7 +852,7 @@ func (h *Handler) HandleAlarm(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }</pre>
 
-<h2><span class="no">7</span>八条容易踩的</h2>
+<h2><span class="no">8</span>九条容易踩的</h2>
 <ul>
   <li><b>入参写错是 HTTP 400</b>，但信封形状不变（五键 + <code>code:"FIELD_MISSING"</code>），别只按 HTTP 状态码走分支。<b>反过来，401/404/405 不是这个形状</b>：那是框架层直接答的 <code>{"detail":"…"}</code>，没有 <code>code</code> 键 —— 上面 <code>normalize</code> 把它补成 <code>HTTP_401</code> 这类值，你们的客户端也需要做这一步，否则钥匙配错时读到的是空串。</li>
   <li><b>别按 <code>business_reason</code> 做判断</b>，它是给人看的一句话（低置信度时还会追加「疑似」那半句）。机器判读用 <code>suggest_alarm</code> / <code>focus_hit</code> / <code>time_in_range</code>。</li>
@@ -728,11 +862,12 @@ func (h *Handler) HandleAlarm(w http.ResponseWriter, r *http.Request) {
   <li><b><code>dropped_events</code> 本版已撤</b>。如果你们已经在解析它，删掉那段即可 —— 此前恒为空数组，删掉不改变任何判断分支。</li>
   <li><b><code>frame_layout</code> 不再参与处理</b>：拼接图整张按一次算，<code>usage.llm_calls</code> 恒为 1（除回灌重问）。配额和用量按<b>条数</b>算，不用乘片数。</li>
   <li><b>区域坐标只在告警请求里由你们带</b>：配置接口不产坐标（回包的 <code>config</code> 里没有 <code>regions</code>）。要候选框调 <code>POST /api/ai/regions</code>（认上传件 <code>file_id</code>），要 <code>in_region</code> 就得带 <code>config.regions</code>。</li>
+  <li><b>任务口只认这四条</b>：<code>/api/ai/tasks</code>、<code>/tasks/{id}</code>、<code>/tasks/{id}/result</code>、<code>/tasks/{id}/cancel</code>。<code>/steps</code>、<code>/events</code>、<code>/stream</code>、<code>/api/ai/runtime</code> 用 <code>qk-</code> 钥匙打是 <b>403</b>（我方内部步骤名与 worker 运行时，不进契约）。另外<b>必填格给空串现在也是 400</b>：以前 <code>{"image_url":""}</code> 会放进流程、回 200 且原因里写一个你们契约里没有的内部字段名，现在门口就拒、句子是「字段 image_url 不能为空」。</li>
 </ul>
 
-<h2><span class="no">8</span>这份示例验到哪一步</h2>
+<h2><span class="no">9</span>这份示例验到哪一步</h2>
 <div class="callout">
-<b>已验</b>：① 所有 JSON 字段名与真报文逐格比对过 —— 脚本把上面每个 <code>struct</code> 的 <code>json</code> tag 抽出来，和本机活服务现打的五份载荷（接口一 <code>pending_confirm</code>/<code>saved</code>/<code>clarify</code>/<code>unsupported</code>、接口二同步 <code>data</code>、查询口 <code>data</code>、异步 <code>Receipt</code>、<code>config</code>/<code>clarify</code>/<code>usage</code>）的键集合对了一遍，<b>12 组全部「报文里有而 struct 没有 = 无」</b>，含 <code>targets[]</code> 里那一层；反向多出来的只有 <code>display</code>、<code>note</code> 这类条件字段。结果在 <code>logs/go_tag_check.txt</code>。② 代码块本身过了一遍结构核对（<code>logs/go_shape_check.py</code>）：括号配平、每个 <code>import</code> 都有落点、<code>c.方法()</code> 的存在性与实参个数、被调标识符是否声明过 —— 7 个块全过。③ 签名口径按 <code>app/common/callback.py:17,125-149</code> 逐字核对（<code>{timestamp}.{body}</code>、hex、2xx 记成功、重投同 <code>task_id</code>、<code>X-Task-Id</code>/<code>X-Task-Status</code> 恒发）。</div>
+<b>已验</b>：① 所有 JSON 字段名与真报文逐格比对过 —— 脚本把上面每个 <code>struct</code> 的 <code>json</code> tag 抽出来，和本机活服务现打的<b>两组</b>真报文对：两个接口那五份载荷（接口一 <code>pending_confirm</code>/<code>saved</code>/<code>clarify</code>/<code>unsupported</code>、接口二同步 <code>data</code>、查询口 <code>data</code>、异步 <code>Receipt</code>、<code>config</code>/<code>clarify</code>/<code>usage</code>）出自 <code>logs/live_doc_1124.json</code>，任务口那四份（列表 <code>items[0]</code>、详情、结果、取消）出自 <code>logs/live_task_doc_1124.json</code>（用替身打，不花钱）。<b>16 组全部「报文里有而 struct 没有 = 无」</b>，含 <code>targets[]</code> 里那一层与 <code>TaskBrief</code> 那 19 格；反向多出来的只有 <code>display</code>、<code>note</code> 这类条件字段。任务口还多断一件事：超管那份比 <code>TaskBrief</code> 多出的格<b>正好</b>是 <code>input</code>/<code>result</code>/<code>background</code>/<code>trace</code>/<code>payload_keys</code>，与代码里 <code>_INTERNAL_DETAIL_KEYS</code> 一字不差 —— 以后谁往那份里多塞一格，这个核对当场报出来。结果在 <code>logs/go_tag_check.txt</code>。② 代码块本身过了一遍结构核对（<code>logs/go_shape_check.py</code>）：括号配平、每个 <code>import</code> 都有落点、<code>c.方法()</code> 的存在性与实参个数、被调标识符是否声明过 —— 8 个块全过。③ 签名口径按 <code>app/common/callback.py:17,125-149</code> 逐字核对（<code>{timestamp}.{body}</code>、hex、2xx 记成功、重投同 <code>task_id</code>、<code>X-Task-Id</code>/<code>X-Task-Status</code> 恒发）。</div>
 <div class="callout warn"><b>未验</b>：这段 Go 代码<b>没有编译过</b> —— 这台机器没有 Go 工具链（<code>go: command not found</code>）。上面第 ② 条是文本级核对，<b>查不出类型错误</b>（比如字段类型与实参不符），也替代不了 <code>go vet</code>。所以编译与首跑请在你们环境做一次再上生产。文中为 HTML 显示转义过的符号（<code>&amp;</code>、<code>&lt;</code>）复制进 <code>.go</code> 文件时是正常字符。要我把这几段抽成一个可直接 <code>go build</code> 的文件，说一声。</div>
 
 </div></body>

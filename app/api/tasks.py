@@ -20,8 +20,12 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from common import error_codes as ec
 from common import outward, result_refs, runtime, step_view, task_db, task_repo
-from common.result import fail_envelope, ok_envelope
+# 信封走 error_codes 那一份，不是 common.result 那一份：后者是步骤结果内部用的，
+# 故意不多出 `code` 键（多了会把 engine 的「这是不是信封」判据拉长）。任务口现在写进
+# 对客文档了，判据就得和意图/识别那两个口一样 —— 客户端只读 `code`，不用先猜形状。
+from common.error_codes import fail_envelope, ok_envelope
 
 from ._auth import tenant_id_of, tenant_of
 
@@ -156,7 +160,7 @@ async def submit_task(request: Request, body: TaskSubmit) -> dict:
         done = await runtime.await_terminal(row.task_id, timeout=body.wait_secs)
         if done is not None:
             data = {**await _detail(done), "reused": not created}
-    return ok_envelope(data, valuetype="json")
+    return ok_envelope(_for_caller(request, data), valuetype="json")
 
 
 @router.get("/api/ai/tasks")
@@ -190,7 +194,7 @@ async def list_tasks(
 @router.get("/api/ai/tasks/{task_id}")
 async def get_task(request: Request, task_id: str) -> dict:
     row = await _owned(request, task_id)
-    return ok_envelope(await _detail(row), valuetype="json")
+    return ok_envelope(_for_caller(request, await _detail(row)), valuetype="json")
 
 
 @router.get("/api/ai/tasks/{task_id}/result")
@@ -254,6 +258,26 @@ async def _detail(row) -> dict:
     }
 
 
+#: 详情里属于「编排台看的那几格」：原始入参全文、按步骤名组织的结果、后台项、trace 装饰、
+#: 步骤键清单。租户凭证（``qk-`` 钥匙或门户会话）读任务档案时不给这几格。
+_INTERNAL_DETAIL_KEYS = ("input", "result", "background", "trace", "payload_keys")
+
+
+def _for_caller(request: Request, data: dict) -> dict:
+    """按调用方裁任务档案：超管看全份，租户那一侧只留状态与账。
+
+    为什么按「谁在读」裁、而不是给对客单开一条口：状态、耗时、回调投递结果本来就是同一份
+    行数据，开两条口迟早漂成两种答案。要裁的其实只有 ``result`` 那一格 —— 它是按**我方流程
+    的步骤名**组织的（``extract``、``qc_score``…），写进对客文档等于把「改一个节点名」变成
+    破坏兼容；成品请用 ``/api/ai/tasks/{id}/result``，那份按 FLOW_META 声明走、和回调体同一
+    份算法。``input`` 是他们自己发来的正文的回显，``trace``/``payload_keys`` 是排障用的，
+    同样不在契约里。
+    """
+    if tenant_of(request) is None:
+        return data
+    return {k: v for k, v in data.items() if k not in _INTERNAL_DETAIL_KEYS}
+
+
 @router.get("/api/ai/tasks/{task_id}/events")
 async def get_events(request: Request, task_id: str, after: int = 0,
                      limit: int = 200) -> dict:
@@ -278,7 +302,9 @@ async def resume_task(request: Request, task_id: str, body: TaskResume) -> dict:
     """续跑：挂起(awaiting)或失败(failed)的任务重新排队，并注入人工决策。"""
     row = await _owned(request, task_id)
     if row.status not in (task_db.AWAITING, task_db.FAILED, task_db.PENDING):
-        return fail_envelope(f"当前状态 {row.status} 不可续跑（只有挂起/失败的任务可以）")
+        # 明写 PROVIDER_ERROR：这句没有码前缀的话 split_for_outward 回 None，
+        # 「code 恒在」就变成「code 恒有这个键但值可能是 null」，客户端还得再判一次空。
+        return fail_envelope(f"{ec.PROVIDER_ERROR}: 当前状态 {row.status} 不可续跑（只有挂起/失败的任务可以）")
     await runtime.ensure_runtime()
     requeued = await task_repo.requeue(task_id, decision=body.decision)
     return ok_envelope(_brief(requeued or row), valuetype="json")

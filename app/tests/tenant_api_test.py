@@ -216,12 +216,20 @@ class TenantApiTest(IsolatedAsyncioTestCase):
     # ------------------------------------------------------------------ 隔离
     async def test_one_tenant_cannot_see_the_other(self) -> None:
         tid = await self._submit(self.a, biz_key="a-2")
-        for path in (f"/api/ai/tasks/{tid}", f"/api/ai/tasks/{tid}/result",
-                     f"/api/ai/tasks/{tid}/steps", f"/api/ai/tasks/{tid}/events",
-                     f"/api/ai/tasks/{tid}/steps/assemble"):
+        for path in (f"/api/ai/tasks/{tid}", f"/api/ai/tasks/{tid}/result"):
             resp = await self.client.get(path, headers=self.b["headers"])
             self.assertEqual(resp.status_code, 404, f"{path} 竟然读到了别人的任务")
         # 404 而不是 403：403 等于替别人确认「这个 ID 确实存在」
+        for path in (f"/api/ai/tasks/{tid}/steps", f"/api/ai/tasks/{tid}/events",
+                     f"/api/ai/tasks/{tid}/steps/assemble"):
+            # 这三条现在先在鉴权那道门就被拒（钥匙根本不许读排障面），所以是 403 不是 404。
+            # 换成 403 不构成可猜性反馈：这一句判的是**路径**，任务号存在与否回的一模一样
+            # —— 下面那半条断言就是钉这个的，别把它当成「403 泄漏了存在性」改回去。
+            resp = await self.client.get(path, headers=self.b["headers"])
+            self.assertEqual(resp.status_code, 403, f"{path} 钥匙竟然读得到别人的排障面")
+        bogus = (await self.client.get("/api/ai/tasks/" + "0" * 32 + "/steps",
+                                       headers=self.b["headers"])).status_code
+        self.assertEqual(bogus, 403, "不存在的那条也回 403，否则 403/404 差值就成了存在性 oracle")
         resp = await self.client.post(f"/api/ai/tasks/{tid}/resume",
                                       json={"decision": "确认"},
                                       headers=self.b["headers"])
@@ -251,6 +259,68 @@ class TenantApiTest(IsolatedAsyncioTestCase):
             resp = await self.client.get(path, headers=self.a["headers"])
             self.assertEqual(resp.status_code, 403, f"{path} 租户密钥竟然能读")
             self.assertIn("后台侧的控制台", resp.json()["detail"])
+
+    async def test_task_console_routes_blocked_for_keys(self) -> None:
+        """任务口里那四条排障面，`qk-` 钥匙读不到；编排台（超管）照读。
+
+        为什么要单独一道门而不是整片 `/api/ai/tasks` 一起关：`/tasks`、`/tasks/{id}`、
+        `/result` 回的是这一家自己的状态与契约结果，本来就该他们读（对客文档现在也写了这四条）；
+        而 `/steps`、`/steps/{name}`、`/events`、`/stream`、`/api/ai/runtime` 回的是**我方流程
+        的内部步骤名**与 worker 运行时（主机名、DB 驱动、并发计数）。写进对客稿就成了契约，
+        以后改一个步骤名或挪一台 worker，都算我们把兼容打破。
+        """
+        tid = await self._submit(self.a, biz_key="own-1")
+        for path in (f"/api/ai/tasks/{tid}/steps", f"/api/ai/tasks/{tid}/steps/understand",
+                     f"/api/ai/tasks/{tid}/events", f"/api/ai/tasks/{tid}/stream",
+                     "/api/ai/runtime"):
+            resp = await self.client.get(path, headers=self.a["headers"])
+            self.assertEqual(resp.status_code, 403, f"{path} 租户密钥竟然读得到")
+            self.assertIn("不在对接契约里", resp.json()["detail"], path)
+        # 同一条任务的「该读的那三条」照旧通
+        for path in (f"/api/ai/tasks/{tid}", f"/api/ai/tasks/{tid}/result"):
+            resp = await self.client.get(path, headers=self.a["headers"])
+            self.assertEqual(resp.status_code, 200, f"{path} 这一家自己的任务读不到：{resp.text[:90]}")
+        # 编排台那一侧没被这道门误伤（它走超管凭证）
+        for path in (f"/api/ai/tasks/{tid}/steps", "/api/ai/runtime"):
+            resp = await self.client.get(path, headers=self.admin)
+            self.assertEqual(resp.status_code, 200, f"{path} 超管竟然读不到")
+
+    async def test_task_routes_carry_the_same_envelope(self) -> None:
+        """任务口的成功回包也要有 `code`：客户端只需要一套判据。
+
+        以前这里用的是 ``common.result`` 那份信封（步骤结果内部用的，故意不多出 `code`），
+        于是同一个服务里两种形状并存：两个业务口有 `code`，任务口四条没有。宏视按
+        「每次返回都读 code」写分支的话，任务口拿到的是空值，看着像「服务答了但没分类」。
+        """
+        tid = await self._submit(self.a, biz_key="own-2")
+        cases = [("/api/ai/tasks", None),
+                 (f"/api/ai/tasks/{tid}", None),
+                 (f"/api/ai/tasks/{tid}/result", None)]
+        for path, _ in cases:
+            body = (await self.client.get(path, headers=self.a["headers"])).json()
+            self.assertEqual(body.get("code"), "SUCCESS", f"{path} 没有 code：{sorted(body)}")
+            self.assertEqual({"ok", "valuetype", "data", "error", "code"}, set(body), path)
+        cancelled = (await self.client.post(f"/api/ai/tasks/{tid}/cancel",
+                                            headers=self.a["headers"])).json()
+        self.assertEqual(cancelled.get("code"), "SUCCESS", cancelled)
+
+    async def test_task_detail_is_trimmed_for_tenants(self) -> None:
+        """同一份任务档案，超管看全、租户那一侧只看状态与账。
+
+        裁掉的是 ``input``（他们自己发来的正文的回显）、``result``（按**我方步骤名**组织：
+        ``extract``/``qc_score`` 这些）、``background``/``trace``/``payload_keys``（排障用）。
+        留着的是状态、尝试次数、耗时、模型账、回调投递结果 —— 对账要的就是这几格。
+        """
+        tid = await self._submit(self.a, biz_key="own-3")
+        mine = (await self.client.get(f"/api/ai/tasks/{tid}",
+                                       headers=self.a["headers"])).json()["data"]
+        full = (await self.client.get(f"/api/ai/tasks/{tid}", headers=self.admin)).json()["data"]
+        for key in ("input", "result", "background", "trace", "payload_keys"):
+            self.assertIn(key, full, f"编排台那一侧 {key} 被误伤了")
+            self.assertNotIn(key, mine, f"租户那一侧还是看得到 {key}")
+        for key in ("task_id", "status", "usage", "callback_status", "elapsed_ms"):
+            self.assertIn(key, mine, f"对账要的那格 {key} 不该被裁掉")
+            self.assertEqual(mine[key], full[key], f"{key} 两份答案不一样，迟早漂")
 
     # ------------------------------------------------------------------ 后台面
     async def test_issue_writes_and_rotates(self) -> None:

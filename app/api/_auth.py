@@ -35,6 +35,7 @@
 里就自动被覆盖；确实要开放给租户的，别放进这几个前缀。
 """
 import hmac
+import re
 
 from fastapi import Header, HTTPException, Query, Request, status
 
@@ -42,6 +43,14 @@ from common import admin_sessions
 
 #: 租户密钥不许走的前缀（编排台 / 后台 / 演示接口）。
 _INTERNAL_PREFIXES = ("/api/flow", "/api/admin", "/api/demo")
+
+#: 任务口里那几条**排障面**：路径带任务号，前缀判据盖不住，所以单列一条正则。
+#: 为什么和 `/api/ai/tasks/{id}`、`/result` 分开：那两条回的是这一家自己的任务状态与
+#: 契约结果，本来就该他们读；这三条回的是**我方流程的内部步骤名**（`understand`、
+#: `awaiting`…）、逐步事件流和 worker 运行时（内网主机名、DB 驱动、并发计数）。
+#: 一旦写进对客文档就成了契约：以后改一个步骤名、挪一个 worker 节点，都变成破坏兼容。
+#: 编排台照用不误 —— 它走的是超管会话，不是 `qk-` 钥匙（见 web/src/api.js 那两处调用）。
+_INTERNAL_PATHS = re.compile(r"^/api/ai/(runtime|tasks/[^/]+/(steps|events|stream)(/.*)?)$")
 
 #: 登录类入口：进来时手上只有口令，还没有任何凭证，所以这道门要先放过它们。
 _LOGIN_PATHS = ("/api/admin/login", "/api/admin/session", "/api/admin/logout")
@@ -149,6 +158,13 @@ def _deny_internal(request: Request, rec: dict) -> None:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"租户密钥不能调用这个接口（{prefix} 是后台侧的控制台）。",
             )
+    if _INTERNAL_PATHS.match(path):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="这一格是我方排障用的内部步骤/事件/运行时信息，不在对接契约里；"
+                   "要读自己家的任务请用 /api/ai/tasks（列表）、"
+                   "/api/ai/tasks/{task_id}（状态）和 /api/ai/tasks/{task_id}/result（结果）。",
+        )
 
 
 def tenant_of(request: Request) -> dict | None:

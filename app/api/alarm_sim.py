@@ -32,6 +32,10 @@ async def sim_scripts(scene: str | None = None) -> dict:
         "events": core.supported_events(),
         "abstract_mute_keywords": core.ABSTRACT_MUTE_KEYWORDS,
         "max_image_bytes": uploads.MAX_IMAGE_BYTES,
+        # 区域那两格也一样只有一处权威：块数上限与区域名最长字数。模拟页画框时要在
+        # 「再加一块」之前先拒，写死一个 8 就会和入参校验漂移（入参那边读的是同一个常量）。
+        "region_limit": core.REGION_LIMIT,
+        "region_name_max_chars": core.REGION_NAME_MAX_CHARS,
         "scripts": sim.scripts(scene),
     }, valuetype="json")
 

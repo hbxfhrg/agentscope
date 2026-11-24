@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 值守 · 两个接口现在怎么对接（2026-11-24 版）</title>
+<style>
+  :root{--ink:#12181c;--ink3:#5c6b73;--line:#dfe5e3;--teal:#0f766e;--teal-soft:#e6f4f2;
+        --amber:#b45309;--amber-soft:#fdf3e3;--card:#f7faf9;--bad:#b02a37;--bad-soft:#fdf0f1;}
+  *{box-sizing:border-box}
+  body{margin:0;padding:26px 18px 60px;font:15px/1.72 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);background:#fff}
+  .wrap{max-width:1020px;margin:0 auto}
+  h1{font-size:22px;margin:0 0 4px}
+  h2{font-size:17.5px;margin:30px 0 8px;padding-bottom:6px;border-bottom:2px solid var(--line)}
+  h2 .no{display:inline-block;width:26px;color:var(--teal);font-weight:700}
+  h3{font-size:15px;margin:18px 0 6px}
+  p{margin:6px 0}
+  .sub{color:var(--ink3);font-size:13px;margin:0 0 16px}
+  table{border-collapse:collapse;width:100%;font-size:13.3px;margin:8px 0}
+  th,td{border:1px solid var(--line);padding:6px 9px;text-align:left;vertical-align:top}
+  th{background:var(--card);font-weight:700}
+  td b{color:var(--teal)}
+  pre{background:#0f1720;color:#dfe9e6;border-radius:8px;padding:11px 13px;font-size:12.3px;overflow:auto;line-height:1.6;margin:8px 0}
+  code{font-family:ui-monospace,Consolas,monospace}
+  .cap{color:var(--ink3);font-size:12.6px;margin:4px 0 2px}
+  .callout{border-left:4px solid var(--teal);background:var(--teal-soft);border-radius:0 8px 8px 0;padding:9px 13px;margin:10px 0;font-size:13.6px}
+  .callout.warn{border-left-color:var(--amber);background:var(--amber-soft)}
+  .callout.bad{border-left-color:var(--bad);background:var(--bad-soft)}
+  ul{margin:5px 0;padding-left:22px}li{margin:3px 0}
+  .legend{color:var(--ink3);font-size:12.5px}
+</style>
+</head>
+<body><div class="wrap">
+
+<h1>两个接口现在怎么对接</h1>
+<p class="sub">2026-11-24 版，代码口径 <code>fc19cd7a36d4</code>（本机与宏视测试 ECS 都是这一枚）。本页只写两个接口：<b>配置接口</b>把用户一句话变成一条规则，<b>识别接口</b>把一帧报警抓图变成一条结果。所有报文都是本机活服务现打，未手写、未改键名。</p>
+
+<h2><span class="no">0</span>三句话</h2>
+<div class="callout">
+① 两个接口各自独立：配置接口负责"用户说了什么 → 一条结构化规则"，<b>规则存不存、怎么存由你们定</b>；识别接口负责"一帧图 → 看到了什么、命中规则哪几条"，<b>推不推由你们规则引擎判</b>。<br>
+② 事件标签<b>不再是封闭清单</b>：画面里认出什么就发什么，你们想关注什么就写什么，我们只校验写法（每条 ≤12 字、一条规则 ≤20 项）。<br>
+③ 拼接图（双目 / 三目 / 四目）<b>整张按一张算一次</b>，不拆片：一条报警 = 一次视觉调用，配额和用量都按条数算。
+</div>
+
+<h2><span class="no">1</span>共同约定</h2>
+<table>
+  <thead><tr><th>项</th><th>现在怎么定</th></tr></thead>
+  <tbody>
+    <tr><td>鉴权</td><td>机器调用用租户密钥 <code>qk-…</code>，放请求头 <code>X-API-Key</code>；后台与门户用登录名+密码换的会话 cookie。密钥调不到后台接口（编排台、设置、租户管理那一面是 403）。</td></tr>
+    <tr><td>信封</td><td>每个回包都是五个键：<code>ok</code> / <code>valuetype</code> / <code>data</code> / <code>error</code> / <code>code</code>。<code>code</code> 恒有值，成功是 <code>SUCCESS</code>；判据一句：<code>code</code> 是 <code>SUCCESS</code> 就按 <code>data.status</code> 走，不是就按码兜底、这一轮没有结果。</td></tr>
+    <tr><td>入参写错</td><td>HTTP 400 + <code>code:"FIELD_MISSING"</code>，中文原因写在 <code>error</code> 里并点明是哪一格、怎么不合约定。<b>拦在登记之前，一次模型都不打</b>。</td></tr>
+    <tr><td>幂等</td><td><code>event_id</code> 是幂等键：同一条重复推送命中同一任务，不会二次计费。改对了入参重推同一个 <code>event_id</code> 即可。</td></tr>
+    <tr><td>耗时量级</td><td>识别接口一条 <b>10~13 秒</b>（本机现测 12.4 秒，低档模型、单张图）；配置接口一句 <b>2~12 秒</b>（同页四段实测 2.6 / 3.1 / 7.0 / 11.3 秒）。这是模型本身的耗时，与拆不拆片无关。</td></tr>
+  </tbody>
+</table>
+
+<h2><span class="no">2</span>接口一 · 配置：<code>POST /api/ai/intent</code></h2>
+<h3>入参（5 格，一次调用只需要 <code>message</code>）</h3>
+<table>
+  <thead><tr><th>字段</th><th>类型</th><th>必填</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td><code>message</code></td><td>string</td><td>是</td><td>用户原话，<b>最长 200 字</b>（中文一个字算一个，标点也算）。超了 400，不进队列、不打模型。反问之后这一格放用户的回答。</td></tr>
+    <tr><td><code>session_id</code></td><td>string</td><td>否</td><td>一轮对话的标识。带同一个值才能接着上一轮追问/确认；<b>只装一轮对话</b>，不要塞设备号（设备号走识别接口的 <code>device_id</code>）。</td></tr>
+    <tr><td><code>action</code></td><td>string</td><td>否</td><td><code>confirm</code> = 用户按了确认。也可以不传，直接把「确认」写进 <code>message</code>。</td></tr>
+    <tr><td><code>wait_secs</code></td><td>number</td><td>否</td><td>同步等待秒数，默认 60（1~120）。超时回 <code>status:"running"</code> + <code>task_id</code>，任务不丢。</td></tr>
+    <tr><td><code>lang</code></td><td>string</td><td>否</td><td>给人看的文案用哪种语言，按你们系统那 24 个语言码；不传或 <code>cn</code> = 中文。规范值（事件标签、场景名、坐标）不受它影响。</td></tr>
+  </tbody>
+</table>
+
+<h3>回包 <code>data</code> 的键</h3>
+<table>
+  <thead><tr><th>键</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td><code>status</code></td><td>对话走到哪一步，四个值 + 一个超时态，见下表。</td></tr>
+    <tr><td><code>reply</code></td><td>直接显示给用户的那句话（与 <code>confirm_text</code> / <code>clarify.question</code> 同源）。</td></tr>
+    <tr><td><code>config</code></td><td>这一轮的结构化规则，<b>6 格</b>：<code>scene</code>、<code>focus_events</code>、<code>mute_events</code>、<code>mute_abstract</code>、<code>time_range</code>、<code>region</code>。<b>注意与接口二的 <code>config</code> 不同</b>：这边多一个 <code>scene</code>、少一个 <code>regions</code>（几何框由你们在告警请求里带，配置接口不产出）。</td></tr>
+    <tr><td><code>confirm_text</code></td><td>待确认时的复述句。前端只负责原样显示，别自己拼「重点关注：」这类文案，否则以后加事件类型要两端一起改。</td></tr>
+    <tr><td><code>clarify</code></td><td><code>{question, options, options_display}</code>。缺什么反问什么；<code>options</code> 是可点选项，<b>点选回传的就是这些中文字本身</b>，<code>options_display</code> 只给人看。</td></tr>
+    <tr><td><code>note</code><br><span class="legend">本版新增</span></td><td>我方替用户补的话。<b>只在真补了的时候出现，没有就整个键不给</b>。目前两种来源：用户只说时间代称（见下）、时间段抽不出来兜了全天。</td></tr>
+    <tr><td><code>display</code></td><td>带 <code>lang</code> 且非中文时出现：这一份 config 里<b>用到了的</b>那几个值的显示名，只贴用到的，不给整张字典。</td></tr>
+    <tr><td><code>session_id</code> / <code>task_id</code> / <code>elapsed_ms</code> / <code>lang</code></td><td>会话与任务标识、本轮耗时、实际生效语种（不认识的码回中文，生效值看这一格）。</td></tr>
+  </tbody>
+</table>
+
+<h3><code>status</code> 四个值 + 一个超时态</h3>
+<table>
+  <thead><tr><th>status</th><th>什么时候</th><th>你们该做什么</th></tr></thead>
+  <tbody>
+    <tr><td><code>clarify</code></td><td>信息不齐，缺什么反问什么</td><td>显示 <code>clarify.question</code>，<code>options</code> 画成可点项；用户回答后带同一个 <code>session_id</code> 再调一次。<b>一轮封顶</b>：答完还落不到事件上就回 <code>NEED_MORE_INFO</code>，不会连环追问。</td></tr>
+    <tr><td><code>pending_confirm</code></td><td>规则齐了，复述一遍</td><td>显示 <code>confirm_text</code> +「确认 / 改一下」两个按钮。<b>挂在确认屏时再发一句既不是确认也不是驳回的话 = 改规则</b>：我们带着刚才那份草稿重跑一轮，回的还是 <code>pending_confirm</code>，<b>不会回 <code>saved</code></b>；改不动的那句回 <code>unsupported</code>，<code>config</code> 里还是刚才待确认那一份，不会被抹平。</td></tr>
+    <tr><td><code>saved</code></td><td>用户确认了</td><td>规则出好了。<b>我们这边不落库</b>，存不存、怎么存由你们定。</td></tr>
+    <tr><td><code>unsupported</code></td><td>这句做不到，或这次调用出事了</td><td>读顶层 <code>code</code>：<code>NOT_SUPPORTED</code> = 这句超出能力边界；<code>NEED_MORE_INFO</code> = 该把问题问回用户；其余是系统类，按码兜底。</td></tr>
+    <tr><td><code>running</code></td><td>超过 <code>wait_secs</code> 还在跑</td><td>拿 <code>task_id</code> 轮询，任务不会丢。</td></tr>
+  </tbody>
+</table>
+
+<h3>本版三条交互变化（都只加格、不改格）</h3>
+<ul>
+  <li><b>时间代称不再追问</b>：用户只说「打烊后 / 凌晨 / 上班时间」这类代称时，按你们给的那张默认值表先填上，并在 <code>note</code> 里说出来让他改。句子里有钟点（「晚上10点后」）时表一律让路；代称后面紧跟否定词（「白天不用管」）时也不填——那一段是他要排除的，填成检测窗就把意思做反了。</li>
+  <li><b>问句只答不存</b>：「货架下面有人能看到吗」是在问能力，不是在设规则。以前这种句子会被复述成「已设置：货架下面有人能看到时提醒您」；现在回 <code>clarify</code> + 一句能力问答，选项给「先不设，我就问问」，<b>一次模型都不打</b>。带「提醒 / 通知 / 别吵」这类动作词的句子仍按设规则处理，哪怕句尾带问号。</li>
+  <li><b>做不到的那句先说能认什么</b>：拒绝话术改成「大模型能从画面里认出什么 → 这句里做不到的那半部分是什么 → 剩下那句可以怎么设」，不再回一句「当前暂不支持该需求」就收尾。</li>
+</ul>
+
+<h3>真报文四段（本机活服务现打）</h3>
+<p class="cap">① 只说代称：套默认值、<code>note</code> 说出来，没有多问一轮。</p>
+<pre>POST /api/ai/intent        {"message": "打烊后有人进店提醒我", "session_id": "doc-1"}
+
+{"ok":true,"valuetype":"json","data":{
+  "session_id":"doc-1","task_id":"fefb9ebc27604fc3bfec4cf57d1603c8","elapsed_ms":7001,
+  "status":"pending_confirm",
+  "reply":"你希望设置为：当天 22:00 至次日 08:00，重点关注：人员进入。",
+  "config":{"scene":"商铺/门店","focus_events":["人员进入"],"mute_events":[],
+            "mute_abstract":false,"time_range":{"start":"22:00","end":"08:00","cross_day":true},
+            "region":null},
+  "clarify":null,"confirm_text":"你希望设置为：当天 22:00 至次日 08:00，重点关注：人员进入。",
+  "lang":"cn",
+  "note":"时间按「打烊后」默认取 当天 22:00 至次日 08:00（商铺营业时间因店而异，22:00 只是默认，要改的话直接说改成几点到几点）。"
+},"error":null,"code":"SUCCESS"}</pre>
+<p class="cap">② 确认后保存（同一 <code>session_id</code>）。</p>
+<pre>{"ok":true,…,"data":{"status":"saved","reply":"已保存你的告警配置。",
+  "config":{…同上那份…},"elapsed_ms":3113},"code":"SUCCESS"}</pre>
+<p class="cap">③ 问句：只答不存，选项只有一条「先不设」。</p>
+<pre>POST /api/ai/intent        {"message": "货架下面有人能看到吗", "session_id": "doc-2"}
+
+{"ok":true,"valuetype":"json","data":{
+  "session_id":"doc-2","task_id":"8f43e810b3b64fd39fe0595bd268035b","elapsed_ms":2617,
+  "status":"clarify",
+  "reply":"这句是在问我们看不看得到，不是在设规则，所以我没有存任何配置。画面里有目标、没被完全挡住就能认出来；夜里红外黑白、隔得远、目标很小这些情况可能看不清 —— 那种时候标签照样给，但会写明是「疑似」。要设规则就再说一句要盯什么，比如「有人进院子就提醒我」。",
+  "config":{"scene":"未提及","focus_events":[],"mute_events":[],"mute_abstract":false,"time_range":null,"region":null},
+  "clarify":{"question":"…同 reply 那句…","options":["先不设，我就问问"],"options_display":[]},
+  "confirm_text":null,"lang":"cn"},"error":null,"code":"SUCCESS"}</pre>
+<p class="cap">④ 做不到的那句：先说能认什么，再给可以怎么设。</p>
+<pre>POST /api/ai/intent        {"message": "门口徘徊超过十分钟提醒我", "session_id": "doc-3"}
+
+{"ok":true,"valuetype":"json","data":{
+  "session_id":"doc-3","status":"unsupported",
+  "reply":"大模型能从画面里认出门口是否出现人员、车辆等事件，但无法判断“徘徊超过十分钟”这种持续行为轨迹；建议改为“门口出现人员时提醒我”。",
+  "config":{"scene":"未提及","focus_events":[],"mute_events":[],"mute_abstract":false,"time_range":null,"region":null},
+  "clarify":null,"confirm_text":null,"lang":"cn","elapsed_ms":11335},
+ "error":null,"code":"NOT_SUPPORTED"}</pre>
+
+<h2><span class="no">3</span>接口二 · 识别：<code>POST /api/ai/recognize</code></h2>
+<h3>入参（只有 <code>image_url</code> 是硬要求）</h3>
+<table>
+  <thead><tr><th>字段</th><th>类型</th><th>默认</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td><code>image_url</code></td><td>string</td><td>必填</td><td>报警抓图地址。<b>由我方下载后转 base64 内联送模型</b>，所以 OSS 内网端点也可用（前提：我方部署与 bucket 同地域、出口在你们白名单）。取不到回 <code>IMAGE_UNAVAILABLE</code>，不会报成模型调用失败。</td></tr>
+    <tr><td><code>event_id</code></td><td>string</td><td>可空</td><td>强烈建议给：幂等键 + 查询凭据。HTTP 超时重推同一个 <code>event_id</code> 不会二次计费。</td></tr>
+    <tr><td><code>device_id</code></td><td>string</td><td>可空</td><td>设备号，原样回显。</td></tr>
+    <tr><td><code>captured_at</code></td><td>string</td><td>可空</td><td><b>拍摄时间，含时区</b>（如 <code>2025-06-06T12:12:55+08:00</code>）。时段窗判定全靠这一格；不给就是 <code>time_in_range:null</code>（判不了，不当成"在窗内"也不当成"窗外"）。</td></tr>
+    <tr><td><code>image_width</code><br><code>image_height</code></td><td>int</td><td>可空</td><td>抓图像素尺寸，<b>原样回显</b>，我们不解码也不校验。你们前端把 0~1 的 <code>bbox</code> 换成像素框时拿它当尺子。</td></tr>
+    <tr><td><code>model_tier</code></td><td>string</td><td>可空</td><td><code>high</code> / <code>mid</code> / <code>low</code>，换成设置中心三档对照表里的型号；不传 = 用「视觉理解模型」那一格钉死的档。我们不按档位改任何判定口径。</td></tr>
+    <tr><td><code>lang</code></td><td>string</td><td>可空</td><td>这一帧给人看的文字（<code>summary</code>、<code>rationale</code>）用哪种语言。事件标签、场景名、坐标、<code>code</code> 永远是中文规范值/数字；带这一格时结果里多一格 <code>display</code>。</td></tr>
+    <tr><td><code>config</code></td><td>object</td><td>可空</td><td>用户规则，<b>6 格</b>，见下表。不带就用内置演示配置。</td></tr>
+    <tr><td><code>frame_layout</code></td><td>object</td><td>可空</td><td><b>本版起不参与处理。</b>口径已改成整张按一次算，双目三目四目都不拆片。这一格照收、原样存进任务行（排障要看你们传了什么），但不再据此切图，也不再因 rows×cols 超上限拒单。</td></tr>
+    <tr><td><code>callback_url</code></td><td>string</td><td>可空</td><td>给了就走异步：立即回受理回执，终态时回调这个地址（回调体里的 <code>result</code> 与同步回执同一份算法）。</td></tr>
+    <tr><td><code>wait_secs</code></td><td>number</td><td>90</td><td>同步等待秒数（0~300）。给 0 = 只要受理回执。</td></tr>
+  </tbody>
+</table>
+
+<h3><code>config</code> 六格</h3>
+<table>
+  <thead><tr><th>字段</th><th>类型</th><th>空值</th><th>口径</th></tr></thead>
+  <tbody>
+    <tr><td><code>focus_events</code></td><td>string[]</td><td>空数组</td><td>重点关注事件。<b>不再限清单</b>：画面里认得出什么就能关注什么，「火焰出现」「叉车进场」「货物倒塌」都是合法写法。写法闸门：每条 ≤12 字、一条规则 ≤20 项；空项、非文本、超长句会 400（拦在扣费之前）。首尾空白、全角、重复项我们顺手补正合并，不算错。</td></tr>
+    <tr><td><code>mute_events</code></td><td>string[]</td><td>空数组</td><td>勿扰事件，同上。允许和 <code>focus_events</code> 重合——重合时两边命中都回给你，<code>business_reason</code> 会把冲突说明白。</td></tr>
+    <tr><td><code>mute_abstract</code></td><td>bool</td><td>false</td><td>环境类干扰勿扰：画面无有效目标时不告警，<b>不压掉真实目标</b>（真有人在镜头里，勾了这一项也照样提醒）。</td></tr>
+    <tr><td><code>time_range</code></td><td>{start,end}</td><td>null</td><td>检测时段。<b>两位小时、两位分钟都要写满</b>（<code>8:00</code> 我们会补成 <code>08:00</code> 再用；<code>25:00</code>、<code>9:5</code> 这种补不出唯一值的 400）。<b>start &gt; end 表示跨天</b>。你们回传里那格 <code>cross_day</code> 是派生值，不看、不采信。</td></tr>
+    <tr><td><code>region</code></td><td>string</td><td>null</td><td>一句话的区域提示（≤200 字），原样附加给模型「优先关注该区域，但不局限于该区域」。<b>不过滤任何东西</b>。</td></tr>
+    <tr><td><code>regions</code></td><td>{name,bbox}[]</td><td>null</td><td>区域的几何框，最多 8 块。<code>bbox=[x1,y1,x2,y2]</code>，<b>按报警图片整张算</b>（多路画面拼接后的那一张）、0~1 归一化、左上角为原点，与 <code>targets[].bbox</code> 同一把尺子，也收 0~1000 的相对坐标。<b>只用来算目标落在哪块区域，不参与任何过滤</b>；不传则结果里不多那两格，老调用方形状零变化。坏框（x1≥x2、负数、超出 1000、高宽为 0）在 400 就拒并指出是第几块。</td></tr>
+  </tbody>
+</table>
+
+<h3>回包：业务字段 18 格（不带 <code>lang</code> 时出现 17 格）</h3>
+<p class="cap">同步回执的 <code>data</code>、查询口的 <code>data.result</code>、回调体的 <code>result</code>，<b>是同一份字段、同一份算法</b>。除 <code>display</code>（只在带 <code>lang</code> 时给）之外都在。</p>
+<table>
+  <thead><tr><th>字段</th><th>类型</th><th>口径</th></tr></thead>
+  <tbody>
+    <tr><td><code>event_id</code> / <code>device_id</code> / <code>captured_at</code></td><td>string</td><td>请求里带的，原样回显。</td></tr>
+    <tr><td><code>scene</code></td><td>string</td><td>模型判定的场景；不在那 10 个值域内时统一归为「其他」，不会回一个你们没见过的场景名。</td></tr>
+    <tr><td><code>has_valuable_target</code></td><td>bool</td><td>这一帧有没有值得看的主体。起雾、反光、纯环境、空场景、无法辨识一律 false。</td></tr>
+    <tr><td><code>detected_events</code></td><td>string[]</td><td><b>这一帧看到的事件，认出什么回什么，不再削成固定几类。</b>写法两层：能落到规范词的（人员出现 / 车辆出现 / 宠物出现 / 包裹出现）逐字照抄给上，这是你们规则比对的锚点；在此之上再给具体写法（行人路过、三轮车停靠、路边停车……）。同一件事的写法在不同帧可能不同，<b>所以规则请锚规范词，别锚细节词</b>。</td></tr>
+    <tr><td><code>focus_hit</code> / <code>mute_hit</code></td><td>string[]</td><td><code>detected_events</code> 与你们 <code>config.focus_events</code> / <code>mute_events</code> 的交集。允许同时非空（我们不替你们排优先级）。</td></tr>
+    <tr><td><code>targets</code></td><td>object[]</td><td>每个目标：多给了 <code>regions</code> 时是 5 格 —— <code>label</code> 是什么、<code>bbox</code> 在哪（整图 0~1，4 位小数）、<code>confidence</code> 多大把握、<code>in_region</code> 是否落在某块区域内、<code>in_region_names</code> 命中了哪几块（按配置顺序）。<b>后两格只在带 <code>regions</code> 时出现</b>；判据是目标框中心点是否落在区域内，只报事实、不过滤。</td></tr>
+    <tr><td><code>summary</code> / <code>rationale</code></td><td>string</td><td>一句话描述 + 判断依据（看到了什么线索）。<code>summary</code> 缺失会直接判失败（<code>FIELD_MISSING</code>），不会用空串糊过去。</td></tr>
+    <tr><td><code>business_reason</code></td><td>string</td><td>命中归因的一句话，会把「命中关注」「同时命中勿扰」「不在时段内」都写清楚；<b>拿不准时还会追加「（疑似：这一帧最确定的目标置信度 0.29，低于 0.50；夜里红外、远处小目标、被遮挡时常见）」</b>。<b>给人看的，不要拿去解析</b>；机器判读用 <code>suggest_alarm</code> / <code>focus_hit</code> / <code>time_in_range</code>。</td></tr>
+    <tr><td><code>time_in_range</code></td><td>bool / null</td><td><b>三态</b>：在窗内 true、不在 false、<b>判不了 null</b>（没给 <code>captured_at</code>、没配时段、格式认不出、只有日期没时刻）。</td></tr>
+    <tr><td><code>suggest_alarm</code></td><td>bool</td><td>我们的建议位，<b>不是最终结论</b>。只有三种情况建议不提醒：画面没有有价值目标、在时段外且没命中关注、一个关注事件都没命中。</td></tr>
+    <tr><td><code>image_width</code> / <code>image_height</code></td><td>int / null</td><td>原样回显请求里的值。</td></tr>
+    <tr><td><code>model</code></td><td>string</td><td>这一帧<b>实际</b>送去识别的型号（换过备用档时记的是备用档）。</td></tr>
+    <tr><td><code>display</code></td><td>object</td><td>只在带 <code>lang</code> 且非中文时出现：这一帧用到了的那几个值的显示名。表外的新标签原样回中文，不做机翻充数。</td></tr>
+  </tbody>
+</table>
+<p class="cap">另外这几格是计量与排队，不属于业务字段：<code>task_id</code>、<code>elapsed_ms</code>、<code>usage</code>（<code>tokens_prompt</code> / <code>tokens_completion</code> / <code>tokens_cached</code> / <code>llm_calls</code>）、<code>queue_pending</code>、<code>queue_running</code>、<code>throttle</code>。</p>
+<div class="callout warn">
+<b>本版撤掉了 <code>dropped_events</code> 这一格。</b>它最初是「被值域削掉的标签」的回显，标签放开之后改成「写法没法比对的原文」；随后查了 dev 库最近 200 条真任务加当天 12 次真机识别，<b>一次都没有非空过</b>。契约里留一个恒为空的字段没有价值，所以整格下掉——畸形写法仍然就地丢弃，只是不再单独回显。<b>如果你们已经在解析这一格，把那段删掉即可</b>：它此前恒为空数组，删掉不改变任何判断分支。
+</div>
+
+<h3>真报文（同一条报警的三个出口 + 异步 + 拒绝）</h3>
+<p class="cap">同步一次（图是宏视那张 640×720 双目样张，config 带了一个区域框；耗时 12.4 秒）。</p>
+<pre>POST /api/ai/recognize
+{"image_url":"https://…/1.jpg","event_id":"doc-ev-1","device_id":"94036568",
+ "captured_at":"2025-06-06T12:12:55+08:00","image_width":640,"image_height":720,
+ "config":{"focus_events":["人员出现","火焰出现"],"mute_events":["宠物出现"],
+           "time_range":{"start":"22:00","end":"08:00"},
+           "regions":[{"name":"店门口","bbox":[0.0,0.2,0.5,0.6]}]}}
+
+{"ok":true,"valuetype":"json","data":{
+  "event_id":"doc-ev-1","device_id":"94036568","captured_at":"2025-06-06T12:12:55+08:00",
+  "scene":"商铺/门店","has_valuable_target":true,
+  "detected_events":["人员出现","车辆出现","行人路过","人员在店外休息","三轮车停靠","路边停车"],
+  "focus_hit":["人员出现"],"mute_hit":[],
+  "targets":[
+    {"bbox":[0.02,0.28,0.1,0.43],"label":"行人","confidence":0.95,"in_region":true,"in_region_names":["店门口"]},
+    {"bbox":[0.46,0.12,0.5,0.17],"label":"坐着的人","confidence":0.85,"in_region":false,"in_region_names":[]},
+    {"bbox":[0.5,0.72,0.6,0.82],"label":"三轮车","confidence":0.95,"in_region":false,"in_region_names":[]},
+    {"bbox":[0.58,0.72,0.65,0.78],"label":"轿车","confidence":0.9,"in_region":false,"in_region_names":[]},
+    {"bbox":[0.45,0.82,0.65,0.98],"label":"电动车","confidence":0.9,"in_region":false,"in_region_names":[]}],
+  "summary":"画面显示某商业店铺门前区域，一名女子正在行走，店内有人员休息，路边停放着红色三轮车、轿车及多辆电动车。",
+  "rationale":"上半部分画面清晰可见一名黑衣女子在红砖路面上行走（行人路过），遮阳伞下有人员坐着；下半部分画面显示路边停有一辆带顶棚的红色三轮车和一辆白色轿车，以及一排停放的电动车，符合车辆出现的特征。",
+  "business_reason":"命中重点关注事件：人员出现；拍摄时间不在检测时间段内（当天 22:00 至次日 08:00）。是否提醒由宏视规则引擎判定",
+  "time_in_range":false,"suggest_alarm":true,
+  "image_width":640,"image_height":720,"model":"qwen3.8-flash",
+  "task_id":"5083de1976404a7b90dfcc7537150db7",
+  "usage":{"tokens_prompt":1219,"tokens_completion":446,"tokens_cached":0,"llm_calls":1},
+  "elapsed_ms":12420,"queue_pending":0,"queue_running":0,"throttle":false},
+ "error":null,"code":"SUCCESS"}</pre>
+<p class="legend">这一帧读得到三件事：① 规范层「人员出现 / 车辆出现」都在，细节层自由写法照给；② <code>llm_calls:1</code> —— 双目整张一次，没拆片；③ 命中关注但不在时段内，我们仍然建议推（<code>suggest_alarm:true</code>）并把冲突写进 <code>business_reason</code>，最终推不推在你们那边。</p>
+
+<p class="cap">查询口 <code>GET /api/ai/recognize/{event_id}</code>：同一份 result，外面套任务状态。</p>
+<pre>{"ok":true,"data":{"task_id":"5083de1976404a7b90dfcc7537150db7","status":"succeeded",
+  "result":{ …与上面 data 里那 17 格逐字相同… },
+  "elapsed_ms":10463,"callback_status":"skipped",
+  "usage":{"tokens_prompt":1219,"tokens_completion":446,"tokens_cached":0,"llm_calls":1}},
+ "code":"SUCCESS"}</pre>
+
+<p class="cap">异步：带 <code>callback_url</code> 或 <code>wait_secs:0</code> 时的受理回执。</p>
+<pre>POST /api/ai/recognize  {"image_url":"…","event_id":"doc-ev-2","wait_secs":0}
+
+{"ok":true,"data":{
+  "task_id":"bff7f59bfe5147f893996cb09109715a","status":"pending","async":true,
+  "event_id":"doc-ev-2","accepted_at":"2026-11-24T02:28:20",
+  "result_url":"/api/ai/recognize/doc-ev-2",
+  "queue_pending":1,"queue_running":0,"throttle":false},"error":null,"code":"SUCCESS"}</pre>
+<p class="legend"><code>throttle</code> 是排队信号不是错误码：服务正常、只是忙。<code>queue_pending</code> / <code>queue_running</code> 数的是整个服务的盘子（worker 池共用），不按租户切。</p>
+
+<p class="cap">入参形状不合：400，拦在登记之前，一次模型都不打。</p>
+<pre>POST /api/ai/recognize  {"image_url":"…","event_id":"doc-ev-3",
+                         "config":{"regions":[{"name":"坏框","bbox":[0.5,0.5,0.2,0.9]}]}}
+
+HTTP 400
+{"ok":false,"valuetype":"json","data":null,
+ "error":"入参不符合约定：字段 config.regions.0.bbox 不合约定（regions[].bbox 要的是 [x1, y1, x2, y2] 四个数、x1&lt;x2 且 y1&lt;y2（0~1 归一化或 0~1000 相对坐标都收），实为 [0.5, 0.5, 0.2, 0.9]）",
+ "code":"FIELD_MISSING"}</pre>
+
+<h2><span class="no">4</span>返回码（两个接口共用一张表）</h2>
+<table>
+  <thead><tr><th>码</th><th>什么意思</th><th>重推同一份有没有用</th></tr></thead>
+  <tbody>
+    <tr><td><code>SUCCESS</code></td><td>成功。业务结论（做不到、要追问）也在成功里，看 <code>status</code>。</td><td>—</td></tr>
+    <tr><td><code>NOT_SUPPORTED</code></td><td>这句需求超出能力边界（要连续画面、要名单、要音频、要精确统计）。</td><td>没用，改说法</td></tr>
+    <tr><td><code>NEED_MORE_INFO</code></td><td>追问一轮还没落到事件上，该把问题问回用户。</td><td>补一句就有</td></tr>
+    <tr><td><code>FIELD_MISSING</code></td><td>入参缺字段、写错形状、超长。</td><td>没用，改对了再推</td></tr>
+    <tr><td><code>IMAGE_UNAVAILABLE</code></td><td>那张抓图我方取不到（预签名过期、防盗链、跨地域内网不可达、超 8MB）。</td><td>换一张可下载的图再推</td></tr>
+    <tr><td><code>AI_PARSE_FAILED</code> / <code>RESULT_INVALID</code></td><td>模型答的不是 JSON / 缺必填字段 / 结果不合约定（内部已自动回灌三遍）。</td><td>可能有用</td></tr>
+    <tr><td><code>MODEL_CALL_FAILED</code> / <code>MODEL_TIMEOUT</code></td><td>模型侧失败或超时（含限流，已按对照表换过备用档）。</td><td>可能有用</td></tr>
+    <tr><td><code>PROVIDER_ERROR</code></td><td>摘不出码的内部故障，兜给这一类。</td><td>按状态查一次再说</td></tr>
+    <tr><td><code>CANCELED</code></td><td>人驳回 / 取消这一轮。是决定，不是故障。</td><td>别重推</td></tr>
+  </tbody>
+</table>
+
+<h2><span class="no">5</span>相对上一版，对外的变化就这六条</h2>
+<ul>
+  <li>事件标签<b>不再是封闭清单</b>，入参不再因"不在清单里"被拒或被削；只校验写法（≤12 字 / ≤20 项）。</li>
+  <li><b>撤掉 <code>dropped_events</code></b>（此前恒为空数组）。</li>
+  <li><code>frame_layout</code> <b>不再参与处理</b>：整张按一次算，<code>usage.llm_calls</code> 恒为 1（除回灌重试）。</li>
+  <li>接口一新增 <code>data.note</code>（我方替用户补的话）；没有可补时整个键不给，老调用方键集不变。</li>
+  <li>接口一三条交互变化：代称套默认值不再追问、问句只答不存、拒绝话术先说能认什么。</li>
+  <li>命中归因在低置信度时追加「疑似」那半句（写在 <code>business_reason</code> 里，不加新字段）。</li>
+</ul>
+
+<p class="legend">本页测量条件：本机活服务 <code>fc19cd7a36d4</code>（102 个 .py 现算，与宏视测试 ECS 同一枚）；识别用的图是宏视那张 640×720 双目真实抓图，由我方下载后内联；型号是设置中心默认档 <code>qwen3.8-flash</code>（低档）；报文逐字出自 <code>logs/live_doc_1124.json</code>，未手写、未改键名。接口字段、错误码、回调格式的细节仍以《AI 值守 · 接口与回调格式核对》为准，本页是"现在怎么对接"的当前版。</p>
+
+</div></body>
+</html>

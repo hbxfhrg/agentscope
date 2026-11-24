@@ -1993,7 +1993,29 @@ class AlarmSimCatalogTest(_AlarmBase):
         self.assertEqual(set(body), {"ok", "valuetype", "data", "error"})
         self.assertEqual(set(body["data"]), {"scenes", "scene", "events",
                                             "abstract_mute_keywords",
-                                            "max_image_bytes", "scripts"})
+                                            "max_image_bytes", "region_limit",
+                                            "region_name_max_chars", "scripts"})
+
+    async def test_region_limits_come_from_the_same_two_constants(self) -> None:
+        """区域那两格的数只有一处出处：``alarm_core.REGION_LIMIT`` / ``REGION_NAME_MAX_CHARS``。
+
+        模拟页新加了框选，它要在「再加一块」之前先拒、给区域名输入框定长度；入参校验
+        （``AlarmConfig.regions`` 的 ``max_length``、``Region.name`` 的 ``max_length``）读的是
+        同两个常量。前端抄过一次 8 就会漂成「页面能画第九块、推出去被 400」，所以这里
+        当场改常量再读清单，两边必须一起动。
+        """
+        from api.recognize import AlarmConfig, Region
+
+        with mock.patch.object(core, "REGION_LIMIT", 3), \
+                mock.patch.object(core, "REGION_NAME_MAX_CHARS", 7):
+            data = self.data(await self.client.get("/api/ai/sim/scripts"))
+        self.assertEqual(data["region_limit"], 3)
+        self.assertEqual(data["region_name_max_chars"], 7)
+        # 入参模型那一侧读的是同一枚常量：模块加载时就定下的约束，不随运行期打桩变
+        self.assertEqual(AlarmConfig.model_fields["regions"].metadata[0].max_length,
+                         core.REGION_LIMIT)
+        self.assertEqual(Region.model_fields["name"].metadata[0].max_length,
+                         core.REGION_NAME_MAX_CHARS)
 
     async def test_image_size_limit_comes_from_the_upload_ruler(self) -> None:
         """尺寸闸只有一个数：common/uploads.MAX_IMAGE_BYTES。

@@ -81,7 +81,7 @@ class FrameLayout(BaseModel):
 
 class Region(BaseModel):
     """一块值守区域的几何范围。"""
-    name: Optional[str] = Field(default=None, max_length=32,
+    name: Optional[str] = Field(default=None, max_length=core.REGION_NAME_MAX_CHARS,
                                 description="区域名，回在 targets[].in_region_names 里；不传按顺序叫 区域1、区域2")
     bbox: list[float] = Field(
         min_length=4, max_length=4,

@@ -10,7 +10,7 @@
 // 为什么感知默认走替身：公网真图还没给（宏视的预签名 URL 我们这边要能下载），而每次真打
 // 视觉模型都是真花钱。勾上「用真图」才会打模型：给公网 URL，或选一张本地抓图传进服务
 // 内联送模型（不需要公网地址）。勾与不勾、图从哪来，在结果区写得明明白白。
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api.js";
 import { alarmConfigPayload, configSummary, timeText } from "../alarmPush.js";
 import TaskRunLayer from "../TaskRunLayer.jsx";
@@ -214,6 +214,202 @@ function Chat({ turns, busy, catalog, onSend, onReset }) {
 }
 
 // ---------------------------------------------------------------------------
+// 值守区域的几何框：唯一存放处就是 config.regions（要随告警发出去的那一份）
+// ---------------------------------------------------------------------------
+//
+// 为什么不另存一份「候选池」：候选先进池子、勾选才写进 config，是两份状态，迟早出现
+// 「屏幕上三个框、发出去两个」。这里模型回的候选直接写入 config.regions，不要的删掉 ——
+// 推送带的和屏幕上看到的必须是同一份。
+//
+// 块数上限与名字长度都从 /api/ai/sim/scripts 现读（后端只有一处定义：
+// alarm_core.REGION_LIMIT / REGION_NAME_MAX_CHARS，入参校验读的是同一枚）。清单还没
+// 读回来时不演一个数字，宁可不拦。
+//
+// 这一格只在「本地图片」那一路可用：候选接口认的是上传件 file_id —— 本地图没有公网地址，
+// 发 URL 给模型只会得到「图片无法获取」。所以没传图时这里不给按钮，只说清为什么。
+
+const pctOf = (v) => `${(v * 100).toFixed(2)}%`;
+const round4 = (v) => Math.round(v * 10000) / 10000;
+// 按下之后算「点」还是「拖」的位移阈值：手指接触面直径约 30px，抬起时中心抖动常见 4~8px
+const MOVE_TOL = 8;
+const MIN_BOX = 0.04;   // 比这还小的框点不中，也不发给模型
+
+function RegionPane({ catalog, config, setConfig, fileId }) {
+  const limit = catalog?.region_limit || 0;
+  const nameMax = catalog?.region_name_max_chars || 0;
+  const regions = config.regions || [];
+  const [msg, setMsg] = useState("");
+  const [loading, setLoading] = useState(false);
+  const wrapRef = useRef(null);
+  const dragRef = useRef(null);
+
+  const patch = useCallback((fn) => {
+    setConfig((c) => ({ ...c, regions: fn((c && c.regions) || []) }));
+  }, [setConfig]);
+
+  const toXY = (e) => {
+    const r = wrapRef.current.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+  };
+
+  const startDrag = (e, i, mode) => {
+    const p = toXY(e);
+    dragRef.current = {
+      i, mode, sx: e.clientX, sy: e.clientY, px: p.x, py: p.y, moved: false,
+      start: i >= 0 ? [...regions[i].bbox] : null, box: null,
+    };
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const onMove = (e) => {
+    const d = dragRef.current;
+    if (!d) return;
+    if (!d.moved && Math.abs(e.clientX - d.sx) + Math.abs(e.clientY - d.sy) <= MOVE_TOL) return;
+    d.moved = true;
+    const p = toXY(e);
+    if (d.mode === "new") {
+      d.box = [round4(Math.min(d.px, p.x)), round4(Math.min(d.py, p.y)),
+               round4(Math.max(d.px, p.x)), round4(Math.max(d.py, p.y))];
+      return;
+    }
+    const b = [...d.start];
+    const dx = p.x - d.px, dy = p.y - d.py;
+    if (d.mode === "move") {
+      const w = b[2] - b[0], h = b[3] - b[1];
+      b[0] = round4(Math.min(Math.max(0, b[0] + dx), 1 - w));
+      b[1] = round4(Math.min(Math.max(0, b[1] + dy), 1 - h));
+      b[2] = round4(b[0] + w);
+      b[3] = round4(b[1] + h);
+    } else {  // 右下角拉手：左上锚住，只动右下（角能表达四个自由度，边中点在触屏上会互相压住）
+      b[2] = round4(Math.min(Math.max(b[0] + MIN_BOX, b[2] + dx), 1));
+      b[3] = round4(Math.min(Math.max(b[1] + MIN_BOX, b[3] + dy), 1));
+    }
+    patch((rs) => rs.map((r, i) => (i === d.i ? { ...r, bbox: b } : r)));
+  };
+
+  const onUp = () => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    if (!d || d.mode !== "new" || !d.moved || !d.box) return;
+    const [x1, y1, x2, y2] = d.box;
+    if (x2 - x1 < 0.03 || y2 - y1 < 0.03) return;   // 拉太小按误触处理，不占名额
+    if (limit && regions.length >= limit) {
+      setMsg(`最多 ${limit} 块（与入参校验同一个数），先删一块再框新的。`);
+      return;
+    }
+    setMsg("");
+    patch((rs) => rs.concat([{ name: `区域${rs.length + 1}`, bbox: d.box }]));
+  };
+
+  const suggest = async () => {
+    setLoading(true);
+    setMsg("");
+    try {
+      const env = await api.suggestRegions(fileId);
+      if (!env || !env.ok) {
+        setMsg((env && env.error) || "候选区域没认出来");
+        return;
+      }
+      const got = ((env.data && env.data.regions) || [])
+        .map((r, i) => ({ name: r.name || `区域${i + 1}`, bbox: r.bbox }));
+      if (!got.length) {
+        setMsg("模型说这张图切不出可勾选的功能区（画面太平整或认不出来）；可以在图上自己拖一块。");
+        return;
+      }
+      const kept = regions.slice();
+      let cut = 0;
+      for (const g of got) {
+        if (limit && kept.length >= limit) { cut += 1; continue; }
+        if (!kept.some((r) => r.name === g.name)) kept.push(g);
+      }
+      patch(() => kept);
+      const u = (env.data && env.data.usage) || {};
+      setMsg(`候选 ${got.length} 块，收到 ${kept.length} 块`
+        + (cut ? `（超上限没收 ${cut} 块）` : "")
+        + `；这次真打了 ${u.llm_calls || 1} 次模型、${((env.data && env.data.elapsed_ms) || 0) / 1000} 秒。`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div
+        ref={wrapRef}
+        onPointerDown={(e) => startDrag(e, -1, "new")}
+        onPointerMove={onMove}
+        onPointerUp={onUp}
+        onPointerCancel={onUp}
+        style={{
+          position: "relative", lineHeight: 0, borderRadius: 6, overflow: "hidden",
+          border: `1px solid ${C.line}`, touchAction: "none", cursor: "crosshair",
+        }}
+      >
+        <img
+          src={`/api/upload/${fileId}`} alt="用于框选值守区域的抓图"
+          style={{ width: "100%", display: "block", userSelect: "none" }}
+          draggable={false}
+        />
+        {regions.map((r, i) => (
+          <div
+            key={`${r.name}-${i}`}
+            onPointerDown={(e) => startDrag(e, i, "move")}
+            style={{
+              position: "absolute", left: pctOf(r.bbox[0]), top: pctOf(r.bbox[1]),
+              width: pctOf(r.bbox[2] - r.bbox[0]), height: pctOf(r.bbox[3] - r.bbox[1]),
+              border: "2px solid #0f766e", background: "rgba(20,184,166,.18)",
+              borderRadius: 4, touchAction: "none", cursor: "grab", lineHeight: 1.4,
+            }}
+          >
+            <span style={{
+              position: "absolute", left: -2, top: -2, transform: "translateY(-100%)",
+              background: "rgba(15,23,22,.82)", color: "#fff", fontSize: 10,
+              padding: "1px 6px", borderRadius: "5px 5px 5px 0",
+              pointerEvents: "none", whiteSpace: "nowrap",
+            }}>{r.name}</span>
+            <span
+              onPointerDown={(e) => startDrag(e, i, "se")}
+              style={{
+                position: "absolute", right: -6, bottom: -6, width: 12, height: 12,
+                background: "#fff", border: "2px solid #0f766e", borderRadius: 3,
+                cursor: "nwse-resize", touchAction: "none",
+              }}
+            />
+          </div>
+        ))}
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+        <Btn onClick={suggest} disabled={loading || !fileId}>
+          {loading ? "识别中…" : "识别候选区域（真打一次视觉模型）"}
+        </Btn>
+        <Btn onClick={() => patch(() => [])} disabled={!regions.length}>清空</Btn>
+      </div>
+      {regions.map((r, i) => (
+        <div key={`row-${i}`} style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 4 }}>
+          <input
+            value={r.name}
+            maxLength={nameMax || undefined}
+            onChange={(e) => patch((rs) => rs.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))}
+            style={{ ...inputStyle, width: 150 }}
+          />
+          <span style={sub}>
+            {[round4(r.bbox[0]), round4(r.bbox[1]), round4(r.bbox[2]), round4(r.bbox[3])].join(", ")}
+          </span>
+          <Btn onClick={() => patch((rs) => rs.filter((_, j) => j !== i))}>删除</Btn>
+        </div>
+      ))}
+      <div style={{ ...hint, marginTop: 4 }}>
+        拖一下加一块，按住框拖是移动，拖右下角白点是改大小；名字随告警回在
+        <code> targets[].in_region_names </code>里。这一格只告诉我方目标落在哪块，
+        <b>不参与任何过滤</b>，推不推由你们规则判。
+      </div>
+      {msg && <div style={{ ...hint, color: C.amber, marginTop: 2 }}>{msg}</div>}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // 中：当前这份 AlarmConfig（可读，也能直接改）
 // ---------------------------------------------------------------------------
 function ConfigPane({ catalog, config, setConfig, saved }) {
@@ -302,6 +498,12 @@ function ConfigPane({ catalog, config, setConfig, saved }) {
           placeholder="留空表示不限定区域"
           style={{ ...inputStyle, width: "100%" }}
         />
+        <div style={hint}>
+          这一格是一句话提示（原样附加给模型「优先关注该区域」），不过滤任何东西。
+          要几何框（回 <code>targets[].in_region</code> 那种）在右边「推一条报警」的图上传后框选，
+          已选 {((config.regions || []).length)} 块 —— 配置接口自己不产坐标，
+          坐标只随告警请求带过去。
+        </div>
       </Field>
     </div>
   );
@@ -311,7 +513,7 @@ function ConfigPane({ catalog, config, setConfig, saved }) {
 // 右：推一条报警（替身感知 / 真图 + 真模型）
 // ---------------------------------------------------------------------------
 function PushPane({
-  catalog, config, times, form, setForm, onPush, onPickTime, busy,
+  catalog, config, setConfig, times, form, setForm, onPush, onPickTime, busy,
   localImg, onPickLocal, onUploadLocal,
 }) {
   const scripts = catalog?.scripts || [];
@@ -382,6 +584,17 @@ function PushPane({
                       已落进服务 uploads/，推报警时按这个件内联送模型；换一张图要重新传。
                     </div>
                   </div>
+                </div>
+              )}
+              {localImg.uploaded ? (
+                <RegionPane
+                  catalog={catalog} config={config} setConfig={setConfig}
+                  fileId={localImg.uploaded.file_id}
+                />
+              ) : (
+                <div style={{ ...hint, marginTop: 6 }}>
+                  要选几何区域，先把图传进服务：候选识别认的是上传件 file_id ——
+                  本地图没有公网地址，发 URL 给模型只会得到「图片无法获取」。
                 </div>
               )}
             </Field>
@@ -790,7 +1003,7 @@ export default function AlarmSim() {
         <div style={{ flex: "1 1 34%", minWidth: 320, display: "flex", flexDirection: "column", gap: 10 }}>
           <Col title="③ 推一条设备报警" flex="1 1 auto" style={{ minHeight: 360 }}>
             <PushPane
-              catalog={catalog} config={config} times={times} form={form}
+              catalog={catalog} config={config} setConfig={setConfig} times={times} form={form}
               busy={pushBusy} onPush={pushAlarm}
               setForm={setForm}
               onPickTime={(v) => setForm({ ...form, capturedAt: v })}

@@ -98,6 +98,14 @@ export async function uploadFile(file) {
   return data.data; // { file_id, filename, size, ... }
 }
 
+// 候选区域识别：只认本地上传件的 file_id（本地图没有公网地址，发 URL 给模型就是「图片无法获取」）。
+// 返回整个信封而不是只取 data —— 这一条失败时照样带着真花掉的 token 账（回灌三遍是三遍真调用），
+// 页面要把「为什么没框」和「这次花了多少」一起显示出来。
+export async function suggestRegions(fileId) {
+  const { data } = await client.post("/api/ai/regions", { file_id: fileId });
+  return data;
+}
+
 // 一个节点相关的全部可编辑方法：步骤本体 + 同文件 helper/常量 + 跨文件依赖 + 装配函数。
 // 返回整个信封（含 ok/error），因为「这个节点解析不出源码」是要显示给用户的文案。
 export async function getNodeSymbols(type, step) {

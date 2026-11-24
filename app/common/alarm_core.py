@@ -1109,6 +1109,9 @@ async def perceive(image_url: str, region: str | None = None,
 #: 和宏视在 ``config.regions`` 里最多能带几块（``api/recognize.AlarmConfig``）。以前是两个数
 #: （生成 6、入参 8），同一件事两套说法，对客文档只能写其中一个。
 REGION_LIMIT = 8
+#: 一块区域的名字最长几个字。同一条约束在入参模型（``api/recognize.Region``）和模拟页的
+#: 输入框上各写一遍，迟早漂一次；这一格是唯一的出处，页面那侧走清单现读。
+REGION_NAME_MAX_CHARS = 32
 
 _REGION_SCHEMA = """{
   "regions": [{"name": "区域名称", "bbox": [x1, y1, x2, y2]}]

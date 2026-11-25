@@ -21,14 +21,30 @@
 
     python scripts/reset_passcode.py                       # 交互式输入（不进 shell 历史）
     python scripts/reset_passcode.py --set 新密码           # 明确写在命令里（会进历史，慎用）
+    python scripts/reset_passcode.py --set-from 密码文件     # 从文件读：不进历史、也不需要终端
     python scripts/reset_passcode.py --username ops.zhang --set 新密码
     python scripts/reset_passcode.py --show                # 只看当前账号与在线设备，不写
+
+**在 PowerShell 里跑要加一个 & 号**（11-25 有人照 bash 写法粘进去，报的是
+「表达式或语句中包含意外的标记」，看着像脚本坏了）：
+
+::
+
+    & "D:/agentscope/.venv/Scripts/python.exe" scripts/reset_passcode.py --show
+
+没有终端可用时（远程会话、CI、脚本里调）走 ``--set-from``：把新密码写进一个临时文件，
+跑完删掉。交互式那条在 stdin 被重定向时**会一直等**——Git Bash 给的是伪终端，
+``isatty()`` 仍为真，守卫拦不住，所以别在管道里跑它。
 
 库里还没有超管账号时（全新库、或超管被删干净了）这一步会**顺手建出**这一个，登录名取
 ``--username`` > ``ADMIN_USERNAME`` 环境变量 > ``admin``。指定了名字但库里已经有超管、而那个名字
 不存在时直接拒绝：打错一个字母就多出一个能进设置中心的账号，那比重置危险得多。
 
 输出里不出现密码本身，只有哈希前缀、修改时间和会话撤销条数。
+
+另一条不用密码的路（**只在两边哈希格式一致时成立**）：把已经知道口令的那台部署上的
+``flow_login_accounts.passcode_hash`` 原样搬到这台。格式是 ``pbkdf2$轮数$盐$哈希`` 自描述的，
+跨库、跨轮数都能验。这样口令一个字都不经过对话、命令行或 shell 历史。
 """
 from __future__ import annotations
 
@@ -62,6 +78,16 @@ async def _create_admin(uname: str, plain: str) -> dict:
     return await admin_accounts.create(uname, plain, role=admin_accounts.ROLE_ADMIN,
                                        display_name="超级管理员",
                                        created_by="reset_passcode.py")
+
+
+async def _wrap(coro) -> int:
+    """跑完正事再把连接池收掉：不这么做，``asyncio.run`` 先关循环，aiomysql 的连接析构
+    会在退出时甩一句 ``RuntimeError: Event loop is closed`` —— 密码明明改好了，
+    屏幕上却是一段 traceback，读的人只能再跑一遍确认。"""
+    try:
+        return await coro
+    finally:
+        await task_db.dispose_db()
 
 
 async def _show() -> int:
@@ -143,22 +169,52 @@ def main(argv: list[str] | None = None) -> int:
                         help="直接给新密码（会进 shell 历史；不给则交互式输入）")
     parser.add_argument("--username", dest="username", default="",
                         help="改哪一个登录名（多个超管时必填；库里一个都没有时用它定新账号的名字）")
+    parser.add_argument("--set-from", dest="from_file", default="",
+                        help="从这个文件读新密码（不进 shell 历史，也不用终端；文件用完即删）")
     parser.add_argument("--show", action="store_true",
                         help="只看当前账号与登录中的设备，不写库")
     args = parser.parse_args(argv)
     _read_env_file()
+    # 两条路都要在同一个事件循环里收尾：aiomysql 的连接是在循环里建的，循环先关就会留下
+    # 一句「Exception ignored ... Event loop is closed」—— 明明改成功了，看着却像失败。
     if args.show:
-        return asyncio.run(_show())
-    plain = args.value or getpass.getpass("新后台密码（≥6 位，输入不回显）: ")
+        return asyncio.run(_wrap(_show()))
+    if args.from_file:
+        # 从文件读：给的是「没有终端也要能改」那条路（远程会话、CI、脚本里调都算）。
+        # 读不到就直说，不退回交互式 —— 那样在没终端的场合会一直挂着，什么也不输出。
+        try:
+            with open(args.from_file, encoding="utf-8") as f:
+                plain = f.read().strip()
+        except OSError as e:
+            print(f"读不到那个文件：{e}")
+            return 2
+        if not plain:
+            print("文件里是空的，什么都没改。")
+            return 2
+        print(f"（从 {args.from_file} 读到 {len(plain)} 位密码；改完记得把这个文件删掉）")
+        return asyncio.run(_wrap(_reset(plain, args.username)))
+    if args.value:
+        return asyncio.run(_wrap(_reset(args.value, args.username)))
+    if not sys.stdin.isatty():
+        # 这就是「脚本没执行成功」那个现场：getpass 在没有终端的地方不是报错，是**一直等**，
+        # 一行输出都没有，看着像卡死。宁可在这里说清怎么走。
+        print("当前输入不是终端（被管道或重定向了），交互式读密码会一直等下去。\n"
+              "三种走法，挑一种：\n"
+              "  1) 在真终端里跑本命令，什么都不加 —— 会提示输入两次、不回显；\n"
+              "     PowerShell 里整条带引号的命令前面要加一个 & 号，否则解析不过去。\n"
+              "  2) 把新密码写进一个临时文件：python scripts/reset_passcode.py --set-from 文件名\n"
+              "     （文件用完即删；密码不进命令行、也不进 shell 历史）\n"
+              "  3) 先看现状不写库：python scripts/reset_passcode.py --show")
+        return 2
+    plain = getpass.getpass("新后台密码（≥6 位，输入不回显）: ")
     if not plain:
         print("没输入密码，什么都没改。")
         return 2
-    if not args.value:
-        again = getpass.getpass("再输一遍确认: ")
-        if again != plain:
-            print("两次不一样，什么都没改。")
-            return 2
-    return asyncio.run(_reset(plain, args.username))
+    again = getpass.getpass("再输一遍确认: ")
+    if again != plain:
+        print("两次不一样，什么都没改。")
+        return 2
+    return asyncio.run(_wrap(_reset(plain, args.username)))
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ import { debugActions, followTarget, isRealContent, isTerminal, writeContent } f
 import { effectNote, promptTabLabel, tabView } from "./src/mainTabs.js";
 import { CUSTOM, modelHint, modelOptions, optionLabel } from "./src/modelOptions.js";
 import {
-  alarmConfigPayload, clearTimeRange, configSummary, mergeTimeRange, shownTimeRange,
+  alarmConfigPayload, clearTimeRange, configSummary, hostEvent, mergeTimeRange, shownTimeRange,
 } from "./src/alarmPush.js";
 
 const cases = [];
@@ -451,6 +451,25 @@ check("时间段只填一边：值留在屏幕上，配置仍是没设时段", (
   // 跨天与全天两种写法都由 timeText 说破，这里只确认提交出去的是原始两个钟点
   assert.deepEqual(mergeTimeRange(empty, { start: "08:00", end: "" }, "end", "22:00")
                      .config.time_range, { start: "08:00", end: "22:00" });
+});
+
+// —— ① 那一屏（H5）跨窗口发上来的消息 ——
+check("跨窗口这条链只认同源发来的那两种消息", () => {
+  const cfg = { scene: "商铺/门店", focus_events: ["人员进入"],
+                time_range: { start: "22:00", end: "08:00" } };
+  assert.deepEqual(hostEvent({ zhiliuH5: "saved", config: cfg }, true), { saved: cfg });
+  assert.deepEqual(hostEvent({ zhiliuH5: "session", session: "sim-abc" }, true), { session: "sim-abc" });
+  // 外站页面也能往我们的窗口 postMessage：这一条必须整条丢掉，否则一个假消息就能改配置
+  assert.equal(hostEvent({ zhiliuH5: "saved", config: cfg }, false), null);
+  assert.equal(hostEvent({ zhiliuH5: "session", session: "sim-abc" }, false), null);
+  assert.equal(hostEvent({ zhiliuH5: "other" }, true), null);
+  assert.equal(hostEvent(null, true), null);
+  assert.equal(hostEvent("saved", true), null);
+  // 缺值的两条都不该动状态：空会话号会让顶部那枚徽章变成「会话 」（空格），
+  // 没有 config 的 saved 会把 ② 整栏抹成空配置
+  assert.equal(hostEvent({ zhiliuH5: "session", session: "  " }, true), null);
+  assert.equal(hostEvent({ zhiliuH5: "saved" }, true), null);
+  assert.equal(hostEvent({ zhiliuH5: "saved", config: [1, 2] }, true), null);
 });
 
 const bad = cases.filter((c) => !c.ok);

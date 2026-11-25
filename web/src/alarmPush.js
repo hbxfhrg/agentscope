@@ -74,3 +74,19 @@ export function configSummary(config) {
       : "")
     + "。";
 }
+
+// ① 那一屏（交付物那份 H5）发上来的消息 → 这一栏要做的事。
+// 抽成纯函数只为了能被离线断言钉住：跨窗口这条链没有别的判据可看，
+// 「非同源不认、只认 session/saved 这两种、缺值就整条丢掉」这三条必须这样验。
+export function hostEvent(data, sameOrigin) {
+  if (!sameOrigin || !data || typeof data !== "object") return null;
+  if (data.zhiliuH5 === "session") {
+    const s = String(data.session || "").trim();
+    return s ? { session: s } : null;
+  }
+  if (data.zhiliuH5 === "saved") {
+    const c = data.config;
+    return c && typeof c === "object" && !Array.isArray(c) ? { saved: c } : null;
+  }
+  return null;
+}

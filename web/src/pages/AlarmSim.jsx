@@ -17,10 +17,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api.js";
 import {
-  alarmConfigPayload, clearTimeRange, configSummary, mergeTimeRange, shownTimeRange, timeText,
+  alarmConfigPayload, clearTimeRange, configSummary, hostEvent, mergeTimeRange, shownTimeRange, timeText,
 } from "../alarmPush.js";
 import TaskRunLayer from "../TaskRunLayer.jsx";
-import Layer from "../Layer.jsx";
 import { Badge, Btn, C, Field, KV, STATUS_META, inputStyle } from "../ui.jsx";
 
 const STORE = "qc.alarm_sim";
@@ -30,19 +29,6 @@ const sub = { fontSize: 11, color: C.mute };
 const EMPTY_CONFIG = {
   scene: "未提及", focus_events: [], mute_events: [], mute_abstract: false,
   time_range: null, region: null,
-};
-
-// 五态里哪些该把回参的配置接过来：unsupported / running 那两态带的是「一份空草稿」
-// （接口每态都填了这个键），照单全收会把用户刚配好的东西抹掉。
-const ADOPT = new Set(["clarify", "pending_confirm", "saved"]);
-
-const STATUS_TONE = {
-  clarify: C.amber, pending_confirm: C.blue, saved: C.green,
-  unsupported: C.red, running: C.amber,
-};
-const STATUS_LABEL = {
-  clarify: "等补充", pending_confirm: "等确认", saved: "已保存",
-  unsupported: "没落成", running: "还在跑",
 };
 
 function shortId() {
@@ -118,107 +104,36 @@ function Col({ title, right, children, flex = "1 1 33%", style }) {
 }
 
 // ---------------------------------------------------------------------------
-// 左：配置对话（真的五态，不是假对话）
+// ① 那一栏：APP 侧那份 H5 设置界面（同源嵌进来，不是另存一份副本）
 // ---------------------------------------------------------------------------
-function Chat({ turns, busy, catalog, onSend, onReset }) {
-  const [text, setText] = useState("");
-  const send = (msg, action) => {
-    if (!msg || busy) return;
-    onSend(msg, action);
-  };
+//
+// 11-25 之前这一栏是门户自己写的一份对话，右上角再弹一台「模拟 H5」—— 同一件事两处入口，
+// 两处各自维护会话：H5 那份已经做对的「代称套默认值、被排除的时段填补集、问句只答不存」，
+// 这边还得再实现一遍，改一处忘一处就是必然。现在 ① 直接嵌交付物那份 /h5/index.html：
+// 客户在真机上看到什么，这一栏就是什么；它保存后的那份契约字段回传给 ②，③ 推报警带的
+// 就是这一份 —— 三栏连着看才是那条完整的链。
+//
+// 会话号也跟着这一栏走：H5 里那句真打 /api/ai/intent 的请求拿到 session_id 后 postMessage
+// 上来，门户顶部显示的号、③ 登记任务时记的号，与那一屏用的是同一个。
+
+function Phone({ reloadKey }) {
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
-      <div style={{ flex: 1, minHeight: 0, overflow: "auto", paddingBottom: 8 }}>
-        <div style={{ ...hint, marginBottom: 8 }}>
-          {`按 APP 侧的说法直接讲，例如「晚上10点以后有人进店提醒我，宠物不要吵」。`
-            + `画面里认得出什么就能设什么，下面这些只是常见写法示例（不是允许清单）：`
-            + `${(catalog?.events || []).join("、") || "清单还在读…"}。`}
-        </div>
-        {!turns.length && (
-          <div style={{ fontSize: 12, color: C.mute, lineHeight: 1.9 }}>
-            这一屏真打 <code>/api/ai/intent</code>：只说代称（「打烊后」「上班时间」）不反问你，
-            按宏视那张默认值表先填上、并在复述里说出来让你改；说「8-10不要提醒」这类**被排除的时段**，
-            填的是它的补集（= 那两小时之外才提醒），同样会在复述里写明；两样都说不清才反问你（等补充）。
-            超出口径的诉求不会硬凑一份配置，会把原因带出来。
-          </div>
-        )}
-        {turns.map((t, i) => (
-          <div
-            key={`${i}-${t.role}`}
-            style={{
-              display: "flex",
-              justifyContent: t.role === "me" ? "flex-end" : "flex-start",
-              marginBottom: 8,
-            }}
-          >
-            <div
-              style={{
-                maxWidth: "88%",
-                padding: "7px 10px",
-                borderRadius: 8,
-                fontSize: 12.5,
-                lineHeight: 1.7,
-                whiteSpace: "pre-wrap",
-                wordBreak: "break-word",
-                background: t.role === "me" ? "#eef4ff" : "#f6f8fa",
-                border: `1px solid ${t.role === "me" ? "#cfe0ff" : C.line}`,
-                color: C.text,
-              }}
-            >
-              {t.error && <span style={{ color: C.red }}>{t.text}</span>}
-              {!t.error && t.text}
-              {(t.status || t.ms != null) && (
-                <div style={{ marginTop: 5, display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                  {t.status && (
-                    <Badge color={STATUS_TONE[t.status] || C.mute}>
-                      {STATUS_LABEL[t.status] || t.status}
-                    </Badge>
-                  )}
-                  {t.ms != null && <span style={sub}>{`${t.ms} ms`}</span>}
-                </div>
-              )}
-              {t.status === "clarify" && (t.options || []).length > 0 && (
-                <div style={{ marginTop: 6 }}>
-                  {t.options.map((o) => (
-                    <Chip key={o} text={o} on tone={C.blue} onClick={() => send(o)} />
-                  ))}
-                </div>
-              )}
-              {t.status === "pending_confirm" && (
-                <div style={{ marginTop: 6, display: "flex", gap: 6 }}>
-                  <Btn tone="primary" onClick={() => send("确认", "confirm")} disabled={busy}>
-                    确认保存
-                  </Btn>
-                  <Btn onClick={() => send("取消")} disabled={busy}>驳回</Btn>
-                </div>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
-      <div style={{ flexShrink: 0, borderTop: `1px solid ${C.line}`, paddingTop: 8 }}>
-        <div style={{ display: "flex", gap: 6 }}>
-          <input
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && (send(text.trim()), setText(""))}
-            placeholder={busy ? "等这一句回话…" : "说你想要什么告警规则"}
-            disabled={busy}
-            style={{ ...inputStyle, flex: 1 }}
-          />
-          <Btn
-            tone="primary"
-            disabled={busy || !text.trim()}
-            onClick={() => { send(text.trim()); setText(""); }}
-          >
-            {busy ? "…" : "发送"}
-          </Btn>
-          <Btn onClick={onReset} title="换一个新的 session_id：挂起中的那半截配置就作废">
-            新会话
-          </Btn>
-        </div>
-      </div>
-    </div>
+    <iframe
+      key={reloadKey}
+      src="/h5/index.html"
+      title="AI 值守 H5 设置界面（APP 侧那份）"
+      style={{
+        display: "block",
+        width: "100%",
+        border: `1px solid ${C.line}`,
+        borderRadius: 8,
+        background: "#fff",
+        // 手机那一屏自己滚动；这里给足高度，别在外面再套一层滚动条（两层滚动很难判断
+        // 哪一层在跟手）。矮屏时按视口收，长屏留 860px 让「一句话设置」那屏不用来回拖。
+        height: "min(860px, calc(100vh - 184px))",
+        minHeight: 520,
+      }}
+    />
   );
 }
 
@@ -421,7 +336,7 @@ function RegionPane({ catalog, config, setConfig, fileId }) {
 // ---------------------------------------------------------------------------
 // 中：当前这份 AlarmConfig（可读，也能直接改）
 // ---------------------------------------------------------------------------
-function ConfigPane({ catalog, config, setConfig, saved }) {
+function ConfigPane({ catalog, config, setConfig, saved, receipt }) {
   const events = catalog?.events || [];
   const scenes = catalog?.scenes || [];
   // 只填了一边时，那半条留在这一屏的草稿里。以前是直接写回 null：选完开始时间、结束还空着，
@@ -452,9 +367,18 @@ function ConfigPane({ catalog, config, setConfig, saved }) {
       <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
         {saved
           ? <Badge color={C.green}>已确认保存</Badge>
-          : <Badge color={C.amber}>还没保存（对话里确认后才算）</Badge>}
+          : <Badge color={C.amber}>还没保存（① 那台手机上确认后才算）</Badge>}
         <span style={sub}>改这里不影响已保存的那份，但会跟着下一条报警一起发出去</span>
       </div>
+
+      {/* ① 保存后落在这儿的一行回执：这一栏的值是从那一屏过来的、什么时候过来的。
+          没有这一行的话，「② 和 ① 一样」与「② 还是上一台手机留下的」在屏幕上看不出差别。 */}
+      {receipt && (
+        <div style={{ ...hint, borderLeft: `2px solid ${C.green}`, paddingLeft: 8 }}>
+          {`来自 ① 的保存 · ${receipt.at} · `}
+          {configSummary(receipt.config)}
+        </div>
+      )}
 
       <Field label={`场景（${scenes.join(" / ")}）`}>
         <div>
@@ -809,15 +733,14 @@ export default function AlarmSim() {
   const [sessionId, setSessionId] = useState(stored.session_id || `sim-${shortId()}`);
   const [config, setConfig] = useState({ ...EMPTY_CONFIG, ...(stored.config || {}) });
   const [saved, setSaved] = useState(!!stored.saved);
-  const [turns, setTurns] = useState([]);
+  const [h5Key, setH5Key] = useState(0);
+  const [receipt, setReceipt] = useState(null);
   const [catalog, setCatalog] = useState(null);
   const [times, setTimes] = useState(null);
-  const [chatBusy, setChatBusy] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [push, setPush] = useState(null);
   const [detail, setDetail] = useState(null);
   const [layerErr, setLayerErr] = useState("");
-  const [h5Open, setH5Open] = useState(false);
   const [form, setForm] = useState({
     imageSource: "sample", sampleIndex: 0, imageUrl: "", capturedAt: "",
     eventId: `sim-${shortId()}`, async: false,
@@ -849,35 +772,31 @@ export default function AlarmSim() {
     localStorage.setItem(STORE, JSON.stringify({ session_id: sessionId, config, saved }));
   }, [sessionId, config, saved]);
 
-  const send = useCallback(async (message, action) => {
-    setTurns((t) => [...t, { role: "me", text: message }]);
-    setChatBusy(true);
-    try {
-      const r = await api.postRaw("POST", "/api/ai/intent", {
-        message, session_id: sessionId, action: action || null, wait_secs: 90,
-      });
-      const body = r.data || {};
-      const d = body.data || {};
-      const text = r.ok
-        ? (d.reply || d.error || "（这一句没带回复文案）")
-        : (body.error || (body.detail && JSON.stringify(body.detail)) || `HTTP ${r.httpStatus}`);
-      setTurns((t) => [...t, {
-        role: "ai", text, error: !r.ok,
-        status: r.ok ? d.status : null, ms: d.elapsed_ms ?? r.ms,
-        options: (d.clarify && d.clarify.options) || [],
-      }]);
-      if (r.ok) {
-        if (ADOPT.has(d.status) && d.config) setConfig({ ...EMPTY_CONFIG, ...d.config });
-        setSaved(d.status === "saved");
+  // ① 那一屏（交付物那份 H5）发上来的两件事：会话号、保存后的那份契约字段。
+  // 只收同源、只认带 zhiliuH5 标记的那两种，其它窗口消息一概不动状态 ——
+  // 「保存之后的值进 ②」这条链只有这一个入口，门户不再自己打一次 /api/ai/intent。
+  useEffect(() => {
+    const onHost = (e) => {
+      const act = hostEvent(e.data, e.origin === window.location.origin);
+      if (!act) return;
+      if (act.session) setSessionId(act.session);
+      if (act.saved) {
+        const next = { ...EMPTY_CONFIG, ...act.saved };
+        setConfig(next);
+        setSaved(true);
+        setReceipt({ at: new Date().toLocaleTimeString("zh-CN", { hour12: false }), config: next });
       }
-    } finally {
-      setChatBusy(false);
-    }
-  }, [sessionId]);
+    };
+    window.addEventListener("message", onHost);
+    return () => window.removeEventListener("message", onHost);
+  }, []);
 
-  const resetSession = useCallback(() => {
-    setSessionId(`sim-${shortId()}`);
-    setTurns([]);
+  const reloadPhone = useCallback(() => {
+    // 「重开这台手机」= 换一台没配过规则的设备：H5 重新加载后自己起新会话，
+    // 这里把上一屏的回执与「已保存」那枚徽章一起抹掉，免得 ② 还挂着旧的那一行。
+    setH5Key((k) => k + 1);
+    setReceipt(null);
+    setSaved(false);
   }, []);
 
   const openRun = useCallback(async (taskId) => {
@@ -1010,11 +929,12 @@ export default function AlarmSim() {
       >
         <b style={{ fontSize: 13 }}>AI 值守模拟</b>
         <Badge color={C.blue}>{`会话 ${sessionId}`}</Badge>
-        <Btn onClick={() => setH5Open(true)} title="弹出一台手机：APP 侧那份 H5 设置界面，与交付物同一份文件">
-          模拟 H5
+        <Btn onClick={reloadPhone} title="重开 ① 那一屏：换一台没配过规则的设备（新的 session_id），上一屏的回执一起抹掉">
+          重开这台手机
         </Btn>
         <span style={sub}>
-          左边说需求（真打 /api/ai/intent 的五态）→ 中间看这份配置 → 右边推一条报警（真登记 alarm_recognize 任务）
+          ① 就是 APP 侧那份 H5（同源嵌进来，交付物同一份文件）→ 它保存后的配置进 ② →
+          ③ 用这份配置推一条报警（真登记 alarm_recognize 任务）→ ④ 看判定
         </span>
         <span style={{ marginLeft: "auto", ...sub }}>
           {`关注 ${config.focus_events.length} 项 · 勿扰 ${config.mute_events.length} 项 · 时段 ${
@@ -1023,15 +943,15 @@ export default function AlarmSim() {
       </div>
 
       <div style={{ flex: 1, minHeight: 0, display: "flex", gap: 10, padding: 10, overflow: "auto" }}>
-        <Col title="① 说清你要的告警规则" right={chatBusy && <Badge color={C.amber}>等模型回话</Badge>}>
-          <Chat turns={turns} busy={chatBusy} catalog={catalog} onSend={send} onReset={resetSession} />
+        <Col title="① 说清你要的告警规则（APP 侧那份 H5）" flex="1 1 34%">
+          <Phone reloadKey={h5Key} />
         </Col>
 
         <Col title="② 现在这份告警配置">
           <ConfigPane
             catalog={catalog} config={config}
             setConfig={(c) => { setConfig(c); }}
-            saved={saved}
+            saved={saved} receipt={receipt}
           />
         </Col>
 
@@ -1059,29 +979,6 @@ export default function AlarmSim() {
         <TaskRunLayer detail={detail} err={layerErr} onClose={() => setDetail(null)} />
       )}
 
-      {h5Open && (
-        <Layer
-          title="H5 设置界面（模拟）"
-          width="min(432px, 96vw)"
-          bodyPad="0"
-          onClose={() => setH5Open(false)}
-        >
-          {/* 同源加载交付物那份 index.html（服务挂在 /h5），不另存一份副本：
-              双击离线开和这里弹出来的是同一个文件，改一处两边一起变。 */}
-          <iframe
-            src="/h5/index.html"
-            title="AI 值守 H5 设置界面模拟"
-            style={{
-              display: "block", width: "100%", border: 0, background: "#fff",
-              height: "min(844px, calc(92vh - 108px))",
-            }}
-          />
-          <div style={{ ...hint, padding: "8px 12px", borderTop: `1px solid ${C.line}` }}>
-            与双击打开的 index.html 是同一份文件；此处同源加载，值域与「用一句话设置」读真实接口。
-            关闭只认右上角按钮或 ESC。
-          </div>
-        </Layer>
-      )}
     </div>
   );
 }

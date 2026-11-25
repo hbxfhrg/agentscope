@@ -480,7 +480,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-11-13 R6";
+const BUILD = "2026-11-25 R7";
 $("aboutBuild").textContent = BUILD + " —— 本条把 §5.2.4 那一格补上：选完本地图片后真的调一次视觉模型"
   + "（POST /api/ai/regions，图从 uploads/ 取出来内联送给模型），回来的候选区域画成可点选、可拖动、可改名、可删除的框，"
   + "确认后才写进配置。刷新页面重开同一张图不会自动再认一次 —— 那要重新点「识别候选区域」，因为一次识别是真花钱的调用。"
@@ -712,6 +712,18 @@ const svcRoot = () => (location.protocol === "file:" ? LOCAL_SVC : "");
 /* 本机接口全在鉴权壳里：后台同浏览器存过钥匙就顺手带上（本页嵌在模拟页弹层里时同源），
    没带只会白跑一趟，退回内存那条路。 */
 const authHdr = () => { const k = lsRaw("qc.api_key"); return k ? {"X-API-Key": k} : {}; };
+
+/* 被后台「AI 值守模拟」嵌在 ① 那一栏里时，把这一屏的两件事交给外层：
+   session（会话号，外层推报警时要记在同一行上）与 saved（保存后的那份契约字段，
+   外层要显示成「现在这份告警配置」）。单独双击打开这份文件时 parent 就是自己，
+   这条整个跳过 —— 交付给宏视的那份手机界面行为一个字节不变。
+   只发这两样：配置里全是契约字段，没有钥匙、没有图、没有用户原话之外的东西。 */
+function postHost(type, data) {
+  try {
+    if (window.parent === window || !location.protocol.startsWith("http")) return;
+    window.parent.postMessage(Object.assign({zhiliuH5: type}, data || {}), location.origin);
+  } catch (e) { /* 外层没在听、或浏览器不让发：这一屏自己照样能用，不弹任何错 */ }
+}
 
 /* 诊断用：只有走内存那条路才需要 —— 上传模式的图本来就留得住，标它反而是噪声 */
 function markPick(rec) {
@@ -1060,9 +1072,15 @@ function renderSaveBar() {
     + (d.region ? " · " + esc(d.region) : " · 整幅画面");
   $("saveBar").style.display = S.tab === "scene" ? "flex" : "none";
 }
+/* 这份配置能不能算「保存」只在这一处判：勾了关注或勿扰、或打开了环境类干扰，三选一。
+   同一条判据要挡三个入口——点「保存」、「确认保存」（隐藏层里的按钮被脚本点到时照样跑得动），
+   以及发给外层那一条消息（② 那一栏被一份空配置抹平，比保存失败更难查）。 */
+function saveBlocked(d) {
+  return !d.focus_events.length && !d.mute_events.length && !d.mute_abstract;
+}
 $("btnSave").addEventListener("click", () => {
   const d = draft();
-  if (!d.focus_events.length && !d.mute_events.length && !d.mute_abstract) {
+  if (saveBlocked(d)) {
     openLayer("layerSaved");
     $("savedMsg").textContent = "还没有任何关注或勿扰项：至少给一个事件选「关注」或「勿扰」，或打开环境干扰不提醒，再保存。";
     $("savedJson").textContent = JSON.stringify(d, null, 2);
@@ -1076,9 +1094,19 @@ $("btnSave").addEventListener("click", () => {
   openLayer("layerSave");
 });
 $("btnConfirmSave").addEventListener("click", () => {
+  const d = draft();
+  if (saveBlocked(d)) {
+    closeLayer("layerSave");
+    $("layerSaved").querySelector("header b").textContent = "还差一步";
+    $("savedMsg").textContent = "还没有任何关注或勿扰项：先回到上一屏至少给一个事件选「关注」或「勿扰」，再保存。";
+    $("savedJson").textContent = JSON.stringify(d, null, 2);
+    openLayer("layerSaved");
+    return;
+  }
   closeLayer("layerSave");
   $("savedMsg").textContent = "已保存（模拟，未写库、未下发设备）。真实链路里这一步由宏视 App 侧落库并同步到设备；本页到展示契约字段为止。";
-  $("savedJson").textContent = JSON.stringify(draft(), null, 2);
+  $("savedJson").textContent = JSON.stringify(d, null, 2);
+  postHost("saved", {config: d});
   openLayer("layerSaved");
 });
 $("btnToNl").addEventListener("click", () => { closeLayer("layerSaved"); setTab("nl"); });
@@ -1237,6 +1265,8 @@ async function sendLive(text, cfgHint, action) {
       body: JSON.stringify(body)});
     const d = pickData(j);
     S.session = d.session_id || S.session;
+    if (d.session_id) postHost("session", {session: d.session_id});
+    if (d.status === "saved" && d.config) postHost("saved", {config: d.config});
     const m = {role: "ai", src: "真实接口", status: d.status, reply: d.reply, config: d.config || cfgHint,
       clarify: d.clarify, confirm_text: d.confirm_text, task_id: d.task_id,
       // 返回码在顶层信封那一格（原来在 data.code）；成功码不标出来，界面只在非 SUCCESS 上多一行
@@ -1261,6 +1291,7 @@ async function pollTask(i) {
         Object.assign(m, {status: "unsupported", reply: res.error || d.error || "任务失败", config: cfg || emptyDraft()});
       } else if (cfg) {
         Object.assign(m, {status: "saved", config: cfg, reply: out.confirm_text || "任务已完成，配置如下。", task_id: null});
+        postHost("saved", {config: cfg});
       } else {
         Object.assign(m, {status: "saved", config: emptyDraft(), task_id: null,
           reply: "任务已完成。结果字段：" + JSON.stringify(out)});
@@ -1277,7 +1308,8 @@ async function pollTask(i) {
 }
 function renderNlHint() {
   $("nlHint").innerHTML = S.busy ? '<span class="spin"></span>正在理解…（真实接口最长等 60 秒，超时回 task_id）'
-    : "真实接口：会跑模型、在任务表留行；会话 session_id 保持连续，追问之后上一轮抽到的字段会带过来。";
+    : "真实接口：会跑模型、在任务表留行；会话 session_id 保持连续，追问之后上一轮抽到的字段会带过来。"
+      + (window.parent !== window ? " 这一屏是被后台嵌进来的：会话号与保存后的配置会同步给外层那两栏。" : "");
   $("btnSend").disabled = S.busy;
 }
 async function send() {

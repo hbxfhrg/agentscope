@@ -3105,5 +3105,76 @@ class PlaceholderGateTest(_AlarmBase):
         self.assertEqual(data["summary"], "一名人员进入店内")
 
 
+# ===========================================================================
+# 整屏按 lang（11-25）—— 从请求打到响应
+# ===========================================================================
+class LocalizeGateTest(_AlarmBase):
+    """客户那一屏是不是跟着 ``lang`` 走，只在真 HTTP 那一层才判得准。
+
+    判据三条，一条都不能少：**外语屏不再出现整句中文**、**回传值与落库值仍是中文原词**、
+    **中英流量一次多余调用都不发**（现状基线与那 8 句校对过的常量都不该被动）。
+    """
+
+    TH = json.dumps({"note": "เวลาเริ่มต้น 22:00 ถึง 08:00 ของวันถัดไป",
+                     "confirm_text": "ตั้งค่า: 22:00 ถึง 08:00 ของวันถัดไป เน้น: คนเข้าร้าน",
+                     "reply": "ตั้งค่า: 22:00 ถึง 08:00 ของวันถัดไป",
+                     # display 里出现过的规范值按先后去重：scene → focus → mute，三格都要有
+                     "names_display": ["ร้านค้า", "คนเข้าร้าน", "สัตว์เลี้ยง"]}, ensure_ascii=False)
+
+    async def test_thai_screen_comes_back_in_thai(self) -> None:
+        chat = self.script_chat(_intent_json(), self.TH)
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "打烊后有人进店提醒我", "lang": "th",
+                                    "session_id": "loc-th"}))
+        self.assertEqual(chat.n, 2, "除 understand 那一次，本地化该正好多发一次")
+        self.assertIn("ตั้งค่า", data["confirm_text"])
+        self.assertNotIn("你希望设置为", str(data["reply"]))
+        # 取值一个字不动：那是落库的键，也是回传要精确比对的键
+        self.assertEqual(data["config"]["focus_events"], ["人员进入"])
+        self.assertEqual(data["config"]["time_range"]["start"], "22:00")
+
+    async def test_the_display_layer_follows_the_screen_too(self) -> None:
+        """整屏翻了、display 留中文 = 同一屏两种语言（11-25 首测漏在这一格）。"""
+        self.script_chat(_intent_json(), self.TH)
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "打烊后有人进店提醒我", "lang": "th",
+                                    "session_id": "loc-th-display"}))
+        self.assertEqual(data.get("display", {}).get("focus_events"), ["คนเข้าร้าน"])
+        self.assertEqual(data.get("display", {}).get("scene"), "ร้านค้า")
+        self.assertEqual(data["config"]["mute_events"], ["宠物出现"], "落库值不动")
+
+    async def test_chinese_and_english_screens_make_no_extra_call(self) -> None:
+        for lang in ("", "cn", "en"):
+            chat = self.script_chat(_intent_json())
+            data = self.data(await self.client.post(
+                "/api/ai/intent", json={"message": "打烊后有人进店提醒我", "lang": lang,
+                                        "session_id": f"loc-{lang or 'none'}"}))
+            self.assertEqual(chat.n, 1, f"lang={lang!r} 不该多打一次")
+            self.assertEqual(data["status"], "pending_confirm")
+            self._patches.pop().stop()
+
+    async def test_localization_never_breaks_the_answer(self) -> None:
+        """本地化那一次调用炸了，这一屏仍然是正常回包（只是留中文）。"""
+        class Boom:
+            def __init__(self, *a, **k):
+                self.n = 0
+
+            async def __call__(self, system, user, **k):
+                self.n += 1
+                if self.n == 1:
+                    return _intent_json()
+                raise RuntimeError("网关 502")
+
+        boom = Boom()
+        self._patches.append(mock.patch("common.alarm_core.chat_completion", new=boom))
+        self._patches[-1].start()
+        body = self.body_of(await self.client.post(
+            "/api/ai/intent", json={"message": "打烊后有人进店提醒我", "lang": "th",
+                                    "session_id": "loc-boom"}))
+        self.assertEqual(body["code"], ec.SUCCESS, body)
+        self.assertEqual(body["data"]["status"], "pending_confirm")
+        self.assertIn("你希望设置为", body["data"]["confirm_text"], "失败就留中文模板，不能空着")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

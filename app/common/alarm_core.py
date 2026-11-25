@@ -277,6 +277,354 @@ def ui_text(key: str, lang: str = "") -> str:
 
 
 # ---------------------------------------------------------------------------
+# 整屏本地化（11-25）：给客户看的那一屏跟着 lang 走，落库的取值一个字不动
+# ---------------------------------------------------------------------------
+#
+# 11-24 那一刀只做到「模型写的句子按 lang」。程序写死的这一批（8 条状态与追问文案、
+# 确认复述、note、候选显示名）仍然只有中英两版，于是 11-25 拿真服务量了一次客户视角：
+# 5 种语言 × 追问/确认/做不到三屏，15 屏里 11 屏混着中文 —— 泰语用户点到的那一屏整句是
+# 「这条需求没说是哪种场景」，阿语用户的确认屏三格全中文。客户读的是那一屏，不是 config。
+#
+# 补法不再走「按语言开 24 份常量」：没经母语者校对的小语种句子由我方机翻后当成对客文案
+# 发出去，是第二次犯「模型随口填的钟点」那个错。所以让模型写，程序只钉两条能确定的事：
+# ① 这一屏用的是不是它自己的文字；② 句子里的取值跟 config 是不是同一份。
+# 任一条不过 → 那一句留中英模板（宁可读不懂，也不能看见一句把 22:00 说成 23:00 的泰文）。
+
+#: 各文字的码位范围（判「这一句是用什么文字写的」的尺子；每个值都是完整的字符类）
+SCRIPT_RANGES = {
+    "han": r"[㐀-䶿一-鿿豈-﫿]",
+    "kana": r"[぀-ゟ゠-ヿ]",
+    "hangul": r"[가-힯]",
+    "arabic": r"[؀-ۿ]",
+    "hebrew": r"[֐-׿]",
+    "thai": r"[฀-๿]",
+    "devanagari": r"[ऀ-ॿ]",
+    "cyrillic": r"[Ѐ-ӿ]",
+    "latin": r"[A-Za-zÀ-ɏ]",
+}
+#: 码 → (这一屏允许出现的文字集合, 给模型看的语言名)。表外的码按「拉丁 + 汉字」放行，
+#: 因为宏视清单里剩下那十几门（越/印尼/土/匈/罗/捷/斯洛伐克/丹/波兰/葡/西/德/意）都是拉丁。
+LANG_WRITING = {
+    "ja": (("han", "kana", "latin"), "日本語"),
+    "ko": (("hangul", "latin"), "한국어"),
+    "ar": (("arabic", "latin"), "العربية"),
+    "fa": (("arabic", "latin"), "فارسی"),
+    "he": (("hebrew", "latin"), "עברית"),
+    "th": (("thai", "latin"), "ไทย"),
+    "hi": (("devanagari", "latin"), "हिन्दी"),
+    "ru": (("cyrillic", "latin"), "русский"),
+    "uk": (("cyrillic", "latin"), "українська"),
+}
+#: 汉字对这些语言是本族文字；其余语言屏上出现汉字就是没翻
+HAN_OK_LANGS = frozenset({"cn", "cht", "ja"})
+#: 中文是现状基线（逐字节不变），英文那 8 条文案是校对过的常量 —— 再让模型翻一遍等于
+#: 把校对过的句子交给运气。只有其余各门需要这一次调用。
+NO_LOCALIZE_LANGS = frozenset({"", "cn", "cht", "en"})
+#: 各文字的数位写法 → ASCII。不先换成 ASCII 就没法和 config 里的 22:00 比。
+NON_ASCII_DIGITS = {
+    "arabic": "٠١٢٣٤٥٦٧٨٩", "extended": "۰۱۲۳۴۵۶۷۸۹",
+    "thai": "๐๑๒๓๔๕๖๗๘๙", "devanagari": "०१२३४५६७८९",
+}
+
+
+def _to_ascii_digits(text) -> str:
+    out = str(text or "")
+    for row in NON_ASCII_DIGITS.values():
+        out = out.translate(str.maketrans(row, "0123456789"))
+    return out
+
+
+def _script_kinds(text) -> set[str]:
+    t = _to_ascii_digits(text)
+    return {name for name, pat in SCRIPT_RANGES.items() if re.search(pat, t)}
+
+
+def needs_localize(lang: str | None) -> bool:
+    """这一条要不要花一次调用做本地化（中英与没带 lang 的现状都不做）。"""
+    return normalize_lang(lang) not in NO_LOCALIZE_LANGS
+
+
+def _clock_pairs(text) -> set[tuple[int, int]]:
+    """一句里成对写出来的钟点（``22:00`` / ``٢٢:٠٠`` / ``๒๒.๐๐`` 都算），归到 24 小时。
+
+    只认「时 + 分隔 + 分」，孤零零的数字（12 个人、24 小时）不当钟点：宁可漏判一次
+    12 小时制的写法差异，也不要把「全天 24 小时」这种词判成跟 config 不一致。
+    """
+    out: set[tuple[int, int]] = set()
+    for m in re.finditer(r"\b(\d{1,2})\s*[:：.]\s*(\d{1,2})\b", _to_ascii_digits(text)):
+        hh, mm = int(m.group(1)), int(m.group(2))
+        if hh <= 23 and mm <= 59:
+            out.add((hh, mm))
+    return out
+
+
+def _clocks_match(text, want: set[tuple[int, int]]) -> bool:
+    """译文里的钟点必须与 config 那份是同一组（12↔24 小时制的等价写法放过）。"""
+    got = _clock_pairs(text)
+    if not got or not want:
+        return True
+    hours = {h for h, _ in want}
+    for h, m in got - want:
+        if (h + 12) % 24 not in hours:
+            return False
+        if not any(mm in (m, 0) for hh, mm in want if hh in (h, (h + 12) % 24)):
+            return False
+    return True
+
+
+def _tr_clocks(cfg: dict) -> set[tuple[int, int]]:
+    tr = (cfg or {}).get("time_range") or {}
+    out: set[tuple[int, int]] = set()
+    for side in ("start", "end"):
+        v = _to_ascii_digits(tr.get(side) or "")
+        m = re.match(r"(\d{1,2})[:：.](\d{1,2})", v)
+        if m:
+            out.add((int(m.group(1)), int(m.group(2))))
+    return out
+
+
+def _line_ok(text, lang: str, want: set[tuple[int, int]], source: str,
+             *, name: bool = False) -> str:
+    """这一句能不能发给客户：能过回空串，不能过回一句原因（进日志，不进报文）。"""
+    if not isinstance(text, str) or not text.strip():
+        return "空"
+    if PLACEHOLDER_RE.search(text):
+        return "带内部记法"
+    if "```" in text or "<|" in text:
+        return "带代码块或控制标记"
+    kinds = _script_kinds(text)
+    allow, _name = LANG_WRITING.get(lang, (("latin", "han"), ""))
+    if not kinds:
+        return "没有任何文字"
+    if lang not in HAN_OK_LANGS and "han" in kinds:
+        return "出现中文"          # 汉字单独一句：日志里这两种说法要能分开看
+    foreign = kinds - set(allow)
+    if foreign:
+        return f"混进{'/'.join(sorted(foreign))}"
+    if not name and text.strip() == str(source or "").strip():
+        # ``name=True`` 是候选名：日语里「家庭」「道路」与中文**本来就是同一个词**，
+        # 照抄才是对的翻译，按「一字未改」判不合格会把这些语言的候选名整格丢回中文
+        # （11-25 实测 ja 追问屏就折在 ``[0]家庭``、``[5]道路`` 两项上）。
+        # 非汉字语言仍然由上面那条「出现中文」挡住没翻的。
+        return "与原文一字未改"
+    if not _clocks_match(text, want):
+        return f"钟点与 config 不一致 {sorted(_clock_pairs(text))} ∉ {sorted(want)}"
+    return ""
+
+
+#: 程序自己写的那几句里会出现的说法（用来认「这句 reply 是程序写的还是模型写的」）：
+#: 模型写的建议句已经在跟着 lang 走，再翻一遍只会把它的措辞改掉。
+def _program_texts() -> set[str]:
+    out: set[str] = set()
+    for row in UI_TEXTS.values():
+        for v in row.values():
+            out.add(str(v).split("{")[0].strip())
+    return {x for x in out if len(x) > 6}
+
+
+def _screen_lines(payload: dict) -> dict[str, Any]:
+    """这一屏里由程序写的、客户直接读的那几格。
+
+    ``reply`` 只在它确实等于本屏的复述句 / 追问句 / 某条固定文案时才要翻 —— 做不到那一屏的
+    ``reply`` 是模型写的外语建议句，动它就是替模型重写一遍答案。
+    ``config``、``clarify.options``（回传键）、``display`` 的规范值都不在这份里。
+    """
+    out: dict[str, Any] = {}
+    for key in ("note", "confirm_text"):
+        if payload.get(key):
+            out[key] = str(payload[key])
+    cl = payload.get("clarify") or {}
+    if cl.get("question"):
+        out["question"] = str(cl["question"])
+    if cl.get("options"):
+        out["options"] = [str(x) for x in cl["options"]]
+    # ``display`` 是把 config 的规范值配一份显示名，客户界面拿它渲染 —— 整屏都翻了、
+    # 这一格还留着中文，就是同一屏两种语言（11-25 首次实测就漏在这一格）。
+    seen: list[str] = []
+    for row in (payload.get("display") or {}).values():
+        for v in (row if isinstance(row, list) else [row]):
+            s = str(v).strip()
+            # 按屏面上出现的先后去重，不按字典序：模型要「同样顺序」回一份，
+            # 顺序对得上才是可校验的；字典序会把 scene 和 focus_events 交错成一列没人认得的清单
+            if s and s not in seen:
+                seen.append(s)
+    names = seen
+    if names:
+        out["names"] = names
+    reply = str(payload.get("reply") or "").strip()
+    if reply:
+        same = {str(out.get("confirm_text") or "").strip(),
+                str(out.get("question") or "").strip()}
+        if reply in same or any(t and t in reply for t in _program_texts()):
+            out["reply"] = reply
+    return out
+
+
+async def localize_screen(payload: dict, lang: str, *, usage_out: dict | None = None,
+                          model: str | None = None, enable_thinking: bool | None = None,
+                          fallback: str | None = None) -> dict:
+    """把这一屏的程序文案改写成 ``lang``，只替换校验得过的那几格，其余原样留着。
+
+    只在 :func:`needs_localize` 为真时调用。**最多两次**：第一次哪几句不合格，就把那几句
+    和不合格的原因回灌过去要它重写一遍（和 Schema 回灌同一套思路 —— 已经付过一次钱的
+    那句，问一句「按这个原因再来一遍」比直接丢掉划算）。第二次还不合格的才回落，
+    回落的是**那一句**，同屏其它已经改好的照发。
+
+    失败面全部按「不如不翻」处理：模型没答、答得不合结构、整个调用抛异常 —— 这一屏
+    原样回中英，**不会因为这一步把整条请求搞坏**。每次回落都打到 stdout（``[localize]``
+    那行，带 token 数），哪门语言的写法该补表，靠那行数出来的。
+    """
+    code = normalize_lang(lang)
+    billed = usage_out if isinstance(usage_out, dict) else {}
+    lines = _screen_lines(payload)
+    # 模型写的那句「做不到 + 替代建议」正常已经跟着 lang 了；但它偶尔把替代事件的**名字**留在
+    # 中文里（11-25 实测西语那屏：``Sugerencia: configurar una alerta por '物品被拿走'``）——
+    # 客户读到的是句西语里嵌着一个看不懂的中文词。这种也进同一次调用改写，不另开一次。
+    if code not in HAN_OK_LANGS and "reply" not in lines:
+        r = str(payload.get("reply") or "")
+        if r and "han" in _script_kinds(r):
+            lines["reply"] = r
+    if code in NO_LOCALIZE_LANGS or not lines:
+        return payload
+    cfg = payload.get("config") or {}
+    want = _tr_clocks(cfg)
+    allow, name = LANG_WRITING.get(code, (("latin", "han"), code))
+    label = name or code
+    system = ap.LOCALIZE_SYSTEM.replace(
+        "{script}", f"{label}（这一屏允许出现的文字：{'/'.join(sorted(allow))}）")
+    out = dict(payload)
+    dropped: list[str] = []
+    prev: dict | None = None
+    # 确认屏那一路 reply 与 confirm_text 是同一句程序文案，本地化之后要一起走
+    reply_was_confirm = bool(lines.get("confirm_text")) and str(payload.get("reply") or "").strip() == str(lines.get("confirm_text") or "").strip()
+
+    for attempt in (1, 2):
+        body = {
+            "target_language": label,
+            "keep": {"time_range": cfg.get("time_range"),
+                     "focus_events": cfg.get("focus_events") or [],
+                     "mute_events": cfg.get("mute_events") or [],
+                     "scene": cfg.get("scene"),
+                     "options_return_values": lines.get("options", [])},
+            "source": lines,
+        }
+        user = json.dumps(body, ensure_ascii=False)
+        if attempt == 2 and dropped:
+            # 只回灌上一轮不合格的那几句，别把已经改好的再赌一遍
+            retry = {k: d.split(":", 1)[1] for d in dropped
+                     for k in [d.split(":")[0]] if k in lines or k == "options_display"}
+            user += "\n\n上一次这几项不合格，按原因重写这几项，其余照旧：" + json.dumps(
+                {"rejected": retry, "your_last_answer": prev or {}}, ensure_ascii=False)
+        try:
+            raw, _ = await with_fallback(
+                lambda model: chat_completion(system, user, temperature=0.0, model=model,
+                                              enable_thinking=enable_thinking,
+                                              usage_out=billed),
+                model=model, backup=fallback)
+            got = _safe_json(raw)
+        except Exception as e:
+            print(f"[localize] lang={code} 第 {attempt} 次调用没成："
+                  f"{type(e).__name__}: {str(e)[:120]}", flush=True)
+            return out if attempt == 2 else payload
+        if not isinstance(got, dict):
+            print(f"[localize] lang={code} 第 {attempt} 次回的不是 JSON 对象", flush=True)
+            return out if attempt == 2 else payload
+        prev = got
+        out, dropped = _apply_lines(out, got, lines, code, want,
+                                    reply_was_confirm=reply_was_confirm)
+        if not dropped:
+            break
+
+    fell = {d.split(":")[0] for d in dropped}
+    used = [k for k in ("note", "confirm_text", "question", "options_display",
+                        "names_display", "reply")
+            # 「换了」只报**这次真的用上了**的：模型没答这格、或整格因别项被丢，都不算
+            if k in lines and k in got and k not in fell]
+    print(f"[localize] lang={code} 换了 {used or '无'} 回落 {dropped or '无'} "
+          f"tokens {billed.get('prompt', 0)}/{billed.get('completion', 0)}", flush=True)
+    return out
+
+
+def _apply_lines(out: dict, got: dict, lines: dict, code: str,
+                 want: set[tuple[int, int]], *, reply_was_confirm: bool = False
+                 ) -> tuple[dict, list[str]]:
+    """把模型那一份答案逐格过闸，能发的发、不能发的记原因。返回（新 payload，回落清单）。
+
+    一格一判：``options_display`` 只要有一项不合格就整格丢（前端按下标对齐读这两列，
+    半截本地化会让下标错位），其余各格互不牵连。
+    """
+    out = dict(out)
+    dropped: list[str] = []
+    for key in ("note", "confirm_text"):
+        src = lines.get(key)
+        if src is None:
+            continue
+        why = _line_ok(got.get(key), code, want, src)
+        if why:
+            dropped.append(f"{key}:{why}")
+        else:
+            out[key] = got[key]
+    cl = dict(out.get("clarify") or {})
+    if lines.get("question"):
+        why = _line_ok(got.get("question"), code, want, lines["question"])
+        if why:
+            dropped.append(f"question:{why}")
+        else:
+            cl["question"] = got["question"]
+    if lines.get("options"):
+        vals = got.get("options_display")
+        n = len(lines["options"])
+        if not isinstance(vals, list) or len(vals) != n:
+            dropped.append(f"options_display:条数不是 {n}")
+        else:
+            bad = [(i, w) for i, w in
+                   ((i, _line_ok(v, code, want, lines["options"][i], name=True))
+                    for i, v in enumerate(vals)) if w]
+            if bad:
+                dropped.append("options_display:" + " ".join(f"[{i}]{w}" for i, w in bad))
+            else:
+                # 回传值（options）一个字不动，只换显示名
+                cl["options_display"] = [str(v) for v in vals]
+    if lines.get("names"):
+        vals = got.get("names_display")
+        n = len(lines["names"])
+        if not isinstance(vals, list) or len(vals) != n:
+            dropped.append(f"names_display:条数不是 {n}")
+        else:
+            bad = [(i, w) for i, w in
+                   ((i, _line_ok(v, code, want, lines["names"][i], name=True))
+                    for i, v in enumerate(vals)) if w]
+            if bad:
+                dropped.append("names_display:" + " ".join(f"[{i}]{w}" for i, w in bad))
+            else:
+                table = dict(zip(lines["names"], [str(v) for v in vals]))
+                disp = {}
+                for key, row in (out.get("display") or {}).items():
+                    if isinstance(row, list):
+                        disp[key] = [table.get(str(v), str(v)) for v in row]
+                    else:
+                        disp[key] = table.get(str(row), str(row))
+                out["display"] = disp
+    if cl:
+        out["clarify"] = cl
+    if lines.get("reply"):
+        val = got.get("reply")
+        # 确认屏那一路 reply 与 confirm_text 是同一句程序文案：模型只答了复述句时跟着走，
+        # 不能因为它没重复输出一遍就把这格判空回落（白多打一次调用）
+        if not isinstance(val, str) and reply_was_confirm and isinstance(got.get("confirm_text"), str):
+            val = got["confirm_text"]
+        why = _line_ok(val, code, want, lines["reply"])
+        if why:
+            dropped.append(f"reply:{why}")
+        else:
+            out["reply"] = val
+    elif out.get("reply") and out.get("confirm_text") and \
+            str(payload_reply(out, lines)) == str(lines.get("confirm_text")):
+        out["reply"] = out["confirm_text"]      # 确认屏那一路 reply 就是复述句，跟着走
+    return out, dropped
+
+
+# ---------------------------------------------------------------------------
 # 场景化事件推荐表 v0（文档 3.3.1/5.3：标签体系由宏视定义，此为示例数据）
 # 只覆盖一部分场景：没模板的场景由 /api/ai/recommend 如实回「暂无推荐」，不编一份。
 # ---------------------------------------------------------------------------

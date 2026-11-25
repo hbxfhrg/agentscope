@@ -706,6 +706,26 @@ async def take_decision(task_id: str) -> str | None:
         return decision
 
 
+async def add_usage(task_id: str, usage: dict | None) -> None:
+    """把**流程之外**烧掉的一次调用补记到任务行那四列上（累加，与 :func:`_usage_updates` 同一把尺）。
+
+    为什么需要这一条：``/api/ai/intent`` 的整屏本地化是在流程跑完、拼对外响应时打的
+    （见 ``api/intent.py`` 的 ``_ok``），worker 那套按执行遍数记账的路径碰不到它。
+    不补这一笔，宏视按条对账和门户「消耗」那一格就会系统性地少掉外语流量的钱 ——
+    而「这一条没花钱」和「这一条没记账」在报表上必须是两个值。
+
+    只加不减、不判状态：任务行这时通常已经终态（succeeded/awaiting），补的是真实发生过的
+    一次调用；行不存在就什么都不做。
+    """
+    upd = _usage_updates(usage)
+    if not upd or not task_id:
+        return
+    async with session() as s:
+        await s.execute(update(FlowTaskRow).where(FlowTaskRow.task_id == task_id)
+                        .values(**upd))
+        await s.commit()
+
+
 async def request_cancel(task_id: str) -> str | None:
     """取消：终态不可取消；running 只置 canceling 由 worker 协作退出；其余直接 canceled。"""
     now = utcnow()

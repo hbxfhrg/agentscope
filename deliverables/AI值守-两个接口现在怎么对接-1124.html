@@ -96,7 +96,7 @@ curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
     <tr><td><code>session_id</code></td><td>string</td><td>否</td><td>一轮对话的标识。带同一个值才能接着上一轮追问/确认；<b>只装一轮对话</b>，不要塞设备号（设备号走识别接口的 <code>device_id</code>）。</td></tr>
     <tr><td><code>action</code></td><td>string</td><td>否</td><td><code>confirm</code> = 用户按了确认。也可以不传，直接把「确认」写进 <code>message</code>。</td></tr>
     <tr><td><code>wait_secs</code></td><td>number</td><td>否</td><td>同步等待秒数，默认 60（1~120）。超时回 <code>status:"running"</code> + <code>task_id</code>，任务不丢。</td></tr>
-    <tr><td><code>lang</code></td><td>string</td><td>否</td><td>给人看的文案用哪种语言，按你们系统那 24 个语言码；不传或 <code>cn</code> = 中文。规范值（事件标签、场景名、坐标）不受它影响。</td></tr>
+    <tr><td><code>lang</code></td><td>string</td><td>否</td><td>这一屏给人看的文字用哪种语言，按你们系统那 24 个语言码；不传或表外的码 = 中文。<b>11-25 起整屏都跟着这一格走</b>：状态句、追问句、候选显示名、确认复述、我方补的那句 note，全部按 <code>lang</code> 的语言给（中英之外的语种由我方多做一次轻量改写，你们不需要多传任何字段）。<b>规范值不受它影响</b>：事件标签、场景名、坐标、<code>config</code> 与 <code>clarify.options</code> 的回传值永远是中文原词 —— 那是落库和比对的键。</td></tr>
   </tbody>
 </table>
 
@@ -327,7 +327,7 @@ HTTP 400
   </tbody>
 </table>
 
-<h2><span class="no">6</span>相对上一版，对外的变化就这十一条</h2>
+<h2><span class="no">6</span>相对上一版，对外的变化就这十二条</h2>
 <ul>
   <li>事件标签<b>不再是封闭清单</b>，入参不再因"不在清单里"被拒或被削；只校验写法（≤12 字 / ≤20 项）。</li>
   <li><b>撤掉 <code>dropped_events</code></b>（此前恒为空数组）。</li>
@@ -339,6 +339,7 @@ HTTP 400
   <li><b>必填格给空串现在回 400</b>：<code>{"message":""}</code>、<code>{"image_url":""}</code> 以前是放进流程、由内部校验报「缺少必要字段 text / image_file_id」（状态码还是 200，原因里写的名字你们契约里根本没有）；现在门口就 400 + <code>FIELD_MISSING</code>，原因写「字段 message 不能为空」。和「缺字段」那一类彻底对齐。</li>
   <li><b>命中判定改由模型判语义</b>（§3 那段详述，含实测数）：你们写的「人员经过」与画面报的「人员出现」现在算命中，<code>focus_hit</code> 回的是<b>你们自己的原话</b>；依据写进 <code>business_reason</code>，且依据必须逐字出现在 <code>detected_events</code> 里，否则这条命中被退回不命中。字段没加没减，调用次数不变。</li>
   <li><b>区域结果升到事件级</b>（按你们 11-25 那条方案）：新增 <code>events_in_region</code> / <code>events_outside_region</code> / <code>region_check</code> 三格，<b>只在请求带 <code>config.regions</code> 时出现</b>——没带的字段集合与今天完全一致，那笔多出来的输出也只落在带区域的流量上。区域照旧<b>不做任何过滤</b>，<code>suggest_alarm</code> 不受影响。两个列表都不出现的事件是<b>判不了</b>，不是区域外。</li>
+  <li><b>整屏跟着 <code>lang</code> 走了</b>：此前非中英的请求，「这条需求没说是哪种场景」这类追问句、确认复述、我方补的 <code>note</code> 是整句中文（11-25 实测：5 种语言 × 3 屏，15 屏里 11 屏夹着中文）。现在这些句子按 <code>lang</code> 的语言给，<code>clarify.options_display</code> 也填满该语言的候选显示名（<code>options</code> 回传值仍是中文原词，你们点选后照原样回传即可）。我方对改写做了两道校验：<b>这一屏用的是不是它自己的文字</b>、<b>句子里的钟点与 <code>config</code> 是不是同一份</b>——不合格的那一句先让它重写一遍，仍不合格就退回中英模板（宁可你们看到一句中文，也不能看到一句把 22:00 写成 23:00 的外语）。字段没加没减，中英流量的报文与今天逐字节一致。</li>
   <li><b>你们在测试环境上看到的那种 <code>[[住址#1]]</code> 不会再出现</b>（11-25 有四条真回包的建议句里带着它）：这类写法是我方内部的去标识记法，模型把它抄进了给客户看的句子，而我们这条链路还原不了它。现在两处一起改 —— 发给客户之前把这种片段去掉并把句子补回读得通（<code>建议改为"[[住址#1]]人员出现"</code> 这一句现在回 <code>建议改为"该区域人员出现"</code>），同时在提示词里明确禁止这种写法。<b>字段没加没减、判定逻辑不变、调用次数不变</b>；你们自己传进来的值和「按你们原话回显」的那几格（<code>focus_hit</code>、<code>event_id</code>、<code>image_width</code> 等）逐字不动。这一步只在出口做，任务表里存的仍是模型原样，方便我们对着排查。</li>
 </ul>
 

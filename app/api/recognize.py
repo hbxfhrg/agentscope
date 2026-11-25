@@ -278,7 +278,7 @@ def _payload(req: RecognizeRequest) -> dict:
     return {"image_url": req.image_url, "captured_at": req.captured_at,
             "event_id": req.event_id, "device_id": req.device_id,
             "image_width": req.image_width, "image_height": req.image_height,
-            "model_tier": req.model_tier, "lang": core.normalize_lang(req.lang),
+            "model_tier": req.model_tier, "lang": core.lang_of(req.lang),
             "frame_layout": (req.frame_layout.model_dump() if req.frame_layout else None),
             "config": req.config.model_dump()}
 

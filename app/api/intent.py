@@ -193,8 +193,11 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
     key = sess.biz_key if sess is not None else f"intent:{sid}"
     # 生效语种：这一句没带就沿用上会话上一行存的（挂起续跑时宏视只回一句答案，
     # 不带 lang 是常态 —— 不沿用就会出现「第一轮英文、第二轮追问回中文」那种漂）。
-    lang = core.normalize_lang(req.lang) or core.normalize_lang(
-        (getattr(sess, "input", None) or {}).get("lang"))
+    # 生效语种：这一句没带就沿用上会话上一行存的（挂起续跑时宏视只回一句答案，不带 lang 是常态）。
+    # 11-25 起用 ``lang_of`` 而不是 ``normalize_lang``：清单外的码（yue/fil/my/km/hi…）以前
+    # 被当成「没带」，于是模型明明认得的语言被我们自己的 24 码表挡在门外。
+    lang = core.lang_of(req.lang if str(req.lang or "").strip() else
+                         (getattr(sess, "input", None) or {}).get("lang"))
 
     is_confirm = req.action == "confirm" or core.is_confirm_word(req.message)
     decision = req.message if resume else None

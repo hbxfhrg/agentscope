@@ -18,12 +18,22 @@ from flows.alarm_config import prompt_parts as pp
 _FALLBACK_TR = {"start": "00:00", "end": "23:59"}
 
 
+def _dead_end(usage: dict, ext: dict) -> dict:
+    """「这句做不到」那一步的正文：账 + 模型给的两格出路**原样**（清洗前）。
+
+    回包只带拼好的那句人话，事后查「为什么这条没给出路」会什么都看不到：分不清是模型
+    没填、还是被形状闸（≤12 字）挡下了。所以这里存清洗前那份，排查时在步骤正文里就能对。
+    """
+    return {**billed(usage), "nearest": str(ext.get("nearest") or ""),
+            "gap": str(ext.get("gap") or "")}
+
+
 @step(desc="意图理解：问句先答不存 + 能力边界判断 + 结构化抽取")
 async def understand(ctx: dict) -> StepResult:
     text = (ctx.get("text") or "").strip()
     if not text:
         return StepResult.fail(f"{ec.FIELD_MISSING}: 缺少必要字段 text（自然语言输入）")
-    lang = core.normalize_lang(ctx.get("lang"))
+    lang = core.lang_of(ctx.get("lang"))
     answer = ctx.get("__decision__")
     if answer is not None:
         ctx.pop("__decision__", None)
@@ -62,7 +72,7 @@ async def understand(ctx: dict) -> StepResult:
         # 带 NOT_SUPPORTED 码：宏视那句「按异常状态做业务兜底」要的是能判值的码，
         # 而模型给的业务文案是会为了让人看懂而改的句子，不能当分支条件。
         return StepResult.fail(f"{ec.NOT_SUPPORTED}: {core.unsupported_text(ext)}",
-                               valuetype="json", data=billed(usage))
+                               valuetype="json", data=_dead_end(usage, ext))
     draft = core.merge_draft(base, ext)
     # 「8点到10点不要提醒，14点到16点也不要提醒」这类**判不准的否定**：模型给的 time_range
     # 正是被排除的那一段，留着它往下走，挂起屏与确认屏都会带着一个反了的窗（用户点确认就存进去）。
@@ -97,7 +107,7 @@ async def clarify_scope(ctx: dict) -> StepResult:
             return StepResult.success({"draft": draft, "asked": "", "via": "",
                                         "note": "", "usage": {"calls": 0}},
                                        valuetype="json")
-        question = core.ask_question(kind, core.normalize_lang(ctx.get("lang")))
+        question = core.ask_question(kind, core.lang_of(ctx.get("lang")))
         if not question:
             # 业务把这一格清空白（合法写法）：不追问，按用户原话往下走
             return StepResult.success({"draft": draft, "asked": kind, "via": "",
@@ -112,11 +122,11 @@ async def clarify_scope(ctx: dict) -> StepResult:
         return StepResult.success({"draft": picked, "asked": kind, "via": "choice",
                                    "answer": answer, "note": "",
                                    "usage": {"calls": 0}}, valuetype="json")
-    question = core.ask_question(kind, core.normalize_lang(ctx.get("lang")))
+    question = core.ask_question(kind, core.lang_of(ctx.get("lang")))
     try:
         ext = await core.extract_intent(answer, draft=draft, pending=question,
                                         usage_out=usage,
-                                        lang=core.normalize_lang(ctx.get("lang")),
+                                        lang=core.lang_of(ctx.get("lang")),
                                         **pp.llm_args("understand"))
     except ec.AlarmError as e:
         return StepResult.fail(e.as_text(), valuetype="json", data=billed(usage))
@@ -125,7 +135,7 @@ async def clarify_scope(ctx: dict) -> StepResult:
                                valuetype="json", data=billed(usage))
     if not ext.get("understood") or not ext.get("supported"):
         return StepResult.fail(f"{ec.NOT_SUPPORTED}: {core.unsupported_text(ext)}",
-                               valuetype="json", data=billed(usage))
+                               valuetype="json", data=_dead_end(usage, ext))
     merged = core.merge_draft(draft, ext)
     if kind == core.ASK_EVENTS and not merged["focus_events"] \
             and not merged["mute_events"] and not merged["mute_abstract"]:
@@ -155,12 +165,12 @@ async def clarify_time(ctx: dict) -> StepResult:
     if tr:
         return StepResult.success(
             {"draft": dict(draft, time_range=tr), "clarified": True, "alias": word,
-             "note": core.alias_note(word, tr, inote, core.normalize_lang(ctx.get("lang"))),
+             "note": core.alias_note(word, tr, inote, core.lang_of(ctx.get("lang"))),
              "answer": "", "usage": {"calls": 0}}, valuetype="json")
     # 「8-10不要提醒」：契约里 time_range 是提醒窗，模型今天填的是 08:00~10:00 —— 用户要静音
     # 的那两小时变成了只在那两小时打搅他。补集由程序算（查表 + 两个钟点互换），note 说清这一跳。
     # 判不准的那三种（多段、全天、两点相同）在这里不管 —— understand 那一步已经把模型那份摘掉了。
-    lang = core.normalize_lang(ctx.get("lang"))
+    lang = core.lang_of(ctx.get("lang"))
     neg, neg_word, _ambiguous = core.negated_window(ctx.get("text") or "")
     if neg:
         return StepResult.success(
@@ -174,7 +184,7 @@ async def clarify_time(ctx: dict) -> StepResult:
                                    "usage": {"calls": 0}}, valuetype="json")
     decision = ctx.get("__decision__")
     if decision is None:
-        raise FlowSuspend(core.ui_text("ask_time", core.normalize_lang(ctx.get("lang"))),
+        raise FlowSuspend(core.ui_text("ask_time", core.lang_of(ctx.get("lang"))),
                           options=["全天（每天24小时）", "晚上10点到早上8点"])
     ctx.pop("__decision__", None)  # 已消费，防同次续跑中 confirm_save 误读为已确认
     usage: dict = {}
@@ -193,23 +203,23 @@ async def confirm_save(ctx: dict) -> StepResult:
     decision = ctx.get("__decision__")
     if decision is None:
         raise FlowSuspend(core.ui_text("ask_confirm",
-                                  core.normalize_lang(ctx.get("lang"))))
+                                  core.lang_of(ctx.get("lang"))))
     if core.is_reject_word(decision):
         c = ctx["clarify_time"]
         # 驳回是人的决定，不是这次调用坏了：给 CANCELED，宏视按这格知道「不用再重推、
         # 也别当故障报」；裸中文那句仍然留着，它是排查时看得懂的那半句。
-        return StepResult.fail(f"{ec.CANCELED}: 已取消保存：{core.confirm_text(c["draft"], core.normalize_lang(ctx.get("lang")))}")
+        return StepResult.fail(f"{ec.CANCELED}: 已取消保存：{core.confirm_text(c["draft"], core.lang_of(ctx.get("lang")))}")
     if not core.is_confirm_word(decision):
         # 既不是确认也不是驳回的一句：**不能存**。存下去的是 ``clarify_time`` 缓存里那份
         # 旧草稿（这一步没参与抽取，改不了它），回给调用方的却是 ``saved`` —— 改动被吞掉、
         # 还盖了个已保存的章。``/api/ai/intent`` 把这种句子当新一轮需求重跑（见 ``api/intent.py``）；
         # 走到这一条的是看板直投和没改过的老客户端，所以这里只把话问回去，一步模型都不打。
         raise FlowSuspend(core.ui_text("ask_confirm_only",
-                                       core.normalize_lang(ctx.get("lang"))),
+                                       core.lang_of(ctx.get("lang"))),
                           options=["确认", "驳回"])
     c = ctx["clarify_time"]
     return StepResult.success({"config": c["draft"],
-                               "confirm_text": core.confirm_text(c["draft"], core.normalize_lang(ctx.get("lang"))),
+                               "confirm_text": core.confirm_text(c["draft"], core.lang_of(ctx.get("lang"))),
                                "note": c.get("note", ""), "saved": True,
                                "decided_by": str(decision)},
                               valuetype="json")

@@ -102,7 +102,10 @@ class PromptBaselineTest(_Clean):
         # 正文按「识别出什么输出什么」重写之后必须换钉，不是漂移。
         # 11-25 尾部追加「不许输出我方内部记法」那一句（``alarm_prompts.NO_PLACEHOLDER_RULE``，
         # 起因是宏视 ECS 四条真回包里带着 [[住址#1]]）→ 2047 字变 2253 字。
-        "intent.system": ("ac91bb2d8257", 2253),
+        # 同日再加第 8 条与 schema 两格（判不了时由模型给「最相近的可行说法」+「差在哪一层」，
+        # 见 :func:`alarm_core._nearest_way_out`）→ 2253 字变 2598 字。这 345 字只进**配置**链路
+        # （每人每天几屏），不进识别链路（每台日均 100 条），所以按输入算不到成本账上。
+        "intent.system": ("2ac775f2a14f", 2598),
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),
         "time.system": ("20ce388b723b", 205),

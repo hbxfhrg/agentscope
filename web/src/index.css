@@ -1,3 +1,114 @@
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 body { font-family: system-ui, "Microsoft YaHei", sans-serif; background: #f5f7fa; color: #24292f; }
+
+/* ---------------------------------------------------------------------------
+ * 设计基线（11-25）
+ *
+ * 为什么落到 CSS 而不是继续内联 style：内联写不出 :hover / :focus / :disabled，
+ * 以前每个屏各自在 onMouseEnter 里改颜色，或者干脆没有态 —— 一套 82 个按钮按下去
+ * 没有任何反馈，看着就像控件堆。态写在类里，各处一次生效。
+ *
+ * 三个灰/蓝/琥珀换深一档（#8b949e→#656d76、#d29922→#8a5f00、#1f6feb→#1a5fd0）：
+ * 实测白底 3.08 / 2.6 / 灰底 4.35 都不到 WCAG 4.5，次要文字在浅灰页面底上尤其糊。
+ * 换完 5.0 / 5.7 / 5.5，字色没变档，只是看得清了。
+ * ------------------------------------------------------------------------- */
+:root {
+  --qc-blue: #1a5fd0;
+  --qc-blue-h: #164fad;
+  --qc-red: #cf222e;
+  --qc-red-h: #a51b25;
+  --qc-text: #1f2328;
+  --qc-line: #e5e7eb;
+  --qc-line2: #d0d7de;
+  --qc-h: 32px;
+  --qc-h-sm: 28px;
+  --qc-r: 6px;
+}
+
+.qc-btn {
+  height: var(--qc-h);
+  padding: 0 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--qc-line2);
+  border-radius: var(--qc-r);
+  background: #fff;
+  color: var(--qc-text);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color .12s, background .12s, box-shadow .12s;
+}
+.qc-btn:hover:not(:disabled) { border-color: #b6bec7; background: #f6f8fa; }
+.qc-btn:disabled { opacity: .5; cursor: not-allowed; }
+.qc-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(26, 95, 208, .25); }
+
+/* 一行只给一个主按钮；其余降到描边档，危险动作填红且只在确认里出现 */
+.qc-btn--pri { background: var(--qc-blue); border-color: var(--qc-blue); color: #fff; font-weight: 500; }
+.qc-btn--pri:hover:not(:disabled) { background: var(--qc-blue-h); border-color: var(--qc-blue-h); }
+.qc-btn--dgr { background: var(--qc-red); border-color: var(--qc-red); color: #fff; font-weight: 500; }
+.qc-btn--dgr:hover:not(:disabled) { background: var(--qc-red-h); border-color: var(--qc-red-h); }
+.qc-btn--ghost { background: transparent; border-color: transparent; color: var(--qc-blue); padding: 0 9px; }
+.qc-btn--ghost:hover:not(:disabled) { background: rgba(26, 95, 208, .08); border-color: transparent; }
+.qc-btn--sm { height: var(--qc-h-sm); font-size: 12px; padding: 0 10px; }
+
+.qc-input {
+  height: var(--qc-h);
+  padding: 0 10px;
+  border: 1px solid var(--qc-line2);
+  border-radius: var(--qc-r);
+  background: #fff;
+  color: var(--qc-text);
+  font: inherit;
+  font-size: 13px;
+}
+.qc-input:focus { outline: none; border-color: var(--qc-blue); box-shadow: 0 0 0 3px rgba(26, 95, 208, .18); }
+
+/* 各屏还有大量「style={{...inputStyle}}」的写法：内联优先级压过类，但它没写 box-shadow，
+   所以这条能给老写法补上焦点环，不必等每屏改造。 */
+input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(26, 95, 208, .18);
+}
+
+.qc-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+/* 表格：行高交给上下 padding，密度靠这一处统一，不在每屏各写一个数字 */
+.qc-th {
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #656d76;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--qc-line);
+  background: #fafbfc;
+  white-space: nowrap;
+}
+.qc-td { padding: 12px; border-bottom: 1px solid var(--qc-line); vertical-align: top; }
+.qc-row:hover { background: #fafbfc; }
+
+/* 弹层里的一节：左边写节名（带数量），右边放内容。
+   以前每节都是一横排 flex，四节摆下来没有对齐基线，读起来像表单草稿。 */
+.qc-sec { display: grid; grid-template-columns: 116px 1fr; gap: 16px; padding: 16px 0;
+          border-bottom: 1px dashed var(--qc-line); }
+.qc-sec:last-child { border-bottom: none; }
+.qc-sl { font-size: 13px; font-weight: 600; color: #57606a; padding-top: 8px; }
+.qc-sl .qc-n { display: block; font-size: 11.5px; font-weight: 400; color: #656d76; margin-top: 3px; }
+
+/* 层里的一条「对象 + 它的动作」：名字靠左，动作一律靠右，中间不留第二处按钮堆 */
+.qc-lrow { display: flex; align-items: center; gap: 10px; padding: 7px 0; }
+.qc-lrow + .qc-lrow { border-top: 1px solid #f2f4f6; }
+.qc-lrow .qc-act { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+.qc-aux { font-size: 11.5px; color: #656d76; }
+
+

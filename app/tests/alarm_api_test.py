@@ -1744,6 +1744,21 @@ class RuleHitJudgmentTest(_AlarmBase):
         self.assertEqual(d["focus_hit"], ["人员经过"])
         self.assertTrue(d["suggest_alarm"])
         self.assertIn("依据：人员出现", d["business_reason"])
+        self.assertIn("单帧只判到画面里有没有该主体", d["business_reason"])
+
+    async def test_the_single_frame_caveat_does_not_depend_on_chinese_words(self) -> None:
+        """后半句挂在「依据与原话不是同一个词」这个事实上，不挂在方向词表上。
+
+        客户的规则有 24 种语言的写法：拿「经过/停留/徘徊」当触发条件，外语规则一条都点不亮，
+        而那 345 字的词表还要乘语种维护。依据和原话是不是同一个词是代码本来就有的判断，
+        任何语言都一样成立 —— 这也是宏视否掉码表时给的那个理由。
+        """
+        d = await self._recognize(["man walking"], {
+            "detected_events": ["人员出现"],
+            "rule_hits": [{"rule": "man walking", "kind": "focus", "hit": True,
+                           "basis": "人员出现"}]})
+        self.assertEqual(d["focus_hit"], ["man walking"])
+        self.assertIn("单帧只判到画面里有没有该主体", d["business_reason"])
 
     async def test_basis_outside_detected_events_is_dropped(self) -> None:
         """依据造假必须拦得住：命中的事实依据没在 detected_events 里，就不算命中。"""
@@ -3154,7 +3169,7 @@ class LocalizeGateTest(_AlarmBase):
             self._patches.pop().stop()
 
     async def test_localization_never_breaks_the_answer(self) -> None:
-        """本地化那一次调用炸了，这一屏仍然是正常回包（只是留中文）。"""
+        """本地化那一次调用炸了，这一屏仍然是正常回包（退到英文底稿，不是空、不是报错）。"""
         class Boom:
             def __init__(self, *a, **k):
                 self.n = 0
@@ -3173,7 +3188,7 @@ class LocalizeGateTest(_AlarmBase):
                                     "session_id": "loc-boom"}))
         self.assertEqual(body["code"], ec.SUCCESS, body)
         self.assertEqual(body["data"]["status"], "pending_confirm")
-        self.assertIn("你希望设置为", body["data"]["confirm_text"], "失败就留中文模板，不能空着")
+        self.assertIn("Set as:", body["data"]["confirm_text"], "改写没成时留英文底稿，不能空着")
 
 
 if __name__ == "__main__":

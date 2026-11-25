@@ -181,7 +181,14 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
    一次可以给多个标签。「同时、并且、一起、都」这类组合关系由下游规则引擎判定，
    本身不是拒绝理由：目标认得出来就照常给出这几个标签（"院子里同时有人和狗"→
    focus_events=["人员出现","宠物出现"]）；上面判不了的那几类仍然判不支持；
-7. summary：用一句中文复述用户需求。
+7. summary：用一句中文复述用户需求；
+8. 判 supported=false 时再多给两句，用户读到的出路要从这两格来：
+   `nearest` = 把做不到的那一层去掉之后，最接近这条需求、而且我们确实能设的**一个**事件标签
+   （4~12 个汉字、画面里认得出的对象+状态，如「人员出现」「包裹出现」；不要照抄用户原话里
+   那句做不到的说法，也不要一次给好几个）；确实找不到这样的说法就输出空串；
+   `gap` = 差在哪一层，几个字说清（如「连续行为要跟踪」「要有人员名单」「画面里没有声音」）；
+   supported=true 时输出空串。
+   这两格只是给人看的出路，不参与任何判定：不许借 nearest 把本来做不到的事写成做得到。
 
 【当前会话状态】
 已确认草稿配置：{draft}
@@ -190,6 +197,7 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
 
 【输出 JSON Schema】只输出 JSON：
 {{"understood": true, "supported": true, "unsupported_reason": "",
+  "nearest": "", "gap": "",
   "scene": "{scene_enum}|未提及", "focus_events": [], "mute_events": [],
   "mute_abstract": false, "time_range": null, "region": null, "summary": ""}}
 time_range 结构：{{"start": "HH:MM", "end": "HH:MM"}} 或 null。

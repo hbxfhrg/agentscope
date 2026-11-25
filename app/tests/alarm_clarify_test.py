@@ -236,6 +236,43 @@ class DeadEndSentencesTest(_Clean):
         self.assertIn("未识别到需要关注或勿扰的事件", got)
         self.assertIn("、".join(ac.supported_events()), got)
 
+    def test_the_nearest_way_out_replaces_the_readout_list(self):
+        """模型给了最近可行说法时，回的就是这一条出路，不再念那 5 类边界。
+
+        念清单是「不知道该给什么」时的兜底；已经有具体说法还接着念清单，用户读到的是
+        两句废话加一句有用的话。
+        """
+        got = ac.unsupported_text({"unsupported_reason": "",
+                                   "nearest": "人员出现", "gap": "连续行为要跟踪"})
+        self.assertIn("最接近、而且能设上的是「人员出现」", got)
+        self.assertIn("差在连续行为要跟踪这一层", got)
+        self.assertNotIn("；".join(ac.unsupported_notes()[:2]), got)
+
+    def test_a_nearest_written_as_a_sentence_is_no_way_out_at_all(self):
+        """出路要能照着设成规则，所以吃事件标签同一把尺子（≤12 字）。
+
+        写成整句话的 nearest 等于没给：回包落回念清单那句兜底，逐字节和今天一样。
+        """
+        long_label = "画面里有人经过店门口时希望立刻收到提醒"
+        self.assertGreater(len(long_label), ac.EVENT_LABEL_MAX_CHARS)
+        got = ac.unsupported_text({"unsupported_reason": "", "nearest": long_label})
+        self.assertEqual(got, ac.unsupported_text({"unsupported_reason": ""}))
+
+    def test_an_overlong_gap_drops_only_the_gap(self):
+        got = ac.unsupported_text({"unsupported_reason": "", "nearest": "包裹出现",
+                                   "gap": "x" * (ac.GAP_MAX_CHARS + 1)})
+        self.assertIn("最接近、而且能设上的是「包裹出现」", got)
+        self.assertNotIn("差在", got)
+
+    def test_a_reason_that_already_named_the_label_is_not_appended_to(self):
+        """任务第 1 条本来就要求模型在理由里给近似，程序再挂一遍就是同一句读两遍。"""
+        reason = "徘徊要跟踪整段行为，改成「人员出现」就能设上"
+        got = ac.unsupported_text({"unsupported_reason": reason, "nearest": "人员出现"})
+        self.assertEqual(got, reason)
+        got2 = ac.unsupported_text({"unsupported_reason": reason, "nearest": "车辆出现"})
+        self.assertTrue(got2.startswith(reason))
+        self.assertIn("车辆出现", got2[len(reason):])
+
 
 # ---------------------------------------------------------------------------
 # 5. 步骤：挂起 / 点选 / 自由回答 / 一轮封顶
@@ -251,6 +288,27 @@ class StepTest(_Clean):
         self.assertEqual(got.data["usage"], {"calls": 0})
         self.assertEqual(got.data["asked"], "")
         self.assertEqual(got.data["draft"], draft())
+
+    def test_the_dead_end_step_keeps_the_way_out_it_was_given(self):
+        """失败步正文留下模型给的两格**原样**（清洗前）。
+
+        回包只有拼好那句人话；不存这两格，事后就查不到「这句为什么没出路」——
+        分不清是模型没填，还是被 ≤12 字那道形状闸挡下的。
+        """
+        long_label = "画面里有人经过店门口时希望立刻收到提醒"
+
+        async def fake(*a, **k):
+            return {"understood": True, "supported": False,
+                    "unsupported_reason": "跟踪不了整段行为",
+                    "nearest": long_label, "gap": "连续行为"}
+
+        with mock.patch.object(ac, "extract_intent", fake):
+            got = asyncio.run(st.understand({"text": "有人徘徊就提醒我", "lang": "cn"}))
+        self.assertFalse(got.ok)
+        self.assertIn("NOT_SUPPORTED", got.error or "")
+        self.assertEqual(got.data["nearest"], long_label)
+        self.assertEqual(got.data["gap"], "连续行为")
+        self.assertNotIn(long_label, got.error, "超形状闸的出路不该发给客户")
 
     def test_an_ambiguity_suspends_with_question_and_options(self):
         with self.assertRaises(st.FlowSuspend) as ctx:

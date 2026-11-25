@@ -6,7 +6,7 @@ import AsrWorkbenchPage from "./pages/AsrWorkbench.jsx";
 import OpsPage from "./pages/Ops.jsx";
 import PortalPage from "./pages/Portal.jsx";
 import SettingsPage from "./pages/SettingsPage.jsx";
-import { Badge, Btn, C, Field, inputStyle } from "./ui.jsx";
+import { Badge, Btn, C, Field, HelpTip, T } from "./ui.jsx";
 import { buildNav, parseNav } from "./routeHash.js";
 import { SETTINGS_SUBS, pickSub } from "./settingsSubs.js";
 
@@ -188,26 +188,26 @@ function Login({ onDone }) {
     >
       <div
         style={{
-          width: 420,
+          width: 400,
           background: "#fff",
           border: `1px solid ${C.line}`,
-          borderRadius: 10,
-          padding: 22,
-          boxShadow: "0 8px 30px rgba(0,0,0,0.06)",
+          borderRadius: 12,
+          padding: "26px 28px 28px",
+          boxShadow: "0 1px 2px rgba(31,35,40,.04), 0 10px 28px rgba(31,35,40,.07)",
         }}
       >
-        <div style={{ fontSize: 17, fontWeight: 600, marginBottom: 4 }}>流程后台</div>
-        <div style={{ fontSize: 12, color: C.mute, marginBottom: 16, lineHeight: 1.7 }}>
-          登录名 + 密码一道门。登录换来的会话存在服务端（<code>flow_admin_sessions</code> 里的一行），
-          浏览器只拿一枚 HttpOnly cookie —— 登录态不留本机，换台电脑或换个浏览器，
-          密码对了就登得进来。谁登着、什么时候踢掉某一台，在「设置 → 后台登录账号」里。
-          超管的名字由引导或 .env 定（默认 <code>admin</code>），各家的登录名由超管在
-          「设置 → 租户与密钥」里开，一家可以有多个。
-          只有首次设置账号、或改密码时才需要多填一把入口密钥（后端设了 <code>API_KEY</code> 才要），
-          到那时这一格才会出现；填一次存本机，源码和构建产物里都没有明文。
+        <div style={{ display: "flex", alignItems: "center", gap: T.gap.sm }}>
+          <div style={{ fontSize: 18, fontWeight: 600 }}>流程后台</div>
+          <HelpTip title="这套登录怎么算">
+            <div>登录名由超管发放：超管默认是 <code>admin</code>，一家租户可以有多个。</div>
+            <div>登录态存在服务端，浏览器只拿一枚会话 cookie；换台电脑重登一次就行。</div>
+            <div>首次设置账号、或改密码时才要多填一把入口密钥（后端设了 <code>API_KEY</code> 才要），
+              到那一步这一格才会出现。</div>
+            <div>谁登着、什么时候踢掉某一台，在「设置 → 后台登录账号」里。</div>
+          </HelpTip>
         </div>
 
-        <div style={{ margin: "0 0 12px", fontSize: 12 }}>
+        <div style={{ margin: "10px 0 22px", fontSize: T.aux }}>
           {passcodeSet === null ? (
             <span style={{ color: C.mute }}>正在读后台状态…</span>
           ) : passcodeSet ? (
@@ -223,51 +223,63 @@ function Login({ onDone }) {
              以前「本机存过钥匙」也摆，登录页就多一格可填可不填的框，人人都以为必须填。
              注意：JSX 子节点里 // 不是注释而是文本，要写注释必须用这种花括号形式。 */}
         {needKey && (
-          <Field label="入口密钥（这台后端设了 API_KEY 才要填，只存这台浏览器）">
-            <div style={{ display: "flex", gap: 6 }}>
-              <input
-                type="password"
-                value={keyInput}
-                onChange={(e) => setKeyInput(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && keyInput.trim() && saveKey()}
-                style={{ ...inputStyle, flex: 1 }}
-              />
-              <Btn tone="primary" onClick={saveKey} disabled={!keyInput.trim()}>
-                保存并重试
-              </Btn>
-            </div>
-          </Field>
+          <div style={{ marginBottom: T.gap.lg }}>
+            <Field label="入口密钥（这台后端设了 API_KEY 才要）">
+              <div style={{ display: "flex", gap: T.gap.sm }}>
+                <input
+                  type="password"
+                  className="qc-input"
+                  value={keyInput}
+                  onChange={(e) => setKeyInput(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && keyInput.trim() && saveKey()}
+                  style={{ flex: 1 }}
+                />
+                <Btn onClick={saveKey} disabled={!keyInput.trim()}>
+                  保存并重试
+                </Btn>
+              </div>
+            </Field>
+          </div>
         )}
 
-        <Field label="登录名">
+        <div style={{ marginBottom: T.gap.lg }}>
+          <Field label="登录名">
+            <input
+              type="text"
+              autoFocus
+              className="qc-input"
+              value={user}
+              onChange={(e) => setUser(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && pass.length >= 6 && enter()}
+              placeholder="超管默认 admin，租户填超管发的那个"
+              style={{ width: "100%" }}
+            />
+          </Field>
+        </div>
+
+        <Field label={firstUse ? "设置密码（≥6 位）" : "密码"}>
           <input
-            type="text"
-            autoFocus
-            value={user}
-            onChange={(e) => setUser(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && pass.length >= 6 && enter()}
-            placeholder="超管填自己的名字（默认 admin）；租户管理员填超管发的那个"
-            style={{ ...inputStyle, width: "100%" }}
+            type="password"
+            className="qc-input"
+            value={pass}
+            onChange={(e) => setPass(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && enter()}
+            style={{ width: "100%" }}
           />
         </Field>
 
-        <Field label={firstUse ? "设置密码（≥6 位）" : "密码"}>
-          <div style={{ display: "flex", gap: 6 }}>
-            <input
-              type="password"
-              value={pass}
-              onChange={(e) => setPass(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && enter()}
-              style={{ ...inputStyle, flex: 1 }}
-            />
-            <Btn tone="primary" onClick={enter} disabled={busy || !user.trim() || pass.length < 6}>
-              {busy ? "…" : firstUse ? "设置并进入" : "登录"}
-            </Btn>
-          </div>
-        </Field>
+        {/* 主按钮独占一行：以前它贴在密码框右边，两格高度不一样，看着像表单没排完 */}
+        <Btn
+          tone="primary"
+          onClick={enter}
+          disabled={busy || !user.trim() || pass.length < 6}
+          style={{ width: "100%", height: 38, marginTop: T.gap.lg }}
+        >
+          {busy ? "…" : firstUse ? "设置并进入" : "登录"}
+        </Btn>
 
         {err && (
-          <div style={{ marginTop: 12, fontSize: 12, color: C.red }}>{err}</div>
+          <div style={{ marginTop: T.gap.md, fontSize: T.aux, color: C.red }}>{err}</div>
         )}
       </div>
     </div>

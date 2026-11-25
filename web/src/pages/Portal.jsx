@@ -23,11 +23,14 @@ import {
   Btn,
   C,
   CALLBACK_META,
+  Field,
   KB,
   KV,
+  HelpTip,
   Panel,
   STATUS_COLOR,
   STATUS_META,
+  T,
   ago,
   inputStyle,
   tokensText,
@@ -84,7 +87,7 @@ function LoginGate({ onDone, reason }) {
     if (!r.ok) {
       setErr(
         r.httpStatus === 401
-          ? "登录名或密码不正确。名字由我们这边在「租户与密钥」里开，忘了报一声给你重设。"
+          ? "登录名或密码不正确；忘了的话报给我们，这边重设。"
           : r.httpStatus === 403
             ? r.error || "这一家当前不放开门户"
             : r.error || "门户登录失败",
@@ -115,50 +118,66 @@ function LoginGate({ onDone, reason }) {
     >
       <div
         style={{
-          width: 460,
+          width: 400,
           background: "#fff",
           border: `1px solid ${C.line}`,
-          borderRadius: 10,
-          padding: 22,
-          boxShadow: "0 8px 30px rgba(0,0,0,0.06)",
+          borderRadius: 12,
+          padding: "26px 28px 28px",
+          boxShadow: "0 1px 2px rgba(31,35,40,.04), 0 10px 28px rgba(31,35,40,.07)",
         }}
       >
-        <div style={{ fontSize: 17, fontWeight: 600, marginBottom: 4 }}>租户门户</div>
-        <div style={{ fontSize: 12, color: C.mute, marginBottom: 16, lineHeight: 1.7 }}>
-          用我们发给你们那边的登录名和密码进来。这里只看得到你们这一家的调用量和任务结论，
-          看不到别家，也看不到中间步骤的正文。
+        <div style={{ display: "flex", alignItems: "center", gap: T.gap.sm }}>
+          <div style={{ fontSize: 18, fontWeight: 600 }}>租户门户</div>
+          <HelpTip title="这个门户给谁用">
+            <div>登录名和密码由我们发给你们那一份：一个人一个，同事离职了报一声，我们停掉他那一个，别家不受影响。</div>
+            <div>这里只看得到你们这一家的调用量和任务结论，看不到别家，也看不到中间步骤的正文。</div>
+            <div>登录态存在服务端，这台机器上不留密码；换台电脑重输一次就行。</div>
+          </HelpTip>
         </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <input
-            type="text"
-            value={user}
-            autoFocus
-            onChange={(e) => setUser(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && pass.length >= 6 && enter()}
-            placeholder="登录名"
-            style={{ ...inputStyle, width: "100%" }}
-          />
-          <div style={{ display: "flex", gap: 6 }}>
+
+        <div style={{ margin: "10px 0 22px", fontSize: T.aux, color: C.mute }}>
+          看你们这一家的调用量与任务结论
+        </div>
+
+        <div style={{ marginBottom: T.gap.lg }}>
+          <Field label="登录名">
             <input
-              type="password"
-              value={pass}
-              onChange={(e) => setPass(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && enter()}
-              placeholder="密码（至少 6 位）"
-              style={{ ...inputStyle, flex: 1 }}
+              type="text"
+              autoFocus
+              className="qc-input"
+              value={user}
+              onChange={(e) => setUser(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && pass.length >= 6 && enter()}
+              placeholder="我们发给你们那一个"
+              style={{ width: "100%" }}
             />
-            <Btn tone="primary" onClick={enter} disabled={busy || !user.trim() || pass.length < 6}>
-              {busy ? "校验中…" : "进入"}
-            </Btn>
-          </div>
+          </Field>
         </div>
+
+        <Field label="密码">
+          <input
+            type="password"
+            className="qc-input"
+            value={pass}
+            onChange={(e) => setPass(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && enter()}
+            placeholder="至少 6 位"
+            style={{ width: "100%" }}
+          />
+        </Field>
+
+        <Btn
+          tone="primary"
+          onClick={enter}
+          disabled={busy || !user.trim() || pass.length < 6}
+          style={{ width: "100%", height: 38, marginTop: T.gap.lg }}
+        >
+          {busy ? "校验中…" : "进入"}
+        </Btn>
+
         {err || reason ? (
-          <div style={{ marginTop: 12, fontSize: 12, color: C.red }}>{err || reason}</div>
+          <div style={{ marginTop: T.gap.md, fontSize: T.aux, color: C.red }}>{err || reason}</div>
         ) : null}
-        <div style={{ marginTop: 14, fontSize: 11, color: C.mute, lineHeight: 1.8 }}>
-          登录态存在服务端（一枚 HttpOnly cookie），这台机器上不留密码；换台电脑重输一次就行。
-          一个人一个登录名，谁看过什么在后台列得出来；同事离职找我们停掉他那一个，别家不受影响。
-        </div>
       </div>
     </div>
   );

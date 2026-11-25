@@ -128,7 +128,7 @@ async def receive_alarm(ctx: dict) -> StepResult:
         "device_id": payload.get("device_id"),
         # lang 必须在这一步往下带：match_rules 读的是这一步的输出，不是请求体 ——
         # 11-19 公网复验时接口二的 display 一直没出现，就是漏在这一格。
-        "lang": core.normalize_lang(payload.get("lang")),
+        "lang": core.lang_of(payload.get("lang")),
         "image_width": _dim(payload.get("image_width")),
         "image_height": _dim(payload.get("image_height")),
         "model_tier": tier,
@@ -170,7 +170,7 @@ async def perceive_image(ctx: dict) -> StepResult:
     region = cfg.get("region")
     try:
         p = await core.perceive(image_url, region=region, usage_out=usage,
-                                  lang=core.normalize_lang(a.get("lang")),
+                                  lang=core.lang_of(a.get("lang")),
                                   # 命中判定交给这一次调用：带规则才追加那段附加句
                                   rules=cfg,
                                   # 带了几何区域再多要一层「事件 ↔ 目标下标」，
@@ -202,7 +202,7 @@ async def check_time_window(ctx: dict) -> StepResult:
 async def match_rules(ctx: dict) -> StepResult:
     a, p = ctx["receive_alarm"], ctx["perceive_image"]
     data = core.match(p, a["config"] or {}, a.get("captured_at"), tz=_tz(),
-                      lang=core.normalize_lang(a.get("lang")))
+                      lang=core.lang_of(a.get("lang")))
     data["event_id"] = a.get("event_id")
     data["device_id"] = a.get("device_id")
     data["image_width"] = a.get("image_width")

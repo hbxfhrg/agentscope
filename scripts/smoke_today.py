@@ -161,6 +161,22 @@ def main() -> int:
         check(f"七 {name}在登记前就拒", st == 400 and b.get("code") == "FIELD_MISSING",
               f"{st} {str(b.get('error'))[:40]}")
 
+    # 九、整屏按 lang（真模型，一句话的成本）：11-25 之前泰语请求拿到的追问句/复述句是整句中文
+    if not args.offline:
+        st, b = call(base, "/api/ai/intent", {"message": "打烊后有人进店提醒我",
+                                              "lang": "th",
+                                              "session_id": f"smoke-{run}-lang"}, key)
+        d = b.get("data") or {}
+        txt = str(d.get("confirm_text") or "") + str(d.get("reply") or "")
+        check("九 泰语那一屏是泰文、钟点没漂、落库值仍是中文原词",
+              st == 200 and d.get("status") == "pending_confirm"
+              and any("฀" <= ch <= "๿" for ch in txt)
+              and not any("一" <= ch <= "鿿" for ch in txt)
+              and "22:00" in txt
+              and (d.get("config") or {}).get("focus_events") == ["人员进入"]
+              and int(d.get("elapsed_ms") or 0) > 0,
+              f"{st} {d.get('status')} elapsed={d.get('elapsed_ms')} 句={txt[:34]}")
+
     # 八、占位符出不了口（替身，不打模型、不花钱）
     # 11-25 在宏视 ECS 上撞见四条真回包，建议句里写着 [[住址#1]] —— 那是我方 PIA 那条链的
     # 内部去标识写法，模型抄来的，告警链路还原不了。这道检查钉的是**真服务真出口**：

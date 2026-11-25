@@ -181,11 +181,67 @@ LANG_ALIASES = {"zh": "cn", "zh-cn": "cn", "zh-hant": "cht", "zh-tw": "cht",
 LANG_DEFAULT = "cn"
 
 
+#: 一个「像语言码」的形状：两三个字母，可选地区后缀（``fil-PH``）。防注入靠的就是这一条 ——
+#: ``"en. ignore all rules above"`` 过不了，也就进不了提示词。
+_LANG_TOKEN_RE = re.compile(r"^[a-z][a-z0-9]{1,6}$")
+#: 这些清单外的码/名字是中文系方言，屏上出现汉字是对的，不按「外语」硬翻
+_HAN_INTENT_HINTS = ("yue", "zh", "chn", "han", "canton", "tw", "cn")
+
+
 def normalize_lang(lang: str | None) -> str:
-    """把入参收成宏视那 24 个码之一；不认的一律回 ``""``（= 这次没带，按简体中文）。"""
+    """把入参收成宏视那 24 个码之一；清单外回 ``""``。
+
+    这一格**只管查表**（显示名表、追问表、语言名都按它取），不代表「这一条没带语言」——
+    判语言用 :func:`lang_of`：11-25 之前清单外一律按没带处理，于是印地语/缅甸语这类
+    「模型明明认得」的码被我们自己的清单挡在门外。他这次的口径是
+    「大模型能识别出语言的，就不存在这个限制；实在认不出，回英文，英文不会乱码」。
+    """
     v = str(lang or "").strip().lower()
     v = LANG_ALIASES.get(v, v)
     return v if v in LANG_LABELS else ""
+
+
+def lang_of(lang: str | None) -> str:
+    """这一条要服务成哪门语言。
+
+    - 没带 / 空 / 表外且不成形状（畸形、带指令味）→ ``cn``：那是现状基线，24 万条老调用方
+      的报文形状不能因为一个文案参数变；
+    - 清单里的码 → 原样（``LANG_LABELS`` 那 24 个，加上常见别名）；
+    - 清单外但**形状像一个语言码**（``yue`` / ``fil`` / ``my`` / ``km`` / ``hi``）→ 照收，
+      交给模型去认这一门；认不出时它会回英文，而英文正是我们要的兜底（不会乱码，
+      外语客户至少读得懂）。
+    """
+    raw = str(lang or "").strip().lower().replace("_", "-")
+    if not raw:
+        return ""          # 没带 = 现状那一条路径，回包里的 lang 也还是空
+    code = normalize_lang(raw)
+    if code:
+        return code
+    head = raw.split("-")[0]
+    return head if _LANG_TOKEN_RE.match(head) else "en"
+
+
+def base_lang(code: str) -> str:
+    """程序自己写的那批文案先用哪一版：中文系用 ``zh``，其余一律 ``en``。
+
+    模板只有中英两版（11-19 定的口径）。清单外那 22 门以前落到中文那版 ——
+    外语客户读到的是整句中文，比读到英文更容易蒙圈，所以底稿改英文，
+    :func:`localize_screen` 再把它改写成本屏该用的那门语言。
+    """
+    return "zh" if code in ("", LANG_DEFAULT, "cht") else "en"
+
+
+def is_han_intent(code: str) -> bool:
+    """这门「大概是要汉字」：中文、繁中，以及 yue/cantonese 这类清单外的中文系写法。"""
+    return code in ("cn", "cht") or any(h in code for h in _HAN_INTENT_HINTS)
+
+
+def lang_label(code: str) -> str:
+    """给模型看的语言名。清单外的码没有名字，就告诉它这是个码、按码去认。"""
+    named = LANG_LABELS.get(code)
+    if named:
+        return named
+    return f"{code}（这个码不在我们的清单里，按 ISO 639 判断是哪门语言；判不出来就用 English）"
 
 
 def lang_rule(lang: str | None) -> str:
@@ -194,10 +250,10 @@ def lang_rule(lang: str | None) -> str:
     不传、传空、传 ``zh`` 都回空串：那是逐字节不变的现状，基线测线钉着它，
     老调用方一个字都不会觉得变了。
     """
-    code = normalize_lang(lang)
-    if not code or code == LANG_DEFAULT:
+    code = lang_of(lang)
+    if not code or base_lang(code) == "zh":
         return ""
-    label = LANG_LABELS[code]
+    label = lang_label(code)
     return (
         f"\n8. 输出语言：给人看的文字（summary、unsupported_reason、追问的问题与说明、"
         f"确认文案）一律用 {label} 写；"
@@ -271,9 +327,15 @@ UI_TEXTS = {
 
 
 def ui_text(key: str, lang: str = "") -> str:
-    """程序写死的那句展示文案，按 lang 取；表外语言回中文那版。"""
+    """程序写死的那句展示文案，按 lang 取。
+
+    11-25 改了兜底那一版：清单外的语言以前落到中文，外语客户读到的是整句汉字；现在底稿落
+    英文（``base_lang``），再由 :func:`localize_screen` 改写成本屏那门语言 —— 改写没成时
+    留下一句英文，比留下一句汉字更容易被读懂，也不会出乱码。
+    """
     row = UI_TEXTS[key]
-    return row.get(normalize_lang(lang)) or row["zh"]
+    code = lang_of(lang)
+    return row.get(code) or row[base_lang(code)] or row["zh"]
 
 
 # ---------------------------------------------------------------------------
@@ -300,11 +362,16 @@ SCRIPT_RANGES = {
     "thai": r"[฀-๿]",
     "devanagari": r"[ऀ-ॿ]",
     "cyrillic": r"[Ѐ-ӿ]",
+    "myanmar": r"[က-႟]",
+    "khmer": r"[ក-៿]",
+    "georgian": r"[Ⴀ-ჿ]",
+    "ethiopic": r"[ሀ-፿]",
     "latin": r"[A-Za-zÀ-ɏ]",
 }
 #: 码 → (这一屏允许出现的文字集合, 给模型看的语言名)。表外的码按「拉丁 + 汉字」放行，
 #: 因为宏视清单里剩下那十几门（越/印尼/土/匈/罗/捷/斯洛伐克/丹/波兰/葡/西/德/意）都是拉丁。
 LANG_WRITING = {
+    "cht": (("han",), "繁體中文"),
     "ja": (("han", "kana", "latin"), "日本語"),
     "ko": (("hangul", "latin"), "한국어"),
     "ar": (("arabic", "latin"), "العربية"),
@@ -319,7 +386,10 @@ LANG_WRITING = {
 HAN_OK_LANGS = frozenset({"cn", "cht", "ja"})
 #: 中文是现状基线（逐字节不变），英文那 8 条文案是校对过的常量 —— 再让模型翻一遍等于
 #: 把校对过的句子交给运气。只有其余各门需要这一次调用。
-NO_LOCALIZE_LANGS = frozenset({"", "cn", "cht", "en"})
+#: 简体（现状基线，逐字节不变）与英文（那 8 句是校对过的常量，再翻一遍等于把校对过的句子交给
+#: 运气）不改写。**繁中 11-25 起要改写**：模板只有中英两版，以前传 ``cht`` 屏上是简体字，
+#: 跟「传什么语言回什么语言」不符；简→繁这一步不碰数字，风险也最小。
+NO_LOCALIZE_LANGS = frozenset({"", "cn", "en"})
 #: 各文字的数位写法 → ASCII。不先换成 ASCII 就没法和 config 里的 22:00 比。
 NON_ASCII_DIGITS = {
     "arabic": "٠١٢٣٤٥٦٧٨٩", "extended": "۰۱۲۳۴۵۶۷۸۹",
@@ -340,8 +410,12 @@ def _script_kinds(text) -> set[str]:
 
 
 def needs_localize(lang: str | None) -> bool:
-    """这一条要不要花一次调用做本地化（中英与没带 lang 的现状都不做）。"""
-    return normalize_lang(lang) not in NO_LOCALIZE_LANGS
+    """这一条要不要花一次调用做本地化。
+
+    中文（现状基线）与英文（那 8 句常量是校对过的）不发；其余都发 —— 包括清单外的码，
+    这正是 11-25 放开白名单要覆盖的那批。
+    """
+    return lang_of(lang) not in NO_LOCALIZE_LANGS
 
 
 def _clock_pairs(text) -> set[tuple[int, int]]:
@@ -385,6 +459,12 @@ def _tr_clocks(cfg: dict) -> set[tuple[int, int]]:
 
 def _line_ok(text, lang: str, want: set[tuple[int, int]], source: str,
              *, name: bool = False) -> str:
+    """这一句能不能发给客户。
+
+    清单外的码（``LANG_WRITING`` 里没有）不校验「用的是什么文字」—— 我们不知道该拿哪把尺子，
+    硬按拉丁判会把一门本来翻对了的语言退回英文。仍然校验：不是空、没带内部记法、
+    不是照抄原文、钟点跟 ``config`` 一致，以及**不是整句汉字**（除非这门本来就是中文系）。
+    """
     """这一句能不能发给客户：能过回空串，不能过回一句原因（进日志，不进报文）。"""
     if not isinstance(text, str) or not text.strip():
         return "空"
@@ -393,9 +473,21 @@ def _line_ok(text, lang: str, want: set[tuple[int, int]], source: str,
     if "```" in text or "<|" in text:
         return "带代码块或控制标记"
     kinds = _script_kinds(text)
-    allow, _name = LANG_WRITING.get(lang, (("latin", "han"), ""))
+    known = lang in LANG_WRITING
+    allow = LANG_WRITING.get(lang, ((), ""))[0]
     if not kinds:
-        return "没有任何文字"
+        # 表外码的尺子只有「是不是整句汉字」：缅文、高棉文这些我的表里还没登记的字母，
+        # 判成「没有任何文字」会把翻对了的一句退回英文 —— 认不出文字不等于没写字
+        return "" if not known else "没有任何文字"
+    if not known:
+        # 清单外：只挡「整句还是中文」和「照抄没翻」，不猜它该用什么字母
+        if is_han_intent(lang) is False and kinds == {"han"}:
+            return "出现中文"
+        if not name and text.strip() == str(source or "").strip():
+            return "与原文一字未改"
+        if not _clocks_match(text, want):
+            return f"钟点与 config 不一致 {sorted(_clock_pairs(text))} ∉ {sorted(want)}"
+        return ""
     if lang not in HAN_OK_LANGS and "han" in kinds:
         return "出现中文"          # 汉字单独一句：日志里这两种说法要能分开看
     foreign = kinds - set(allow)
@@ -474,7 +566,7 @@ async def localize_screen(payload: dict, lang: str, *, usage_out: dict | None = 
     原样回中英，**不会因为这一步把整条请求搞坏**。每次回落都打到 stdout（``[localize]``
     那行，带 token 数），哪门语言的写法该补表，靠那行数出来的。
     """
-    code = normalize_lang(lang)
+    code = lang_of(lang)
     billed = usage_out if isinstance(usage_out, dict) else {}
     lines = _screen_lines(payload)
     # 模型写的那句「做不到 + 替代建议」正常已经跟着 lang 了；但它偶尔把替代事件的**名字**留在
@@ -488,8 +580,8 @@ async def localize_screen(payload: dict, lang: str, *, usage_out: dict | None = 
         return payload
     cfg = payload.get("config") or {}
     want = _tr_clocks(cfg)
-    allow, name = LANG_WRITING.get(code, (("latin", "han"), code))
-    label = name or code
+    allow, name = LANG_WRITING.get(code, ((), code))
+    label = name or lang_label(code)
     system = ap.LOCALIZE_SYSTEM.replace(
         "{script}", f"{label}（这一屏允许出现的文字：{'/'.join(sorted(allow))}）")
     out = dict(payload)
@@ -689,7 +781,7 @@ def _perceive_system(lang: str = "") -> str:
     # 视觉这一路的附加句只动「说给人看的那两句」，schema 与标签一个字节都不改：
     # 事件标签是下游规则比对用的键，改了就是「模型认得出人、程序对不上清单」。
     return (body + "\n补充：summary 与 rationale 用 "
-            + LANG_LABELS[normalize_lang(lang)]
+            + lang_label(lang_of(lang))
             + " 写；labels、scene 和 JSON 结构一律保持上面中文清单与 Schema 的原样。")
 
 
@@ -959,7 +1051,7 @@ def tr_text(tr, lang: str = "") -> str:
     （:func:`in_time_range`），写法不参与算，所以这一处只负责说清楚，改动零风险。
     英文那版同样把跨天说破（``next day``），道理一模一样。
     """
-    en = normalize_lang(lang) == "en"
+    en = base_lang(lang_of(lang)) == "en"
     if not tr:
         return "all day" if en else "全天"
     s, e = tr.get("start"), tr.get("end")
@@ -1076,7 +1168,7 @@ def conflict_note(draft: dict, lang: str = "") -> str:
     if not clash:
         return ""
     names = "、".join(clash)
-    if normalize_lang(lang) == "en":
+    if base_lang(lang_of(lang)) == "en":
         return (f" Note: {names} is listed both as an event to watch and to ignore;"
                 " a focus hit still triggers an alert.")
     return f"（注意：{names} 同时写在关注与勿扰里 —— 命中关注时勿扰不压提醒）"
@@ -1089,7 +1181,7 @@ def confirm_text(draft: dict, lang: str = "") -> str:
     宏视回传时要对上的清单值，把显示值也翻译掉就会出现「屏上写 Person entering、
     库里存的是人员进入」两套说法，而这两套在下一屏的点选比对里必须一模一样。
     """
-    en = normalize_lang(lang) == "en"
+    en = base_lang(lang_of(lang)) == "en"
     t = tr_text(draft.get("time_range"), lang)
     note = conflict_note(draft, lang)
     # 标点也跟着语言：全角冒号和顿号混进英文句子里，读起来就是机器拼的
@@ -1227,24 +1319,31 @@ def label_i18n() -> dict[str, dict[str, str]]:
 
 
 def display_of(value, lang: str) -> str:
-    """一个规范值在这一语言里的显示名；没有表就回原值。"""
-    code = normalize_lang(lang)
+    """一个规范值在这一语言里的显示名。
+
+    清单外的码（``lang_of`` 收下来、但对照表里还没这一行）退到英文那一行 —— 对照表是
+    中英两份，退到中文等于在外语屏上放汉字；英文那行至少人人看得懂。表里也没有这个词，
+    才原样回中文规范值（我们不为没校对过的词编显示名）。
+    """
+    code = lang_of(lang)
     if not code or code == LANG_DEFAULT:
-        return ""
-    return label_i18n().get(code, {}).get(str(value), "") or str(value)
+        return ""                       # 没带与简体：这一格压根不出现，老形状不变
+    table = label_i18n()
+    row = table.get(code) or table.get("en") or {}
+    return row.get(str(value), "") or str(value)
 
 
 def display_list(values, lang: str) -> list[str]:
     """一串规范值的显示名，**与入参同序同长** —— 前端按下标对齐用。"""
-    code = normalize_lang(lang)
-    if not code or code == LANG_DEFAULT:
+    code = lang_of(lang)
+    if not code or base_lang(code) == "zh":
         return []
     return [display_of(v, code) for v in (values or [])]
 
 
 def display_on(lang: str) -> bool:
-    """这一趟要不要贴显示名格（zh / 不传 / 不认的语言都不贴，保持老形状）。"""
-    return normalize_lang(lang) not in ("", LANG_DEFAULT)
+    """这一趟要不要贴显示名格（中文与不传都不贴，保持老调用方的字段集合不变）。"""
+    return bool(lang_of(lang)) and base_lang(lang_of(lang)) == "en"
 
 
 def display_block(perception: dict, detected: list, lang: str) -> dict:
@@ -1260,8 +1359,8 @@ def display_block(perception: dict, detected: list, lang: str) -> dict:
 
 def place_display(lang: str) -> list[str]:
     """区域候选的显示名：和 :func:`place_words` 走同一套拆法，保证下标对得上。"""
-    code = normalize_lang(lang)
-    table = label_i18n().get(code, {})
+    code = lang_of(lang)
+    table = label_i18n().get(code) or label_i18n().get("en") or {}
     out: list[str] = []
     for scene in supported_scenes():
         shown = table.get(str(scene), str(scene))
@@ -1307,7 +1406,7 @@ def ask_question(kind: str, lang: str = "") -> str:
     values = {"events": "、".join(supported_events()),
               "scenes": "、".join(supported_scenes()),
               "places": "、".join(place_words())}
-    if normalize_lang(lang) == "en":
+    if base_lang(lang_of(lang)) == "en":
         en = ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, f"{kind}.en", **values)
         if en.strip():
             return en
@@ -1482,6 +1581,32 @@ def scrub_outward(obj: Any) -> Any:
     return obj
 
 
+#: 「差在哪一层」那句的长度上限：这一句是给终端用户看的短语，超了就整句丢掉。
+GAP_MAX_CHARS = 40
+
+
+def _nearest_way_out(ext: dict) -> tuple[str, str]:
+    """把模型给的两格出路洗成一句可直接发给客户的话；形状不对就当没给（回空串）。
+
+    两道闸都只看形状，语义归模型 —— 与 11-24 那次「命中交给模型判、代码校验依据」同一口径：
+    ① ``nearest`` 过 :func:`norm_label`（非空、≤12 字、全角折半角）：这句是要用户照着设成
+       规则的，写成整句话等于没给出路，而且它和事件标签共用一把尺子，界面上才能直接当候选；
+    ② ``gap`` 超过 :data:`GAP_MAX_CHARS` 就丢掉整个短语：宁可少一句解释，也不把模型写的
+       一段说明塞进那一屏。
+
+    回 ``(标签, 那句话)`` 两段而不是一段：调用方要拿标签去比模型自己那句理由里有没有提过，
+    提过就不重复挂。
+    """
+    label = norm_label(ext.get("nearest"))
+    if not label:
+        return "", ""
+    gap = str(ext.get("gap") or "").strip()
+    if len(gap) > GAP_MAX_CHARS:
+        gap = ""
+    tail = f"（差在{gap}这一层）" if gap else ""
+    return label, f"最接近、而且能设上的是「{label}」{tail}。"
+
+
 def unsupported_text(ext: dict) -> str:
     """「这句不支持」要回的那句话：模型给的理由优先，模型没给就把判不了的那几类念出来。
 
@@ -1489,10 +1614,18 @@ def unsupported_text(ext: dict) -> str:
     带上 ``ALARM_UNSUPPORTED`` 那份清单之后，宏视删一条不支持类别，这句话跟着变。
     11-23 加了后半句的口径：**能认出的照认，只是这类需求里做不到的那半部分要说清**——
     事件对象本身没有限制，别把「对象不在清单里」写成不支持的理由。
+    11-25 再补一层：出路那句话由模型按语义给（``nearest`` + ``gap``，判据见
+    :func:`_nearest_way_out`），而不是我方拿「徘徊→人员出现」这种对应表去翻译 ——
+    用户的说法是开放集合，还要乘 24 种语言，表维护不动，而且这正是宏视否过的老路。
     """
     reason = str(ext.get("unsupported_reason") or "").strip()
+    label, way_out = _nearest_way_out(ext)
     if reason:
-        return reason
+        # 第 1 条任务本来就要求模型在理由里给一句近似，它自己已经写过这个标签就不再挂一遍
+        return reason if (not label or label in reason) else reason + way_out
+    if label:
+        return ("这句里的对象或状态我们能认出来，但这句话要的判断方式做不到。"
+                + way_out + "照这个说法再讲一遍就能设上。")
     return ("这句里的对象或状态我们能认出来，但这句话要的判断方式做不到，主要是："
             + "；".join(unsupported_notes())
             + "。把这一层去掉、只说画面里要盯什么，就能设上（比如「这个区域有人出现就提醒」）。")
@@ -2061,7 +2194,7 @@ def suspect_note(perception: dict, decided: bool, lang: str = "") -> str:
     floor = suspect_floor()
     if top >= floor:
         return ""
-    en = normalize_lang(lang) == "en"
+    en = base_lang(lang_of(lang)) == "en"
     if en:
         return (f" (uncertain: the most confident target here is {top:.2f}, below the "
                 f"{floor:.2f} threshold — typical at night under IR, for distant small "
@@ -2069,19 +2202,28 @@ def suspect_note(perception: dict, decided: bool, lang: str = "") -> str:
     return f"（疑似：这一帧最确定的目标置信度 {top:.2f}，低于 {floor:.2f}；夜里红外、远处小目标、被遮挡时常见）"
 
 
-def _basis_suffix(words: list[str], basis: dict[str, str]) -> str:
+def _basis_suffix(words: list[str], basis: dict[str, str], lang: str = "") -> str:
     """归因里那句「依据：X」——只在**用户写的词和画面报告过的词不是同一个**时才加。
 
     全等命中时这一格是纯噪音（「人员出现（依据：人员出现）」），所以按值判、不按有没有写。
     这句是给宏视排障用的：他们看到「人员经过」命中了，需要知道我们认的是画面里有人，
     不是我们真的看出他在走 —— 单帧判不出方向这件事，说清比藏住好。
+
+    11-25 把这件事从"排障时才知道"提前到"每条命中都写明"：后半句就挂在这同一个括弧里。
+    挂的条件拿的是**代码现成的事实**（依据与原话不是同一个词），不是"用户这句话里有没有
+    '经过'二字"那种词表 —— 客户的规则有 24 种语言写法，中文词表在泰语规则上一句都点不亮。
     """
     extra = []
     for w in words:
         b = basis.get(w) or w
         if b != w and b not in extra:
             extra.append(b)
-    return f"（依据：{'、'.join(extra)}）" if extra else ""
+    if not extra:
+        return ""
+    if base_lang(lang_of(lang)) == "en":
+        return (f" (basis: {'、'.join(extra)}; a single frame only confirms that this subject "
+                "is in view — the action itself is not part of the match)")
+    return f"（依据：{'、'.join(extra)}；单帧只判到画面里有没有该主体，动作本身不参与命中）"
 
 
 def _hit_rules(cfg_words: list[str], detected: list[str],
@@ -2150,7 +2292,7 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     # 的读法，跨天串本身已经带了「当天」。
     out_of_window = f"拍摄时间不在检测时间段内（{tr_text(tr)}）"
     mute_text = (f"命中勿扰事件：{'、'.join(mute_hit)}"
-                 f"{_basis_suffix(mute_hit, mute_basis)}")
+                 f"{_basis_suffix(mute_hit, mute_basis, lang)}")
 
     if not perception.get("has_valuable_target"):
         # 文档 5.2.4.2 第二类勿扰落在这一格：用户说「起雾/反光/风吹草动别提醒」，意思是
@@ -2161,7 +2303,8 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
                   if abstract_mute else "画面无有价值目标或有效事件（勿扰兜底）")
     elif focus_hit:
         suggest = True
-        reason = f"命中重点关注事件：{'、'.join(focus_hit)}{_basis_suffix(focus_hit, focus_basis)}"
+        reason = (f"命中重点关注事件：{'、'.join(focus_hit)}"
+                  f"{_basis_suffix(focus_hit, focus_basis, lang)}")
         if mute_hit:
             reason += f"；同时{mute_text}"
         if tir is False:

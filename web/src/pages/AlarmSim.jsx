@@ -70,12 +70,12 @@ function Chip({ text, on, tone, onClick, title }) {
   );
 }
 
-function Col({ title, right, children, flex = "1 1 33%", style }) {
+function Col({ title, right, children, flex = "1 1 360px", minWidth = 300, style }) {
   return (
     <div
       style={{
         flex,
-        minWidth: 300,
+        minWidth,
         display: "flex",
         flexDirection: "column",
         background: C.panel,
@@ -942,8 +942,11 @@ export default function AlarmSim() {
         </span>
       </div>
 
-      <div style={{ flex: 1, minHeight: 0, display: "flex", gap: 10, padding: 10, overflow: "auto" }}>
-        <Col title="① 说清你要的告警规则（APP 侧那份 H5）" flex="1 1 34%">
+      {/* 允许换行：手机那一屏 430px 才不挤，三栏硬并排时窄窗口只能横向溢出，
+          看着像界面坏了。宽屏（≥1200）三栏照样一行，跟原来一样。 */}
+      <div style={{ flex: 1, minHeight: 0, display: "flex", flexWrap: "wrap", gap: 10, padding: 10, overflow: "auto" }}>
+        {/* 下限就是手机那一屏的宽度：窗口不够宽时宁可整行独占，也不把 430px 的界面压扁 */}
+        <Col title="① 说清你要的告警规则（APP 侧那份 H5）" flex="1 1 440px" minWidth={430}>
           <Phone reloadKey={h5Key} />
         </Col>
 
@@ -955,7 +958,7 @@ export default function AlarmSim() {
           />
         </Col>
 
-        <div style={{ flex: "1 1 34%", minWidth: 320, display: "flex", flexDirection: "column", gap: 10 }}>
+        <div style={{ flex: "1 1 360px", minWidth: 320, display: "flex", flexDirection: "column", gap: 10 }}>
           <Col title="③ 推一条设备报警" flex="1 1 auto" style={{ minHeight: 360 }}>
             <PushPane
               catalog={catalog} config={config} setConfig={setConfig} times={times} form={form}

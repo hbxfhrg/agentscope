@@ -172,7 +172,10 @@ async def perceive_image(ctx: dict) -> StepResult:
         p = await core.perceive(image_url, region=region, usage_out=usage,
                                   lang=core.normalize_lang(a.get("lang")),
                                   # 命中判定交给这一次调用：带规则才追加那段附加句
-                                  rules=cfg, **llm)
+                                  rules=cfg,
+                                  # 带了几何区域再多要一层「事件 ↔ 目标下标」，
+                                  # 区域结论由代码算（见 core.match 与 region_events_note）
+                                  regions=cfg.get("regions") or None, **llm)
     except ec.AlarmError as e:
         # 三次都没出合规结果 = 三次真打了模型。桶在调用方手里，异常照样把钱留在原地。
         return StepResult.fail(e.as_text(), valuetype="json", data=billed(usage))

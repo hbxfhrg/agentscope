@@ -32,6 +32,9 @@ FLOW_META = {
             "event_id", "device_id", "captured_at",
             "scene", "has_valuable_target", "detected_events",
             "focus_hit", "mute_hit", "targets",
+            # 区域那三格只在请求带了 config.regions 时出现（出口按「没有这键就跳过」处理，
+            # 没带区域的调用方读到的字段集合一格不变）。判据与三态口径见 alarm_core.match。
+            "events_in_region", "events_outside_region", "region_check",
             "summary", "rationale", "business_reason",
             "time_in_range", "suggest_alarm",
             "image_width", "image_height",

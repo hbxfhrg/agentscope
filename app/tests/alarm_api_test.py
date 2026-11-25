@@ -682,7 +682,11 @@ class RecognizeContractTest(_AlarmBase):
         # display 是「带 lang 才有」的一格（11-19 加的显示名层），这一条请求没带 lang，
         # 所以期望集合要把它剔掉 —— 而不是让代码在中文场景下也吐一个空 dict。
         # 带 lang 时它长什么样，钉在 alarm_lang_test.RecognizeDisplayApiTest。
-        base = declared - {"display"}
+        # 区域那三格同理是「带了 config.regions 才出现」（11-25 加），这一条没带区域。
+        # 通用规矩就一条：**条件出现的格子必须在这里显式减掉**，不能靠代码补空值来凑齐键集 ——
+        # 凑齐的那一格会让下游以为「有这格、值是空」，而事实是「这次没配」。
+        conditional = {"display", "events_in_region", "events_outside_region", "region_check"}
+        base = declared - conditional
         self.assertEqual(set(data), base | {"task_id", "elapsed_ms", "usage",
                                            "queue_pending", "queue_running", "throttle"})
         self.assertNotIn("display", data, "不带 lang 时这格不该出现（老调用方形状零变化）")
@@ -1832,6 +1836,106 @@ class RuleHitJudgmentTest(_AlarmBase):
         self.assertIn('"人员经过"', seen[1], seen[1][-200:])
         self.assertIn('"宠物出现"', seen[1])
         self.assertIn("静帧", seen[1], "少了那句「单帧判不出方向」的口径，实测会漏判")
+
+
+class RegionEventMarkerTest(_AlarmBase):
+    """事件级区域标识：几何由代码算，归属由模型给，判不了绝不写成区域外。
+
+    宏视 11-25 定的口径是「区域只做关注提示，不做硬性过滤，你们把事件标签和是否落在区域内的
+    结果给我们」。今天这个标只在目标上（``targets[].in_region``），事件上没有；而要把事件连到
+    目标，代码就得建「人员出现 ↔ 行人」那张表 —— 今天上午刚因为同样的理由否掉过一次。
+    所以分工是：模型给「事件 → 目标下标」，代码拿现成的中心点尺子算几何。
+    """
+
+    REGIONS = [{"name": "店门口", "bbox": [0.0, 0.2, 0.5, 0.6]}]
+
+    async def _push(self, events, targets, attr, with_regions=True):
+        # 开关写成布尔而不是「传 None 表示不传」：第一版用 None 当哨兵，结果 None 又被
+        # 当成「用默认区域」，那条本该验证「没配区域不多字段」的用例反而配上了区域。
+        cfg = {"focus_events": ["人员出现"]}
+        if with_regions:
+            cfg["regions"] = self.REGIONS
+        self.script_vl(_perception_json(detected_events=events, targets=targets,
+                                        **({"event_targets": attr} if attr is not None else {})))
+        body = self.body_of(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img.invalid/x.jpg",
+            "event_id": "rgn-" + str(abs(hash((str(attr), with_regions))) % 9999),
+            "captured_at": "2026-11-25T10:00:00+08:00",
+            "config": cfg}))
+        self.assertTrue(body["ok"], body.get("error"))
+        return body["data"]
+
+    async def test_events_split_by_region_using_target_geometry(self) -> None:
+        """人在框内、车在框外 → 两条各归一侧；判据是目标框中心点，不是重叠比例。"""
+        d = await self._push(
+            ["人员出现", "车辆出现"],
+            [{"label": "行人", "bbox": [0.1, 0.3, 0.2, 0.4], "confidence": 0.9},
+             {"label": "轿车", "bbox": [0.8, 0.1, 0.95, 0.3], "confidence": 0.9}],
+            {"人员出现": [0], "车辆出现": [1]})
+        self.assertEqual(d["events_in_region"], ["人员出现"])
+        self.assertEqual(d["events_outside_region"], ["车辆出现"])
+        rc = d["region_check"]
+        self.assertEqual((rc["targets_in"], rc["targets_out"]), (1, 1))
+        self.assertFalse(rc["all_outside"])
+        # 建议位不因区域改变：推送判定在宏视规则引擎那边（docx §5.4.1）
+        self.assertTrue(d["suggest_alarm"])
+
+    async def test_unattributed_event_is_never_reported_as_outside(self) -> None:
+        """模型没给归属的那条：两个列表都不出现 = 判不了，不许写成「区域外」。
+
+        写成区域外，下游就会拿它去压推送 —— 那是把没依据的当成有依据，比少给一个结论严重得多。
+        """
+        d = await self._push(
+            ["人员出现"],
+            [{"label": "行人", "bbox": [0.1, 0.3, 0.2, 0.4], "confidence": 0.9}], {})
+        self.assertEqual(d["events_in_region"], [])
+        self.assertEqual(d["events_outside_region"], [])
+        self.assertEqual(d["region_check"]["events_unknown"], ["人员出现"])
+
+    async def test_bad_attribution_is_dropped_not_trusted(self) -> None:
+        """假事件名、越界下标都得当场剔掉：留一个就会凭空多出一条没报告过的结论。"""
+        d = await self._push(
+            ["人员出现"],
+            [{"label": "行人", "bbox": [0.1, 0.3, 0.2, 0.4], "confidence": 0.9}],
+            {"人员消失": [0], "人员出现": [7]})
+        self.assertEqual(d["events_in_region"], [], "假事件或越界下标被当成依据用了")
+        self.assertEqual(d["events_outside_region"], [])
+        self.assertEqual(d["region_check"]["events_unknown"], ["人员出现"])
+
+    async def test_no_regions_means_no_new_fields(self) -> None:
+        """没带 config.regions：这三格一概不出现，老调用方读到的字段集合一格不变。
+
+        这也是成本闸 —— 那笔多出来的输出只在真带区域的请求上付。
+        """
+        d = await self._push(["人员出现"],
+                             [{"label": "行人", "bbox": [0.1, 0.3, 0.2, 0.4], "confidence": 0.9}],
+                             {"人员出现": [0]}, with_regions=False)
+        for key in ("region_check", "events_in_region", "events_outside_region"):
+            self.assertNotIn(key, d, f"没配区域还是多出了 {key}")
+        for key in ("targets", "focus_hit", "business_reason"):
+            self.assertIn(key, d, key)
+
+    async def test_note_is_appended_only_when_regions_exist(self) -> None:
+        """区域归属那段附加句只在带区域时拼进去 —— 没配区域的请求不该多付输出。"""
+        seen = []
+
+        async def spy(system, user, image_url, **kw):
+            seen.append(user)
+            return _perception_json(detected_events=["人员出现"])
+
+        with mock.patch("common.alarm_core.vl_completion", new=spy):
+            for regions in (None, self.REGIONS):
+                cfg = {"focus_events": ["人员出现"]}
+                if regions:
+                    cfg["regions"] = regions
+                await self.client.post("/api/ai/recognize", json={
+                    "image_url": "http://img.invalid/x.jpg",
+                    "event_id": "rgn-note-" + str(len(seen)), "config": cfg})
+        self.assertNotIn("event_targets", seen[0], "没配区域也追加了归属那段")
+        self.assertIn("event_targets", seen[1])
+        self.assertIn("店门口", seen[1], "区域名字没传给模型")
+        # 几何结论明确不要模型说：它 11-25 实测三次全答空，硬要只会污染
+        self.assertIn("你不要输出任何区域结论", seen[1])
 
 
 class ConfigGateTest(_AlarmBase):

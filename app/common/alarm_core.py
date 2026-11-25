@@ -4,6 +4,7 @@ api 层路由（/api/ai/intent、/api/ai/recognize、/api/ai/recommend）与
 flows 层流程（alarm_config、alarm_recognize）共用本模块，
 保证能力边界规则表与业务规则**单一来源**（文档 3.3.2.1：边界由宏视定义）。
 """
+import json
 import re
 from datetime import datetime
 from typing import Any
@@ -1151,6 +1152,30 @@ def _clean_rule_hits(raw, detected: list[str]) -> list[dict]:
     return out
 
 
+def _clean_event_targets(raw, detected: list[str], n_targets: int) -> dict:
+    """洗「事件 → 目标下标」：键必须逐字是 detected_events 里那个词，下标必须在范围内。
+
+    这一格唯一的用处是让代码拿目标框去算「这条事件落在区域内没有」。所以两种脏数据必须当场
+    剔掉，不能留：键是编出来的事件（那会凭空多出一条没报告过的结论）、下标越界
+    （``validate_perception`` 会把 0~1000 那种相对坐标也当成数，越界一个就指到别的目标上）。
+    剔掉的方向是**判不了**，不是「不算发生」——和 ``time_in_range`` 的三态同一条规矩。
+    """
+    if not isinstance(raw, dict):
+        return {}
+    known = set(detected)
+    out: dict[str, list[int]] = {}
+    for key, idx in raw.items():
+        word = norm_label(key)
+        if word not in known or not isinstance(idx, list):
+            continue
+        good = [i for i in idx if isinstance(i, int) and not isinstance(i, bool)
+                and 0 <= i < n_targets]
+        if not good:
+            continue
+        out[word] = sorted(set(good))
+    return out
+
+
 def validate_perception(d) -> dict:
     """校验并清洗感知输出（含 0~1000 相对坐标自动归一化）。
 
@@ -1204,6 +1229,15 @@ def validate_perception(d) -> dict:
                         "bbox": vals,
                         "confidence": round(float(conf), 4) if 0 <= conf <= 1 else 0.5})
     d["targets"] = targets
+    # 事件与目标的对应（只有请求带了 config.regions 时模型才会给这一格）。
+    # 洗完全空就**不写这一格**：替身剧本的正文本来没有它，凭空补一个空 dict 会让
+    # 「剧本正文本身就是合规输出」那条测线报红 —— 这条昨天在 rule_hits 上刚踩过一次，
+    # 今天同一个错在第二格上重犯，说明「没有就不给」得写成一条通用规矩而不是逐格记得。
+    targets_attr = _clean_event_targets(d.get("event_targets"), kept, len(targets))
+    if targets_attr:
+        d["event_targets"] = targets_attr
+    else:
+        d.pop("event_targets", None)
     d["has_valuable_target"] = bool(d.get("has_valuable_target"))
     if not isinstance(d.get("summary"), str) or not d.get("summary"):
         raise ec.AlarmError(ec.FIELD_MISSING, "感知结果缺必要字段 summary")
@@ -1249,7 +1283,8 @@ async def perceive(image_url: str, region: str | None = None,
                    enable_thinking: bool | None = None,
                    fallback: str | None = None,
                    usage_out: dict | None = None,
-                   rules: dict | None = None) -> dict:
+                   rules: dict | None = None,
+                   regions: list[dict] | None = None) -> dict:
     """视觉感知：报警抓图 → 场景/事件/目标归一化坐标。非法输出回灌重试 3 次。
 
     抛 :class:`common.error_codes.AlarmError`：调用方的异常一类归一类（超时、下载不到图、
@@ -1286,6 +1321,16 @@ async def perceive(image_url: str, region: str | None = None,
     hits_note = _rule_hits_note(rules)
     if hits_note:
         user += "\n" + hits_note
+    # 配了几何区域时再要一层「事件 ↔ 目标下标」的对应：代码拿它去算每条事件落在不落在
+    # 区域内。这笔输出只在真带区域的请求上花（没配区域的流量一分不多），理由与不交给
+    # 代码自己连表的理由都写在 PERCEIVE_REGION_EVENTS 那段注释里。
+    if regions:
+        # 只把名字与框给模型，区域结论一个字都不要它说 —— 几何由代码按中心点算。
+        brief = [{"name": r.get("name") or f"区域{i + 1}", "bbox": r.get("bbox")}
+                 for i, r in enumerate(regions) if r.get("bbox")]
+        if brief:
+            user += "\n" + ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "region_events_note",
+                                   regions=json.dumps(brief, ensure_ascii=False))
     # 取图统一在我方这一侧完成：甲方给的是 OSS 内网端点的预签名地址，阿里云的抓取服务
     # 不在他们的 VPC 里，把地址原样递过去必然取不到（11-20 实测：同地域 ECS 0.006 秒拿到
     # 403、公网侧连接超时）。下载只做一次，回灌重试与换备用档都复用这一份字节。
@@ -1701,11 +1746,46 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     # 比过，往里塞键会让「这次跑看到了什么」和「这次配了哪些区域」两件事混在一起。
     regions = regions_of(cfg)
     targets = [dict(t) for t in (perception.get("targets") or [])]
+    region_check = None
     if regions:
         for one in targets:
             hit = in_regions(one.get("bbox"), regions)
             one["in_region"] = bool(hit)
             one["in_region_names"] = hit
+        # 事件级标识不上（11-25 实测：要它就得让模型把每条事件对应到目标下标，
+        # 输出从 600 token 涨到 1800~4900，三目那种拼接图是 5 倍；而模型自己判断「哪个事件
+        # 落在归一化框里」三次全答空 —— 它没法把坐标对应到画面）。几何由代码算这件事不变，
+        # 但只算到「这一帧整体有没有东西在框里」这一层，够下游判推送用了。
+        n_in = sum(1 for t in targets if t["in_region"])
+        n_out = len(targets) - n_in
+        names = [str(r.get("name") or "") for r in regions if r.get("name")]
+        region_check = {"blocks": len(regions), "names": names,
+                        "targets_in": n_in, "targets_out": n_out,
+                        # 「一个都不在框里」是唯一能严格说到事件级的说法：这时任何命中
+                        # 都必然在框外，所以归因里可以直接讲；混着的时候不讲，
+                        # 因为哪条命中对应哪个目标我们判不了（不建主体映射表）。
+                        "all_outside": bool(targets) and n_in == 0}
+        # 事件级结论：拿模型给的「事件 → 目标下标」查这些目标在不在区域内（中心点尺子）。
+        # 三个去向：有任一下标在区域内 → events_in_region；有下标但全在区域外 →
+        # events_outside_region；模型没给这个键（或给的下标全不合法）→ 两个列表都不出现，
+        # 也就是「判不了」。**判不了不等于不在区域内**，这条与 time_in_range 的三态同源。
+        attributed = perception.get("event_targets") or {}
+        ev_in, ev_out = [], []
+        for word, idx in attributed.items():
+            if word not in detected:
+                continue
+            if any(targets[i]["in_region"] for i in idx if i < len(targets)):
+                ev_in.append(word)
+            else:
+                ev_out.append(word)
+        region_check["events_in"], region_check["events_out"] = ev_in, ev_out
+        region_check["events_unknown"] = [e for e in detected if e not in ev_in
+                                          and e not in ev_out]
+        if region_check["all_outside"]:
+            reason += (f"；本帧 {n_out} 个目标都在你框的区域外"
+                       f"（{'、'.join(names) or '未命名区域'}）")
+        elif n_in:
+            reason += f"；区域内外：框内 {n_in} 个、框外 {n_out} 个"
 
     out = {
         "scene": perception.get("scene"),
@@ -1731,6 +1811,14 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     disp = display_block(perception, detected, lang)
     if disp:
         out["display"] = disp
+    # 宏视 11-25 定的是「区域只提示、不过滤，把事件标签和是否落在区域内的结果给我们」。
+    # 那两个列表就是「结果」本身：不在任何一个列表里的事件是**判不了**（模型没给归属），
+    # 不是「在区域外」——把判不了说成区域外，下游就会把没依据的当成有依据来压推送。
+    # 只在请求带了 config.regions 时出现；没带的老调用方读到的字段集合与今天完全一致。
+    if region_check is not None:
+        out["events_in_region"] = region_check["events_in"]
+        out["events_outside_region"] = region_check["events_out"]
+        out["region_check"] = region_check
     return out
 
 

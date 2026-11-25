@@ -33,7 +33,7 @@
 <body><div class="wrap">
 
 <h1>Go 语言调用示例</h1>
-<p class="sub">对应代码口径 <code>77866f3028e9</code>（本机与宏视测试 ECS 现在跑的就是这一枚；本文成稿时两枚指纹逐字节相同）。覆盖四件事：<b>配置接口</b>（一句话 → 规则）、<b>识别接口</b>（一帧图 → 结果，同步与异步两种用法）、<b>任务口</b>（按 <code>task_id</code> 查状态/取结果/对账/取消）、<b>回调接收端</b>（验签与去重）。字段名不是照文档抄的，是从本机活服务的真报文逐格比出来的（<code>logs/live_doc_1124.json</code>），比对脚本见文末。</p>
+<p class="sub">对应代码口径 <code>768f4b36f670</code>（本机与宏视测试 ECS 现在跑的就是这一枚；本文成稿时两枚指纹逐字节相同）。覆盖四件事：<b>配置接口</b>（一句话 → 规则）、<b>识别接口</b>（一帧图 → 结果，同步与异步两种用法）、<b>任务口</b>（按 <code>task_id</code> 查状态/取结果/对账/取消）、<b>回调接收端</b>（验签与去重）。字段名不是照文档抄的，是从本机活服务的真报文逐格比出来的（<code>logs/live_doc_1124.json</code>），比对脚本见文末。</p>
 
 <h2><span class="no">0</span>前置</h2>
 <table>
@@ -320,6 +320,25 @@ type Result struct {
 	ImageHeight       *int      `json:"image_height"`
 	Model             string    `json:"model"`
 	Display           *map[string]any `json:"display,omitempty"` // 带 lang 且非中文时才有
+	// 下面三格只在请求带了 config.regions 时出现；没带的老形状一格不变。
+	// 判读要点：一条事件如果两个列表都不出现，那是**判不了**（这一帧没把它对应到某个目标上），
+	// 不是「在区域外」—— 拿它当区域走去压推送，就是把没依据的当成有依据。
+	EventsInRegion      []string      `json:"events_in_region,omitempty"`
+	EventsOutsideRegion []string      `json:"events_outside_region,omitempty"`
+	RegionCheck         *RegionCheck  `json:"region_check,omitempty"`
+}
+
+// RegionCheck 是同一件事的账目版，给统计与排障用。
+// 判据是**目标框中心点**落在不在区域内，不是重叠比例 —— 你们自己算时按重叠会得到不同结果。
+type RegionCheck struct {
+	Blocks       int      `json:"blocks"`
+	Names        []string `json:"names"`
+	TargetsIn    int      `json:"targets_in"`
+	TargetsOut   int      `json:"targets_out"`
+	AllOutside   bool     `json:"all_outside"`
+	EventsIn     []string `json:"events_in"`
+	EventsOut    []string `json:"events_out"`
+	EventsUnknown []string `json:"events_unknown"` // 判不了的那几条，别当成 EventsOut
 }
 
 // Usage 是这一次任务真烧掉的账：含重投、回灌的每一遍。
@@ -853,7 +872,7 @@ func (h *Handler) HandleAlarm(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }</pre>
 
-<h2><span class="no">8</span>九条容易踩的</h2>
+<h2><span class="no">8</span>十条容易踩的</h2>
 <ul>
   <li><b>入参写错是 HTTP 400</b>，但信封形状不变（五键 + <code>code:"FIELD_MISSING"</code>），别只按 HTTP 状态码走分支。<b>反过来，401/404/405 不是这个形状</b>：那是框架层直接答的 <code>{"detail":"…"}</code>，没有 <code>code</code> 键 —— 上面 <code>normalize</code> 把它补成 <code>HTTP_401</code> 这类值，你们的客户端也需要做这一步，否则钥匙配错时读到的是空串。</li>
   <li><b>别按 <code>business_reason</code> 做判断</b>，它是给人看的一句话（低置信度时还会追加「疑似」那半句）。机器判读用 <code>suggest_alarm</code> / <code>focus_hit</code> / <code>time_in_range</code>。</li>
@@ -864,6 +883,7 @@ func (h *Handler) HandleAlarm(w http.ResponseWriter, r *http.Request) {
   <li><b><code>frame_layout</code> 不再参与处理</b>：拼接图整张按一次算，<code>usage.llm_calls</code> 恒为 1（除回灌重问）。配额和用量按<b>条数</b>算，不用乘片数。</li>
   <li><b>区域坐标只在告警请求里由你们带</b>：配置接口不产坐标（回包的 <code>config</code> 里没有 <code>regions</code>）。要候选框调 <code>POST /api/ai/regions</code>（认上传件 <code>file_id</code>），要 <code>in_region</code> 就得带 <code>config.regions</code>。</li>
   <li><b>任务口只认这四条</b>：<code>/api/ai/tasks</code>、<code>/tasks/{id}</code>、<code>/tasks/{id}/result</code>、<code>/tasks/{id}/cancel</code>。<code>/steps</code>、<code>/events</code>、<code>/stream</code>、<code>/api/ai/runtime</code> 用 <code>qk-</code> 钥匙打是 <b>403</b>（我方内部步骤名与 worker 运行时，不进契约）。另外<b>必填格给空串现在也是 400</b>：以前 <code>{"image_url":""}</code> 会放进流程、回 200 且原因里写一个你们契约里没有的内部字段名，现在门口就拒、句子是「字段 image_url 不能为空」。</li>
+  <li><b>区域结果升到事件级（11-25）</b>：带了 <code>config.regions</code> 时多三格 <code>events_in_region</code> / <code>events_outside_region</code> / <code>region_check</code>，没带的老形状一格不变。<b>两个列表都不出现的事件是判不了，不是区域外</b>；区域不做任何过滤，<code>suggest_alarm</code> 也不因区域改变。判据是目标框中心点，不是重叠比例。</li>
 </ul>
 
 <h2><span class="no">9</span>这份示例验到哪一步</h2>

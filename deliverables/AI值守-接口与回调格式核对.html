@@ -98,7 +98,7 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
   <p class="sub">你们只需要接两个 HTTP 接口：一个把用户说的人话换成告警规则，一个把一帧抓图换成「这一帧看到了什么」。<br>
      这份稿子按这两个接口讲，中间插的报文全部是真跑出来的原文，不是照着文档写的示意。</p>
   <div class="meta">
-    <span>代码口径 77866f3028e9（2026-11-24 本机现算，已提交，本机与宏视测试 ECS 同一枚）；上一版 fc19cd7a36d4（11-24 上午），再上一版 f286bf8e52dc（11-20 那两节能力口径）</span>
+    <span>代码口径 768f4b36f670（2026-11-24 本机现算，已提交，本机与宏视测试 ECS 同一枚）；上一版 fc19cd7a36d4（11-24 上午），再上一版 f286bf8e52dc（11-20 那两节能力口径）</span>
     <span>报文为 2026-11-18 本机实跑原文</span>
     <span>接口二的识别报文这次是<b>真打模型</b>跑出来的（产生了调用费，也带回了 token 读数）；接口一的对话报文仍是打桩链</span>
     <span>要你们今天定的：5 件</span>
@@ -1045,6 +1045,7 @@ HTTP 200
       <tr><td><code>detected_events</code></td><td>string[]</td><td>这一帧看到的事件，<b>识别出什么就回什么，不再削成 7 个</b>；写法没法比对的（空、非文本、超 12 字）不进来，改到下一格去说</td></tr>
       <tr><td><code>focus_hit</code></td><td>string[]</td><td><b>你们设的那几条关注里，这一帧成立的是哪几条</b>——回的是<b>你们配置里的原话</b>。11-24 起由模型按语义判，不再比字符串：写「人员经过」、画面报「人员出现」也算命中，依据写在 <code>business_reason</code> 的「（依据：…）」里。没带 config 就是空数组。<b>下游别拿这一格与 <code>detected_events</code> 求交集</b>，那是旧做法，会把新判出来的命中筛掉</td></tr>
       <tr><td><code>mute_hit</code></td><td>string[]</td><td>同上，对 <code>mute_events</code> 判。允许和 <code>focus_hit</code> 同时非空</td></tr>
+      <tr><td><code>events_in_region</code> / <code>events_outside_region</code> / <code>region_check</code></td><td>string[] / string[] / object</td><td><b>11-25 新增，只在请求带了 <code>config.regions</code> 时出现</b>（没带的字段集合与之前逐字相同）。前两格把 <code>detected_events</code> 分成两侧：这条事件发生在你们框的区域内 / 这条事件的目标全在区域外。<b>两格都不出现的那条 = 判不了</b>（这一帧没能把它对应到某个目标上），<b>不是「在区域外」</b>——这一点与 <code>time_in_range</code> 的三态同一条规矩，把它当区域外用就会拿没依据的结论去压推送。<code>region_check</code> 是同一件事的账目版：<code>blocks</code>、<code>names</code>、<code>targets_in</code>、<code>targets_out</code>、<code>all_outside</code>、<code>events_in</code>、<code>events_out</code>、<code>events_unknown</code>。<b>判据是目标框中心点落在不在区域内，不是重叠比例</b>；<code>suggest_alarm</code> 不因区域改变（推送判定在你们规则引擎那边，§5.4.1）</td></tr>
       <tr><td><code>targets</code></td><td>object[]</td><td>每个目标三格，各管一件事：<code>label</code> 是什么、<code>bbox</code> 在画面哪儿、<code>confidence</code> 有多大把握。<b><code>bbox</code> 是位置，<code>confidence</code> 是把握度，两者都落在 0~1 但没有任何换算关系</b>。<code>bbox</code> = <code>[x1,y1,x2,y2]</code> 四个比例值（左上角 0,0、右下角 1,1，4 位小数），乘上你们自己的显示宽/高就是像素框。请求里带了 <code>config.regions</code> 时，每个目标再多两格：<code>in_region</code>（布尔，中心点是否落在任一区域内）与 <code>in_region_names</code>（命中的区域名，按你们配置区域的顺序，没命中就是空数组）；没带 <code>regions</code> 时这两格不出现</td></tr>
       <tr><td><code>summary</code></td><td>string</td><td>一句话描述这一帧。缺了会直接判失败（<code>FIELD_MISSING</code>），不会出现空串糊过去</td></tr>
       <tr><td><code>rationale</code></td><td>string</td><td>判断依据（看到了什么线索）。模型没给时为空串</td></tr>
@@ -1056,7 +1057,7 @@ HTTP 200
     </tbody>
   </table>
   <div class="callout warn">
-    <b><code>dropped_events</code> 这一格从回包里撤掉了：业务字段声明 18 格，不带 <code>lang</code> 的那份报文里出现 17 格。</b>它最初是「被值域削掉的标签」的回显；11-23 标签放开值域之后改成「写法没法比对的原文」，接着查了 dev 库最近 200 条真任务加当天 12 次真机识别——<b>这一格一次都没有非空过</b>。契约里留一个恒为空的字段没有价值，所以整格下掉。
+    <b><code>dropped_events</code> 这一格从回包里撤掉了：业务字段声明 18 格，不带 <code>lang</code> 的那份报文里出现 17 格；请求带了 <code>config.regions</code> 时再多 3 格（21 / 20）。</b>它最初是「被值域削掉的标签」的回显；11-23 标签放开值域之后改成「写法没法比对的原文」，接着查了 dev 库最近 200 条真任务加当天 12 次真机识别——<b>这一格一次都没有非空过</b>。契约里留一个恒为空的字段没有价值，所以整格下掉。
     畸形写法（空串、非文本、超过 12 个字的整句话、超过 20 条多出来的）仍然就地丢弃，只是不再单独回显；真出现时任务详情里的 <code>rationale</code> 和 <code>summary</code> 还是模型原话，排障不缺信息。<b>如果你们已经在解析这一格，把那段删掉就行</b>：它此前恒为空数组，删掉不会改变任何判断分支。
   </div>
   <div class="callout">
@@ -1192,7 +1193,8 @@ HTTP 200
       <dt>已落地的形状</dt>
       <dd>入参 <code>config.regions</code>：<code>[{name, bbox}]</code>，最多 8 块，<code>bbox</code> 按报警图片整张（多路画面拼接后那张）算、0~1 归一化，与 <code>targets[].bbox</code> 同一把尺子。
       出口 <code>targets[].in_region</code>（布尔）与 <code>targets[].in_region_names</code>（命中的区域名，按配置顺序）。
-      判据是<b>目标框中心点</b>是否落在区域内。两格都加在已有字段内部，所以顶层字段清单没变，回调体与查询出口一起带出去。
+      判据是<b>目标框中心点</b>是否落在区域内。这两格加在已有字段内部，所以<b>目标级</b>不动顶层字段清单。
+      <b>11-25 起再加事件级三格</b>：<code>events_in_region</code> / <code>events_outside_region</code> / <code>region_check</code> —— 把「这条事件落在不在你们框里」直接给你们，不用再从目标自己拼。两个列表都不出现的事件是<b>判不了</b>（这一帧没能把它对应到某个目标上），<b>不是区域外</b>；把它当区域外用，就是拿没依据的结论去压推送。这三格<b>只在请求带 <code>config.regions</code> 时出现</b>，没带区域的调用方读到的字段集合与之前逐字相同；直调回执、查询出口、回调体同一份声明，一起带出去。
       <code>region</code> 那句自由文本照旧作为提示送模型，两者可以同时给；<code>POST /api/ai/regions</code> 给的候选框现在能随 <code>regions</code> 一起带进来了。</dd>
       <dd class="src">app/common/alarm_core.py:998（regions_of） · app/common/alarm_core.py:1020（in_regions） · app/api/recognize.py:58（Region） · app/api/recognize.py:81（config.regions）</dd>
       <dt>没做、但可以加的</dt>
@@ -1298,7 +1300,7 @@ HTTP 200
     投递与幂等：app/common/callback.py:20-32（三条验签口径）, 75-122（回调体）, 125-165（签名与投递） · app/common/error_codes.py（<code>split_for_outward</code> 与码表） · app/common/task_repo.py:84-104 · app/common/task_db.py:190-202（用量那四列） · app/common/outward.py:37-58（对外的四格键名）<br>
     用量怎么记：app/common/llm_client.py:129-217（每次网关回执结算一处） · app/common/task_repo.py:432-459, 489（按执行遍数累加那四列） · app/common/task_db.py:190-202（用量四列的定义） · app/common/flow_runner.py:118, 136（<code>_usage</code> 随结果一起回、失败也带） · app/common/node_runtime.py:55-60（三档对照）<br>
     配置项：app/common/settings.py:98-127（两张退避表）, 333-385（AI 值守组） · app/api/_auth.py<br>
-    代码口径指纹：<b>77866f3028e9</b>（入口 + <code>api/</code> + <code>common/</code> + <code>flows/</code> 共 102 个 .py 的内容指纹，不是提交号；2026-11-24 本机现算，两台部署都是这一枚）。<b>上面那些行号是按 11-20 那一版写的</b>，之后代码又改了七批（事件标签放开值域、标签两层写法、代称套默认值与 <code>note</code>、问句只答不存、整图不拆片、<code>dropped_events</code> 下掉、<b>命中判定改由模型判语义</b>），行号会有偏移 —— 对不上时以这枚指纹和仓库提交号为准，别按行号找代码。2026-11-20 在第 1 节加的那两节（一条规则能说到什么程度、652 条语料判定）代码口径是 <b>51c566d0d07c</b>：两枚指纹之间两个接口的字段、报文与判定逻辑一格未动，差的只是任务库侧与传输侧的处理。判定用的实测原文在 <code>logs/reltime_probe.out</code> 与 <code>logs/reltime_probe2.out</code>（时段那 11 种说法真打模型）、<code>logs/parse_probe2.out</code> 与 <code>logs/parse_probe3.out</code>（拼音、中英混输、错别字、末尾简写、URL 噪声、空与畸形输入、超长文本这 30 余条），逐条判定与理由写在语料表新增那一列里。
+    代码口径指纹：<b>768f4b36f670</b>（入口 + <code>api/</code> + <code>common/</code> + <code>flows/</code> 共 102 个 .py 的内容指纹，不是提交号；2026-11-24 本机现算，两台部署都是这一枚）。<b>上面那些行号是按 11-20 那一版写的</b>，之后代码又改了七批（事件标签放开值域、标签两层写法、代称套默认值与 <code>note</code>、问句只答不存、整图不拆片、<code>dropped_events</code> 下掉、<b>命中判定改由模型判语义</b>），行号会有偏移 —— 对不上时以这枚指纹和仓库提交号为准，别按行号找代码。2026-11-20 在第 1 节加的那两节（一条规则能说到什么程度、652 条语料判定）代码口径是 <b>51c566d0d07c</b>：两枚指纹之间两个接口的字段、报文与判定逻辑一格未动，差的只是任务库侧与传输侧的处理。判定用的实测原文在 <code>logs/reltime_probe.out</code> 与 <code>logs/reltime_probe2.out</code>（时段那 11 种说法真打模型）、<code>logs/parse_probe2.out</code> 与 <code>logs/parse_probe3.out</code>（拼音、中英混输、错别字、末尾简写、URL 噪声、空与畸形输入、超长文本这 30 余条），逐条判定与理由写在语料表新增那一列里。
   </p>
   <div class="callout bad">
     <b>这份稿里没验的东西，说清楚。</b>
@@ -1307,7 +1309,7 @@ HTTP 200
     ③ 本稿报文全部按本机实跑重贴，42 个测试模块 exit=0（共 1,419 项）。和这一版直接对得上的是这几套：<code>alarm_api_test</code> 164 项（两个接口的报文形状、码表、<code>usage</code> 那一格、<b>命中判定的五条分支</b>、入参每一类错的中文文案）、<code>alarm_usage_account_test</code> 22 项（哪一遍算钱、失败也带账、任务行四列按执行遍数累加）、<code>alarm_sanitize_test</code> 27 项（回调体外层那几格、发出去的产品结论不被遮）、<code>tenant_test</code> 16 项（租户链上还是同一份账）。返回码这一格、<code>message</code> 200 字上限、空串与类型不合这几处，还另起一个不走测试夹具的服务用 curl 真打了一遍。<b>没跑的是这三样</b>：真库 MySQL 上的回归（测试跑的是临时 SQLite 任务库，列宽与索引行为可能有差异）、回调签名的跨端联调（±300 秒容差，以及轮换期用新旧两把并行验签 —— 这一条是我方口径、动作在你们接收侧，我们每次只发一把当前密钥的签名，宏视那边一次也没实测过）、以及 <code>GET /api/ai/queue</code> 在积压真实发生时的读数（现在这套夹具造不出真积压）。
     ④ 页面只做了浏览器里的结构校验（标签块、页签切换、复制按钮），像素级观感未逐屏确认。
   </div>
-  <footer>AI 值守 · 两个接口怎么对接 ｜ 接口二报文 2026-11-18 本机真打模型实跑，接口一报文同日打桩实跑（上一版 2026-11-16）｜ 代码口径 77866f3028e9（2026-11-24 现算，已提交，本机与宏视测试 ECS 一致）｜ 本稿整体换版、不做局部修订。11-24 一天改了七处并都写进正文：事件标签不再限清单、标签两层写法、代称套默认值并新增 <code>note</code>、问句只答不存、整图不拆片、<code>dropped_events</code> 下掉、<b>命中判定改由模型判语义</b>（第 2 节末与第 5 节）；另外任务口四条进契约、三条排障面对密钥关闭、入参每一类错的文案统一成中文</footer>
+  <footer>AI 值守 · 两个接口怎么对接 ｜ 接口二报文 2026-11-18 本机真打模型实跑，接口一报文同日打桩实跑（上一版 2026-11-16）｜ 代码口径 768f4b36f670（2026-11-24 现算，已提交，本机与宏视测试 ECS 一致）｜ 本稿整体换版、不做局部修订。11-24 一天改了七处并都写进正文：事件标签不再限清单、标签两层写法、代称套默认值并新增 <code>note</code>、问句只答不存、整图不拆片、<code>dropped_events</code> 下掉、<b>命中判定改由模型判语义</b>（第 2 节末与第 5 节）；另外任务口四条进契约、三条排障面对密钥关闭、入参每一类错的文案统一成中文</footer>
 </section>
 
 </div>

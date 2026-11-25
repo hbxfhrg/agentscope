@@ -33,7 +33,7 @@
 <body><div class="wrap">
 
 <h1>两个接口现在怎么对接</h1>
-<p class="sub">2026-11-24 版，代码口径 <code>77866f3028e9</code>（本机与宏视测试 ECS 都是这一枚）。本页只写两个接口：<b>配置接口</b>把用户一句话变成一条规则，<b>识别接口</b>把一帧报警抓图变成一条结果。所有报文都是本机活服务现打，未手写、未改键名。</p>
+<p class="sub">2026-11-24 版，代码口径 <code>768f4b36f670</code>（本机与宏视测试 ECS 都是这一枚）。本页只写两个接口：<b>配置接口</b>把用户一句话变成一条规则，<b>识别接口</b>把一帧报警抓图变成一条结果。所有报文都是本机活服务现打，未手写、未改键名。</p>
 
 <h2><span class="no">0</span>三句话</h2>
 <div class="callout">
@@ -204,7 +204,7 @@ curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
   </tbody>
 </table>
 
-<h3>回包：业务字段 18 格（不带 <code>lang</code> 时出现 17 格）</h3>
+<h3>回包：业务字段 18 格（不带 <code>lang</code> 时出现 17 格）；带了 <code>config.regions</code> 再多 3 格</h3>
 <p class="cap">同步回执的 <code>data</code>、查询口的 <code>data.result</code>、回调体的 <code>result</code>，<b>是同一份字段、同一份算法</b>。除 <code>display</code>（只在带 <code>lang</code> 时给）之外都在。</p>
 <table>
   <thead><tr><th>字段</th><th>类型</th><th>口径</th></tr></thead>
@@ -215,8 +215,10 @@ curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
     <tr><td><code>detected_events</code></td><td>string[]</td><td><b>这一帧看到的事件，认出什么回什么，不再削成固定几类。</b>写法两层：能落到规范词的（人员出现 / 车辆出现 / 宠物出现 / 包裹出现）逐字照抄给上，在此之上再给具体写法（行人路过、三轮车停靠、路边停车……）。同一件事的写法在不同帧可能不同。<b>11-24 起这一格不再是规则比对的尺子</b>——命中由模型按语义判（见下面那段），所以「锚规范词还是锚细节词」<b>不再决定命不命中</b>；仍然建议规范词只为了两件事：这份清单可读、跨帧统计稳定。</td></tr>
     <tr><td><code>focus_hit</code> / <code>mute_hit</code></td><td>string[]</td><td><b>你们设的那几条里，这一帧成立的是哪几条</b>——回的是<b>你们自己写的原话</b>，不是我们归一后的规范说法。11-24 起这一格<b>不再拿字符串比写法</b>：你们写「人员经过」、画面报「人员出现」，也算命中（依据写在 <code>business_reason</code> 里）。允许同时非空（我们不替你们排优先级）。</td></tr>
     <tr><td><code>targets</code></td><td>object[]</td><td>每个目标：多给了 <code>regions</code> 时是 5 格 —— <code>label</code> 是什么、<code>bbox</code> 在哪（整图 0~1，4 位小数）、<code>confidence</code> 多大把握、<code>in_region</code> 是否落在某块区域内、<code>in_region_names</code> 命中了哪几块（按配置顺序）。<b>后两格只在带 <code>regions</code> 时出现</b>；判据是目标框中心点是否落在区域内，只报事实、不过滤。</td></tr>
+    <tr><td><code>events_in_region</code> / <code>events_outside_region</code></td><td>string[]</td><td><b>11-25 新增，只在请求带了 <code>config.regions</code> 时出现。</b>这两格把 <code>detected_events</code> 分成两侧：<b>这条事件发生在你们框的区域内</b> / <b>这条事件的目标全在区域外</b>。<b>两个列表都不出现的那条 = 判不了</b>（这一帧我们没能把它对应到某个目标上），<u>不是</u>「在区域外」——把判不了说成区域外，你们那边就会拿没依据的结论去压推送。这条三态与 <code>time_in_range</code> 同源。</td></tr>
+    <tr><td><code>region_check</code></td><td>object</td><td>同一件事的账目版，给做统计和排障用：<code>blocks</code>（配了几块）、<code>names</code>（区域名，按配置顺序）、<code>targets_in</code> / <code>targets_out</code>（框内外各几个目标）、<code>all_outside</code>（本帧是否一个都不在框里）、<code>events_in</code> / <code>events_out</code> / <code>events_unknown</code>（上面那两侧 + 判不了的那几条）。<b>判据是目标框中心点落在不在区域内，不是重叠比例</b>——你们自己算的时候按重叠会得到不同结果。</td></tr>
     <tr><td><code>summary</code> / <code>rationale</code></td><td>string</td><td>一句话描述 + 判断依据（看到了什么线索）。<code>summary</code> 缺失会直接判失败（<code>FIELD_MISSING</code>），不会用空串糊过去。</td></tr>
-    <tr><td><code>business_reason</code></td><td>string</td><td>命中归因的一句话，会把「命中关注」「同时命中勿扰」「不在时段内」都写清楚；<b>拿不准时还会追加「（疑似：这一帧最确定的目标置信度 0.29，低于 0.50；夜里红外、远处小目标、被遮挡时常见）」</b>。<b>给人看的，不要拿去解析</b>；机器判读用 <code>suggest_alarm</code> / <code>focus_hit</code> / <code>time_in_range</code>。</td></tr>
+    <tr><td><code>business_reason</code></td><td>string</td><td>命中归因的一句话，会把「命中关注」「同时命中勿扰」「不在时段内」都写清楚；<b>拿不准时还会追加「（疑似：这一帧最确定的目标置信度 0.29，低于 0.50；夜里红外、远处小目标、被遮挡时常见）」</b>；<b>带了区域时还会追加一句区域内外</b>——一个都不在框里时写「本帧 N 个目标都在你框的区域外（店门口）」，框内外都有时只报数「区域内外：框内 1 个、框外 4 个」。<b>给人看的，不要拿去解析</b>；机器判读用 <code>suggest_alarm</code> / <code>focus_hit</code> / <code>time_in_range</code> / <code>events_in_region</code>。</td></tr>
     <tr><td><code>time_in_range</code></td><td>bool / null</td><td><b>三态</b>：在窗内 true、不在 false、<b>判不了 null</b>（没给 <code>captured_at</code>、没配时段、格式认不出、只有日期没时刻）。</td></tr>
     <tr><td><code>suggest_alarm</code></td><td>bool</td><td>我们的建议位，<b>不是最终结论</b>。只有三种情况建议不提醒：画面没有有价值目标、在时段外且没命中关注、一个关注事件都没命中。</td></tr>
     <tr><td><code>image_width</code> / <code>image_height</code></td><td>int / null</td><td>原样回显请求里的值。</td></tr>
@@ -325,7 +327,7 @@ HTTP 400
   </tbody>
 </table>
 
-<h2><span class="no">6</span>相对上一版，对外的变化就这九条</h2>
+<h2><span class="no">6</span>相对上一版，对外的变化就这十条</h2>
 <ul>
   <li>事件标签<b>不再是封闭清单</b>，入参不再因"不在清单里"被拒或被削；只校验写法（≤12 字 / ≤20 项）。</li>
   <li><b>撤掉 <code>dropped_events</code></b>（此前恒为空数组）。</li>
@@ -336,9 +338,10 @@ HTTP 400
   <li><b>任务口四条进契约</b>（§4）：列任务、按 <code>task_id</code> 查状态、取结果、取消。同时把它们的成功回包<b>补齐 <code>code</code></b> —— 此前那一份没有 <code>code</code> 键，客户端按码分支会拿到空值。另外三条排障面（<code>/steps</code>、<code>/events</code>、<code>/stream</code>、<code>/api/ai/runtime</code>）对 <code>qk-</code> 钥匙改回 403，不进契约。</li>
   <li><b>必填格给空串现在回 400</b>：<code>{"message":""}</code>、<code>{"image_url":""}</code> 以前是放进流程、由内部校验报「缺少必要字段 text / image_file_id」（状态码还是 200，原因里写的名字你们契约里根本没有）；现在门口就 400 + <code>FIELD_MISSING</code>，原因写「字段 message 不能为空」。和「缺字段」那一类彻底对齐。</li>
   <li><b>命中判定改由模型判语义</b>（§3 那段详述，含实测数）：你们写的「人员经过」与画面报的「人员出现」现在算命中，<code>focus_hit</code> 回的是<b>你们自己的原话</b>；依据写进 <code>business_reason</code>，且依据必须逐字出现在 <code>detected_events</code> 里，否则这条命中被退回不命中。字段没加没减，调用次数不变。</li>
+  <li><b>区域结果升到事件级</b>（按你们 11-25 那条方案）：新增 <code>events_in_region</code> / <code>events_outside_region</code> / <code>region_check</code> 三格，<b>只在请求带 <code>config.regions</code> 时出现</b>——没带的字段集合与今天完全一致，那笔多出来的输出也只落在带区域的流量上。区域照旧<b>不做任何过滤</b>，<code>suggest_alarm</code> 不受影响。两个列表都不出现的事件是<b>判不了</b>，不是区域外。</li>
 </ul>
 
-<p class="legend">本页测量条件：本机活服务与宏视测试 ECS 同一枚指纹 <code>77866f3028e9</code>（102 个 .py 现算）；识别用的图是宏视那张 640×720 双目真实抓图，由我方下载后内联；型号是设置中心默认档 <code>qwen3.8-flash</code>（低档）；报文逐字出自 <code>logs/live_doc_1124.json</code>，未手写、未改键名。文中那条 curl 与那把示例专用钥匙在自测环境 <code>http://8.136.226.220:8000</code> 上原样跑通过（接口一实测 <code>200 SUCCESS / pending_confirm</code>）。接口字段、错误码、回调格式的细节仍以《AI 值守 · 接口与回调格式核对》为准，本页是"现在怎么对接"的当前版。</p>
+<p class="legend">本页测量条件：本机活服务与宏视测试 ECS 同一枚指纹 <code>768f4b36f670</code>（102 个 .py 现算）；识别用的图是宏视那张 640×720 双目真实抓图，由我方下载后内联；型号是设置中心默认档 <code>qwen3.8-flash</code>（低档）；报文逐字出自 <code>logs/live_doc_1124.json</code>，未手写、未改键名。文中那条 curl 与那把示例专用钥匙在自测环境 <code>http://8.136.226.220:8000</code> 上原样跑通过（接口一实测 <code>200 SUCCESS / pending_confirm</code>）。接口字段、错误码、回调格式的细节仍以《AI 值守 · 接口与回调格式核对》为准，本页是"现在怎么对接"的当前版。</p>
 
 </div></body>
 </html>

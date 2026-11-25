@@ -161,6 +161,35 @@ def main() -> int:
         check(f"七 {name}在登记前就拒", st == 400 and b.get("code") == "FIELD_MISSING",
               f"{st} {str(b.get('error'))[:40]}")
 
+    # 八、占位符出不了口（替身，不打模型、不花钱）
+    # 11-25 在宏视 ECS 上撞见四条真回包，建议句里写着 [[住址#1]] —— 那是我方 PIA 那条链的
+    # 内部去标识写法，模型抄来的，告警链路还原不了。这道检查钉的是**真服务真出口**：
+    # 步骤表里保留原样（排障要看得见），发给客户的那一份必须已经去掉。
+    st, b = call(base, "/api/ai/tasks", {"type": "alarm_recognize", "wait_secs": 25,
+                                         "max_attempts": 1,
+                                         "input": {"text": json.dumps({
+                                             "captured_at": "2026-11-25T21:00:00",
+                                             "event_id": f"smoke-{run}-ph",
+                                             "config": {"focus_events": ["人员出现"]}},
+                                             ensure_ascii=False),
+                                             "perception_stand_in": {
+                                                 "scene": "商铺/门店", "has_valuable_target": True,
+                                                 "detected_events": ["人员出现"],
+                                                 "targets": [{"label": "人",
+                                                             "bbox": [0.2, 0.3, 0.4, 0.8],
+                                                             "confidence": 0.77}],
+                                                 "summary": "[[住址#1]]有人进入店内",
+                                                 "rationale": "画面左下有行人跨入门槛，位置在[[住址#1]]附近"}}},
+                                         key)
+    tid = (b.get("data") or {}).get("task_id")
+    st2, b2 = call(base, f"/api/ai/tasks/{tid}/result", method="GET", key=key) if tid else (0, {})
+    r = (b2.get("data") or {}).get("result") or {}
+    blob = json.dumps(r, ensure_ascii=False)
+    check("八 内部占位符出不了口、剔完句子还读得通",
+          "]]" not in blob and "该区域" in (r.get("rationale") or "")
+          and r.get("focus_hit") == ["人员出现"],
+          f"rationale={(r.get('rationale') or '')[:44]}")
+
     print("\n结果:", "全绿" if not fails else f"{len(fails)} 条红：{fails}", flush=True)
     return 1 if fails else 0
 

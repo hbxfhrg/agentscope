@@ -1041,6 +1041,99 @@ def apply_choice(kind: str, answer: str, draft: dict) -> dict | None:
     return None
 
 
+#: 模型自造的去标识占位符。``[[…]]`` 这个形状是我们 PIA 那条链的约定
+#: （``pia_pii.py`` 里 ``[[{标签}#{序号}]]``），告警链路根本没有保险箱，还原不了。
+PLACEHOLDER_RE = re.compile(r"\[\[[^\[\]]{1,24}\]\]")
+#: 替换词而不是直接删：删掉会留下读不通的残句。11-25 抓到的真句子里就有这种——
+#: 「可把需求改为“[[住址#1]]里有人出现时通知我”」直接删成「“里有人出现时通知我”」，
+#: 语法断了，而客户看到的是一句没头没尾的话，比看到占位符更难查。
+#: 中英两版：句子是拉丁字母就用英文词，否则用中文 —— 判据看文本本身，不看 lang 入参，
+#: 因为模型可能用任何语言写这句（lang 为空时它照常用中文）。
+PLACEHOLDER_FILLS = ("该区域", "the area")
+
+
+def _fill_for(text: str) -> str:
+    """按句子本身是中文还是拉丁字母选替换词。"""
+    return PLACEHOLDER_FILLS[1] if re.search(r"[A-Za-z]{4,}", text) \
+        and not re.search(r"[一-鿿]", text) else PLACEHOLDER_FILLS[0]
+
+
+def deplaceholder(text: str) -> str:
+    """把模型自造的 ``[[…]]`` 占位符从要发给客户的句子里去掉，并把句子补回读得通。
+
+    为什么必须有这一道：11-25 在宏视 ECS 上查另一件事时撞见四条真回包，建议句里写着
+    ``[[住址#1]]``、``[[住址#1]]人员出现``，而**全库输入里一个 ``[[`` 都没有** —— 是模型
+    自己抄了我们内部的去标识写法（``pia_pii.py`` 那个 ``[[{标签}#{序号}]]`` 约定，
+    告警链路根本没有保险箱，还原不了）。这类东西进的是客户直接看的那句话，不是日志。
+    提示词里已经加了禁止一条，但模型听话程度不可保证，所以这道清洗是**不依赖来源的兜底**：
+    不管是模型抄的、上游带来的、还是以后哪个模板漏替换，出口这一关都得把它去掉。
+
+    三步，顺序不能换：
+
+    1. 先替换成有意义的词（「该区域」），这样 ``“[[住址#1]]里有人出现”`` 变成
+       ``“该区域里有人出现”``，句子结构还在；
+    2. 再把「整项只剩这个替换词」的引号项连着前面的顿号/后面的「或」一起摘掉 ——
+       ``例如“人员出现”“该区域”或“人员在门口停留”`` 里那一项是空壳，留着比删掉更怪；
+    3. 最后收残迹：空引号、叠标点（``。。``/``，。``/``、。``），以及引导词后面
+       已经没内容的半句（``；建议改为“该区域”或“该区域”。`` 摘完两项要整条去掉，
+       不能留一个「；建议改为。」）。
+    """
+    if not isinstance(text, str) or not text:
+        return text or ""
+    if not PLACEHOLDER_RE.search(text):
+        return text
+    fill = _fill_for(text)
+    out = PLACEHOLDER_RE.sub(fill, text)
+    # 空壳项 = 引号里只剩替换词的那一项。按完整词匹配，不能用字符类（那样只吃掉一个字）
+    whole = "|".join(re.escape(f) for f in PLACEHOLDER_FILLS)
+    shell = rf"[“\"'](?:{whole})[”\"']"
+    for _ in range(3):
+        # 顿号绑在空壳项前面，一起摘；「或」是后面那一项的引导词，留着，
+        # 否则 ``“A”“该区域”或“C”`` 摘完会变成没有连接词的 ``“A”“C”``。
+        out = re.sub(rf"[、，]\s*{shell}", "", out)
+        out = re.sub(shell, "", out)
+    # 摘完剩下的孤立连接词（``建议改为“该区域”或“该区域”`` → ``建议改为或``）：
+    # 只在它后面已经没有内容时才收掉
+    out = re.sub(r"\s*(?:或|和|以及)\s*(?=[。！？；]|$)", "", out)
+    out = re.sub(r"(?:\s*(?:或|和|以及)\s*){2,}", "或", out)
+    # 第 3 步：收残迹
+    out = re.sub(r"[“\"']\s*[”\"']", "", out)
+    for _ in range(3):
+        out = re.sub(r"([。，、；：])\s*(?:[。，、；：]\s*)+", r"\1", out)
+        out = re.sub(r"[，、；]\s*([。！？])", r"\1", out)
+        # 引导词后面已经什么都没有了（``；建议改为“该区域”或“该区域”。`` 摘完两项）：
+        # 连前面那个分号一起摘掉。只匹配「引导词紧贴标点或结尾」这种，中间有真内容的
+        # 半句（``例如晚上8点后``）一律不碰 —— 那不属于本次要收的残迹。
+        out = re.sub(r"[；,]?\s*(?:例如|比如|建议改为|可改为|可改成)[，、：]?\s*(?=[。！？；]|$)",
+                     "", out)
+    out = out.strip("；，、 ").strip()
+    out = re.sub(r"\s{2,}", " ", out).strip()
+    # 整句被摘空了（原文就只有一个带占位符的例子，如 ``“[[住址#1]]”``）：退回最小改动
+    if not re.search(r"[\w一-鿿]", out):
+        out = re.sub(r"\s+", " ", PLACEHOLDER_RE.sub(fill, text)).strip()
+    return out
+
+
+def scrub_outward(obj: Any) -> Any:
+    """对外那份数据里**每个字符串**过一遍 :func:`deplaceholder`（递归，键名与结构不动）。
+
+    为什么在出口整体扫、不在各句的拼装处逐个套：接口二的建议句、归因、``display``、区域说明
+    分四处拼，接口一的 ``reply``/``confirm_text``/``clarify.question``/``note`` 又是四处，
+    漏一处就是漏一条真回包 —— 而 11-25 撞见的那四条本来就出自不同出口。
+    收在出口只有一道关，且和「哪些字段发给客户」这件事同一层。
+
+    值域不受影响：清洗只动 ``[[…]]`` 这一段，而告警链路的正常取值（中文标签、钟点、区域名）
+    里不可能有这种写法 —— 全库历史输入实测 ``[[`` 出现 0 次。
+    """
+    if isinstance(obj, str):
+        return deplaceholder(obj)
+    if isinstance(obj, dict):
+        return {k: scrub_outward(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [scrub_outward(v) for v in obj]
+    return obj
+
+
 def unsupported_text(ext: dict) -> str:
     """「这句不支持」要回的那句话：模型给的理由优先，模型没给就把判不了的那几类念出来。
 

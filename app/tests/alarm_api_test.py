@@ -3042,5 +3042,68 @@ class PerceptionUsageTest(_AlarmBase):
         self.assertEqual(full["data"]["usage"], {"calls": 0})
 
 
+# ===========================================================================
+# 出口那道占位符清洗（11-25）—— 三个真出口各自的关
+# ===========================================================================
+class PlaceholderGateTest(_AlarmBase):
+    """模型把内部去标识写法抄进建议句时，客户拿到的那份不能带 ``[[``。
+
+    判据写在**响应体**上而不是清洗函数上（函数那一层由 ``alarm_placeholder_test.py`` 钉）：
+    这一份要钉的是「每个出口都真的接上了」—— 接口一四个分支、接口二的直调/查询/回调体。
+    出处是 11-25 在宏视 ECS 上撞见的四条真回包。
+    """
+
+    async def test_intent_unsupported_reply_carries_no_placeholder(self) -> None:
+        """接口一「做不到」那一句：建议句正是模型爱写占位符的地方。"""
+        leaky = ('“人员聚集”要判人数与成团，静帧判不准；'
+                 '建议改为"[[住址#1]]人员出现"或"[[住址#1]]人员聚集"')
+        self.script_chat(_intent_json(supported=False, summary="",
+                                      focus_events=[], unsupported_reason=leaky))
+        body = self.body_of(await self.client.post(
+            "/api/ai/intent", json={"message": "货架下面有人聚集就提醒我"}))
+        self.assertEqual(body["code"], ec.NOT_SUPPORTED)
+        self.assertNotIn("]]", json.dumps(body, ensure_ascii=False))
+        # 剔完还得读得通（不是被遮成一串星号）：这句是客户在手机上看到的那一行
+        self.assertIn('建议改为"该区域人员出现"', body["data"]["reply"])
+
+    async def test_intent_confirm_reply_carries_no_placeholder(self) -> None:
+        """确认屏那一路：模型写进 summary 的占位符也出不了口。"""
+        self.script_chat(_intent_json(summary="[[住址#1]]有人进店时提醒您"))
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "有人进店提醒我", "lang": "en",
+                                    "session_id": "sess-ph-confirm"}))
+        self.assertNotIn("]]", json.dumps(data, ensure_ascii=False))
+
+    async def test_recognize_sync_query_and_callback_are_all_clean(self) -> None:
+        """接口二三个出口共用一份声明：开关一处，直调、查询、回调体三处都过。"""
+        leaky = "画面左下有行人跨入门槛，位置在[[住址#1]]附近"
+        self.script_vl(_perception_json(rationale=leaky,
+                                        summary="[[包裹#2]]被放在门口",
+                                        detected_events=["人员进入"]))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/ph.jpg", "event_id": "ev-ph",
+            "config": {"focus_events": ["人员进入"]}}))
+        self.assertNotIn("]]", json.dumps(data, ensure_ascii=False))
+        self.assertIn("该区域附近", data["rationale"])
+        self.assertEqual(data["summary"], "该区域被放在门口")
+
+        got = self.data(await self.client.get("/api/ai/recognize/ev-ph"))
+        self.assertNotIn("]]", json.dumps(got, ensure_ascii=False))
+
+        row = await task_repo.get(data["task_id"])
+        payload = callback.build_payload(row, result=await outward.public_result(row))
+        self.assertNotIn("]]", json.dumps(payload, ensure_ascii=False))
+
+    async def test_the_words_the_user_set_are_not_rewritten(self) -> None:
+        """清洗只动占位符那一段：用户原话照抄的 ``focus_hit`` 一个字节都不该变。"""
+        self.script_vl(_perception_json(detected_events=["人员进入"]))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/ph2.jpg", "event_id": "ev-ph2",
+            "config": {"focus_events": ["人员进入"]}}))
+        self.assertEqual(data["focus_hit"], ["人员进入"])
+        self.assertEqual(data["detected_events"], ["人员进入"])
+        self.assertEqual(data["summary"], "一名人员进入店内")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

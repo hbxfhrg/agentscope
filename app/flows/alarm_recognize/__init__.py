@@ -28,6 +28,10 @@ FLOW_META = {
     "usage_outward": True,
     "output": {
         "node": "match_rules",
+        # 出口文本清洗（见 common/outward._sent）：这条链没有去标识保险箱，模型抄进来的
+        # [[…]] 占位符还原不了，只能发出去之前去掉。PIA 那两条流程带同样的形状但**是合法的**，
+        # 所以这个开关按流程声明，不做全局默认。
+        "clean_placeholders": True,
         "fields": [
             "event_id", "device_id", "captured_at",
             "scene", "has_valuable_target", "detected_events",

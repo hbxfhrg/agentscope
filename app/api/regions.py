@@ -54,8 +54,8 @@ async def ai_regions(req: RegionsRequest) -> dict:
             usage_out=usage)
     except ec.AlarmError as e:
         return ec.fail_envelope(e.as_text(), "json", billed(usage))
-    return ec.ok_envelope({
+    return ec.ok_envelope(core.scrub_outward({
         "regions": r["regions"],
         "usage": usage,
         "elapsed_ms": int((time.time() - start) * 1000),
-    }, valuetype="json")
+    }), valuetype="json")

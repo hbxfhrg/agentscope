@@ -134,6 +134,16 @@ def _note(result: dict) -> dict:
     return {}
 
 
+def _ok(data: dict) -> dict:
+    """接口一的对外衣层：出口文本先过一遍占位符清洗（判据见 :func:`alarm_core.deplaceholder`）。
+
+    四个出口（跑着 / 做不到 / 追问与确认 / 已保存）都从这里走。收在一处而不是各句自己套：
+    11-25 在宏视 ECS 撞见的那四条 ``[[住址#1]]`` 出自不同出口，逐句包就是四处都要记得包。
+    结构、键名、正常取值逐字节不变 —— 清洗只动 ``[[…]]`` 那一段，而历史输入里它是 0 次。
+    """
+    return ec.ok_envelope(core.scrub_outward(data), valuetype="json")
+
+
 async def _pending_draft(row) -> dict:
     """确认屏上那份草稿：从挂起任务的步骤表里现读，不重跑任何一步（一步模型都不打）。
 
@@ -191,14 +201,14 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
             wait_secs=req.wait_secs, session_id=sid, tenant_id=who,
         )
     except FlowTimeout as e:
-        return ec.ok_envelope({
+        return _ok({
             "session_id": sid, "status": "running", "task_id": e.task_id,
             "reply": core.ui_text("running", lang),
             "config": core.with_cross_day(ctx.get("draft") or core.draft_default()),
             "clarify": None, "confirm_text": None,
             "lang": lang or "cn",
             "elapsed_ms": int((time.time() - start) * 1000),
-        }, valuetype="json")
+        })
     except RuntimeError as e:
         # 码搬到顶层信封那一格（原来在 data.code）：一次返回只有一处给「这次算哪类」，
         # 客户端不用同时读两格、也不用猜两者不一致时信谁。业务结论（不支持、没听清）
@@ -209,7 +219,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
         # 「调用坏没坏」由 ``code`` 说，不再靠 ``ok`` 猜；``error`` 留 null 是因为它是
         # 排障用的句子，这里给人看的那句在 ``data.reply``。
         code, reply = ec.split(_strip_engine_prefix(str(e)))
-        env = ec.ok_envelope({
+        env = _ok({
             "session_id": sid, "status": "unsupported",
             "reply": reply,
             # 「这句做不到」不该顺手把确认屏上那份草稿抹平：改规则那一轮失败时回的还是
@@ -218,7 +228,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
             "clarify": None, "confirm_text": None,
             "lang": lang or "cn",
             "elapsed_ms": int((time.time() - start) * 1000),
-        }, valuetype="json")
+        })
         # 摘不出码 = 有条步骤忘了按码表归类（配置流程四条 fail 今天都带码）。兜给
         # PROVIDER_ERROR 而不是留 null：宏视那边「看服务状态、恢复后重推」的动作对这类
         # 内部故障同样成立，而 null 是一个没法进 switch 的值。
@@ -260,13 +270,13 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
                 **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
                 **_note(result),
             }
-        return ec.ok_envelope({
+        return _ok({
             "session_id": sid, "task_id": result.get("_fid"),
             "elapsed_ms": elapsed, **payload,
-        }, valuetype="json")
+        })
 
     final = result.get("confirm_save") or {}
-    return ec.ok_envelope({
+    return _ok({
         "session_id": sid, "task_id": result.get("_fid"), "status": "saved",
         "reply": core.ui_text("saved", lang),
         "config": core.with_cross_day(final.get("config")), "clarify": None,
@@ -276,4 +286,4 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
            if _display(final.get("config"), lang) else {}),
         **_note(result),
         "elapsed_ms": elapsed,
-    }, valuetype="json")
+    })

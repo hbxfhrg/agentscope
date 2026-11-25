@@ -83,9 +83,9 @@ class LangRulesTest(unittest.TestCase):
         b = core._intent_system(None, None, lang="zh")
         self.assertEqual(a, b)
         self.assertNotIn(LANG_LINE, a)
-        # 和 alarm_prompts_test 那份冻结基线同一个值（11-23 开放事件标签那一版）：
-        # 两处对不上就是有人动了正文
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "7d1b3d77262f")
+        # 和 alarm_prompts_test 那份冻结基线同一个值（11-25「不许输出我方内部记法」那一版，
+        # 上一版是 11-23 开放事件标签的 7d1b3d77262f）：两处对不上就是有人动了正文
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "ac91bb2d8257")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")
@@ -205,8 +205,9 @@ class RecognizeLangTest(unittest.TestCase):
         import hashlib
 
         got = core._perceive_system()
-        # 与 alarm_prompts_test 冻结的 perceive.system 同一枚指纹（两层标签写法那一版）
-        self.assertEqual(hashlib.sha1(got.encode("utf-8")).hexdigest()[:12], "347b9d632603")
+        # 与 alarm_prompts_test 冻结的 perceive.system 同一枚指纹
+        # （11-25 加了「不许输出我方内部记法」那一条；上一版是两层标签写法那枚 347b9d632603）
+        self.assertEqual(hashlib.sha1(got.encode("utf-8")).hexdigest()[:12], "6b23d076d23b")
         self.assertNotIn("补充：summary", got)
 
     def test_perceive_suffix_keeps_labels_chinese(self) -> None:

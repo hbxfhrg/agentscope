@@ -224,6 +224,18 @@ class RegionsUsageTest(_AlarmBase):
         u = body["data"]["usage"]
         self.assertEqual((u["prompt"], u["completion"], u["calls"]), (1000, 200, 1), u)
 
+    async def test_internal_placeholder_never_reaches_the_region_list(self) -> None:
+        """区域名和识别那路的建议句同源（都是模型写的短语），所以同一道出口清洗也盖这里。
+
+        这一口没有任务行、没有步骤正文，响应体是它唯一的出口 —— 不在这里关掉，
+        11-25 那种 ``[[住址#1]]`` 就会从「候选区域」这一路再漏一次。
+        """
+        self.script_vl_billing(_regions_json("[[住址#1]]门口", "仓库区"))
+        body = await self._regions()
+        blob = json.dumps(body, ensure_ascii=False)
+        self.assertNotIn("]]", blob)
+        self.assertEqual([r["name"] for r in body["data"]["regions"]], ["该区域门口", "仓库区"])
+
     async def test_schema_retries_all_land_on_this_one_pass(self) -> None:
         vl = self.script_vl_billing("非 JSON", _regions_json())
         body = await self._regions()

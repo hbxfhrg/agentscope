@@ -100,7 +100,9 @@ class PromptBaselineTest(_Clean):
         # 11-23 开放事件标签那一版的新基线。旧钉子（intent 273b280226a7/1784、perceive
         # f76073ae2162/772、schema ff99c784e8d1/231）钉的是「只能输出以下事件标签」那三句，
         # 正文按「识别出什么输出什么」重写之后必须换钉，不是漂移。
-        "intent.system": ("7d1b3d77262f", 2047),
+        # 11-25 尾部追加「不许输出我方内部记法」那一句（``alarm_prompts.NO_PLACEHOLDER_RULE``，
+        # 起因是宏视 ECS 四条真回包里带着 [[住址#1]]）→ 2047 字变 2253 字。
+        "intent.system": ("ac91bb2d8257", 2253),
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),
         "time.system": ("20ce388b723b", 205),
@@ -108,7 +110,8 @@ class PromptBaselineTest(_Clean):
         # f17b5b269054（两层还没写）、5dc1402e8fd5（{crowd_min} 忘了填值，花括号原样发给模型）、
         # 042d398c26b7（还写着「只能输出以下事件标签」）。基线换钉都是正文按口径改的结果，
         # 不是漂移 —— 漂移应当由这条测线报红，而不是靠人记。
-        "perceive.system": ("347b9d632603", 1314),
+        # 11-25 字段要求多一条「不许输出我方内部记法」→ 1314 字变 1458 字。
+        "perceive.system": ("6b23d076d23b", 1458),
         "perceive.schema": ("c154643c94c0", 262),
         "perceive.user.0": ("79d984b147a2", 10),
         "perceive.user.1": ("df62649d11e1", 36),

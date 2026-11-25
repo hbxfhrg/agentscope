@@ -81,12 +81,28 @@ def _pick(node_data: Any, fields: Any) -> dict:
     return {k: node_data[k] for k in fields if k in node_data}
 
 
+def _sent(flow_key: str, data: dict) -> dict:
+    """按流程声明决定要不要做出口文本清洗，然后把这份「要发出去的东西」交回。
+
+    开关写在 ``FLOW_META["output"]`` 里而不是无条件执行：``[[…]]`` 这个形状在 PIA 那两条
+    流程里是**合法的去标识写法**（那边有保险箱、能还原），在通用出口上无脑替换会把人家的
+    契约字段改坏。目前只有 ``alarm_recognize`` 声明这个开关 —— 告警链路没有保险箱，
+    模型抄来的占位符还原不了，只能在发出去之前去掉。接口一那一路不经过这一层
+    （响应体在 ``api/intent.py`` 里拼），它自己在 ``_ok`` 那道关上洗。
+    """
+    if not declaration(flow_key).get("clean_placeholders"):
+        return data
+    from common import alarm_core as core
+
+    return core.scrub_outward(data)
+
+
 def from_ctx(flow_key: str, ctx: dict) -> dict:
     """同步直调那条路：引擎返回的 ctx 里每步输出已经在内存，不用回表。"""
     d = declaration(flow_key)
     if not d.get("node"):
         return {k: v for k, v in ctx.items() if not str(k).startswith("_")}
-    return _pick(ctx.get(d["node"]), d.get("fields"))
+    return _sent(flow_key, _pick(ctx.get(d["node"]), d.get("fields")))
 
 
 async def public_result(task) -> dict:
@@ -95,7 +111,7 @@ async def public_result(task) -> dict:
     d = declaration(flow_key)
     if not d.get("node"):
         return await result_refs.expand(task.result or {}, task.task_id)
-    return _pick(await _node_data(task, d["node"]), d.get("fields"))
+    return _sent(flow_key, _pick(await _node_data(task, d["node"]), d.get("fields")))
 
 
 async def _node_data(task, node: str) -> Any:

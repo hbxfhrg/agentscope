@@ -28,6 +28,39 @@ export function timeText(tr) {
   return tr.start > tr.end ? `当天 ${tr.start} 至次日 ${tr.end}` : `${tr.start}~${tr.end}`;
 }
 
+/**
+ * 时间段输入框改了一格之后，屏幕上的草稿与配置各该变成什么。
+ *
+ * 抽出来是因为原地写过一条会自己吃值的 bug：只填一边时判据是「不齐就写 null」，
+ * 于是配置变成没设时段、重绘把刚填的那一格抹回 --:-- —— 用户看到的是「时间框点不动」。
+ * 规则本身没错（半条规则不能发给后端），错在**把「不发」当成了「抹掉」**：
+ * 填过的那一格必须留在屏幕上，还得告诉他差哪一边。
+ *
+ * `shown` 必须是**屏幕上正在显示的那一份**（配置或草稿），不能从 config 读：
+ * 第一格是留在草稿里的，第二格若从 config 取上一格，用户填的第一格就丢了 ——
+ * 这个坑是抽成纯函数之后由断言抓出来的。
+ *
+ * 返回 `{ draft, config }`：draft 是这一屏的临时草稿（null = 已提交进配置），
+ * config 是回写给上层的那份。
+ */
+export function mergeTimeRange(config, shown, which, value) {
+  const prev = shown || { start: "", end: "" };
+  const draft = { start: prev.start || "", end: prev.end || "", [which]: value };
+  if (draft.start && draft.end) {
+    return { draft: null, config: { ...config, time_range: draft } };
+  }
+  // 只有一边：配置回到「没设时段」，但草稿保住用户填的那些值
+  return { draft, config: config.time_range ? { ...config, time_range: null } : config };
+}
+
+export function shownTimeRange(config, draft) {
+  return (config && config.time_range) || draft || { start: "", end: "" };
+}
+
+export function clearTimeRange(config) {
+  return { ...config, time_range: null };
+}
+
 export function configSummary(config) {
   const c = alarmConfigPayload(config);
   const list = (a) => (a.length ? a.join("、") : "（空）");

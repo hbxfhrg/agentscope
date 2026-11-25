@@ -14,7 +14,9 @@ import { SETTINGS_SUBS, buildConfigHash, configGroupView, pickSub } from "./src/
 import { debugActions, followTarget, isRealContent, isTerminal, writeContent } from "./src/debugRun.js";
 import { effectNote, promptTabLabel, tabView } from "./src/mainTabs.js";
 import { CUSTOM, modelHint, modelOptions, optionLabel } from "./src/modelOptions.js";
-import { alarmConfigPayload, configSummary } from "./src/alarmPush.js";
+import {
+  alarmConfigPayload, clearTimeRange, configSummary, mergeTimeRange, shownTimeRange,
+} from "./src/alarmPush.js";
 
 const cases = [];
 const check = (name, fn) => {
@@ -418,6 +420,37 @@ check("界面那句「带出去的配置」把五项都说出来，且跟着勾�
   assert.match(off, /区域 （不限）/);
   // 语义翻正以后这句不许再回到「有目标也压掉」的说法
   assert.equal(/整类不提醒|只记录不报警/.test(on + off), false);
+});
+
+check("时间段只填一边：值留在屏幕上，配置仍是没设时段", () => {
+  // 这条钉的是 11-25 报的「时间框没法选」：判据本身没错（半条规则不能发给后端），
+  // 错在把「不发」实现成「抹掉」—— 填完开始时间，配置被写回 null，重绘把那一格抹回 --:--。
+  const empty = { time_range: null };
+
+  // 第一步：只填开始。值必须留在草稿里，配置仍是没设时段
+  const a = mergeTimeRange(empty, shownTimeRange(empty, null), "start", "22:00");
+  assert.deepEqual(a.draft, { start: "22:00", end: "" }, "填过的那一格没留在草稿里，屏幕上就会自己消失");
+  assert.equal(a.config.time_range, null, "只填一边不该发半条规则");
+  assert.equal(shownTimeRange(a.config, a.draft).start, "22:00");
+
+  // 第二步：再填结束。上一格在**草稿**里，不在配置里 —— 判据若从 config 读就会把 22:00 丢掉
+  const b = mergeTimeRange(a.config, shownTimeRange(a.config, a.draft), "end", "08:00");
+  assert.equal(b.draft, null, "两边齐了就该提交，不留草稿");
+  assert.deepEqual(b.config.time_range, { start: "22:00", end: "08:00" });
+
+  // 清空：配置与草稿一起归零，不能留个半截草稿让输入框显示旧值
+  const c = clearTimeRange(b.config);
+  assert.equal(c.time_range, null);
+  assert.deepEqual(shownTimeRange(c, null), { start: "", end: "" });
+
+  // 反向：已经设好的窗，用户清掉其中一格 → 配置回到没设时段，屏幕仍显示他改剩下的那格
+  const d = mergeTimeRange(b.config, shownTimeRange(b.config, null), "start", "");
+  assert.equal(d.config.time_range, null);
+  assert.deepEqual(d.draft, { start: "", end: "08:00" });
+
+  // 跨天与全天两种写法都由 timeText 说破，这里只确认提交出去的是原始两个钟点
+  assert.deepEqual(mergeTimeRange(empty, { start: "08:00", end: "" }, "end", "22:00")
+                     .config.time_range, { start: "08:00", end: "22:00" });
 });
 
 const bad = cases.filter((c) => !c.ok);

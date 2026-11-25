@@ -16,7 +16,9 @@
 // 「人员出现」照样算命中，回包 focus_hit 里给的是**你自己写的那条**，依据写在 business_reason 里。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api.js";
-import { alarmConfigPayload, configSummary, timeText } from "../alarmPush.js";
+import {
+  alarmConfigPayload, clearTimeRange, configSummary, mergeTimeRange, shownTimeRange, timeText,
+} from "../alarmPush.js";
 import TaskRunLayer from "../TaskRunLayer.jsx";
 import Layer from "../Layer.jsx";
 import { Badge, Btn, C, Field, KV, STATUS_META, inputStyle } from "../ui.jsx";
@@ -422,7 +424,11 @@ function RegionPane({ catalog, config, setConfig, fileId }) {
 function ConfigPane({ catalog, config, setConfig, saved }) {
   const events = catalog?.events || [];
   const scenes = catalog?.scenes || [];
-  const tr = config.time_range || { start: "", end: "" };
+  // 只填了一边时，那半条留在这一屏的草稿里。以前是直接写回 null：选完开始时间、结束还空着，
+  // 配置就变成「没设时段」，重绘时输入框被抹回 --:-- —— 看着就像「这个框点不动、没法选」。
+  // H5 那份是把两个值分开存的，没有这个毛病，所以这里按它的行为改。
+  const [trDraft, setTrDraft] = useState(null);
+  const tr = shownTimeRange(config, trDraft);
   const toggle = (key, ev) => {
     const list = config[key] || [];
     const next = list.includes(ev) ? list.filter((x) => x !== ev) : [...list, ev];
@@ -433,8 +439,13 @@ function ConfigPane({ catalog, config, setConfig, saved }) {
                 [other]: (config[other] || []).filter((x) => !next.includes(x)) });
   };
   const setTime = (which, v) => {
-    const range = { ...tr, [which]: v };
-    setConfig({ ...config, time_range: range.start && range.end ? range : null });
+    const { draft, config: next } = mergeTimeRange(config, tr, which, v);
+    setTrDraft(draft);
+    setConfig(next);
+  };
+  const clearTime = () => {
+    setTrDraft(null);
+    setConfig(clearTimeRange(config));
   };
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -480,11 +491,27 @@ function ConfigPane({ catalog, config, setConfig, saved }) {
           <span style={sub}>到</span>
           <input type="time" value={tr.end} onChange={(e) => setTime("end", e.target.value)}
             style={inputStyle} />
-          {config.time_range && (
-            <Btn onClick={() => setConfig({ ...config, time_range: null })}>清空</Btn>
-          )}
+          {(config.time_range || trDraft) && <Btn onClick={clearTime}>清空</Btn>}
         </div>
-        {!config.time_range && <div style={{ ...hint, color: C.amber, marginTop: 4 }}>没填时间段 = 全天都检测。</div>}
+        {/* 原生时间框只能一格一格敲，这里给两个常用窗点一下就填好 —— 与对话那一屏
+            「打烊后」套出来的默认值是同一个数，别两处各演一套 */}
+        <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+          {[{ s: "22:00", e: "08:00", t: "夜间 22:00 至次日 08:00" },
+            { s: "08:00", e: "22:00", t: "白天 08:00 至 22:00" }].map((q) => (
+            <Chip key={q.s} text={q.t} on={!!config.time_range
+              && config.time_range.start === q.s && config.time_range.end === q.e}
+              tone={C.blue} onClick={() => { setTrDraft(null);
+                setConfig({ ...config, time_range: { start: q.s, end: q.e } }); }} />
+          ))}
+        </div>
+        {!config.time_range && (tr.start || tr.end) && (
+          <div style={{ ...hint, color: C.amber, marginTop: 4 }}>
+            {`还差${tr.start ? "结束" : "开始"}时间。只填一边不算设了时段，也不会发给后端。`}
+          </div>
+        )}
+        {!config.time_range && !tr.start && !tr.end && (
+          <div style={{ ...hint, color: C.amber, marginTop: 4 }}>没填时间段 = 全天都检测。</div>
+        )}
       </Field>
 
       <Field label="环境类干扰不提醒（起雾、反光…）">

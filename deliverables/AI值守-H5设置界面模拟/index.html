@@ -243,9 +243,8 @@
       <section class="card" id="previewCard">
         <h3><span class="no">0</span>设备画面与检测范围</h3>
         <div class="devbar">
-          <button class="chip small" id="devA" aria-pressed="true">双目 · 门店广场</button>
-          <button class="chip small" id="devB" aria-pressed="false">三目 · 路口</button>
-          <button class="chip small" id="devLocal" aria-pressed="false" title="选一张本机图片来测试画框：传得进本机服务就落到 uploads/ 目录（刷新不丢、可拿去推报警），传不进只在浏览器内存显示">本地图片</button>
+          <button class="chip small" id="devLocal" aria-pressed="false" title="选一张本机图片传进服务：落到 uploads/ 目录（刷新不丢、可拿去推报警），传不进只在浏览器内存显示。候选区域识别认的就是这张上传图">上传图片</button>
+          <button class="chip small" id="btnDefaultShot" hidden>换回默认图</button>
           <input type="file" id="fileImg" accept="image/*" hidden>
         </div>
         <div class="shot" id="shot">
@@ -397,7 +396,7 @@
         <p class="kv">§5.2.4 区域兜底：AI 识别候选区域 → 用户确认 / 调整 → 保存。</p>
         <div class="divider"></div>
         <div class="kv"><b>哪些是真的</b></div>
-        <p class="kv">设备画面：宏视提供的真实抓图（双目 2025-06-06、三目 2025-06-07）。</p>
+        <p class="kv">设备画面：默认那一张是<b>宏视提供的真实抓图</b>（2025-06-06）；也可以上传一张自己的图来试画框与候选识别。</p>
         <p class="kv">值域 / 推荐 / 复述口径：与后端 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">common/alarm_core.py</code> 同一份数据；同源打开时直接读接口。<b>那份事件清单只是常见写法示例，不是允许清单</b> —— 画面里认得出什么就能设什么（「火焰出现」「货物倒塌」都算合法写法）。</p>
         <p class="kv"><b>命中判定</b>：11-24 起由模型按语义判，不再比字符串。你设「人员经过」、画面报「人员出现」照样算命中；回包里 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">focus_hit</code> 给的是<b>你自己写的那条原话</b>，依据（画面认出的那个词）写在 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">business_reason</code> 的「（依据：…）」里。命中的依据必须逐字出现在 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">detected_events</code> 里，对不上这条命中会被退回不命中。</p>
         <p class="kv">自然语言「真实接口」模式：真的调 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">POST /api/ai/intent</code>，会跑模型、产生任务行。</p>
@@ -405,7 +404,7 @@
         <p class="kv">「识别候选区域」：真的调 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">POST /api/ai/regions</code>，把 uploads/ 里那张图内联送给视觉模型，回来的框由模型给位置、给名字。一次调用实测约 7 秒（一张 81KB 抓图：输入 701 / 输出 256 token ≈ 0.003 元）；刷新页面重开同一张图，上一轮框好的候选区域跟着图一起回来，不会再调一次 —— 要重新认就再点那颗按钮。</p>
         <div class="divider"></div>
         <div class="kv"><b>哪些是模拟</b></div>
-        <p class="kv">两个预置机位（双目 · 门店广场 / 三目 · 路口）上的<b>图是真的宏视抓图，识别也是真打模型</b>；只有上面那几个候选框是手工标的演示值 —— 要模型给的框请用「本地图片」走一次「识别候选区域」。</p>
+        <p class="kv">默认图上<b>图是真的宏视抓图，识别也是真打模型</b>；只有上面那几个候选框是手工标的演示值 —— 要模型给的框请点「上传图片」走一次「识别候选区域」。</p>
         <p class="kv">场景化页签的「保存」只展示契约字段，不写库：场景化保存接口在文档 §7.1 的嵌入表格里，尚未拿到。</p>
                 <div class="divider"></div>
         <p class="footnote">离线打开（file://）时值域取代码默认，而对话那一屏会直接报「调用失败」——它只有真实接口一条路；选「本地图片」仍会试一次本机服务（http://127.0.0.1:8000），传得进就落 uploads/、传不进只在浏览器内存显示。把本目录放到本机服务下（如 http://127.0.0.1:8000/h5/）即可读真实值域并切换真实接口。配套文档：《AI值守-待宏视确认清单.docx》16 条。</p>
@@ -438,22 +437,16 @@ const DEFAULT_RECOMMEND = {
     notes:"非办公时间人员进入/车辆出现重点关注；日常人员活动不提醒"},
 };
 /* 候选区域：演示值，坐标为整幅拼接图的百分比。 */
+// 默认画面只有一张（11-26 他定的：不要双目三目两个按钮，留一张默认图 + 一个上传按钮）。
+// 上传图走 S.device === "local" 那一路，与这张是同一套画框代码。
 const DEVICES = {
-  a: {name:"双目摄像机 · 门店广场", img:"assets/双目-门店广场.jpeg", cap:"真实抓图 · 2025-06-06 12:12:55 · 宏视提供",
+  a: {name:"摄像机 · 门店广场", img:"assets/双目-门店广场.jpeg", cap:"真实抓图 · 2025-06-06 12:12:55 · 宏视提供",
       regions:[
         {id:"a1", name:"店门口桌椅区", x:36, y:5,  w:40, h:18, on:true},
         {id:"a2", name:"广场步行通道", x:1,  y:24, w:34, h:18, on:true},
         {id:"a3", name:"花箱隔离带",   x:36, y:26, w:62, h:12, on:false},
         {id:"a4", name:"电动车停放区", x:38, y:80, w:32, h:19, on:false},
         {id:"a5", name:"路边停车区",   x:68, y:70, w:31, h:28, on:false},
-      ]},
-  b: {name:"三目摄像机 · 路口", img:"assets/三目-路口.jpeg", cap:"真实抓图 · 2025-06-07 09:40:06 · 宏视提供",
-      regions:[
-        {id:"b1", name:"路口车道",       x:0,  y:10, w:99, h:14, on:false},
-        {id:"b2", name:"路边停车带",     x:0,  y:3,  w:90, h:8,  on:false},
-        {id:"b3", name:"斑马线人行横道", x:2,  y:44, w:70, h:13, on:true},
-        {id:"b4", name:"店铺门前广场",   x:0,  y:74, w:55, h:14, on:true},
-        {id:"b5", name:"电动车停放区",   x:14, y:80, w:60, h:19, on:false},
       ]},
 };
 
@@ -473,7 +466,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-11-26 R10";
+const BUILD = "2026-11-26 R15";
 $("aboutBuild").textContent = BUILD + " —— 本条把 §5.2.4 那一格补上：选完本地图片后真的调一次视觉模型"
   + "（POST /api/ai/regions，图从 uploads/ 取出来内联送给模型），回来的候选区域画成可点选、可拖动、可改名、可删除的框，"
   + "确认后才写进配置。刷新页面重开同一张图不会自动再认一次 —— 那要重新点「识别候选区域」，因为一次识别是真花钱的调用。"
@@ -545,7 +538,7 @@ const MAX_REGION = 8;
    抬起时中心抖动常见 4~8 px —— 6 px 会把点选读成微移 1~2%，12 px 又让慢拖被读成点。 */
 const MOVE_TOL = 8;
 const HOLD_MS = 500;   // 按住不动这么久 = 改名（和拖动互斥：位移超过阈值就取消）
-/* 画面描述：双目/三目取预置；local 取用户选的图 —— 上传模式给服务里的地址，内存模式给 data URL */
+/* 画面描述：默认那张取预置；local 取用户上传的图 —— 传进服务的给地址，只在内存里的给 data URL */
 function deviceInfo() {
   if (S.device === "local") {
     const L = S.local;
@@ -565,9 +558,9 @@ function renderShot() {
   $("devName").textContent = d.name;
   $("shotCap").textContent = d.cap;
   $("shotCap").style.color = "";      // 上一次选图失败的红字，回到正常渲染就清掉
-  $("devA").setAttribute("aria-pressed", String(S.device === "a"));
-  $("devB").setAttribute("aria-pressed", String(S.device === "b"));
   $("devLocal").setAttribute("aria-pressed", String(S.device === "local"));
+  // 上传过之后要有一条回得去的路，否则这一屏就卡在客户自己那张图上
+  $("btnDefaultShot").hidden = S.device !== "local";
   renderRegionHint();
   const box = $("boxes");
   box.innerHTML = "";
@@ -666,16 +659,15 @@ function regionEditor(r) {
   requestAnimationFrame(() => { inp.focus(); inp.select(); });
   return wrap;
 }
-function switchDevice(k) {
-  if (S.device === k) return;
-  S.device = k; S.customSeq = 0; S.renaming = null;
-  S.regions = JSON.parse(JSON.stringify(DEVICES[k].regions));
-  S.aiNote = ""; S.aiBusy = false; S.hist = [];   // 撤销栈不跨机位
-  if (k !== "local") { lsDel(LS_IMG); lsDel(LS_REG); }   // 他后来选了预置机位，重开就该停在预置机位上
+function useDefaultShot() {
+  if (S.device === "a") return;
+  S.device = "a"; S.customSeq = 0; S.renaming = null;
+  S.regions = JSON.parse(JSON.stringify(DEVICES.a.regions));
+  S.aiNote = ""; S.aiBusy = false; S.hist = [];   // 撤销栈不跨画面：上传图上拖的框不该能撤到默认图上
+  lsDel(LS_IMG); lsDel(LS_REG);                   // 上传件的回执也清掉，重开这一屏就停在默认图上
   renderShot();
 }
-$("devA").addEventListener("click", () => switchDevice("a"));
-$("devB").addEventListener("click", () => switchDevice("b"));
+$("btnDefaultShot").addEventListener("click", useDefaultShot);
 /* 选本地图片测试，两条路，差别只在传不传得进本机服务：
    - 传得进：POST /api/upload 落到服务的 uploads/ 目录，画面走 GET /api/upload/<id>。
      file_id 记在 localStorage 里，所以刷新、重开、标签页被浏览器丢掉再捡回来还是那张图；
@@ -1344,7 +1336,7 @@ async function boot() {
   const last = lsJson(LS_IMG);        // 上传模式选过的图：重开页面还该是它
   if (last && last.id && last.name) useLocalImg(last);
   renderShot(); renderScenes(); renderRecommend(); renderEvents(); renderTime(); renderSaveBar();
-  renderExamples(); renderChat(); renderMode();
+  renderExamples(); renderChat();
   if (location.protocol === "http:" || location.protocol === "https:") {
     try {
       const d = await api("api/ai/sim/scripts");
@@ -1356,6 +1348,13 @@ async function boot() {
       }
       S.live = true;
       S.valueSrc = "本机服务 /api/ai/sim/scripts";
+      // 默认那一张由服务说（alarm_sim.DEFAULT_SAMPLE 是唯一出处）：门户「推一条报警」的默认样张
+      // 与这里必须是同一张画面 —— 圈好的框是按这张图归一化的，两处各挑一张就成了拿 A 图的框判 B 图
+      const def = (d.sample_images || []).find(s => s && s.default) || (d.sample_images || [])[0];
+      if (def && def.url) {
+        DEVICES.a.img = def.url;
+        DEVICES.a.name = "摄像机 · " + (def.label || "").split("·").pop().trim();
+      }
       try {
         const rec = await api("api/ai/recommend");
         if (Array.isArray(rec) && rec.length) {
@@ -1369,7 +1368,10 @@ async function boot() {
       S.valueSrc = "演示值域（代码默认，服务不可达）";
     }
   }
-  renderScenes(); renderRecommend(); renderEvents(); renderSaveBar(); renderMode();
+  // renderShot 也要在这一趟里跑一次：清单是 await 回来的，默认那一张的 URL 到这一步才换好，
+  // 不重渲染就还停在代码里那份字面量（离线打开时那份才是唯一来源，在线时以服务说的为准）
+  renderShot();
+  renderScenes(); renderRecommend(); renderEvents(); renderSaveBar();
   const mk = readMark();          // 上一次选过图、这次却是重开出来的画面 —— 说明整页重载过
   if (mk && Date.now() - mk.at < 10 * 60 * 1000) {
     const cap = $("shotCap");

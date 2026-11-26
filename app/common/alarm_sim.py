@@ -23,6 +23,9 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 DEMO_DIR = str(_REPO_ROOT / "deliverables" / "AI值守-H5设置界面模拟")
 #: 样张在 HTTP 上的前缀：``main.py`` 把 DEMO_DIR 挂在 ``/h5`` 下，这里必须跟它一致。
 DEMO_URL_PREFIX = "/h5"
+#: 「默认那一张」唯一的出处：H5 的预置画面、门户的默认样张、以及演示用的候选框，
+#: 都按这张图归一化。换图只改这一格（候选框的位置在 H5 里是手工标的，换图要一并重标）。
+DEFAULT_SAMPLE = "双目-门店广场.jpeg"
 
 #: 样张文件名 → 界面上叫它什么。写名字而不是文件名，是因为文件名里有中文与日期，
 #: 客户在页面上要认的是「这是双目门店那张」这种说法。
@@ -47,7 +50,12 @@ def sample_images() -> list[dict]:
     assets = os.path.join(DEMO_DIR, "assets")
     if not os.path.isdir(assets):
         return out
-    for name in sorted(os.listdir(assets)):
+    # 默认那一张只在这一处定：手机那一屏（H5 的 DEVICES.a）与门户「推一条报警」的默认样张
+    # 必须是同一张画面 —— 圈好的框是按这张图归一化的，两处各挑一张就成了「拿 A 图的框判 B 图」
+    # （11-26 走查照出来的那个洞）。清单里排在第一位的就是默认，界面直接取第一条。
+    names = sorted(os.listdir(assets))
+    names.sort(key=lambda n: n != DEFAULT_SAMPLE)
+    for name in names:
         if not name.lower().endswith((".jpg", ".jpeg", ".png")):
             continue
         path = os.path.join(assets, name)
@@ -65,6 +73,7 @@ def sample_images() -> list[dict]:
             "width": width,
             "height": height,
             "bytes": os.path.getsize(path),
+            "default": name == DEFAULT_SAMPLE,
         })
     return out
 

@@ -39,6 +39,7 @@ import asyncio
 import base64
 import json
 import os
+import pathlib
 import sys
 import tempfile
 import unittest
@@ -2426,6 +2427,29 @@ class AlarmSimCatalogTest(_AlarmBase):
             self.assertGreater(s["bytes"], 0, s)
         # 路径只有一处定义：清单来自 alarm_sim.DEMO_DIR，服务挂的也是它（main.py 读同一个常量）
         self.assertTrue(os.path.isdir(os.path.join(sim.DEMO_DIR, "assets")), sim.DEMO_DIR)
+
+    async def test_one_default_picture_for_both_screens(self) -> None:
+        """「默认那一张」只许有一个出处，而且手机与门户必须是同一张画面。
+
+        11-26 走查照出来的洞：门户「推一条报警」的默认样张取到的是三目·路口，
+        手机那一屏的预置画面是双目·门店广场 —— 客户在手机上圈好的框按 640×720 归一化，
+        发出去判的却是 640×1080 那张图，区域结论就成了「拿 A 图的框判 B 图」，
+        而且错得很安静（框数、命中都正常，只是全错）。
+
+        判据三条：清单第一条就是默认且只有一条默认；``DEFAULT_SAMPLE`` 这个文件真在 assets 里；
+        H5 那份预置画面写的也是同一个文件名（离线打开时它读不到服务，靠这份字面量兜底）。
+        """
+        data = self.data(await self.client.get("/api/ai/sim/scripts"))
+        samples = data["sample_images"]
+        self.assertTrue(samples[0]["default"], "默认那张必须排在第一条，界面直接取第一条")
+        self.assertEqual(sum(1 for s in samples if s["default"]), 1, "默认只能有一个")
+        self.assertEqual(samples[0]["url"], f"/h5/assets/{sim.DEFAULT_SAMPLE}", sim.DEFAULT_SAMPLE)
+        self.assertTrue(os.path.isfile(os.path.join(sim.DEMO_DIR, "assets", sim.DEFAULT_SAMPLE)))
+        h5 = pathlib.Path(sim.DEMO_DIR, "index.html").read_text(encoding="utf-8")
+        self.assertIn(f"assets/{sim.DEFAULT_SAMPLE}", h5,
+                      "H5 的预置画面与后端那个常量漂开了 —— 两处会显示不同的图")
+        self.assertNotIn("三目-路口", h5.split("const DEVICES")[1].split("};")[0],
+                         "H5 里不该再留第二个预置机位（11-26 定的：一张默认图 + 一个上传按钮）")
 
     async def test_region_limits_come_from_the_same_two_constants(self) -> None:
         """区域那两格的数只有一处出处：``alarm_core.REGION_LIMIT`` / ``REGION_NAME_MAX_CHARS``。

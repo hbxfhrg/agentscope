@@ -501,12 +501,13 @@ function PushPane({
   catalog, config, setConfig, times, form, setForm, onPush, onPickTime, busy,
   localImg, onPickLocal, onUploadLocal,
 }) {
-  // 抓图来源三种：服务自带的样张（默认，一定能下载到）、本地上传件、宏视给的公网 URL。
+  // 抓图来源三种：服务自带的默认样张（只一张，一定能下载到）、用户上传件、宏视给的公网 URL。
   // 替身剧本这一屏已经没有入口了（后端仍认 perception_stand_in，那是测线与烟测不花钱的
   // 那条路，不是给人点的开关）—— 界面上留一个「不打模型」的按钮，客户点了看到的就不是
   // 产品真实会给的答案，11-24 就为这个绕了一圈。
   const samples = catalog?.sample_images || [];
-  const sample = samples[form.sampleIndex] || samples[0] || null;
+  // 只留一张默认图（11-26 他定的：不要双目三目两个按钮，一张默认图 + 一个上传按钮）
+  const sample = samples[0] || null;
   const usingSample = form.imageSource === "sample" && !!sample;
   const local = form.imageSource === "local";
   // 尺寸闸的数只有一处权威（common/uploads.MAX_IMAGE_BYTES），随剧本清单现读带过来；
@@ -526,7 +527,7 @@ function PushPane({
           <Chip text="服务自带样张" on={usingSample} tone={C.blue}
             title="本服务 /h5/assets 下的真实宏视抓图：模型侧一定下载得到，尺寸也现读带过去 —— 联调前先拿它跑通"
             onClick={() => setForm({ ...form, imageSource: "sample" })} />
-          <Chip text="本地图片" on={local} tone={C.blue}
+          <Chip text="上传图片" on={local} tone={C.blue}
             title="选一张本机抓图传进服务，按上传件内联送模型 —— 不需要公网地址"
             onClick={() => setForm({ ...form, imageSource: "local" })} />
           <Chip text="公网 URL" on={form.imageSource === "url"} tone={C.blue}
@@ -535,20 +536,12 @@ function PushPane({
         </div>
       </Field>
       {usingSample ? (
-            <Field label={`样张（${samples.length} 张，清单由服务现读）`}>
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                {samples.map((s, i) => (
-                  <Chip key={s.url}
-                    text={`${s.label}　${s.width || "?"}×${s.height || "?"}`}
-                    on={(form.sampleIndex || 0) === i} tone={C.blue}
-                    title={s.url}
-                    onClick={() => setForm({ ...form, sampleIndex: i })} />
-                ))}
-              </div>
-              <div style={{ ...hint, marginTop: 6 }}>
-                {`这条报警会带 image_url=${sample.url}，并把 image_width/height 填成 ${sample.width}×${sample.height}`
-                  + "（那两个数原样回显，前端换算像素框就靠它）。要试几何区域框选请用「本地图片」——"
-                  + "候选识别认的是上传件 file_id。"}
+            <Field label="默认样张（服务自带那一张，清单由服务现读）">
+              <div style={{ ...hint }}>
+                {`${sample?.label || "清单还在读…"}　${sample?.width || "?"}×${sample?.height || "?"}`
+                  + ` · 这条报警会带 image_url=${sample?.url || "?"}，并把 image_width/height 填成`
+                  + ` ${sample?.width || "?"}×${sample?.height || "?"}（那两个数原样回显，前端换算像素框就靠它）。`
+                  + "要试几何区域框选请用「上传图片」——候选识别认的是上传件 file_id。"}
               </div>
             </Field>
           ) : local ? (
@@ -769,7 +762,7 @@ export default function AlarmSim() {
   const [detail, setDetail] = useState(null);
   const [layerErr, setLayerErr] = useState("");
   const [form, setForm] = useState({
-    imageSource: "sample", sampleIndex: 0, imageUrl: "", capturedAt: "",
+    imageSource: "sample", imageUrl: "", capturedAt: "",
     eventId: `sim-${shortId()}`, async: false,
   });
   // 本地抓图这一路：选中的 File 与上传回执单独放，切回公网 URL 再切回来不用重传。
@@ -866,7 +859,7 @@ export default function AlarmSim() {
   const pushAlarm = useCallback(async () => {
     const source = form.imageSource;
     const samples = catalog?.sample_images || [];
-    const sample = samples[form.sampleIndex || 0] || samples[0];
+    const sample = samples[0];
     const local = source === "local";
     if (local && !localImg.uploaded) {
       setPush({ error: "本地图片还没传进服务：选完图点「传到服务器」，再推这条报警。" });

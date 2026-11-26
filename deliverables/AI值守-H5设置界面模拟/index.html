@@ -99,7 +99,12 @@
   .rbox .hd::before{
     content:""; position:absolute; left:-8px; top:-8px; width:28px; height:28px;
   }
-  .shotcap{display:flex; justify-content:space-between; gap:8px; font-size:11px; color:var(--ink3); margin-top:6px; line-height:1.5;}
+  .shotcap{display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 10px; font-size:11px; color:var(--ink3); margin-top:6px; line-height:1.5;}
+  /* 这两条是 11-26 现场照出来的：flex 行里两个 span 会互相挤，文件名一长（宏视的对象键
+     带 %2F，六十多个字符）右边那句「拖框 = 移动 · 拖角 = 改大小…」就被压成 11px 宽、
+     462px 高的一列竖排字。min-width:0 让长名字自己折行，mode 不参与压缩。 */
+  .shotcap>span:first-child{flex:1 1 100%; min-width:0; overflow-wrap:anywhere;}
+  .shotcap>span:last-child{flex:0 0 auto;}
   /* 推荐卡 */
   .rec{border:1px solid var(--teal-soft); background:linear-gradient(180deg,#f3fbf9,#fff); border-radius:12px; padding:10px;}
   .rec .lab{font-size:13px; font-weight:700; color:var(--teal); margin-bottom:6px;}
@@ -466,7 +471,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-11-26 R15";
+const BUILD = "2026-11-26 R16";
 $("aboutBuild").textContent = BUILD + " —— 本条把 §5.2.4 那一格补上：选完本地图片后真的调一次视觉模型"
   + "（POST /api/ai/regions，图从 uploads/ 取出来内联送给模型），回来的候选区域画成可点选、可拖动、可改名、可删除的框，"
   + "确认后才写进配置。刷新页面重开同一张图不会自动再认一次 —— 那要重新点「识别候选区域」，因为一次识别是真花钱的调用。"
@@ -557,6 +562,9 @@ function renderShot() {
   $("shotImg").src = d.img;
   $("devName").textContent = d.name;
   $("shotCap").textContent = d.cap;
+  // 界面上只显最后一段文件名，整条对象键留在悬停提示里 —— 客户要跟我们核对图的时候，
+  // 他复制这一条就行，不用去翻自己网盘的路径
+  $("shotCap").title = (S.device === "local" && S.local.raw) ? S.local.raw : "";
   $("shotCap").style.color = "";      // 上一次选图失败的红字，回到正常渲染就清掉
   $("devLocal").setAttribute("aria-pressed", String(S.device === "local"));
   // 上传过之后要有一条回得去的路，否则这一屏就卡在客户自己那张图上
@@ -733,8 +741,19 @@ function shotFail(msg) {
   cap.textContent = msg;
   cap.style.color = "#c0392b";
 }
+/* 宏视的对象键长这样：20250606%2F9403%2F94039086%2F94039086_1749186453898.jpeg
+   —— 百分号编码的斜杠 + 一长串目录。界面上要的是「这是哪张图」，不是它的路径，
+   所以先解回真名，再只取最后一段；整条留在 title 里，需要核对时鼠标停上去就看得到。 */
+function shotLabel(name) {
+  let s = String(name || "");
+  try { s = decodeURIComponent(s.replace(/\+/g, "%2B")); } catch (e) { /* 半截百分号就原样显示 */ }
+  const parts = s.split("/");
+  return parts[parts.length - 1] || s;
+}
+
 function useLocalImg(rec, wantAi) {
-  S.local = {img: (rec.base || "") + "/api/upload/" + rec.id, name: rec.name,
+  S.local = {img: (rec.base || "") + "/api/upload/" + rec.id, name: shotLabel(rec.name),
+    raw: String(rec.name || ""),
     size: rec.kb, id: rec.id, uploaded: true, why: ""};
   S.device = "local"; S.customSeq = 0; S.renaming = null;
   // 新画面没有预置候选区；同一张图（同一个 file_id）重开则把上次那批框捡回来

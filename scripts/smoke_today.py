@@ -161,6 +161,26 @@ def main() -> int:
         check(f"七 {name}在登记前就拒", st == 400 and b.get("code") == "FIELD_MISSING",
               f"{st} {str(b.get('error'))[:40]}")
 
+    # 十、先圈范围、再说要盯什么（11-26 那条断层）：圈好的块要跟着这句话进去、回得来，
+    # 而且不能反过来被问一句「你说的是哪块」—— 这两件事只有真打模型才验得出来。
+    if not args.offline:
+        boxes = [{"name": "门口", "bbox": [0.0, 0.2, 0.4, 0.6]},
+                 {"name": "店前", "bbox": [0.1, 0.7, 0.6, 0.95]}]
+        st, b = call(base, "/api/ai/intent", {
+            "message": "有人出现就提醒我", "session_id": f"smoke-{run}-regions",
+            "current": {"scene": "商铺/门店", "regions": boxes,
+                        # 界面会把勾选的块名拼成这句显示文字，一起发过来是常态
+                        "region": "门口、店前"}}, key)
+        d = b.get("data") or {}
+        cfg = d.get("config") or {}
+        got = [r.get("name") for r in (cfg.get("regions") or [])]
+        check("十 圈好的块随这句话进去、回得来，且不被反问「你说的是哪块」",
+              st == 200 and d.get("status") in ("pending_confirm", "clarify")
+              and got == ["门口", "店前"]
+              and "对不上画面" not in str(d.get("reply"))
+              and ("检测范围" in str(d.get("confirm_text")) or d.get("status") == "clarify"),
+              f"{st} {d.get('status')} 块={got} reply={str(d.get('reply'))[:26]}")
+
     # 九、整屏按 lang（真模型，一句话的成本）：11-25 之前泰语请求拿到的追问句/复述句是整句中文
     if not args.offline:
         st, b = call(base, "/api/ai/intent", {"message": "打烊后有人进店提醒我",

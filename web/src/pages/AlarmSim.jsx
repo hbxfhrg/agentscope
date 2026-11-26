@@ -457,9 +457,7 @@ function ConfigPane({ catalog, config, setConfig, saved, receipt }) {
           style={{ ...inputStyle, width: "100%" }}
         />
         <div style={hint}>
-          这一格是一句话提示（原样附加给模型「优先关注该区域」），不过滤任何东西。
-          几何范围用下面这些块表示，配置接口自己不产坐标 —— 坐标只在 ① 那台手机的画面上拉，
-          或在 ③ 上传本地图后由模型给候选。
+          这一格只让模型优先看这儿，不过滤任何东西。几何块在下面列出来。
         </div>
 
         {/* 圈好的框必须在这栏看得见：以前只有一句「已选 N 块」写在旁话里，
@@ -541,7 +539,7 @@ function PushPane({
                 {`${sample?.label || "清单还在读…"}　${sample?.width || "?"}×${sample?.height || "?"}`
                   + ` · 这条报警会带 image_url=${sample?.url || "?"}，并把 image_width/height 填成`
                   + ` ${sample?.width || "?"}×${sample?.height || "?"}（那两个数原样回显，前端换算像素框就靠它）。`
-                  + "要试几何区域框选请用「上传图片」——候选识别认的是上传件 file_id。"}
+                  + "要圈几何块请切到「上传图片」。"}
               </div>
             </Field>
           ) : local ? (
@@ -594,7 +592,7 @@ function PushPane({
             </Field>
           )}
       <div style={{ ...hint, color: C.amber }}>
-        这一屏没有替身分支：每条报警都真打视觉模型，一条要等十几秒、并产生一次真实调用费用。
+        每条报警都真打视觉模型：等十几秒，产生一次真实调用费用。
       </div>
 
       <Field label="什么时候拍的（决定「在不在检测时段内」这一条）">

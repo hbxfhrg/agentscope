@@ -260,9 +260,7 @@
           <span id="shotCap">真实抓图 · 2025-06-06 12:12:55 · 宏视提供</span>
           <span id="shotMode">拖框 = 移动 · 拖角 = 改大小 · 空白处拉 = 新框 · 按住不动 = 改名</span>
         </div>
-        <p class="hint" id="regionHint">框随时可以直接拖、直接拉角改大小，不用先开任何开关；
-      勾上的这几块会跟着你说的每一句话一起发出去（<b>先圈范围、再说要盯什么</b>就是这条顺序）。
-      候选区域需你确认或调整后才生效。</p>
+        <p class="hint" id="regionHint">勾上的这几块，会随你说的每一句话一起发出去。</p>
         <div class="chips" id="regionChips" style="margin-top:8px"></div>
         <div style="margin-top:8px; display:flex; gap:8px;">
           <button class="btn gray sm" id="btnRegionReset">重置候选区域</button>
@@ -276,7 +274,6 @@
         <section class="card">
           <h3><span class="no">1</span>使用场景</h3>
           <div class="chips" id="sceneChips"></div>
-          <p class="hint" id="sceneSrc"></p>
         </section>
 
         <section class="card">
@@ -306,7 +303,7 @@
             <input type="time" id="tEnd" value="08:00" aria-label="结束时间">
           </div>
           <div class="crossday" id="crossHint" hidden></div>
-          <p class="hint">开始晚于结束表示跨天（如 22:00 至次日 08:00）。只说一端的时间（「晚上10点以后」）在自然语言页签里会先追问，不替你补另一端。</p>
+          <p class="hint">开始晚于结束表示跨天（如 22:00 至次日 08:00）。</p>
         </section>
       </div>
 
@@ -319,7 +316,6 @@
         <section class="card">
           <h3><span class="no">1</span>试着说一句</h3>
           <div class="chips" id="exChips"></div>
-          <p class="hint">前两句是需求文档 §3.3.2.2 的原句；「晚上10点以后…」按当前实现会追问结束时间（见待确认清单第 3 条）。</p>
         </section>
         <section class="card">
           <h3><span class="no">2</span>对话</h3>
@@ -412,7 +408,7 @@
         <p class="kv">默认图上<b>图是真的宏视抓图，识别也是真打模型</b>；只有上面那几个候选框是手工标的演示值 —— 要模型给的框请点「上传图片」走一次「识别候选区域」。</p>
         <p class="kv">场景化页签的「保存」只展示契约字段，不写库：场景化保存接口在文档 §7.1 的嵌入表格里，尚未拿到。</p>
                 <div class="divider"></div>
-        <p class="footnote">离线打开（file://）时值域取代码默认，而对话那一屏会直接报「调用失败」——它只有真实接口一条路；选「本地图片」仍会试一次本机服务（http://127.0.0.1:8000），传得进就落 uploads/、传不进只在浏览器内存显示。把本目录放到本机服务下（如 http://127.0.0.1:8000/h5/）即可读真实值域并切换真实接口。配套文档：《AI值守-待宏视确认清单.docx》16 条。</p>
+        <p class="footnote">离线打开（file://）时值域取代码默认，对话那一屏需要本机服务在跑：从 <code>http://127.0.0.1:8000/h5/</code> 打开即可。</p>
         <div style="margin-top:12px"><button class="btn block" data-close="layerAbout">知道了</button></div>
       </div>
     </div>
@@ -471,7 +467,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-11-26 R16";
+const BUILD = "2026-11-26 R17";
 $("aboutBuild").textContent = BUILD + " —— 本条把 §5.2.4 那一格补上：选完本地图片后真的调一次视觉模型"
   + "（POST /api/ai/regions，图从 uploads/ 取出来内联送给模型），回来的候选区域画成可点选、可拖动、可改名、可删除的框，"
   + "确认后才写进配置。刷新页面重开同一张图不会自动再认一次 —— 那要重新点「识别候选区域」，因为一次识别是真花钱的调用。"
@@ -607,12 +603,10 @@ function renderRegionHint() {
     : "重置候选区域";
   if (local) {
     $("regionHint").textContent = S.aiNote
-      || "这张图还没有候选区域：按下面「识别候选区域」让大模型看一次（真的打一次视觉调用，实测约 7 秒），"
-         + "或者在画面空白处按住拉一个框，自己标。";
+      || "这张图还没有候选区域：按下面「识别候选区域」让大模型认一次，或在空白处按住拉一个框。";
     return;
   }
-  $("regionHint").textContent = "预置机位的候选区域是演示值（宏视抓图上手工标的框）。要试真实识别：按「本地图片」"
-    + "选一张图，页面会调一次视觉模型给出候选区域。两种框都可以点选、拖动、改名、删除，确认后才写进配置。";
+  $("regionHint").textContent = "这几块是演示值。要真实识别请上传图片后按「识别候选区域」。";
 }
 function renderRegionChips() {
   const wrap = $("regionChips");
@@ -761,8 +755,7 @@ function useLocalImg(rec, wantAi) {
   S.regions = kept ? kept.regions : [];
   if (kept) S.customSeq = kept.seq || 0;
   S.aiBusy = false; S.hist = [];
-  S.aiNote = kept ? ("这些是这张图上一次框好的候选区域（图没变，没有再调一次大模型）。"
-      + "确认到想要的为止：点一下选中/取消、拖着框挪位置、拖角改大小、空白处拉新框、✎ 改名、× 删除。") : "";
+  S.aiNote = kept ? "这些是上次框好的候选区域（图没变，没有再调一次大模型）。" : "";
   renderShot();
   // 只在「刚选完图」这一趟认一次：刷新页面 restores 同一张图时不能再默默烧一次视觉调用
   if (wantAi) recognizeRegions(rec);
@@ -772,8 +765,8 @@ function useMemoryImg(dataUrl, name, kb, why) {
   S.device = "local"; S.customSeq = 0; S.renaming = null;
   S.regions = [];
   S.aiBusy = false; S.hist = [];
-  S.aiNote = "这张只在浏览器内存里、没进服务的 uploads/，送不去识别区域（"
-    + (why ? "传不进服务：" + why : "离线打开且本机服务没起") + "）；可以在画面空白处按住拉一个框，自己标。";
+  S.aiNote = "这张没进服务的 uploads/，认不了候选区域（"
+      + (why ? why : "服务没起") + "）；可以先上传图片，或在空白处自己拉一个框。";
   renderShot();
   markPick({name, kb, type: "只在浏览器内存"});
 }
@@ -817,9 +810,9 @@ async function recognizeRegions(rec) {
     on: true, ai: true,
   }));
   S.aiNote = S.regions.length
-    ? "大模型看这张图给出 " + S.regions.length + " 个候选区域（真实调用，用时 " + secs
-      + " 秒）。这是 AI 认的，不是你画的 —— 确认到想要的为止：点框选中/取消、拖框挪位置、✎ 改名、× 删除。"
-    : "大模型说这张图切不出可勾选的功能区（用时 " + secs + " 秒）：画面太平整或认不出来。在画面空白处按住自己拉一个框。";
+    ? "大模型认出的 " + S.regions.length + " 个候选区域（用时 " + secs
+      + " 秒）—— 这是 AI 认的，不是你画的，确认到想要的为止。"
+    : "大模型说这张图切不出可勾选的功能区（用时 " + secs + " 秒）：在空白处按住自己拉一个框。";
   renderShot();
 }
 async function uploadImg(f) {
@@ -1009,7 +1002,6 @@ function renderScenes() {
     b.addEventListener("click", () => { S.scene = sc; renderScenes(); renderRecommend(); renderSaveBar(); });
     wrap.appendChild(b);
   });
-  $("sceneSrc").textContent = "场景清单：" + S.valueSrc + "，共 " + S.scenes.length + " 项。";
 }
 function renderRecommend() {
   const box = $("recBox");
@@ -1018,7 +1010,7 @@ function renderRecommend() {
     box.innerHTML = '<div class="empty">场景「' + esc(S.scene) + '」暂无推荐模板，可直接用自然语言描述需求；已有模板的场景：'
       + esc(Object.keys(S.recommend).join("、")) + '。</div>'
       + '<div style="margin-top:8px"><button class="btn ghost sm" id="recToNl">去用一句话设置</button></div>'
-      + '<p class="hint">推荐模板来自后端 RECOMMEND_TABLE（v0 示例），宏视正式场景标签表到位后替换数据源。</p>';
+      + '';
     $("recToNl").addEventListener("click", () => setTab("nl"));
     return;
   }
@@ -1027,7 +1019,7 @@ function renderRecommend() {
     + '<div class="row"><span class="k">勿扰事件</span><span class="taglist">' + rec.mute_events.map(e => '<span class="tg m">' + esc(e) + "</span>").join("") + "</span></div>"
     + '<div class="row"><span class="k">说明</span><span>' + esc(rec.notes) + "</span></div>"
     + '<button class="btn sm" id="recApply">套用推荐</button></div>'
-    + '<p class="hint">套用后仍可逐项调整；推荐只是起点，不是最终配置。</p>';
+    + '<p class="hint">套用后仍可逐项调整。</p>';
   $("recApply").addEventListener("click", () => {
     S.events.forEach(e => S.ev[e] = "off");
     rec.focus_events.forEach(e => { if (e in S.ev) S.ev[e] = "focus"; });
@@ -1136,7 +1128,7 @@ function renderBoundary() {
   $("bScenes").innerHTML = S.scenes.map(s => '<span class="chip small" aria-pressed="false">' + esc(s) + "</span>").join("");
   $("bEvents").innerHTML = S.events.map(s => '<span class="chip small" aria-pressed="false">' + esc(s) + "</span>").join("");
   $("bUnsupported").innerHTML = S.unsupported.map(s => '<div class="empty" style="margin-bottom:6px">' + esc(s) + "</div>").join("");
-  $("bSrc").textContent = "来源：" + S.valueSrc + "。运行期对应设置中心 ALARM_SCENES / ALARM_EVENTS / ALARM_UNSUPPORTED 三个配置项，未配置时用代码默认；宏视确认能支持某类后删一条即可，不改提示词散文。";
+  $("bSrc").textContent = "来源：" + S.valueSrc + "。";
 }
 $("btnBoundary").addEventListener("click", () => { renderBoundary(); openLayer("layerBoundary"); });
 $("btnAbout").addEventListener("click", () => openLayer("layerAbout"));
@@ -1325,8 +1317,7 @@ async function pollTask(i) {
 }
 function renderNlHint() {
   $("nlHint").innerHTML = S.busy ? '<span class="spin"></span>正在理解…（真实接口最长等 60 秒，超时回 task_id）'
-    : "真实接口：会跑模型、在任务表留行；会话 session_id 保持连续，追问之后上一轮抽到的字段会带过来。"
-      + (window.parent !== window ? " 这一屏是被后台嵌进来的：会话号与保存后的配置会同步给外层那两栏。" : "");
+    : "真实接口：会跑模型；会话连续，上一轮抽到的字段会带过来。";
   $("btnSend").disabled = S.busy;
 }
 async function send() {

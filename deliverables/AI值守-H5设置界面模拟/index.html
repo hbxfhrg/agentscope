@@ -196,10 +196,11 @@
   .cfgline{font-size:12px; color:var(--ink2); margin-top:6px; display:flex; flex-wrap:wrap; gap:5px; align-items:center;}
   .optrow{display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;}
   .composer{display:flex; gap:8px; align-items:flex-end; margin-top:4px;}
-  .composer textarea{
+  .composer textarea, .keyrow input{
     flex:1; border:1px solid var(--line); border-radius:11px; padding:9px 10px; font:13.5px/1.5 inherit;
     font-family:inherit; resize:none; height:64px; color:var(--ink); background:var(--card);
   }
+  .keyrow input{height:40px;}
   pre.json{
     background:#10201d; color:#c9e6e0; border-radius:10px; padding:10px; font-size:11.5px; line-height:1.6;
     overflow-x:auto; margin:8px 0 0; font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
@@ -384,6 +385,20 @@
       </div>
     </div>
 
+    <!-- 接口钥匙：单独打开这一屏（没走后台登录）时唯一的进门路，存这台浏览器 -->
+    <div class="layer" id="layerKey" role="dialog" aria-modal="true" aria-label="接口钥匙">
+      <div class="sheet">
+        <header><b>接口钥匙</b><button class="iconbtn" data-close="layerKey">关闭</button></header>
+        <p class="kv" style="margin:0 0 10px">从后台「AI 值守模拟」进来不用填这一格，这一屏会自动带登录态。单独打开这一屏时填一把钥匙（对接资料里给的那串），保存后只存在这台浏览器。</p>
+        <div class="keyrow"><input id="keyInput" type="password" placeholder="qk- 开头的一串" autocomplete="off" aria-label="接口钥匙"></div>
+        <div class="optrow">
+          <button class="btn" style="flex:1" id="btnKeySave">保存</button>
+          <button class="btn gray" id="btnKeyClear">清除</button>
+        </div>
+        <p class="kv" id="keyState" style="margin:10px 0 0"></p>
+      </div>
+    </div>
+
     <!-- 说明弹层 -->
     <div class="layer" id="layerAbout" role="dialog" aria-modal="true" aria-label="说明">
       <div class="sheet full">
@@ -408,8 +423,11 @@
         <p class="kv">默认图上<b>图是真的宏视抓图，识别也是真打模型</b>；只有上面那几个候选框是手工标的演示值 —— 要模型给的框请点「上传图片」走一次「识别候选区域」。</p>
         <p class="kv">场景化页签的「保存」只展示契约字段，不写库：场景化保存接口在文档 §7.1 的嵌入表格里，尚未拿到。</p>
                 <div class="divider"></div>
-        <p class="footnote">离线打开（file://）时值域取代码默认，对话那一屏需要本机服务在跑：从 <code>http://127.0.0.1:8000/h5/</code> 打开即可。</p>
-        <div style="margin-top:12px"><button class="btn block" data-close="layerAbout">知道了</button></div>
+        <p class="footnote">离线打开（file://）时值域取代码默认；对话那一屏要打到接口，得从服务上打开这一屏，或在「接口钥匙」里填一把。</p>
+        <div style="margin-top:12px;display:flex;gap:8px">
+          <button class="btn" style="flex:1" id="btnKeyOpen">接口钥匙</button>
+          <button class="btn gray" style="flex:1" data-close="layerAbout">知道了</button>
+        </div>
       </div>
     </div>
   </div>
@@ -467,11 +485,9 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-11-26 R17";
-$("aboutBuild").textContent = BUILD + " —— 本条把 §5.2.4 那一格补上：选完本地图片后真的调一次视觉模型"
-  + "（POST /api/ai/regions，图从 uploads/ 取出来内联送给模型），回来的候选区域画成可点选、可拖动、可改名、可删除的框，"
-  + "确认后才写进配置。刷新页面重开同一张图不会自动再认一次 —— 那要重新点「识别候选区域」，因为一次识别是真花钱的调用。"
-  + "如果这里的版本不是 R4，说明这个标签页还在跑旧脚本：关掉它、重新打开 index.html（file:// 打开的页面不会自己更新）。";
+const BUILD = "2026-11-26 R18";
+$("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
+  + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
@@ -696,9 +712,23 @@ function readRegions(fileId) {
   return v && v.img === fileId && Array.isArray(v.regions) && v.regions.length ? v : null;
 }
 const svcRoot = () => (location.protocol === "file:" ? LOCAL_SVC : "");
-/* 本机接口全在鉴权壳里：后台同浏览器存过钥匙就顺手带上（本页嵌在模拟页弹层里时同源），
-   没带只会白跑一趟，退回内存那条路。 */
-const authHdr = () => { const k = lsRaw("qc.api_key"); return k ? {"X-API-Key": k} : {}; };
+/* 这一屏的进门路有两条，按顺序取：① 本页「接口钥匙」那一层里自己填的（单独打开这一屏时用）；
+   ② 嵌在后台里、这台浏览器存过入口密钥；③ 11-21 之前那格的旧名。
+   登过后台的浏览器两条都不需要：请求自动带会话 cookie，后端那条门先认 cookie 再认钥匙。 */
+const LS_KEY = "h5.api_key";
+const apiKey = () => lsRaw(LS_KEY) || lsRaw("qc.entry_key") || lsRaw("qc.api_key");
+const authHdr = () => { const k = apiKey(); return k ? {"X-API-Key": k} : {}; };
+/* 钥匙只存这台浏览器，界面上也不回显整串：状态那行只报「存着」和尾四位。 */
+function keyState() {
+  const k = apiKey();
+  $("keyState").textContent = k ? "这台浏览器存着一把：… " + k.slice(-4) : "还没填：这一屏打不到接口。";
+}
+function saveKey() {
+  const v = $("keyInput").value.trim();
+  try { v ? localStorage.setItem(LS_KEY, v) : localStorage.removeItem(LS_KEY); } catch (e) { /* 隐私模式写不了 */ }
+  if (v) closeLayer("layerKey"); else keyState();
+}
+function openKeyLayer() { $("keyInput").value = ""; keyState(); openLayer("layerKey"); }
 
 /* 被后台「AI 值守模拟」嵌在 ① 那一栏里时，把这一屏的两件事交给外层：
    session（会话号，外层推报警时要记在同一行上）与 saved（保存后的那份契约字段，
@@ -1132,6 +1162,7 @@ function renderBoundary() {
 }
 $("btnBoundary").addEventListener("click", () => { renderBoundary(); openLayer("layerBoundary"); });
 $("btnAbout").addEventListener("click", () => openLayer("layerAbout"));
+$("btnKeyOpen").addEventListener("click", () => { closeLayer("layerAbout"); openKeyLayer(); });
 
 /* ---------- 自然语言：例句（真打接口） ---------- */
 const EXAMPLES = [
@@ -1194,6 +1225,7 @@ function renderChat() {
           + '<div class="optrow"><button class="btn sm" data-poll="' + i + '">查询结果</button></div>';
       }
       if (m.code) html += '<div class="cfgline"><span class="tg m">错误码 ' + esc(m.code) + "</span></div>";
+      if (m.needKey) html += '<div class="optrow"><button class="btn sm" data-key="1">填接口钥匙</button></div>';
       html += "</div>";
       div.innerHTML = html;
     }
@@ -1203,6 +1235,7 @@ function renderChat() {
   wrap.querySelectorAll("[data-confirm]").forEach(b => b.addEventListener("click", () => confirmNl(+b.dataset.confirm)));
   wrap.querySelectorAll("[data-edit]").forEach(b => b.addEventListener("click", () => applyToScene(+b.dataset.edit)));
   wrap.querySelectorAll("[data-poll]").forEach(b => b.addEventListener("click", () => pollTask(+b.dataset.poll)));
+  wrap.querySelectorAll("[data-key]").forEach(b => b.addEventListener("click", () => openKeyLayer()));
   $("scroll").scrollTop = $("scroll").scrollHeight;
 }
 function applyToScene(i) {
@@ -1242,13 +1275,29 @@ async function fetchJson(path, opt) {
   // 被嵌在 /h5/ 这类子路径下时，相对路径会落到 /h5/api/…；接口一律挂在根上。
   const url = path.startsWith("/") ? path : "/" + path;
   const r = await fetch(url, opt);
-  return await r.json();
+  let body = null;
+  // 网关页、404 的 HTML 都不是信封：读不出 JSON 也要把状态码报出去，别只剩一句空话
+  try { body = await r.json(); } catch (e) { body = null; }
+  return { http: r.status, body };
 }
-function pickData(j, status) {
-  if (!j || j.ok !== true) {
-    throw new Error((j && (j.error || j.code)) || ("HTTP " + (status || "")));
+/* 失败句只说两件事：这一格为什么没成、点哪里能接着走。
+   后端那句英文 detail 客户看了不知道做什么，所以按状态码翻成一句能动作的话。 */
+function whyFail(http, body) {
+  const detail = body && (body.detail || body.error || body.code);
+  if (!http) return "服务没回话（这台浏览器连不上 " + location.origin + "）";
+  if (http === 401) return "没登录，也没带接口钥匙";
+  if (http === 403) return "这把钥匙不让调这一格" + (detail ? "：" + detail : "");
+  if (http >= 500) return "服务端没接住（" + http + "）";
+  return detail || ("接口回了 " + http);
+}
+function pickData(res) {
+  const body = res && res.body;
+  if (!body || body.ok !== true) {
+    const e = new Error(whyFail(res && res.http, body));
+    e.http = (res && res.http) || 0;
+    throw e;
   }
-  return j.data;
+  return body.data;
 }
 async function api(path, opt) {
   return pickData(await fetchJson(path, opt));
@@ -1267,23 +1316,28 @@ async function sendLive(text, cfgHint, action) {
   if (S.session) body.session_id = S.session;
   if (action) body.action = action;
   try {
-    const j = await fetchJson("api/ai/intent", {method: "POST",
-      // 这一屏只有真实接口一条路，钥匙必须自己带上：本页同源的其它调用都走 authHdr()，
-      // 只有这里以前是漏的 —— 演示脚本还在的时候看不出来（点错也不报错），脚本一删就现形。
+    const res = await fetchJson("api/ai/intent", {method: "POST",
       headers: Object.assign({"Content-Type": "application/json"}, authHdr()),
       body: JSON.stringify(body)});
-    const d = pickData(j);
+    const d = pickData(res);
     S.session = d.session_id || S.session;
     if (d.session_id) postHost("session", {session: d.session_id});
     if (d.status === "saved" && d.config) postHost("saved", {config: d.config});
     const m = {role: "ai", src: "真实接口", status: d.status, reply: d.reply, config: d.config || cfgHint,
       clarify: d.clarify, confirm_text: d.confirm_text, task_id: d.task_id,
       // 返回码在顶层信封那一格（原来在 data.code）；成功码不标出来，界面只在非 SUCCESS 上多一行
-      code: j.code && j.code !== "SUCCESS" ? j.code : null};
+      code: res.body.code && res.body.code !== "SUCCESS" ? res.body.code : null};
     pushMsg(m);
   } catch (e) {
+    if (!$("nlInput").value.trim()) $("nlInput").value = text;   // 话没送出去就别让客户重打
+    // 401 是这一屏唯一会自己撞上的门：登过后台的浏览器自动带会话，单独打开这一屏才要钥匙。
+    // 所以这一条不只报原因，还当场给出口 —— 客户不必去找「钥匙在哪填」。
     pushMsg({role: "ai", src: "真实接口", status: "unsupported", code: "CALL_FAILED",
-      reply: "调用失败：" + e.message + "。这一屏只有真实接口一条路：确认服务在跑（http://127.0.0.1:8000/h5/）、钥匙已填，再重试一次。", config: cfgHint || emptyDraft()});
+      needKey: e.http === 401,
+      reply: "调用失败：" + e.message + "。"
+        + (e.http === 401 ? "点下面「填接口钥匙」，或从后台「AI 值守模拟」进来（那样自动带登录态）。"
+                          : "再重试一次。"),
+      config: cfgHint || emptyDraft()});
   }
   S.busy = false; renderNlHint();
 }
@@ -1330,6 +1384,8 @@ async function send() {
 $("btnSend").addEventListener("click", send);
 $("nlInput").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
 $("btnClearChat").addEventListener("click", () => { S.chat = []; S.session = null; renderChat(); });
+$("btnKeySave").addEventListener("click", saveKey);
+$("btnKeyClear").addEventListener("click", () => { $("keyInput").value = ""; saveKey(); });
 function renderExamples() {
   const wrap = $("exChips");
   wrap.innerHTML = "";
@@ -1386,7 +1442,7 @@ async function boot() {
   if (mk && Date.now() - mk.at < 10 * 60 * 1000) {
     const cap = $("shotCap");
     cap.textContent = cap.textContent + " ｜上次选过：" + mk.name + " · " + mk.kb + " KB"
-      + "（这一张只在浏览器内存里，页面重载过就留不住；本机服务起来后从 http://127.0.0.1:8000/h5/ 打开本页，选图会传进 uploads/ 不再丢）";
+      + "（这一张只在浏览器内存里，页面重载过就留不住；从服务上打开这一屏才留得住）";
     cap.style.color = "#c0392b";
   }
 }

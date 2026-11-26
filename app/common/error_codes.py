@@ -36,6 +36,7 @@
 from typing import Mapping
 
 import httpx
+from urllib.parse import urlparse
 
 from common import sanitize
 
@@ -158,6 +159,36 @@ class AlarmError(RuntimeError):
         return classify_exc(e)
 
 
+def _proxy_hint() -> str:
+    """连接类失败时补一句「这个进程正走代理」——只报主机端口，凭证一位都不出。
+
+    为什么要有这一句：11-26 现场那句 ``All connection attempts failed`` 排查了两轮才找到根因，
+    而它不是网关的问题 —— 由 IDE 的 agent shell 起服务时，那份 ``HTTP_PROXY`` 指向本机一个
+    带会话密钥的代理，**代理活得比服务短**，会话一关每一次模型调用都死在连接阶段。
+    报错本身只说「连不上」，看不出来是「连不上网关」还是「连不上那个代理」；这一句把后者点名，
+    一句就能定性质（``scripts/restart.ps1`` 默认已把这类会话代理摘掉，``-KeepProxy`` 才保留）。
+    """
+    import os
+    for key in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
+        raw = (os.environ.get(key) or "").strip()
+        if not raw:
+            continue
+        try:
+            u = urlparse(raw)
+            host = u.hostname or ""
+            port = f":{u.port}" if u.port else ""
+            # 地址一位都不打印：127.0.0.1 这种会被 :func:`common.sanitize.text` 换成
+            # ``[[IP地址#1]]`` 那种内部占位符（P1 日志脱敏那把尺子扫的就是 IP），
+            # 而对客文案里出现占位符正是这两天在防的那类事。说清「本机/外部」就够定位了。
+            where = "本机" if host in ("127.0.0.1", "localhost", "::1") else "外部"
+            at = f"{where}{port}"
+        except Exception:
+            at = "一个不可解析的地址"
+        return (f"（这个进程正走 {key} 指向的{at}代理；若那是编辑器会话临时起的代理，"
+                f"服务活得比它久就会这样断 —— 重启脚本默认已摘掉这类代理）")
+    return ""
+
+
 def classify_exc(e: Exception) -> AlarmError:
     """把一次模型/网关调用的异常归到码表里，返回 :class:`AlarmError`。
 
@@ -181,7 +212,7 @@ def classify_exc(e: Exception) -> AlarmError:
                           f"模型网关返回 HTTP {e.response.status_code}: {body or e}")
     if isinstance(e, httpx.RequestError):
         return AlarmError(MODEL_CALL_FAILED,
-                          f"请求未送达模型网关（{type(e).__name__}）: {e}")
+                          f"请求未送达模型网关（{type(e).__name__}）: {e}{_proxy_hint()}")
     return AlarmError(MODEL_CALL_FAILED, f"{type(e).__name__}: {e}")
 
 

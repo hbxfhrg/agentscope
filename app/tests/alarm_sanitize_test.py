@@ -291,6 +291,57 @@ class AlarmErrorGateTest(unittest.TestCase):
         self.assertIn("WinError 10061", err.as_text(), "出错原因本身还得说得出，只是不带地址")
 
 
+class ProxyHintTest(unittest.TestCase):
+    """连接类失败要说清「这个进程正走代理」，但地址与凭证一位都不出。
+
+    11-26 那句 ``All connection attempts failed`` 排查花了两轮：真因是服务继承了
+    IDE 会话的 ``HTTP_PROXY``（指向本机一个带会话密钥的临时代理），代理活得比服务短，
+    一断就 every call 死在连接阶段 —— 而报错只说「连不上网关」，看不出是连不上谁。
+    """
+
+    PROXY = "http://qoder:SESSION_SECRET_VALUE@127.0.0.1:59798"
+
+    @contextlib.contextmanager
+    def _with_proxy(self, v):
+        keys = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+        saved = {k: os.environ.get(k) for k in keys}
+        for k in keys:
+            os.environ.pop(k, None)
+        if v is not None:
+            os.environ["HTTP_PROXY"] = v
+        try:
+            yield
+        finally:
+            for k, old in saved.items():
+                if old is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old
+
+    def _msg(self, proxy):
+        import httpx
+        with self._with_proxy(proxy):
+            return ec.classify_exc(httpx.ConnectError("All connection attempts failed")).as_text()
+
+    def test_no_hint_when_no_proxy_is_configured(self):
+        m = self._msg(None)
+        self.assertIn("请求未送达模型网关", m)
+        self.assertNotIn("代理", m, "没配代理却提代理，会把排查带偏")
+
+    def test_the_hint_names_a_loopback_proxy_without_the_address(self):
+        m = self._msg(self.PROXY)
+        self.assertIn("代理", m)
+        self.assertIn("本机", m)
+        self.assertIn("59798", m)
+        self.assertNotIn("127.0.0.1", m, "地址不打印：会被脱敏换成内部占位符，也不该进对客文案")
+        self.assertNotIn("[[", m, "对客文案里出现我方内部占位符就是这两天在防的那类事")
+
+    def test_the_session_credential_never_leaves(self):
+        m = self._msg(self.PROXY)
+        self.assertNotIn("SESSION_SECRET_VALUE", m)
+        self.assertNotIn("qoder:", m)
+
+
 class WorkerLogTest(unittest.TestCase):
     """收口点二：stdout 那几行。"""
 

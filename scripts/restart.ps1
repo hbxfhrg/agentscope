@@ -20,7 +20,8 @@
 #>
 param(
   [int]$Port = 8000,
-  [switch]$Status
+  [switch]$Status,
+  [switch]$KeepProxy
 )
 
 $ErrorActionPreference = "Stop"
@@ -241,6 +242,28 @@ if ($env:NO_PROXY) {
     $env:NO_PROXY = $kept -join ","
     if ($env:no_proxy) { $env:no_proxy = $env:NO_PROXY }
   }
+}
+
+# 同一族的第二个坑（11-26 现场照出来的）：IDE 的 agent 会话会往自己环境里注一条
+# HTTP_PROXY/HTTPS_PROXY（指向 127.0.0.1 上一个带会话密钥的本地代理），由这个 shell 起的
+# 服务就继承了它 —— 于是每一次模型调用都绕那个代理，而**代理活得比服务短**：会话一关、
+# 密钥一换，请求就死在连接阶段，回出来是 MODEL_CALL_FAILED「All connection attempts failed」，
+# 看着像阿里云网关坏了，其实是本机 127.0.0.1 上那个端口没了。同一句需求第二次打就好，
+# 就是这个特征。服务要直连公网网关；真需要代理的部署请显式加 -KeepProxy 并把代理配到服务自己身上。
+if (-not $KeepProxy) {
+  $leaked = @("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy") |
+    Where-Object { (Get-Item "Env:$_" -ErrorAction SilentlyContinue).Value }
+  if ($leaked.Count -gt 0) {
+    $shown = ($leaked | ForEach-Object {
+      $v = (Get-Item "Env:$_").Value
+      # 只报变量名与代理主机，凭证一位都不打印
+      try { "{0}→{1}" -f $_, ([System.Uri]$v).Host } catch { $_ }
+    }) -join ", "
+    Write-Host ("[restart] 这条 shell 带着 IDE 会话的代理，已从服务子进程环境里摘掉：{0}" -f $shown) -ForegroundColor DarkGray
+    $leaked | ForEach-Object { Remove-Item "Env:$_" -ErrorAction SilentlyContinue }
+  }
+} else {
+  Write-Host "[restart] -KeepProxy：服务保留这份代理环境（生产上真需要代理时才这么起）" -ForegroundColor Yellow
 }
 
 $how = Start-Server -Exe $py -ExeArgs @("-u", "main.py") -WorkDir $App -OutLog $outLog -ErrLog $errLog

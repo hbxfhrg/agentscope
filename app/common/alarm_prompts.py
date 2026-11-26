@@ -200,13 +200,13 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
 若存在待澄清问题，用户输入通常是其回答，请据此抽取更新；**这句如果其实是在另说一条需求**
 （挂着「要不要特定时间段？」，用户回的是「有车辆也提醒」），照常按下面那条追加规则把它并进
 清单，不要因为"这不是对这个问题的回答"就把它丢了。
-没提到某一格时那一格原样保留；这句里新增了哪一项，按上面第 6 条那份「完整清单」的写法给全。
+没提到某一格时那一格原样保留；这句里新增了哪一项，按上面第 6 条那份「完整清单」的写法给全。{region_names}
 
 【输出 JSON Schema】只输出 JSON：
 {{"understood": true, "supported": true, "unsupported_reason": "",
   "nearest": "", "gap": "",
   "scene": "{scene_enum}|未提及", "focus_events": [], "mute_events": [],
-  "mute_abstract": false, "time_range": null, "region": null, "summary": ""}}
+  "mute_abstract": false, "time_range": null, "region": null,{region_pick} "summary": ""}}
 time_range 结构：{{"start": "HH:MM", "end": "HH:MM"}} 或 null。
 
 【输出写法】""" + NO_PLACEHOLDER_RULE + """
@@ -303,6 +303,16 @@ ASK_REGION_EN = ("The area you mentioned does not match any location I can recog
                  "'ignore regions' (cover the whole frame), or draw candidate regions "
                  "on the device preview.")
 
+#: 客户圈过块、但这句说法对不上任何一块时问的那一句。
+#: 这一格存在的理由是 11-26 他指出的那条差别：话术说「认得出的位置有：商铺、门店、门口…」
+#: 是在告诉客户「没找到」，而他刚圈的那几块就在屏幕下面一排 —— 那不叫确认。
+#: 候选项本来就把圈好的块排在最前（region_words），是这句问话没跟着走。
+ASK_REGION_BLOCKS = ("你说的这块，我在你圈好的这几块里没认出来是哪一块：{places}。"
+                     "点一下那一块就行，也可以回「不区分区域」（整个画面都管）。")
+ASK_REGION_BLOCKS_EN = ("I could not tell which of the areas you drew this refers to: "
+                        "{places}. Tap that one, or answer 'ignore regions' "
+                        "(cover the whole frame).")
+
 # ---------------------------------------------------------------------------
 # 二、段清单：一个结点有哪些框、各自填什么槽位
 # ---------------------------------------------------------------------------
@@ -365,6 +375,14 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
                   hint="用户说的区域和画面里认得出的位置对不上时问的那句。{places} 是场景"
                        "清单拆出来的位置词，和「值守区域附加句」用的是同一份口径；"
                        "框选候选区域是 /api/ai/regions 的事，这里只负责怎么说。"),
+            _part("ask_region_blocks", "追问：圈过块但对不上是哪一块", _TEMPLATE, "system",
+                  ASK_REGION_BLOCKS, max_chars=500, placeholders=("places",),
+                  hint="客户圈过块、可这句说法对不上任何一块时问的那句。{places} 填**他圈的那几块**"
+                       "的名字（不是场景清单的位置词）—— 候选项里摆的就是这几块，"
+                       "问话不能念另一份清单，那样客户读到的是「没找到」而不是「你要哪个」。"),
+            _part("ask_region_blocks.en", "追问：圈过块但对不上是哪一块（英文）", _TEMPLATE, "system",
+                  ASK_REGION_BLOCKS_EN, max_chars=500, placeholders=("places",),
+                  hint="同一句问话的英文版。{places} 仍是块名原词 —— 候选值同时是回传值。"),
             _part("ask_region_multi", "追问：一句说法撞了好几块", _TEMPLATE, "system",
                   ASK_REGION_MULTI, max_chars=500, placeholders=("places",),
                   hint="客户圈了不止一块，而他这句话同时挨上了其中几块时问的那一句 —— "

@@ -212,6 +212,63 @@ class KindTest(_Clean):
         self.assertEqual(ac.ambiguity_kind(draft(region="沙发区和那块空地", regions=boxes,
                                                  focus_events=["人员出现"])), REGION)
 
+    def test_a_drawn_block_list_is_asked_about_not_the_scene_places(self) -> None:
+        """圈过块之后，这一问只能在「你圈的这几块」里问 —— 问话、候选、点选落库是同一份东西。
+
+        11-26 他指出的那条：客户刚圈完 7 块，说「阳台」对不上，系统回的是
+        「认得出的位置有：商铺、门店、门口…」——那是在告诉客户「没找到」，不是确认。
+        """
+        boxes = [{"name": "室内走廊", "bbox": [0.3, 0.1, 0.5, 0.9]},
+                 {"name": "客厅沙发区", "bbox": [0.01, 0.24, 0.35, 0.42]}]
+        d = draft(region="阳台", regions=boxes, focus_events=["人员出现"])
+        q = ac.ask_question(REGION, "cn", d)
+        self.assertIn("室内走廊、客厅沙发区", q)
+        self.assertIn("点一下", q)
+        self.assertNotIn("认得出的位置有", q, "这句是在说没找到，不是在确认")
+        self.assertNotIn("门口", q, "清单里的位置词不该出现在这一问里")
+        opts = ac.ask_options(REGION, d)
+        self.assertEqual(opts, ["室内走廊", "客厅沙发区", ac.NO_REGION], opts)
+        # 问话摆的每一条都点得下去
+        for o in opts:
+            self.assertIsNotNone(ac.apply_choice(REGION, o, d), o)
+        # 没圈块时仍是原来那句（清单位置词就是认得出的地方，那时没有别的东西可指）
+        plain = draft(region="阳台", focus_events=["人员出现"])
+        self.assertIn("认得出的位置有", ac.ask_question(REGION, "cn", plain))
+        self.assertEqual(ac.ask_options(REGION, plain)[:2], ac.place_words()[:2])
+
+    def test_the_model_picks_the_block_and_code_validates_it(self) -> None:
+        """挑块交给模型，代码只验「这块真存在吗」。
+
+        客户的花样是开放集合，代码的子串规则只能覆盖我们想到的那些说法；
+        但模型造出来的名字一律不认 —— 落进草稿的必须是客户自己圈的那一块的原名，
+        因为几何、回包里的 ``regions[].name``、附加给视觉模型的那句提示靠同一个字符串对上。
+        """
+        boxes = [{"name": "室内走廊", "bbox": [0.3, 0.1, 0.5, 0.9]},
+                 {"name": "客厅沙发区", "bbox": [0.01, 0.24, 0.35, 0.42]}]
+        base = draft(regions=boxes)
+        d = ac.merge_draft(base, {"region": "靠窗那条走道", "region_choice": ["室内走廊"]})
+        self.assertEqual(d["region"], "室内走廊")
+        self.assertEqual(ac.ambiguity_kind(dict(d, focus_events=["人员出现"])), "")
+        # 造出来的名字不认：退回原话那条路，认不出就还是问一句
+        d2 = ac.merge_draft(base, {"region": "阳台", "region_choice": ["阳台"]})
+        self.assertEqual(d2["region"], "阳台")
+        self.assertEqual(ac.ambiguity_kind(dict(d2, focus_events=["人员出现"])), REGION)
+        # 说到两块就落两块，不再反问「是哪一块」
+        d3 = ac.merge_draft(base, {"region": "沙发和走道都要", "region_choice": ["客厅沙发区", "室内走廊"]})
+        self.assertEqual(d3["region"], "客厅沙发区、室内走廊")
+        self.assertEqual(ac.ambiguity_kind(dict(d3, focus_events=["人员出现"])), "")
+
+    def test_the_pick_only_appears_when_blocks_are_drawn(self) -> None:
+        """没圈块时正文一个字节都不多：这一格是随圈随到的，不是常驻提示词。"""
+        plain = ac._intent_system(ac.draft_default(), None)
+        self.assertNotIn("region_choice", plain)
+        self.assertNotIn("客户在这张画面上圈好的块", plain)
+        boxes = [{"name": "室内走廊", "bbox": [0.3, 0.1, 0.5, 0.9]}]
+        with_boxes = ac._intent_system(ac.merge_draft(ac.draft_default(), {"regions": boxes}), None)
+        self.assertIn('"region_choice": []', with_boxes)
+        self.assertIn("室内走廊", with_boxes)
+        self.assertLess(len(with_boxes) - len(plain), 220, "几块名字不该把正文撑大")
+
     def test_a_finished_draft_asks_nothing(self):
         self.assertEqual(ac.ambiguity_kind(draft()), "")
 

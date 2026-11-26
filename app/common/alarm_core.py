@@ -845,6 +845,39 @@ def _detail_shape(lang: str | None) -> str:
 
 
 
+def _region_pick_rule(draft: dict) -> str:
+    """把客户圈好的那几块**只给名字**让模型挑一块。
+
+    为什么这一环换成模型：客户的花样是开放集合（「靠窗那条走道」「沙发那块」「吃饭的地方」），
+    代码的子串规则只能覆盖我们想到的那些说法 —— 11-26 两条实测就是证据：块名被指示词表剥坏、
+    时间词粘在位置上。这里不给坐标（模型读不懂 0~1 的数），只给名字，且**代码照样验**：
+    写进 region_choice 的名字必须在客户圈的那几块里，造出来的一律不认。
+    没圈块时这两格整个不给，正文逐字节不变。
+    """
+    names = drawn_region_names(draft)
+    if not names:
+        return ""
+    return ("\n客户在这张画面上圈好的块（只能从这几块里选，别自己造名字）：" + "、".join(names)
+            + "\n这句话指的是其中哪一块，就把那一块的**原名一字不差**写进 region_choice；"
+              "说到几块就写几块；哪一块都不是、或这句根本没提位置，给空数组。"
+              "region 那一格仍照用户自己的说法写，不要换成块名。")
+
+
+def _region_pick_field(draft: dict) -> str:
+    return ' "region_choice": [],' if drawn_region_names(draft) else ""
+
+
+def _picked_regions(ext: dict, draft: dict) -> list[str]:
+    """模型挑的那几块，只留真存在的（造出来的名字不认，也不报错——退回代码那条路）。"""
+    boxes = drawn_region_names(draft)
+    out: list[str] = []
+    for raw in ext.get("region_choice") or []:
+        name = str(raw or "").strip()
+        if name in boxes and name not in out:
+            out.append(name)
+    return out
+
+
 def _intent_system(draft: dict | None, pending: Any, lang: str = "") -> str:
     """把设置中心那三份清单和会话状态填进「意图理解正文」。
 
@@ -862,7 +895,9 @@ def _intent_system(draft: dict | None, pending: Any, lang: str = "") -> str:
                    scene_enum="|".join(supported_scenes()),
                    draft=_prompt_draft(draft or draft_default()),
                    pending="None" if pending is None else pending,
-                   label_shape=_label_shape(lang))
+                   label_shape=_label_shape(lang),
+                   region_names=_region_pick_rule(draft or draft_default()),
+                   region_pick=_region_pick_field(draft or draft_default()))
     return f"{body}{lang_rule(lang)}"
 
 
@@ -1270,8 +1305,12 @@ def merge_draft(draft: dict, ext: dict) -> dict:
         # 与候选区域、接口二入参同一把尺子（bbox 归一、同名去重、截到 REGION_LIMIT）：
         # 客户在界面上圈的框和模型识别出来的框，从这里开始是同一个形状
         draft["regions"] = validate_regions({"regions": ext.get("regions") or []})
-    if ext.get("region"):
-        # 按 :data:`REGION_HINT_MAX_CHARS` 截齐：这一句只是给模型的提示，截掉的部分
+    picked = _picked_regions(ext, draft)
+    if picked:
+        # 模型挑中的就是客户自己起的那几块名，直接落原名（截齐仍按同一把尺子）
+        draft["region"] = "、".join(picked)[:REGION_HINT_MAX_CHARS]
+    elif ext.get("region"):
+        # 挑不出才退回代码的子串规则；这一句只是给模型的提示，截掉的部分
         # 在确认文案里也一并看不到，不会出现「屏上写的和存的不是一份」
         said = str(ext["region"])[:REGION_HINT_MAX_CHARS]
         # 认得出是哪一块就换成那一块的原名（「步行通道」→「广场步行通道」）：这一句要原样
@@ -1363,6 +1402,8 @@ ASK_EVENTS = "ask_events"
 ASK_REGION = "ask_region"
 #: 说法同时挨上好几块时问的那一句：不是「你说的是哪儿」，是「你圈的那几块里是哪一块」
 ASK_REGION_MULTI = "ask_region_multi"
+#: 同一问的另一种说法：客户圈过块、但这句对不上任何一块时用的那一格（见 ask_question）
+ASK_REGION_BLOCKS = "ask_region_blocks"
 #: 点选里的「就这样、不用管」两条：它们是一次合法表态，不是「用户没答」
 NO_REGION = "不区分区域（整个画面都管）"
 #: 问句那一屏给的唯一候选：点了就取消这一轮，什么都不存。
@@ -1736,6 +1777,14 @@ def ask_question(kind: str, lang: str = "", draft: dict | None = None) -> str:
                     hit.append(w)
         if hit:
             names["places"] = hit
+    if kind == ASK_REGION and draft is not None:
+        # 客户圈过块，这一问就只能在**他圈的那几块**里问。念场景清单的位置词是在告诉客户
+        # 「没找到」，而候选项里摆的本来就是那几块 —— 问话与候选不是同一份东西，
+        # 客户读到的是两句不同的话，这一问就成了死信（11-26 他照出来的那条）。
+        boxes = drawn_region_names(draft)
+        if boxes:
+            kind = ASK_REGION_BLOCKS
+            names["places"] = boxes
     values = _ask_values(lang, names)
     if base_lang(lang_of(lang)) == "en":
         en = ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, f"{kind}.en", **values)
@@ -1761,8 +1810,11 @@ def ask_options(kind: str, draft: dict) -> list[str]:
                  if draft.get("scene") in RECOMMEND_TABLE else [])
         return heads + supported_events()
     if kind == ASK_REGION:
-        # 客户自己圈的块排最前：他刚画完，候选里却只有清单上那些词，看着就像没听见
-        return region_words(draft) + [NO_REGION]
+        boxes = drawn_region_names(draft)
+        # 圈过块就只摆那几块 —— 问话说的是「你圈的这几块里是哪一块」，候选就不能再混进
+        # 清单的位置词，否则一句 7 块、下面 21 个按钮，客户对不上号。
+        # 没圈过块才摆清单里的位置词（那时它们才是认得出的地方）。
+        return (boxes + [NO_REGION]) if boxes else (region_words(draft) + [NO_REGION])
     if kind == ASK_REGION_MULTI:
         # 撞了几块就把那几块摆出来，别把整个清单再念一遍 —— 客户刚才说的就是这些里的某一块
         hit: list[str] = []

@@ -240,7 +240,7 @@
       <button class="iconbtn" id="btnAbout">说明</button>
     </header>
     <div class="tabs" role="tablist">
-      <button role="tab" id="tabScene" aria-selected="true">按场景设置</button>
+      <button role="tab" id="tabScene" aria-selected="true">按区域设置</button>
       <button role="tab" id="tabNl" aria-selected="false">用一句话设置</button>
     </div>
 
@@ -270,20 +270,10 @@
         </div>
       </section>
 
-      <!-- 页签一：场景化 -->
+      <!-- 页签一：按区域设置（区域在上面的画面卡里圈，场景降到最后、可选） -->
       <div id="paneScene">
         <section class="card">
-          <h3><span class="no">1</span>使用场景</h3>
-          <div class="chips" id="sceneChips"></div>
-        </section>
-
-        <section class="card">
-          <h3><span class="no">2</span>该场景的推荐配置</h3>
-          <div id="recBox"></div>
-        </section>
-
-        <section class="card">
-          <h3><span class="no">3</span>事件开关</h3>
+          <h3><span class="no">1</span>事件开关</h3>
           <div id="eventRows"></div>
           <div class="switchrow">
             <span class="name">环境干扰不提醒<br><span style="font-size:11px;color:var(--ink3)">镜头起雾、反光、风吹晃动等，画面没有有效目标时不提醒</span></span>
@@ -293,7 +283,7 @@
         </section>
 
         <section class="card">
-          <h3><span class="no">4</span>检测时间</h3>
+          <h3><span class="no">2</span>检测时间</h3>
           <div class="switchrow" style="padding-top:0">
             <span class="name">全天检测</span>
             <button class="sw" id="swAllDay" role="switch" aria-checked="true" aria-label="全天检测"></button>
@@ -306,6 +296,18 @@
           <div class="crossday" id="crossHint" hidden></div>
           <p class="hint">开始晚于结束表示跨天（如 22:00 至次日 08:00）。</p>
         </section>
+
+        <section class="card">
+          <h3><span class="no">3</span>使用场景（可选）</h3>
+          <div class="chips" id="sceneChips"></div>
+          <p class="hint" style="margin:8px 0 0">选一个可以一次把关注/勿扰按这个场景的常用配配好；不选也行，上面配好的照旧。</p>
+        </section>
+
+        <section class="card">
+          <h3><span class="no">4</span>该场景的推荐配置</h3>
+          <div id="recBox"></div>
+        </section>
+
       </div>
 
       <!-- 页签二：自然语言 -->
@@ -407,7 +409,7 @@
         <p class="kv" id="aboutBuild"></p>
         <div class="divider"></div>
         <div class="kv"><b>覆盖的需求</b></div>
-        <p class="kv">§3.3.1 场景化：选场景 → 看推荐 → 调推荐结果 / 检测时间 / 检测区域 → 确认保存。</p>
+        <p class="kv">§3.3.1 场景化：圈检测区域 → 调事件开关 / 检测时间 →（可选）选场景带出推荐配置 → 确认保存。</p>
         <p class="kv">§3.3.2 自然语言：A 支持且明确 → 结构化 + 复述 + 确认；B 超出边界 → 提示修改并给原因，不强行转换；C 有歧义 → 追问补全。<b>时间上有两种现在不再追问</b>：只说代称（「打烊后」「上班时间」）按宏视那张默认值表先填上并在复述里说出来；说「8-10不要提醒」这类被排除的时段，填的是它的<b>补集</b>（那两小时之外才提醒），复述里同样写明。两种都判不准时才反问你。</p>
         <p class="kv">§5.2.4 区域兜底：AI 识别候选区域 → 用户确认 / 调整 → 保存。</p>
         <div class="divider"></div>
@@ -421,7 +423,7 @@
         <div class="divider"></div>
         <div class="kv"><b>哪些是模拟</b></div>
         <p class="kv">默认图上<b>图是真的宏视抓图，识别也是真打模型</b>；只有上面那几个候选框是手工标的演示值 —— 要模型给的框请点「上传图片」走一次「识别候选区域」。</p>
-        <p class="kv">场景化页签的「保存」只展示契约字段，不写库：场景化保存接口在文档 §7.1 的嵌入表格里，尚未拿到。</p>
+        <p class="kv">「保存」只展示将要写入的契约字段，不写库：配置写库接口在文档 §7.1 的嵌入表格里，尚未拿到。</p>
                 <div class="divider"></div>
         <p class="footnote">离线打开（file://）时值域取代码默认；对话那一屏要打到接口，得从服务上打开这一屏，或在「接口钥匙」里填一把。</p>
         <div style="margin-top:12px;display:flex;gap:8px">
@@ -476,7 +478,7 @@ const S = {
   device: "a", regions: JSON.parse(JSON.stringify(DEVICES.a.regions)),
   customSeq: 0, renaming: null, hist: [],
   local: {img: "", name: ""}, aiNote: "", aiBusy: false,
-  scene: "商铺/门店",
+  scene: "未提及",
   ev: {}, abstract: false, allDay: true, tStart: "22:00", tEnd: "08:00",
   tab: "scene",
   session: null, chat: [], busy: false,
@@ -486,7 +488,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-11-26 R21";
+const BUILD = "2026-11-26 R22";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1026,17 +1028,28 @@ $("btnRegionNone").addEventListener("click", () => { S.regions.forEach(r => r.on
 function renderScenes() {
   const wrap = $("sceneChips");
   wrap.innerHTML = "";
+  const pick = sc => { S.scene = sc; renderScenes(); renderRecommend(); renderSaveBar(); };
   S.scenes.forEach(sc => {
     const b = document.createElement("button");
     b.className = "chip"; b.textContent = sc;
     b.setAttribute("aria-pressed", String(sc === S.scene));
-    b.addEventListener("click", () => { S.scene = sc; renderScenes(); renderRecommend(); renderSaveBar(); });
+    b.addEventListener("click", () => pick(sc));
     wrap.appendChild(b);
   });
+  const none = document.createElement("button");
+  none.className = "chip"; none.textContent = "不指定场景";
+  none.setAttribute("aria-pressed", String(S.scene === "未提及"));
+  none.addEventListener("click", () => pick("未提及"));
+  wrap.appendChild(none);
 }
 function renderRecommend() {
   const box = $("recBox");
   const rec = S.recommend[S.scene];
+  if (S.scene === "未提及") {
+    // 场景是可选的一格，不是没填完：这一屏不摆一句像报错的话，也不催用户去另一个页签
+    box.innerHTML = '<div class="empty">没选场景 —— 上面配好的就是最终配置。</div>';
+    return;
+  }
   if (!rec) {
     box.innerHTML = '<div class="empty">场景「' + esc(S.scene) + '」暂无推荐模板，可直接用自然语言描述需求；已有模板的场景：'
       + esc(Object.keys(S.recommend).join("、")) + '。</div>'
@@ -1117,7 +1130,7 @@ $("btnSave").addEventListener("click", () => {
   $("layerSaved").querySelector("header b").textContent = "已保存";
   $("saveRestate").textContent = restate(d);
   $("saveJson").textContent = JSON.stringify(d, null, 2);
-  $("saveNote").textContent = "模拟保存：场景化配置的写库接口在需求文档 §7.1 的嵌入表格中，尚未拿到；此处只展示将写入的契约字段（scene / focus_events / mute_events / mute_abstract / time_range / region / regions）。time_range 只填 start / end 两个钟点，且两位小时、两位分钟都要写满（跨天由「起点晚于终点」表示，我方在返回里补一格 cross_day 供界面直接渲染，APP 不必填、回传了也不参与判定）。region 与 regions 是同一件事的两种写法：前者是一句话提示，后者是勾选区域的几何框（bbox = [x1,y1,x2,y2]，按拼接整图 0~1 归一化，最多 8 块）；regions 只用来告诉我们每个目标落在哪块区域里，不参与任何过滤，是否推送由宏视规则引擎判断。";
+  $("saveNote").textContent = "模拟保存：配置写库接口在需求文档 §7.1 的嵌入表格中，尚未拿到；此处只展示将写入的契约字段（scene / focus_events / mute_events / mute_abstract / time_range / region / regions）。time_range 只填 start / end 两个钟点，且两位小时、两位分钟都要写满（跨天由「起点晚于终点」表示，我方在返回里补一格 cross_day 供界面直接渲染，APP 不必填、回传了也不参与判定）。region 与 regions 是同一件事的两种写法：前者是一句话提示，后者是勾选区域的几何框（bbox = [x1,y1,x2,y2]，按拼接整图 0~1 归一化，最多 8 块）；regions 只用来告诉我们每个目标落在哪块区域里，不参与任何过滤，是否推送由宏视规则引擎判断。";
   openLayer("layerSave");
 });
 $("btnConfirmSave").addEventListener("click", () => {
@@ -1223,7 +1236,7 @@ function renderChat() {
       }
       if (st === "pending_confirm") {
         html += '<div class="optrow"><button class="btn sm" data-confirm="' + i + '">确认保存</button>'
-          + '<button class="btn gray sm" data-edit="' + i + '">改用场景化调整</button></div>';
+          + '<button class="btn gray sm" data-edit="' + i + '">逐项调整</button></div>';
       }
       if (st === "running" && m.task_id) {
         html += '<div class="cfgline"><span class="tg m">task_id ' + esc(m.task_id) + "</span></div>"
@@ -1455,7 +1468,7 @@ async function boot() {
           rec.forEach(r => { S.recommend[r.scene] = r; });
         }
       } catch (e) { /* 推荐读不到就保留默认表，界面已标注来源 */ }
-      if (!S.scenes.includes(S.scene)) S.scene = S.scenes[0];
+      if (S.scene !== "未提及" && !S.scenes.includes(S.scene)) S.scene = "未提及";
     } catch (e) {
       S.live = false;
       S.valueSrc = "演示值域（代码默认，服务不可达）";

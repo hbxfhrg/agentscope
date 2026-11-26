@@ -354,6 +354,75 @@ def ui_text(key: str, lang: str = "") -> str:
     return row.get(code) or row[base_lang(code)] or row["zh"]
 
 
+#: 归因句（``business_reason``）的句子表。这一格是客户在推送和手机上直接读的那句话，
+#: 属于对客文字，所以和 ``UI_TEXTS`` 同样按 lang 取底稿。
+#: 11-26 之前这几句是硬编在 :func:`match` 里的中文字面量，只有依据句和疑似句有英文分支，
+#: 于是 ``lang=en`` 拿到的是「命中重点关注事件：人员经过 (basis: …)」这种中文主干配英文括弧
+#: （真机实测，同一张双目图）。底稿仍只有中英两份：非中英由 :func:`localize_screen` 改写成
+#: 本屏那门语言，改写不过关时留下一句英文 —— 整句英文读得懂，混排两种语言读不懂。
+#: 中文那一份逐字保持原样：正文基线与契约测线钉的就是这些句子。
+REASON_TEXTS = {
+    "list_sep": {"zh": "、", "en": ", "},
+    "sep_mute": {"zh": "；同时", "en": "; also "},
+    "sep_window": {"zh": "；", "en": "; "},
+    "unnamed": {"zh": "未命名区域", "en": "unnamed areas"},
+    "no_target": {
+        "zh": "画面无有价值目标或有效事件（勿扰兜底）",
+        "en": "No useful subject or event in this frame (do-not-disturb fallback).",
+    },
+    "no_target_abstract": {
+        "zh": "按你设置的环境类勿扰：画面无有价值目标或有效事件，不提醒",
+        "en": "Per your environment-type do-not-disturb rule: no useful subject or "
+             "event in this frame, so no alert.",
+    },
+    "focus_hit": {
+        "zh": "命中重点关注事件：{labels}",
+        "en": "Matched watch events: {labels}",
+    },
+    "mute_hit": {
+        "zh": "命中勿扰事件：{labels}",
+        "en": "Matched do-not-disturb events: {labels}",
+    },
+    "window_out": {
+        "zh": "拍摄时间不在检测时间段内（{tr}）",
+        "en": "The capture time is outside the monitored window ({tr}).",
+    },
+    "window_out_clause": {
+        "zh": "拍摄时间不在检测时间段内（{tr}）",
+        "en": "the capture time is outside the monitored window ({tr})",
+    },
+    "not_matched": {
+        "zh": "未命中任何重点关注事件",
+        "en": "No watch event matched.",
+    },
+    "no_focus_cfg": {
+        "zh": "未配置关注事件，画面存在有效目标",
+        "en": "No watch events are configured, but this frame has a useful subject.",
+    },
+    "by_hongshi": {
+        "zh": "。是否提醒由宏视规则引擎判定",
+        "en": ". Whether an alert is sent is decided by the Hongshi rule engine.",
+    },
+    "region_all_outside": {
+        "zh": "；本帧 {n} 个目标都在你框的区域外（{names}）",
+        "en": "; all {n} subjects in this frame are outside the areas you marked "
+             "({names})",
+    },
+    "region_split": {
+        "zh": "；区域内外：框内 {n_in} 个、框外 {n_out} 个",
+        "en": "; inside the marked areas: {n_in}, outside: {n_out}",
+    },
+}
+
+
+def reason_text(key: str, lang: str = "", **fmt) -> str:
+    """归因句的一句，按 lang 取底稿（清单外落英文，同 :func:`ui_text` 那条兜底）。"""
+    row = REASON_TEXTS[key]
+    code = lang_of(lang)
+    tpl = row.get(code) or row[base_lang(code)] or row["zh"]
+    return tpl.format(**fmt) if fmt else tpl
+
+
 # ---------------------------------------------------------------------------
 # 整屏本地化（11-25）：给客户看的那一屏跟着 lang 走，落库的取值一个字不动
 # ---------------------------------------------------------------------------
@@ -501,7 +570,7 @@ def _tr_clocks(cfg: dict) -> set[tuple[int, int]]:
 
 
 def _line_ok(text, lang: str, want: set[tuple[int, int]], source: str,
-             *, name: bool = False) -> str:
+             *, name: bool = False, quote: bool = False) -> str:
     """这一句能不能发给客户。
 
     清单外的码（``LANG_WRITING`` 里没有）不校验「用的是什么文字」—— 我们不知道该拿哪把尺子，
@@ -531,9 +600,17 @@ def _line_ok(text, lang: str, want: set[tuple[int, int]], source: str,
         if not _clocks_match(text, want):
             return f"钟点与 config 不一致 {sorted(_clock_pairs(text))} ∉ {sorted(want)}"
         return ""
-    if lang not in HAN_OK_LANGS and "han" in kinds:
+    if lang not in HAN_OK_LANGS and "han" in kinds and not (quote and set(allow) - {"latin"}):
         return "出现中文"          # 汉字单独一句：日志里这两种说法要能分开看
-    foreign = kinds - set(allow)
+    # ``quote=True`` 是归因句那一路：句子里念的是**用户自己写的规则原文**（``focus_hit`` 收的
+    # 就是他配的那个词，11-23 定的口径「他配的是什么就看到什么」），中文规则配外语屏时那一截
+    # 本来就该是汉字 —— 按「不许汉字」判会把每一条都退回英文，等于这一刀白做。
+    # 所以那种句子改判「有没有出现本族文字」：整句没翻时本族文字一个都没有，照样拦得住。
+    # 只有拉丁文字的语言（越南语、印尼语、西班牙语）没有别的本族尺子，仍按「不许汉字」判。
+    native = set(allow) - {"latin"}
+    if quote and native and not kinds & native:
+        return f"没出现{'/'.join(sorted(native))}"
+    foreign = kinds - set(allow) - ({"han"} if quote and native else set())
     if foreign:
         return f"混进{'/'.join(sorted(foreign))}"
     if not name and text.strip() == str(source or "").strip():
@@ -565,7 +642,7 @@ def _screen_lines(payload: dict) -> dict[str, Any]:
     ``config``、``clarify.options``（回传键）、``display`` 的规范值都不在这份里。
     """
     out: dict[str, Any] = {}
-    for key in ("note", "confirm_text"):
+    for key in ("note", "confirm_text", "business_reason"):
         if payload.get(key):
             out[key] = str(payload[key])
     cl = payload.get("clarify") or {}
@@ -597,7 +674,8 @@ def _screen_lines(payload: dict) -> dict[str, Any]:
 
 async def localize_screen(payload: dict, lang: str, *, usage_out: dict | None = None,
                           model: str | None = None, enable_thinking: bool | None = None,
-                          fallback: str | None = None) -> dict:
+                          fallback: str | None = None,
+                          config: dict | None = None) -> dict:
     """把这一屏的程序文案改写成 ``lang``，只替换校验得过的那几格，其余原样留着。
 
     只在 :func:`needs_localize` 为真时调用。**最多两次**：第一次哪几句不合格，就把那几句
@@ -621,7 +699,9 @@ async def localize_screen(payload: dict, lang: str, *, usage_out: dict | None = 
             lines["reply"] = r
     if code in NO_LOCALIZE_LANGS or not lines:
         return payload
-    cfg = payload.get("config") or {}
+    # 接口一的那一屏把 config 带在 payload 里；接口二的对客出口只有判定结果，
+    # 钟点那份在调用入参里，所以给它留一个显式入口（11-26 加）。
+    cfg = config if config is not None else (payload.get("config") or {})
     want = _tr_clocks(cfg)
     allow, name = LANG_WRITING.get(code, ((), code))
     label = name or lang_label(code)
@@ -690,11 +770,13 @@ def _apply_lines(out: dict, got: dict, lines: dict, code: str,
     """
     out = dict(out)
     dropped: list[str] = []
-    for key in ("note", "confirm_text"):
+    for key in ("note", "confirm_text", "business_reason"):
         src = lines.get(key)
         if src is None:
             continue
-        why = _line_ok(got.get(key), code, want, src)
+        # 归因句里念的是用户自己写的规则原文，允许那一截是汉字（判据见 :func:`_line_ok`）
+        why = _line_ok(got.get(key), code, want, src,
+                       quote=(key == "business_reason"))
         if why:
             dropped.append(f"{key}:{why}")
         else:
@@ -2711,35 +2793,37 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     tr = cfg.get("time_range") or {}
     # 括弧里放时段：这句会拼成「…不在检测时间段 当天 22:00 至次日 08:00 内」那种两个「内」叠在一起
     # 的读法，跨天串本身已经带了「当天」。
-    out_of_window = f"拍摄时间不在检测时间段内（{tr_text(tr)}）"
-    mute_text = (f"命中勿扰事件：{'、'.join(mute_hit)}"
-                 f"{_basis_suffix(mute_hit, mute_basis, lang)}")
+    lsep = reason_text("list_sep", lang)
+    window = reason_text("window_out", lang, tr=tr_text(tr, lang))
+    window_clause = reason_text("window_out_clause", lang, tr=tr_text(tr, lang))
+    mute_text = (reason_text("mute_hit", lang, labels=lsep.join(mute_hit))
+                 + _basis_suffix(mute_hit, mute_basis, lang))
 
     if not perception.get("has_valuable_target"):
         # 文档 5.2.4.2 第二类勿扰落在这一格：用户说「起雾/反光/风吹草动别提醒」，意思是
         # 「画面里没有有价值的目标就别告警」，不是「有目标也压掉」。所以它只改归因、
         # 不改判定 —— 真有人在镜头里，勾了这一项也照样提醒。
         suggest = False
-        reason = ("按你设置的环境类勿扰：画面无有价值目标或有效事件，不提醒"
-                  if abstract_mute else "画面无有价值目标或有效事件（勿扰兜底）")
+        reason = (reason_text("no_target_abstract", lang) if abstract_mute
+                  else reason_text("no_target", lang))
     elif focus_hit:
         suggest = True
-        reason = (f"命中重点关注事件：{'、'.join(focus_hit)}"
-                  f"{_basis_suffix(focus_hit, focus_basis, lang)}")
+        reason = (reason_text("focus_hit", lang, labels=lsep.join(focus_hit))
+                  + _basis_suffix(focus_hit, focus_basis, lang))
         if mute_hit:
-            reason += f"；同时{mute_text}"
+            reason += reason_text("sep_mute", lang) + mute_text
         if tir is False:
-            reason += f"；{out_of_window}"
+            reason += reason_text("sep_window", lang) + window_clause
         if mute_hit or tir is False:
-            reason += "。是否提醒由宏视规则引擎判定"
+            reason += reason_text("by_hongshi", lang)
     elif tir is False:
-        suggest, reason = False, out_of_window
+        suggest, reason = False, window
     elif mute_hit:
         suggest, reason = False, mute_text
     elif focus_cfg:
-        suggest, reason = False, "未命中任何重点关注事件"
+        suggest, reason = False, reason_text("not_matched", lang)
     else:
-        suggest, reason = True, "未配置关注事件，画面存在有效目标"
+        suggest, reason = True, reason_text("no_focus_cfg", lang)
 
     # 宏视 11-23 要的口径：夜里红外、远处小目标、被遮挡这些「认得出但不敢保证」的情况，
     # 不能把结论写成确定结论。疑似那半句只在我方建议推送时追加 —— 判不提醒的时候结论本来
@@ -2787,10 +2871,11 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
         region_check["events_unknown"] = [e for e in detected if e not in ev_in
                                           and e not in ev_out]
         if region_check["all_outside"]:
-            reason += (f"；本帧 {n_out} 个目标都在你框的区域外"
-                       f"（{'、'.join(names) or '未命名区域'}）")
+            reason += reason_text("region_all_outside", lang, n=n_out,
+                                  names=lsep.join(names)
+                                  or reason_text("unnamed", lang))
         elif n_in:
-            reason += f"；区域内外：框内 {n_in} 个、框外 {n_out} 个"
+            reason += reason_text("region_split", lang, n_in=n_in, n_out=n_out)
 
     out = {
         "scene": perception.get("scene"),

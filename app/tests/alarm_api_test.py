@@ -3354,5 +3354,97 @@ class LocalizeGateTest(_AlarmBase):
         self.assertIn("Set as:", body["data"]["confirm_text"], "改写没成时留英文底稿，不能空着")
 
 
+class RecognizeLocalizeTest(_AlarmBase):
+    """接口二的归因句按 ``lang`` 出单语底稿 + 非中英改写（11-26）。
+
+    宏视问题记录第 11 条剩下的那一半：识别结果里 ``summary`` / ``rationale`` 是模型按 lang
+    写的，本来就跟着语种走；``business_reason`` 是程序拼的，以前主干硬编中文、只有依据句和
+    疑似句有英文分支，于是 ``lang=en`` 拿到的也是「命中重点关注事件：人员经过 (basis: …)」
+    这种**中文主干配英文括弧**（同一张双目图实测）。
+
+    判据四条：**中文句子逐字不变**（现状基线与契约测线钉的就是它）、**中英流量一次多余调用都不发**、
+    **非中英的程序骨架是本屏文字**、**改写不过闸时落的是英文底稿而不是混排**。
+    最后一句要说清判的是什么：``focus_hit`` 收的是**用户自己写的那条规则原文**（11-23 定的
+    口径「他配的是什么就看到什么」），中文规则配外语屏时那一截本来就该是汉字 —— 所以拦的是
+    「整句没翻」（本族文字一个都没有），不是「句子里出现汉字」。取值一格都不动。
+    """
+
+    #: 程序写的中文骨架，出现在外语屏上就是没翻
+    ZH_SKELETON = ("命中重点关注事件", "命中勿扰事件", "拍摄时间不在检测时间段内",
+                   "未命中任何重点关注事件", "未配置关注事件", "是否提醒由宏视规则引擎判定",
+                   "画面无有价值目标")
+
+    async def _recognize(self, *, lang=None, focus=("人员进入",), time_range=None,
+                         captured="2025-06-06T13:52:58+08:00", tag=""):
+        body = {"image_url": "http://img/loc.jpg", "event_id": f"ev-loc-{tag}",
+                "device_id": "94474111", "captured_at": captured,
+                "config": {"focus_events": list(focus), "mute_events": []}}
+        if lang is not None:
+            body["lang"] = lang
+        if time_range is not None:
+            body["config"]["time_range"] = time_range
+        return self.data(await self.client.post("/api/ai/recognize", json=body))
+
+    async def test_the_chinese_sentence_is_untouched_and_costs_nothing(self) -> None:
+        """不传 lang = 现状基线：句子逐字不变，而且一次改写都不发。"""
+        self.script_vl(_perception_json())
+        chat = self.script_chat()
+        data = await self._recognize(tag="cn")
+        self.assertEqual(data["business_reason"], "命中重点关注事件：人员进入")
+        self.assertEqual(chat.n, 0, "中文流量不该多打一次调用")
+
+    async def test_the_english_base_is_one_language_not_a_mix(self) -> None:
+        """这一条就是混排本身：以前 lang=en 的主干是中文。"""
+        self.script_vl(_perception_json())
+        chat = self.script_chat()
+        data = await self._recognize(lang="en", tag="en")
+        self.assertIn("Matched watch events", data["business_reason"])
+        self.assertFalse(any(k in data["business_reason"] for k in self.ZH_SKELETON),
+                         f"骨架仍是中文：{data['business_reason']}")
+        self.assertEqual(chat.n, 0, "英文底稿是校对过的常量，不用再翻一遍")
+
+    async def test_thai_reason_comes_back_in_thai(self) -> None:
+        """非中英才改写。改写这一刀发在步骤里，三出口读的都是这一份步骤正文。"""
+        self.script_vl(_perception_json())
+        # 用户那条规则是他自己用中文写的，译文里原样念它是正确的（见类注释）
+        reply = json.dumps({"business_reason": "พบเหตุการณ์เฝ้าระวัง: 人员进入",
+                            "names_display": ["คนเข้าร้าน", "ร้านค้า"]},
+                           ensure_ascii=False)
+        chat = self.script_chat(reply)
+        data = await self._recognize(lang="th", tag="th")
+        self.assertEqual(chat.n, 1, "除改写这一次，识别链路不该再打文本模型")
+        self.assertIn("พบเหตุการณ์เฝ้าระวัง", data["business_reason"])
+        # 取值一格都不动：那是宏视下游求交集与回传要精确比对的键
+        self.assertEqual(data["focus_hit"], ["人员进入"])
+        self.assertEqual(data["detected_events"], ["人员进入"])
+        # 模型写的那两句归模型，本地化不许替它重写
+        self.assertEqual(data["summary"], "一名人员进入店内")
+
+    async def test_an_untranslated_rewrite_is_refused(self) -> None:
+        """整句没翻（一个泰文字都没有）：拦下来，落的是英文底稿，不是这句中文。"""
+        self.script_vl(_perception_json())
+        self.script_chat(json.dumps(
+            {"business_reason": "命中重点关注事件：人员进入",
+             "names_display": ["คนเข้าร้าน", "ร้านค้า"]}, ensure_ascii=False))
+        data = await self._recognize(lang="th", tag="bad")
+        self.assertIn("Matched watch events", data["business_reason"])
+        self.assertNotIn("พบ", data["business_reason"])
+
+    async def test_the_clocks_must_survive_the_rewrite(self) -> None:
+        """屏上那句外语里的钟点必须和 config 同一份；写错了就整句回落。"""
+        self.script_vl(_perception_json())
+        self.script_chat(json.dumps(
+            {"business_reason": "เวลาตรวจไม่อยู่ในช่วง 12:00 ถึง 12:00",
+             "names_display": ["คนเข้าร้าน", "ร้านค้า"]}, ensure_ascii=False))
+        data = await self._recognize(lang="th", focus=("包裹出现",),
+                                     time_range={"start": "22:00", "end": "08:00"},
+                                     captured="2025-06-06T12:00:00+08:00", tag="clock")
+        reason = data["business_reason"]
+        self.assertIn("22:00", reason, "回落的那句要还带着 config 里那两个钟点")
+        self.assertIn("08:00", reason)
+        self.assertIn("next day", reason, "跨天必须说破，和中文那句同一把尺子")
+        self.assertNotIn("12:00", reason, "模型自己补的钟点不许留在屏上")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

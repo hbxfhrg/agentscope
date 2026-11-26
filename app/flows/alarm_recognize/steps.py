@@ -201,12 +201,26 @@ async def check_time_window(ctx: dict) -> StepResult:
       requires=["perceive_image", "check_time_window"])
 async def match_rules(ctx: dict) -> StepResult:
     a, p = ctx["receive_alarm"], ctx["perceive_image"]
-    data = core.match(p, a["config"] or {}, a.get("captured_at"), tz=_tz(),
-                      lang=core.lang_of(a.get("lang")))
+    lang = core.lang_of(a.get("lang"))
+    cfg = a["config"] or {}
+    data = core.match(p, cfg, a.get("captured_at"), tz=_tz(), lang=lang)
     data["event_id"] = a.get("event_id")
     data["device_id"] = a.get("device_id")
     data["image_width"] = a.get("image_width")
     data["image_height"] = a.get("image_height")
+    # 归因句和显示名是程序拼的对客文字，非中英在这一步改写成本屏那门语言（中英流量一次
+    # 调用都不多发，和接口一同一把尺子：改写不过闸就留中英底稿，宁可看不懂也不能说错钟点）。
+    #
+    # 为什么做在步骤里而不是三个出口各接一次：直调回执、回调体、按 event_id 查询读的都是
+    # 这一份步骤正文。落在这里三出口自然一份；落在出口就要写三遍，而漏抄一格的事已经发生过
+    # 一次（11-19 公网复验时接口二的 display 一直不出现）。
+    # 模型写的 summary / rationale 不在改写清单里 —— 那两句本来就按 lang 出，再翻一遍是替模型
+    # 重写答案。token 由 worker 绑好的那本任务总账自动记（llm_client._task_usage），
+    # 任务耗时也一样：这一步在流程内，不像接口一那样要手动补 elapsed_ms 与 add_usage。
+    if core.needs_localize(lang):
+        data = await core.localize_screen(data, lang, config=cfg,
+                                          model=nr.tier_model("low"),
+                                          enable_thinking=False)
     return StepResult.success(data, valuetype="json")
 
 

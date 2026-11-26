@@ -266,13 +266,14 @@ ASK_REGION = ("你说的这块区域，暂时对不上画面里认得出的位�
 LOCALIZE_SYSTEM = """你在给一个告警配置助手做界面文案本地化：把 source 里那几句改写成 target_language，让用户在这一屏只读到一种语言。
 
 规则：
-1. 只用 {script} 写；不要用简体中文（日文、韩文这类本来就含汉字的按上面这个范围算），也不要夹另一种语言的整词；
+1. 只用 {script} 写；不要用简体中文（日文、韩文这类本来就含汉字的按上面这个范围算），也不要夹另一种语言的整词 —— 唯一的例外是**用户自己写的规则名**：它在 ``business_reason`` 里可以原样留着，那是他当初配进去的那句话，不是我方没翻的文案；
 2. 时间、数字、单位必须与 source 等价：不许换算成另一种说法、不许四舍五入、不许补一个 source 里没有的钟点。要写 12 小时制就写清上午/下午；
 3. keep 里给的事件名、场景名、时间段是**取值清单**（我们要拿它落库，不给你照抄），你在译文里要用 target_language 把同一个东西说出来 —— 说的是同一件事，不是同一串汉字；
 4. source.options 与 source.names 是**回传键和规范值**，不要照抄、也不要改动它们；你要给的是同样条数、同样顺序的显示文字：options_display 对 source.options，names_display 对 source.names（去重后的事件名/场景名，每个只给一种说法）；
 5. 数字与钟点照抄 source，不要换算成当地习惯（比如把 22:00 写成 10 点）——除非你同时写明上午/下午；
-6. 只输出 JSON，不要解释文字，不要用任何占位符或中括号标记：
-{"reply": "...", "question": "...", "note": "...", "confirm_text": "...", "options_display": ["..."], "names_display": ["..."]}
+6. ``business_reason`` 是识别结果里给客户看的那句归因（「命中重点关注事件：…」「拍摄时间不在检测时间段内…」这类），同样要改写成 target_language，但句子里念到的规则名按第 1 条的例外处理；
+7. 只输出 JSON，不要解释文字，不要用任何占位符或中括号标记：
+{"reply": "...", "question": "...", "note": "...", "confirm_text": "...", "business_reason": "...", "options_display": ["..."], "names_display": ["..."]}
 只输出 source 里出现过的那些键；options_display 只在 source 给了 options 时输出，names_display 同理。"""
 
 #: 一句说法同时挨上客户自己圈的两块以上时问的那一句。

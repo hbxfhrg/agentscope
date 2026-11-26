@@ -97,7 +97,7 @@ curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
     <tr><td><code>action</code></td><td>string</td><td>否</td><td><code>confirm</code> = 用户按了确认。也可以不传，直接把「确认」写进 <code>message</code>。</td></tr>
       <tr><td><code>current</code></td><td>object</td><td>否</td><td><b>11-26 新增</b>：界面上<b>当前这份</b>配置（含刚圈好的几何区域 <code>regions</code>）。传了就以它为这句话的起点，模型只改说到的部分；不传 = 沿用同 <code>session_id</code> 上一行的草稿。语义是「起点」不是「结果」。形状与接口二 <code>config</code> 同一把尺子，坏框/超长标签/超过 8 块都在登记前 400，<b>不进模型</b>。</td></tr>
     <tr><td><code>wait_secs</code></td><td>number</td><td>否</td><td>同步等待秒数，默认 60（1~120）。超时回 <code>status:"running"</code> + <code>task_id</code>，任务不丢。</td></tr>
-    <tr><td>这一屏给人看的文字用哪种语言。<b>11-26 起不再限制在那 24 个码</b>：凡是形状像一个语言码的值（如 <code>yue</code> / <code>fil</code> / <code>my</code> / <code>km</code>）都照收，我们把它交给模型去认是哪门语言；<b>认不出或不该信的（畸形、带指令味的长串）落英文</b> —— 英文不会乱码，也比一句汉字更好读。不传 = 中文。<b>11-25 起整屏都跟着这一格走</b>：状态句、追问句、候选显示名、确认复述、我方补的那句 note，全部按 <code>lang</code> 的语言给（中英之外的语种由我方多做一次轻量改写，你们不需要多传任何字段）。<b>规范值不受它影响</b>：事件标签、场景名、坐标、<code>config</code> 与 <code>clarify.options</code> 的回传值永远是中文原词 —— 那是落库和比对的键。</td></tr>
+    <tr><td>这一屏给人看的文字用哪种语言。<b>11-26 起不再限制在那 24 个码</b>：凡是形状像一个语言码的值（如 <code>yue</code> / <code>fil</code> / <code>my</code> / <code>km</code>）都照收，我们把它交给模型去认是哪门语言；<b>认不出或不该信的（畸形、带指令味的长串）落英文</b> —— 英文不会乱码，也比一句汉字更好读。不传 = 按 <code>message</code> 那句话本身写的文字回（汉字→中文、拉丁→英文、其余按那一门），生效值在回包 <code>lang</code> 里回显；传了 <code>lang</code> 就以 <code>lang</code> 为准。<b>11-25 起整屏都跟着这一格走</b>：状态句、追问句、候选显示名、确认复述、我方补的那句 note，全部按 <code>lang</code> 的语言给（中英之外的语种由我方多做一次轻量改写，你们不需要多传任何字段）。<b>规范值不受它影响</b>：事件标签、场景名、坐标、<code>config</code> 与 <code>clarify.options</code> 的回传值永远是中文原词 —— 那是落库和比对的键。</td></tr>
   </tbody>
 </table>
 

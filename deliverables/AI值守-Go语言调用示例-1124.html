@@ -212,7 +212,7 @@ type IntentRequest struct {
 	Action    string `json:"action,omitempty"`     // "confirm" = 用户按了确认
 	Current   *CurrentConfig `json:"current,omitempty"` // 11-26 起可选：界面上当前这份配置（含圈好的框），这句话在它之上改
 	WaitSecs  *int   `json:"wait_secs,omitempty"`  // 默认 60，范围 1~120
-	Lang      string `json:"lang,omitempty"`       // 24 个语言码；不传 = 中文
+	Lang      string `json:"lang,omitempty"`       // 24 个语言码；不传 = 按 Message 那句话本身的文字回（汉字中文、拉丁英文）
 }
 
 // CurrentConfig 是接口一 11-26 新加的可选入参 current：界面上**当前这份**配置。

@@ -3191,7 +3191,7 @@ class CurrentConfigTest(_AlarmBase):
         cfg = data["config"]
         self.assertEqual([r["name"] for r in cfg["regions"]], ["门口", "店前"])
         self.assertEqual(cfg["focus_events"], ["人员出现"])
-        self.assertIn("检测范围：门口、店前", data["confirm_text"])
+        self.assertIn("检测区域：门口、店前", data["confirm_text"])
 
     async def test_a_sentence_about_the_window_keeps_the_blocks(self) -> None:
         """只说时间的一句话不该动区域：起点是界面那份，区域没被提到就原样留着。

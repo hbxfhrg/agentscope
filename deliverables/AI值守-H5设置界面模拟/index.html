@@ -247,7 +247,7 @@
     <div class="scroll" id="scroll">
       <!-- 设备预览（两个页签共用） -->
       <section class="card" id="previewCard">
-        <h3><span class="no">0</span>设备画面与检测范围</h3>
+        <h3><span class="no">0</span>设备画面与检测区域</h3>
         <div class="devbar">
           <button class="chip small" id="devLocal" aria-pressed="false" title="选一张本机图片传进服务：落到 uploads/ 目录（刷新不丢、可拿去推报警），传不进只在浏览器内存显示。候选区域识别认的就是这张上传图">上传图片</button>
           <button class="chip small" id="btnDefaultShot" hidden>换回默认图</button>
@@ -407,7 +407,7 @@
         <p class="kv" id="aboutBuild"></p>
         <div class="divider"></div>
         <div class="kv"><b>覆盖的需求</b></div>
-        <p class="kv">§3.3.1 场景化：选场景 → 看推荐 → 调推荐结果 / 检测时间 / 检测范围 → 确认保存。</p>
+        <p class="kv">§3.3.1 场景化：选场景 → 看推荐 → 调推荐结果 / 检测时间 / 检测区域 → 确认保存。</p>
         <p class="kv">§3.3.2 自然语言：A 支持且明确 → 结构化 + 复述 + 确认；B 超出边界 → 提示修改并给原因，不强行转换；C 有歧义 → 追问补全。<b>时间上有两种现在不再追问</b>：只说代称（「打烊后」「上班时间」）按宏视那张默认值表先填上并在复述里说出来；说「8-10不要提醒」这类被排除的时段，填的是它的<b>补集</b>（那两小时之外才提醒），复述里同样写明。两种都判不准时才反问你。</p>
         <p class="kv">§5.2.4 区域兜底：AI 识别候选区域 → 用户确认 / 调整 → 保存。</p>
         <div class="divider"></div>
@@ -486,7 +486,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-11-26 R20";
+const BUILD = "2026-11-26 R21";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -527,7 +527,7 @@ function restate(d) {
   if (d.focus_events.length) parts.push("重点关注：" + d.focus_events.join("、"));
   if (d.mute_events.length) parts.push("勿扰事件：" + d.mute_events.join("、"));
   if (d.mute_abstract) parts.push("画面只有环境类干扰（起雾/反光等）、没有有效目标时不提醒");
-  const region = d.region ? "，值守区域：" + d.region : "";
+  const region = d.region ? "，检测区域：" + d.region : "";
   return "你希望设置为：" + t + "，" + parts.join("；") + region + "。";
 }
 
@@ -1212,7 +1212,7 @@ function renderChat() {
           // 圈过的框必须在这一条里露出来：这一条就是接口回的那份 config，
           // 客户要能看出「我圈的这两块还在、这句话只改了时间」
           + (cfg.regions && cfg.regions.length
-             ? '<span class="tg m">范围 ' + esc(cfg.regions.map(r => r.name).join("、")) + "</span>"
+             ? '<span class="tg m">检测区域 ' + esc(cfg.regions.map(r => r.name).join("、")) + "</span>"
              : "")
           + "</div>";
       }

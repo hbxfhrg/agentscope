@@ -117,17 +117,18 @@ class LangRulesTest(unittest.TestCase):
         self.assertIn("输入语种不限", got)      # 第 1 层那句和这一句同时在，才是完整口径
 
     def test_ask_question_picks_the_english_part(self) -> None:
-        zh = core.ask_question(core.ASK_SCENE)
-        en = core.ask_question(core.ASK_SCENE, "en")
-        ja = core.ask_question(core.ASK_SCENE, "ja")
-        self.assertTrue(zh.startswith("这条需求没说"))
-        self.assertTrue(en.startswith("This request did not say"))
-        self.assertEqual(ja, core.ask_question(core.ASK_SCENE, "en"),
+        # 场景那一问 11-26 撤了，这里拿事件那一问验同一件事：中英两版 + 其余语言回英文底稿
+        zh = core.ask_question(core.ASK_EVENTS)
+        en = core.ask_question(core.ASK_EVENTS, "en")
+        ja = core.ask_question(core.ASK_EVENTS, "ja")
+        self.assertTrue(zh.startswith("还没听出你要盯哪一类事件"), zh[:24])
+        self.assertTrue(en.startswith("I could not tell"), en[:24])
+        self.assertEqual(ja, core.ask_question(core.ASK_EVENTS, "en"),
                          "没给日文模板时回英文底稿（11-25 起不再回中文），本地化再把这句改成日文")
         # 问话里念的是这一语言下的显示名 —— 英文句子中间夹一串汉字，客户读到的是
         # 「这句没听懂」而不是「这些是选项」；回传要精确比对的键在 clarify.options，不在句子里
-        self.assertIn("Shop / Store", en)
-        self.assertNotIn("商铺/门店", en)
+        self.assertIn("Person detected", en)
+        self.assertNotIn("人员出现", en)
 
     def test_confirm_text_english_punctuation(self) -> None:
         draft = {"scene": "商铺/门店", "focus_events": ["人员进入", "宠物出现"],

@@ -34,7 +34,7 @@ from common import prompt_overrides as po      # noqa: E402
 from flows.alarm_config import prompt_parts as cmod   # noqa: E402
 from flows.alarm_config import steps as st           # noqa: E402
 
-EVENTS, SCENE, REGION = ac.ASK_EVENTS, ac.ASK_SCENE, ac.ASK_REGION
+EVENTS, REGION = ac.ASK_EVENTS, ac.ASK_REGION
 REGION_MULTI = ac.ASK_REGION_MULTI
 
 
@@ -82,9 +82,13 @@ class KindTest(_Clean):
     def test_mute_only_is_a_complete_requirement(self):
         self.assertEqual(ac.ambiguity_kind(draft(focus_events=[], mute_events=["宠物出现"])), "")
 
-    def test_missing_scene_is_asked_after_events(self):
-        self.assertEqual(ac.ambiguity_kind(draft(scene="未提及")), SCENE)
-        # 事件也没落 + 没说场景：一次只问一个，先问能救活配置的那一个
+    def test_scene_is_no_longer_asked(self):
+        """11-26 撤掉场景那一问：没说场景不再是一轮追问，事件没落时才问事件。
+
+        出处是宏视自己那份 237 条语料：提到「场景」的只有 3 条，且那 3 条要的都是
+        「直接设 + 回显确认」，没有一条要求先问清场景。
+        """
+        self.assertEqual(ac.ambiguity_kind(draft(scene="未提及")), "")
         self.assertEqual(ac.ambiguity_kind(draft(scene="未提及", focus_events=[])), EVENTS)
 
     def test_no_region_is_fine_but_an_unmatched_one_is_not(self):
@@ -193,13 +197,6 @@ class CandidatesTest(_Clean):
         self.assertEqual(ac.ask_options(EVENTS, draft(focus_events=[], scene="鱼塘")),
                          ac.supported_events())
 
-    def test_scene_options_put_templated_scenes_first(self):
-        opts = ac.ask_options(SCENE, draft(scene="未提及"))
-        heads = [s for s in ac.supported_scenes() if s in ac.RECOMMEND_TABLE]
-        self.assertEqual(opts[:len(heads)], heads)
-        self.assertEqual(opts[-1], ac.NO_SCENE)
-        self.assertEqual(len(opts), len(ac.supported_scenes()) + 1)
-
     def test_region_options_are_place_words_without_non_places(self):
         opts = ac.ask_options(REGION, draft(region="那块地方"))
         self.assertIn("门口", opts)
@@ -208,7 +205,7 @@ class CandidatesTest(_Clean):
 
     def test_questions_carry_the_list_in_their_own_text(self):
         """问话里就写着可选值：APP 只渲染文本、不给按钮时，用户也看得见能答什么。"""
-        for kind, word in ((EVENTS, "人员进入"), (SCENE, "商铺/门店"), (REGION, "门口")):
+        for kind, word in ((EVENTS, "人员进入"), (REGION, "门口")):
             self.assertIn(word, ac.ask_question(kind), kind)
             self.assertNotIn("{", ac.ask_question(kind), kind)
 
@@ -249,8 +246,6 @@ class ChoiceTest(_Clean):
                               answer)
 
     def test_declining_is_a_legal_answer(self):
-        got = ac.apply_choice(SCENE, ac.NO_SCENE, draft(scene="未提及"))
-        self.assertEqual(got["scene"], "未提及")               # 原样，不硬填一个
         got = ac.apply_choice(REGION, ac.NO_REGION, draft(region="那块地方"))
         self.assertIsNone(got["region"])
 
@@ -270,9 +265,11 @@ class ChoiceTest(_Clean):
 # ---------------------------------------------------------------------------
 
 class WordingOnTheConsoleTest(_Clean):
-    def test_the_three_questions_are_parts_of_the_understand_node(self):
+    def test_the_two_questions_are_parts_of_the_understand_node(self):
         rows = {r["key"]: r for r in cmod.parts_of("understand") if not r["runtime"]}
-        for kind in (EVENTS, SCENE, REGION):
+        self.assertNotIn("ask_scene", rows,
+                         "场景那一问已撤：这一格再留在编排台上就是一份没人读的文字")
+        for kind in (EVENTS, REGION):
             self.assertIn(kind, rows, kind)
             sp = ap.spec_of(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, kind)
             self.assertIs(rows[kind]["default"], sp["default"], kind)
@@ -293,8 +290,8 @@ class WordingOnTheConsoleTest(_Clean):
 
     def test_an_empty_question_means_no_asking(self):
         """业务把这一格清空白是一次合法表态：这一类歧义不再追问，按原话往下走。"""
-        po._vals[(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, SCENE)] = ""
-        self.assertEqual(ac.ask_question(SCENE), "")
+        po._vals[(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, EVENTS)] = ""
+        self.assertEqual(ac.ask_question(EVENTS), "")
 
 
 class DeadEndSentencesTest(_Clean):

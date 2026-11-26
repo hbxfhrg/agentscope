@@ -252,9 +252,6 @@ ASK_EVENTS = ("还没听出你要盯哪一类事件。常见的是这些：{even
               "或者把需求再说具体一句。")
 
 #: 场景歧义：没说这是家里、店里还是院子里。选了场景才谈得上照推荐把关注/勿扰配齐。
-ASK_SCENE = ("这条需求没说是哪种场景。场景挑一个：{scenes}；"
-             "选定后我按这个场景的常用配置把关注/勿扰一并给你，也可以回「不指定场景」。")
-
 #: 区域歧义：说了「那块」「那边」这类画面里对不上的位置。
 ASK_REGION = ("你说的这块区域，暂时对不上画面里认得出的位置。认得出的位置有：{places}；"
               "也可以回「不区分区域」（整个画面都管），或到设备预览图上框选候选区域。")
@@ -298,9 +295,6 @@ ASK_EVENTS_EN = ("I could not tell which event you want me to watch. "
                  "Common ones are: {events}. You can also name any object you expect to "
                  "see in the frame (fire, an electric bike, fallen goods), or say it in "
                  "one more specific sentence.")
-ASK_SCENE_EN = ("This request did not say which scene it is. Pick a scene: {scenes}. "
-                "Once picked, I fill in the usual focus/mute events for that scene; "
-                "you can also answer 'no specific scene'.")
 ASK_REGION_MULTI_EN = ("The area you mentioned matches several of the boxes you drew: "
                        "{places}. Tell me which one (pick one, or say its name), or answer "
                        "'ignore regions' (cover the whole frame).")
@@ -366,11 +360,6 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
                        "{events} 填设置中心的事件常见写法（示例，不是允许清单），"
                        "问完这句和候选一起下发给前端。"
                        "同一句还会填进上面正文那格的 {pending}，模型靠它知道刚问过什么。"),
-            _part("ask_scene", "追问：没说场景", _TEMPLATE, "system",
-                  ASK_SCENE, max_chars=500, placeholders=("scenes",),
-                  hint="场景为空时问的那句。{scenes} 填设置中心的场景清单；"
-                       "用户点选后程序顺手把该场景的推荐关注/勿扰填进草稿，"
-                       "所以这句话一改就等于把推荐入口的引导语一起改了。"),
             _part("ask_region", "追问：区域对不上", _TEMPLATE, "system",
                   ASK_REGION, max_chars=500, placeholders=("places",),
                   hint="用户说的区域和画面里认得出的位置对不上时问的那句。{places} 是场景"
@@ -381,14 +370,11 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
                   hint="客户圈了不止一块，而他这句话同时挨上了其中几块时问的那一句 —— "
                        "不是「你说的是哪儿」，是「你圈的这几块里是哪一块」。{places} 填**撞上的那几块**"
                        "（不是整个清单），点选与自由回答都落那一块的原词。"),
-            # 英文那三格：只有请求带 lang=en 时才生效，缺格或清空都回退中文格。
+            # 英文那几格：只有请求带 lang=en 时才生效，缺格或清空都回退中文格。
             _part("ask_events.en", "追问：没落到事件（英文）", _TEMPLATE, "system",
                   ASK_EVENTS_EN, max_chars=500, placeholders=("events",),
                   hint="同一句问话的英文版，``lang=en`` 时用。清单词仍填中文原值 —— "
                        "候选值同时是回传值，翻译了就对不上设置中心的事件清单。"),
-            _part("ask_scene.en", "追问：没说场景（英文）", _TEMPLATE, "system",
-                  ASK_SCENE_EN, max_chars=500, placeholders=("scenes",),
-                  hint="场景那一问的英文版，同上：{scenes} 填中文原词，回传要同名才落得了草稿。"),
             _part("ask_region_multi.en", "追问：一句说法撞了好几块（英文）", _TEMPLATE, "system",
                   ASK_REGION_MULTI_EN, max_chars=500, placeholders=("places",),
                   hint="撞块那一问的英文版。{places} 仍是撞上的那几块的中文原词 —— 候选值同时是回传值。"),

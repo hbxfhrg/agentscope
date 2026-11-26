@@ -1332,12 +1332,14 @@ def confirm_text(draft: dict, lang: str = "") -> str:
             region = (f", monitored area: {names}" if names
                       else f", monitored area: {len(draft['regions'])} box(es)")
         return f"Set as: {t}; " + "; ".join(parts) + region + "." + note
-    region = f"，值守区域：{draft['region']}" if draft.get("region") else ""
+    # 一格两说法（「值守区域」「检测范围」）到今天为止：这一格说的是同一件事，
+    # 11-26 统一成「检测区域」，与界面上那一屏用同一个词。
+    region = f"，检测区域：{draft['region']}" if draft.get("region") else ""
     if not region and draft.get("regions"):
         # 只圈了框、没写那句文字时也要念出来：否则客户在画面上圈了 3 块，确认屏上却
         # 一个字不提，下一屏他会以为白圈了（这正是「断层」那一问的另一半）
         names = "、".join(str(r.get("name") or "") for r in draft["regions"] if r.get("name"))
-        region = f"，检测范围：{names}" if names else f"，检测范围：已圈 {len(draft['regions'])} 块"
+        region = f"，检测区域：{names}" if names else f"，检测区域：已圈 {len(draft['regions'])} 块"
     return f"你希望设置为：{t}，" + "；".join(parts) + region + "。" + note
 
 
@@ -1355,12 +1357,13 @@ def confirm_text(draft: dict, lang: str = "") -> str:
 # 不补也能跑（区域只做提示、场景不参与判定），所以排在后面。
 
 ASK_EVENTS = "ask_events"
-ASK_SCENE = "ask_scene"
+# 11-26 撤掉「ask_scene」这一问：场景不再当必要提示（判据与出处见 :func:`ambiguity_kind`）。
+# 这一格的名字在这里留一句话，只为撤之前存过这条覆盖的部署 —— 编排台要当场报红，
+# 而不是让那份没人读的文字静静留在库里。
 ASK_REGION = "ask_region"
 #: 说法同时挨上好几块时问的那一句：不是「你说的是哪儿」，是「你圈的那几块里是哪一块」
 ASK_REGION_MULTI = "ask_region_multi"
 #: 点选里的「就这样、不用管」两条：它们是一次合法表态，不是「用户没答」
-NO_SCENE = "不指定场景"
 NO_REGION = "不区分区域（整个画面都管）"
 #: 问句那一屏给的唯一候选：点了就取消这一轮，什么都不存。
 NO_QUESTION = "先不设，我就问问"
@@ -1417,7 +1420,6 @@ LABEL_I18N_DEFAULT = {
         # 感知侧的兜底场景：清单里没有「其他」，但结果里会出现它（见 _perceive_system 的
         # scenes 槽位 = 清单 + 其他），漏了它，英文会话里这一格会掉回中文。
         "其他": "Other",
-        NO_SCENE: "No specific scene",
         NO_REGION: "Ignore regions (cover the whole frame)",
         # 时间那一问的两条候选：它们是硬编的示例选项，同样既给人看又是要回传的值，
         # 所以也进这张表 —— 漏了它们，英文会话里就会夹着两条中文选项（11-19 公网复验撞出来的）。
@@ -1642,8 +1644,9 @@ def ambiguity_kind(draft: dict) -> str:
     if (not draft.get("focus_events") and not draft.get("mute_events")
             and not draft.get("mute_abstract")):
         return ASK_EVENTS
-    if draft.get("scene") in (None, "", "未提及"):
-        return ASK_SCENE
+    # 场景不再追问（11-26 他拍的）：宏视那份 237 条语料里提到「场景」的只有 3 条，
+    # 而那 3 条要的都是「直接设 + 回显确认」，没有一条要求先问清场景。
+    # 场景这一格仍由模型按画面填、仍在契约里、推荐表照旧跟着它走 —— 只是不再当必要提示。
     region = str(draft.get("region") or "").strip()
     # 没提区域是合法选择（整个画面都管），只有「提了但对不上认得出的位置」才问 ——
     # 认得出 = 清单位置词，或客户自己圈的那几块（11-26 现场：说「步行通道」被问「哪块」）
@@ -1713,10 +1716,6 @@ def ask_options(kind: str, draft: dict) -> list[str]:
         heads = ([_recommend_option(draft["scene"])]
                  if draft.get("scene") in RECOMMEND_TABLE else [])
         return heads + supported_events()
-    if kind == ASK_SCENE:
-        # 有推荐模板的场景排前面：选它等于把关注/勿扰一次配好
-        heads = [s for s in supported_scenes() if s in RECOMMEND_TABLE]
-        return heads + [s for s in supported_scenes() if s not in heads] + [NO_SCENE]
     if kind == ASK_REGION:
         # 客户自己圈的块排最前：他刚画完，候选里却只有清单上那些词，看着就像没听见
         return region_words(draft) + [NO_REGION]
@@ -1757,19 +1756,6 @@ def apply_choice(kind: str, answer: str, draft: dict) -> dict | None:
                                 if e in supported_events()]
             return d
         return None
-    if kind == ASK_SCENE:
-        if answer == NO_SCENE:
-            return d
-        if answer in supported_scenes():
-            d["scene"] = answer
-            if not d["focus_events"] and not d["mute_events"]:
-                rec = RECOMMEND_TABLE.get(answer)
-                if rec:
-                    d["focus_events"] = [e for e in rec["focus_events"]
-                                         if e in supported_events()]
-                    d["mute_events"] = [e for e in rec["mute_events"]
-                                        if e in supported_events()]
-            return d
         return None
     if kind == ASK_REGION:
         if answer == NO_REGION:

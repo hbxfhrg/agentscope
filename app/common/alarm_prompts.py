@@ -258,6 +258,13 @@ LOCALIZE_SYSTEM = """你在给一个告警配置助手做界面文案本地化�
 {"reply": "...", "question": "...", "note": "...", "confirm_text": "...", "options_display": ["..."], "names_display": ["..."]}
 只输出 source 里出现过的那些键；options_display 只在 source 给了 options 时输出，names_display 同理。"""
 
+#: 一句说法同时挨上客户自己圈的两块以上时问的那一句。
+#: 和「区域对不上」那一句的区别要说清：那一句是**谁也不认**，这一句是**认下好几块** ——
+#: 画面上的框本来就标着名字，所以这里只把撞上的那几块摆出来让他点，不重念整个清单。
+ASK_REGION_MULTI = ("你刚才说的这块，对上了你在画面上圈的好几块："
+                    "{places}。指一下是哪一块就行（点一个，或者把那块的名字说一句），"
+                    "也可以回「不区分区域」（整个画面都管）。")
+
 # ---------------------------------------------------------------------------
 # 追问句的英文版（``lang=en`` 时生效）
 # ---------------------------------------------------------------------------
@@ -274,6 +281,9 @@ ASK_EVENTS_EN = ("I could not tell which event you want me to watch. "
 ASK_SCENE_EN = ("This request did not say which scene it is. Pick a scene: {scenes}. "
                 "Once picked, I fill in the usual focus/mute events for that scene; "
                 "you can also answer 'no specific scene'.")
+ASK_REGION_MULTI_EN = ("The area you mentioned matches several of the boxes you drew: "
+                       "{places}. Tell me which one (pick one, or say its name), or answer "
+                       "'ignore regions' (cover the whole frame).")
 ASK_REGION_EN = ("The area you mentioned does not match any location I can recognize in the "
                  "picture. Recognized locations: {places}. You can also answer "
                  "'ignore regions' (cover the whole frame), or draw candidate regions "
@@ -339,6 +349,11 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
                   hint="用户说的区域和画面里认得出的位置对不上时问的那句。{places} 是场景"
                        "清单拆出来的位置词，和「值守区域附加句」用的是同一份口径；"
                        "框选候选区域是 /api/ai/regions 的事，这里只负责怎么说。"),
+            _part("ask_region_multi", "追问：一句说法撞了好几块", _TEMPLATE, "system",
+                  ASK_REGION_MULTI, max_chars=500, placeholders=("places",),
+                  hint="客户圈了不止一块，而他这句话同时挨上了其中几块时问的那一句 —— "
+                       "不是「你说的是哪儿」，是「你圈的这几块里是哪一块」。{places} 填**撞上的那几块**"
+                       "（不是整个清单），点选与自由回答都落那一块的原词。"),
             # 英文那三格：只有请求带 lang=en 时才生效，缺格或清空都回退中文格。
             _part("ask_events.en", "追问：没落到事件（英文）", _TEMPLATE, "system",
                   ASK_EVENTS_EN, max_chars=500, placeholders=("events",),
@@ -347,6 +362,9 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
             _part("ask_scene.en", "追问：没说场景（英文）", _TEMPLATE, "system",
                   ASK_SCENE_EN, max_chars=500, placeholders=("scenes",),
                   hint="场景那一问的英文版，同上：{scenes} 填中文原词，回传要同名才落得了草稿。"),
+            _part("ask_region_multi.en", "追问：一句说法撞了好几块（英文）", _TEMPLATE, "system",
+                  ASK_REGION_MULTI_EN, max_chars=500, placeholders=("places",),
+                  hint="撞块那一问的英文版。{places} 仍是撞上的那几块的中文原词 —— 候选值同时是回传值。"),
             _part("ask_region.en", "追问：区域对不上（英文）", _TEMPLATE, "system",
                   ASK_REGION_EN, max_chars=500, placeholders=("places",),
                   hint="区域那一问的英文版。{places} 仍是中文位置词；"

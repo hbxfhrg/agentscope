@@ -1276,6 +1276,8 @@ def confirm_text(draft: dict, lang: str = "") -> str:
 ASK_EVENTS = "ask_events"
 ASK_SCENE = "ask_scene"
 ASK_REGION = "ask_region"
+#: 说法同时挨上好几块时问的那一句：不是「你说的是哪儿」，是「你圈的那几块里是哪一块」
+ASK_REGION_MULTI = "ask_region_multi"
 #: 点选里的「就这样、不用管」两条：它们是一次合法表态，不是「用户没答」
 NO_SCENE = "不指定场景"
 NO_REGION = "不区分区域（整个画面都管）"
@@ -1465,19 +1467,62 @@ def region_words(draft: dict) -> list[str]:
     return words
 
 
+#: 客户说区域时的指示词与后缀 —— 剥掉它们才剩下「那块地方叫什么」这一层。
+#: 「那条通道」「这块区域」里真正有信息量的只有「通道」，硬要客户说全名
+#: （「广场步行通道」）就是把界面画的东西当成客户该背的东西。
+_REGION_FILLERS = ("那个", "那条", "那块", "这片", "这块", "那里", "这里", "一段", "一处",
+                   "区域", "地方", "范围", "位置", "那块地", "的", "那", "这", "个", "条",
+                   "块", "片", "处", "面", "里", "内", "边", "侧")
+
+
+def _region_cores(spoken: str) -> list[str]:
+    """每一小段话剥掉指示词后的核心（剥空了就退回原话，别把「的」这种说法判成没提区域）。"""
+    out: list[str] = []
+    for part in _region_parts(spoken):
+        core = part
+        for f in sorted(_REGION_FILLERS, key=len, reverse=True):
+            core = core.replace(f, "")
+        out.append(core.strip() or part)
+    return out
+
+
+def region_candidates(spoken: str, draft: dict) -> list[str]:
+    """这句说法挨上了哪几块。
+
+    **先认客户自己圈的块；块名对上了，就不再把清单里的位置词当另一个候选。**
+    这条先后是有内容的：客户圈了「店门口桌椅区」，说「店门口桌椅区」时它同时含位置词
+    「门口」——把「门口」也算成一个候选，就成了「你指的是哪一块？」，而客户说的就是那一块，
+    问它是拿一个已经确定的答案去反问。反过来，说法对不上任何块时才落到位置词，
+    那是清单里本来就认得的地方，配出来照样能用。
+    """
+    hit: list[str] = []
+    boxes = drawn_region_names(draft)
+    for core in _region_cores(spoken):
+        for w in boxes:
+            if len(core) >= 2 and (core in w or w in core) and w not in hit:
+                hit.append(w)
+    if hit:
+        return hit
+    for core in _region_cores(spoken):
+        for w in place_words():
+            if len(core) >= 2 and (core in w or w in core) and w not in hit:
+                hit.append(w)
+    return hit
+
+
 def region_known(spoken: str, draft: dict) -> bool:
-    """说出来的这块，是不是清单里认得出的某一块（可以是好几块，用顿号/逗号分开）。
+    """说出来的这块，是不是清单里认得出的某一块（可以是好几块，用顿号/逗号/「和」分开）。
 
     两条规则，都不需要模型：
-    - **互为子串**且至少两个字：「步行通道」↔「广场步行通道」算认得，「通道」↔「车道」这种
-      一个字的重合不算（宁可多问一句，不要把客户指的地方配成别处）；
-    - 每一部分都要有归属：「步行通道和那块空地」里后半截谁也不认，整句就还是当没认出来。
+    - 剥掉指示词后的核心与某块名**互为子串**（至少两个字）就算同一个地方 ——
+      「那条通道」认得「广场步行通道」；
+    - 每一部分都要有归属：「步行通道和那块空地」里后半截谁也不认，整句就还是当没认出来
+      （认下来就是替客户把地方换了）。
     """
     parts = _region_parts(spoken)
     if not parts:
         return False
-    words = region_words(draft)
-    return all(any(len(a) >= 2 and (a in w or w in a) for w in words) for a in parts)
+    return all(region_candidates(a, draft) for a in parts)
 
 
 def _region_parts(spoken: str) -> list[str]:
@@ -1501,12 +1546,13 @@ def match_region_name(spoken: str, draft: dict) -> str | None:
     parts = _region_parts(spoken)
     if not parts or not region_known(spoken, draft):
         return None
-    words = region_words(draft)
     hit: list[str] = []
     for a in parts:
-        w = next((w for w in words if len(a) >= 2 and (a in w or w in a)), a)
-        if w not in hit:
-            hit.append(w)
+        cands = region_candidates(a, draft)
+        if len(cands) != 1:
+            return None          # 拿不准就不换：这一句留给「是哪一块」那一问去解决
+        if cands[0] not in hit:
+            hit.append(cands[0])
     return "、".join(hit)
 
 
@@ -1522,10 +1568,15 @@ def ambiguity_kind(draft: dict) -> str:
     # 认得出 = 清单位置词，或客户自己圈的那几块（11-26 现场：说「步行通道」被问「哪块」）
     if region and not region_known(region, draft):
         return ASK_REGION
+    # 一句说法同时挨上客户自己圈的两块（「通道」撞上「广场步行通道」和「货运通道」）：
+    # 这不是认不出，是认得出好几个 —— 问一句「画面里这几块你指哪一块」，
+    # 框本来就在图上标着名字，客户点一下就完事，比让他把全名说全讲道理
+    if region and any(len(region_candidates(a, draft)) > 1 for a in _region_parts(region)):
+        return ASK_REGION_MULTI
     return ""
 
 
-def ask_question(kind: str, lang: str = "") -> str:
+def ask_question(kind: str, lang: str = "", draft: dict | None = None) -> str:
     """追问那句话：正文在编排台上（``understand`` 结点的三个追问格），清单由程序现填。
 
     ``lang=en`` 时先取同一格子的 ``.en`` 那一份，取着为空（业务没填或清空）就回退中文格 ——
@@ -1536,6 +1587,16 @@ def ask_question(kind: str, lang: str = "") -> str:
     values = {"events": "、".join(supported_events()),
               "scenes": "、".join(supported_scenes()),
               "places": "、".join(place_words())}
+    if kind == ASK_REGION_MULTI and draft is not None:
+        # 「是哪一块」那一问里，{places} 必须是**撞上的那几块**：客户刚说过这个说法，
+        # 再把整个清单重念一遍等于没听他说话（候选项那边已经是这个口径，问话不能是另一份）
+        hit: list[str] = []
+        for a in _region_parts(str(draft.get("region") or "")):
+            for w in region_candidates(a, draft):
+                if w not in hit:
+                    hit.append(w)
+        if hit:
+            values["places"] = "、".join(hit)
     if base_lang(lang_of(lang)) == "en":
         en = ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, f"{kind}.en", **values)
         if en.strip():
@@ -1566,6 +1627,14 @@ def ask_options(kind: str, draft: dict) -> list[str]:
     if kind == ASK_REGION:
         # 客户自己圈的块排最前：他刚画完，候选里却只有清单上那些词，看着就像没听见
         return region_words(draft) + [NO_REGION]
+    if kind == ASK_REGION_MULTI:
+        # 撞了几块就把那几块摆出来，别把整个清单再念一遍 —— 客户刚才说的就是这些里的某一块
+        hit: list[str] = []
+        for a in _region_parts(str(draft.get("region") or "")):
+            for w in region_candidates(a, draft):
+                if w not in hit:
+                    hit.append(w)
+        return hit + [NO_REGION]
     raise KeyError(f"没有这一类歧义：{kind}")
 
 
@@ -1617,6 +1686,13 @@ def apply_choice(kind: str, answer: str, draft: dict) -> dict | None:
             # 用 region_words 而不是 place_words：候选项里已经排进了客户自己圈的那几块，
             # 判据还停在清单上，点那块名字就等于没点
             d["region"] = answer
+            return d
+    if kind == ASK_REGION_MULTI:
+        if answer == NO_REGION:
+            d["region"] = None
+            return d
+        if answer in region_words(d):
+            d["region"] = answer      # 撞了两块时客户点的那一块就是唯一解，直接落原词
             return d
     return None
 

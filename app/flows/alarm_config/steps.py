@@ -107,7 +107,7 @@ async def clarify_scope(ctx: dict) -> StepResult:
             return StepResult.success({"draft": draft, "asked": "", "via": "",
                                         "note": "", "usage": {"calls": 0}},
                                        valuetype="json")
-        question = core.ask_question(kind, core.lang_of(ctx.get("lang")))
+        question = core.ask_question(kind, core.lang_of(ctx.get("lang")), draft)
         if not question:
             # 业务把这一格清空白（合法写法）：不追问，按用户原话往下走
             return StepResult.success({"draft": draft, "asked": kind, "via": "",
@@ -122,7 +122,7 @@ async def clarify_scope(ctx: dict) -> StepResult:
         return StepResult.success({"draft": picked, "asked": kind, "via": "choice",
                                    "answer": answer, "note": "",
                                    "usage": {"calls": 0}}, valuetype="json")
-    question = core.ask_question(kind, core.lang_of(ctx.get("lang")))
+    question = core.ask_question(kind, core.lang_of(ctx.get("lang")), draft)
     try:
         ext = await core.extract_intent(answer, draft=draft, pending=question,
                                         usage_out=usage,

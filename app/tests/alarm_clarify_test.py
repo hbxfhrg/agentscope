@@ -35,6 +35,7 @@ from flows.alarm_config import prompt_parts as cmod   # noqa: E402
 from flows.alarm_config import steps as st           # noqa: E402
 
 EVENTS, SCENE, REGION = ac.ASK_EVENTS, ac.ASK_SCENE, ac.ASK_REGION
+REGION_MULTI = ac.ASK_REGION_MULTI
 
 
 def draft(**over) -> dict:
@@ -132,6 +133,38 @@ class KindTest(_Clean):
                          "两个字的重合算同一条通道：宁可认下来，也别把客户刚画的东西说成不认识")
         self.assertEqual(ac.ambiguity_kind(draft(region="院子", regions=boxes)), "",
                          "清单里的位置词仍然认得，这条口径没被换掉")
+
+    def test_loose_saying_needs_no_full_name(self) -> None:
+        """不用把全名说全：指示词剥掉之后互为子串就算同一个地方。
+
+        他的判据是「本身区域就只有这么点，为啥还要求客户说全；说不清是弱智」。
+        界面上那个框本来就标着名字，客户指它说的是「那条通道」，不是「广场步行通道」。
+        """
+        boxes = [{"name": "广场步行通道", "bbox": [0.01, 0.24, 0.35, 0.42]},
+                 {"name": "店门口桌椅区", "bbox": [0.36, 0.05, 0.76, 0.23]}]
+        for said in ("那条通道", "这块通道", "通道", "广场步行"):
+            self.assertEqual(ac.ambiguity_kind(draft(region=said, regions=boxes)), "", said)
+        # 剥完什么都不剩、或谁也不挨着的，仍然当没认出来
+        self.assertEqual(ac.ambiguity_kind(draft(region="那块空地", regions=boxes)), REGION)
+        self.assertEqual(ac.ambiguity_kind(draft(region="电梯厅", regions=boxes)), REGION)
+
+    def test_two_blocks_hit_by_one_saying_asks_which_one(self) -> None:
+        """撞了两块不是认不出，是认得出好几个 —— 问一句「你指哪一块」，摆的候选只有那两块。"""
+        boxes = [{"name": "广场步行通道", "bbox": [0.01, 0.24, 0.35, 0.42]},
+                 {"name": "货运通道", "bbox": [0.5, 0.5, 0.9, 0.9]}]
+        d = draft(region="通道", regions=boxes)
+        self.assertEqual(ac.ambiguity_kind(d), REGION_MULTI)
+        opts = ac.ask_options(REGION_MULTI, d)
+        self.assertEqual(opts, ["广场步行通道", "货运通道", ac.NO_REGION], opts)
+        # 问话里摆的也必须是这两块，不是整个清单
+        q = ac.ask_question(REGION_MULTI, "cn", d)
+        self.assertIn("广场步行通道、货运通道", q)
+        self.assertNotIn("停车场", q, "把整个清单重念一遍等于没听客户说话")
+        # 点其中一块就落得下去，落完这一问就不再问
+        hit = ac.apply_choice(REGION_MULTI, "货运通道", d)
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit["region"], "货运通道")
+        self.assertEqual(ac.ambiguity_kind(hit), "")
 
     def test_the_region_candidates_lead_with_the_drawn_blocks(self) -> None:
         """候选项里客户自己圈的块排最前，点它要落得下去。"""

@@ -548,14 +548,17 @@ function PushPane({
                 onChange={(e) => onPickLocal(e.target.files && e.target.files[0])}
                 style={{ ...inputStyle, width: "100%" }} />
               <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 6 }}>
-                <Btn onClick={onUploadLocal} disabled={!localImg.file || localImg.uploading}>
-                  {localImg.uploading ? "上传中…" : "传到服务器"}
-                </Btn>
                 <span style={sub}>
-                  {maxImgMb
-                    ? `超过 ${maxImgMb}MB 的图模型那一路不收，先压到 1~2MB 再选。`
-                    : "模型那一路有尺寸闸，过大的图先压到 1~2MB 再选。"}
+                  {localImg.uploading
+                    ? "正在传进服务…"
+                    : (maxImgMb
+                      ? `超过 ${maxImgMb}MB 的图模型那一路不收，先压到 1~2MB 再选。`
+                      : "模型那一路有尺寸闸，过大的图先压到 1~2MB 再选。")}
                 </span>
+                {/* 只在真传失败时给这一颗：尺寸闸没过重传一百次也过不去，那颗按钮只会浪费一次点击 */}
+                {localImg.errRetry && localImg.file && (
+                  <Btn onClick={() => onUploadLocal(localImg.file)}>重传</Btn>
+                )}
               </div>
               {localImg.err && (
                 <div style={{ ...hint, color: C.red, marginTop: 4 }}>{localImg.err}</div>
@@ -567,9 +570,7 @@ function PushPane({
                   <div style={{ flex: 1 }}>
                     <KV k="文件名" v={localImg.uploaded.filename} />
                     <KV k="大小" v={`${Math.round(localImg.uploaded.size / 1024)} KB`} />
-                    <div style={{ ...hint, marginTop: 2 }}>
-                      已落进服务 uploads/，推报警时按这个件内联送模型；换一张图要重新传。
-                    </div>
+                    <div style={{ ...hint, marginTop: 2 }}>换一张图要重新传。</div>
                   </div>
                 </div>
               )}
@@ -580,8 +581,11 @@ function PushPane({
                 />
               ) : (
                 <div style={{ ...hint, marginTop: 6 }}>
-                  要选几何区域，先把图传进服务：候选识别认的是上传件 file_id ——
-                  本地图没有公网地址，发 URL 给模型只会得到「图片无法获取」。
+                  {localImg.uploading
+                    ? "图传进服务后才能圈区域。"
+                    : (localImg.errRetry
+                      ? "这张图还没传进服务，圈不了区域：点「重传」再试一次。"
+                      : "这张图还没传进服务，圈不了区域：换一张没超尺寸的再选。")}
                 </div>
               )}
             </Field>
@@ -764,7 +768,7 @@ export default function AlarmSim() {
     eventId: `sim-${shortId()}`, async: false,
   });
   // 本地抓图这一路：选中的 File 与上传回执单独放，切回公网 URL 再切回来不用重传。
-  const [localImg, setLocalImg] = useState({ file: null, uploaded: null, uploading: false, err: "" });
+  const [localImg, setLocalImg] = useState({ file: null, uploaded: null, uploading: false, err: "", errRetry: false });
 
   // 剧本清单：场景跟着配置走，这样替身里的 scene 就是用户口里那个场景
   useEffect(() => {
@@ -825,34 +829,37 @@ export default function AlarmSim() {
     else setLayerErr(r.error || "详情没读回来");
   }, []);
 
-  const pickLocal = useCallback((file) => {
-    setLocalImg({ file: file || null, uploaded: null, uploading: false, err: "" });
-  }, []);
-
-  const uploadLocal = useCallback(async () => {
-    const f = localImg.file;
-    if (!f) return;
+  // 选完就传：以前这里停一步、要再点一颗「传到服务器」，而这一路只有「传了」和「没传」
+  // 两种状态，中间那一步不给客户任何信息，只是多一次点击。失败时才出「重传」那一颗。
+  const uploadLocal = useCallback(async (file) => {
+    if (!file) return;
     // 尺寸闸只有一个数：common/uploads.MAX_IMAGE_BYTES，随剧本清单现读带过来。
     // 先在这里说清，别让用户等一次 50MB 的上传再吃一句网关错误；清单还没读回来
     // 时不拦，后端那道闸照样在 —— 前端不自己演一个数字。
     const limit = catalog?.max_image_bytes || 0;
-    if (limit && f.size > limit) {
+    if (limit && file.size > limit) {
       setLocalImg((s) => ({
         ...s,
-        err: `这张图 ${Math.round(f.size / 1024 / 1024)}MB，超过 ${Math.round(limit / 1024 / 1024)}MB：先压到 1~2MB 再选。`,
+        err: `这张图 ${Math.round(file.size / 1024 / 1024)}MB，超过 ${Math.round(limit / 1024 / 1024)}MB：先压到 1~2MB 再选。`,
+        errRetry: false,
       }));
       return;
     }
     setLocalImg((s) => ({ ...s, uploading: true, err: "" }));
     try {
-      const d = await api.uploadFile(f);
+      const d = await api.uploadFile(file);
       if (!d || !d.file_id) throw new Error("上传接口没回 file_id");
       setLocalImg((s) => ({ ...s, uploading: false, uploaded: d }));
     } catch (e) {
       const msg = e?.response?.data?.error || e?.message || "上传没成";
-      setLocalImg((s) => ({ ...s, uploading: false, err: `上传没成：${msg}` }));
+      setLocalImg((s) => ({ ...s, uploading: false, err: `上传没成：${msg}`, errRetry: true }));
     }
-  }, [localImg.file, catalog]);
+  }, [catalog]);
+
+  const pickLocal = useCallback((file) => {
+    setLocalImg({ file: file || null, uploaded: null, uploading: false, err: "", errRetry: false });
+    if (file) uploadLocal(file);
+  }, [uploadLocal]);
 
   const pushAlarm = useCallback(async () => {
     const source = form.imageSource;
@@ -860,7 +867,7 @@ export default function AlarmSim() {
     const sample = samples[0];
     const local = source === "local";
     if (local && !localImg.uploaded) {
-      setPush({ error: "本地图片还没传进服务：选完图点「传到服务器」，再推这条报警。" });
+      setPush({ error: "这张图还没传进服务：换一张重选（选完自动传），传进去后再推这条报警。" });
       return;
     }
     if (source === "url" && !form.imageUrl.trim()) {

@@ -507,7 +507,10 @@ class IntentContractTest(_AlarmBase):
         data = body["data"]
         self.assertEqual(data["status"], "unsupported")
         self.assertIn("暂不支持", data["reply"])
-        self.assertEqual(data["config"], core.draft_default())
+        # 回包那份是**出口形状**：没圈几何时 regions 这一格整个不给（「没有就不给」，
+        # 与 dropped_events 当年被撤同一口径），所以拿 draft_default() 直接比会多出一格空列表
+        self.assertEqual(data["config"], core.outward_config(core.draft_default()))
+        self.assertNotIn("regions", data["config"])
         self.assertIsNone(data["confirm_text"])
         # 需求本身超出能力边界不在 §5.4.4.5 那七类里，但它是一条真实的返回：有自己的码。
         # 只给一次，在顶层 —— 原来 ``data.code`` 和顶层并存时，客户端得先猜信哪一格。
@@ -3118,6 +3121,123 @@ class PlaceholderGateTest(_AlarmBase):
         self.assertEqual(data["focus_hit"], ["人员进入"])
         self.assertEqual(data["detected_events"], ["人员进入"])
         self.assertEqual(data["summary"], "一名人员进入店内")
+
+
+# ===========================================================================
+# 接口一收「界面上当前这份配置」（current，11-26）—— 先圈范围、再说要盯什么
+# ===========================================================================
+class CurrentConfigTest(_AlarmBase):
+    """这一格修的是一个操作逻辑上的断层，不是加功能。
+
+    以前 ``/api/ai/intent`` 只收一句话：客户在画面上圈的几何区域在接口这边无处安放，
+    于是手机上圈手机的、接口回接口的，回包里的 config 也永远不带区域。
+    判据按这个断层逐条钉：带过来要接得住、下一句不许把它抹掉、不带时老形状逐字节不变、
+    形状不合在登记前就拒。
+    """
+
+    BOXES = [{"name": "门口", "bbox": [0.0, 0.2, 0.4, 0.6]},
+             {"name": "店前", "bbox": [0.1, 0.7, 0.6, 0.95]}]
+
+    async def test_the_regions_survive_a_sentence_about_events(self) -> None:
+        """说一句「有人出现就提醒我」不能把客户刚圈的两块抹掉。"""
+        chat = self.script_chat(_intent_json(focus_events=["人员出现"]))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人出现就提醒我", "session_id": "cur-1",
+            "current": {"scene": "商铺/门店", "regions": self.BOXES}}))
+        self.assertEqual(chat.n, 1)
+        cfg = data["config"]
+        self.assertEqual([r["name"] for r in cfg["regions"]], ["门口", "店前"])
+        self.assertEqual(cfg["focus_events"], ["人员出现"])
+        self.assertIn("检测范围：门口、店前", data["confirm_text"])
+
+    async def test_a_sentence_about_the_window_keeps_the_blocks(self) -> None:
+        """只说时间的一句话不该动区域：起点是界面那份，区域没被提到就原样留着。
+
+        这条在 API 层用一次请求测（不带会话续跑那层变量），续跑那一半由
+        :meth:`test_resume_keeps_the_blocks` 用同一份草稿接着测。
+        """
+        # 这一句抽出来的是「22:00~08:00 + 没说区域」—— 要验的就是没说的那部分不掉
+        self.script_chat(_intent_json(focus_events=[], mute_events=[], mute_abstract=False,
+                                      time_range={"start": "22:00", "end": "08:00"}))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "晚上10点到早上8点", "session_id": "cur-2",
+            "current": {"regions": self.BOXES, "focus_events": ["人员出现"]}}))
+        cfg = data["config"]
+        self.assertEqual(cfg["time_range"]["start"], "22:00")
+        self.assertEqual([r["name"] for r in cfg["regions"]], ["门口", "店前"],
+                         "这句话没提区域，那两块就该还在")
+        self.assertEqual(cfg["focus_events"], ["人员出现"], "起点里已有的事件不该掉")
+
+    async def test_resume_keeps_the_blocks(self) -> None:
+        """追问之后回来那一句也不该把区域抹掉（续跑走的是会话里那份草稿）。"""
+        self.script_chat(_intent_json(focus_events=["人员出现"], time_range=None))
+        first = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人出现就提醒我", "session_id": "cur-2b",
+            "current": {"regions": self.BOXES}}))
+        self.assertEqual(first["status"], "clarify")
+        self.assertEqual(len(first["config"]["regions"]), 2)
+        self.script_chat(_time_json("22:00", "08:00"))
+        second = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "晚上10点到早上8点", "session_id": "cur-2b"}))
+        self.assertEqual(second["config"]["time_range"]["start"], "22:00")
+        self.assertEqual([r["name"] for r in second["config"]["regions"]], ["门口", "店前"])
+
+    async def test_no_current_means_the_old_shape_byte_for_byte(self) -> None:
+        """不带 current：回包 config 里没有 regions 这一格，形状与今天完全一致。"""
+        self.script_chat(_intent_json())
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "晚上10点以后有人进店提醒我", "session_id": "cur-3"}))
+        self.assertNotIn("regions", data["config"])
+        self.assertEqual(set(data["config"]),
+                         {"scene", "focus_events", "mute_events", "mute_abstract",
+                          "time_range", "region", "cross_day"} - {"cross_day"} | set())
+
+    async def test_an_empty_selection_clears_the_blocks(self) -> None:
+        """「全不选」要能真的清空：显式给空列表 = 变化，不给 = 没变化，两者得分开。"""
+        self.script_chat(_intent_json())
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人出现就提醒我", "session_id": "cur-4",
+            "current": {"regions": self.BOXES}}))
+        self.assertEqual(len(data["config"]["regions"]), 2)
+        self.script_chat(_intent_json())
+        off = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "整幅画面都管", "session_id": "cur-5",
+            "current": {"regions": []}}))
+        self.assertNotIn("regions", off["config"], "清空之后这一格整个不给")
+
+    async def test_a_bad_box_is_refused_before_any_model_call(self) -> None:
+        """坏框（x1≥x2）在门口就 400：这句话已经付过一次模型钱，别再让它跑一遍。"""
+        chat = self.script_chat(_intent_json())
+        r = await self.client.post("/api/ai/intent", json={
+            "message": "有人出现就提醒我", "session_id": "cur-6",
+            "current": {"regions": [{"name": "坏框", "bbox": [0.5, 0.5, 0.2, 0.9]}]}})
+        self.assertEqual(chat.n, 0, "入参不合不该打模型")
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.json()["code"], ec.FIELD_MISSING)
+        self.assertIn("bbox", str(r.json()["error"]))
+
+    async def test_too_many_blocks_are_refused_with_the_shared_limit(self) -> None:
+        """块数上限与接口二、与页面读的那一格是同一个数（8），两处不许漂。"""
+        boxes = [{"name": f"区{i}", "bbox": [0.0, 0.0, 0.1, 0.1]} for i in range(9)]
+        r = await self.client.post("/api/ai/intent", json={
+            "message": "有人出现就提醒我", "session_id": "cur-7",
+            "current": {"regions": boxes}})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("8", str(r.json().get("error")))
+
+    def test_the_blocks_never_reach_the_prompt(self) -> None:
+        """圈好的块一个字都不进提示词 —— 连名字都不给。
+
+        走查撞出来的：给名字时模型把它们抄进 ``region``，下一环就按「区域对不上画面」反问客户，
+        等于客户刚圈完框、系统回他一句「你说的是哪块」。几何这条链全程走代码，不经过模型。
+        """
+        draft = core.merge_draft(core.draft_default(), {"regions": self.BOXES})
+        view = core._prompt_draft(draft)
+        self.assertNotIn("regions", view)
+        self.assertNotIn("门口", json.dumps(view, ensure_ascii=False))
+        self.assertNotIn("0.2", json.dumps(view, ensure_ascii=False))
+        # 正文里那一格（已确认草稿配置）也不该出现块名
+        self.assertNotIn("机动车道", core._intent_system(draft, None))
 
 
 # ===========================================================================

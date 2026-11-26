@@ -749,6 +749,23 @@ RECOMMEND_TABLE = {
 # 抽成两个私有函数是因为**预览和真跑必须走同一条拼装路**——页面在预览里说「这就是下一次
 # 调用发出去的文字」，它就得真的调用这同一个函数，而不是自己再拼一遍近似版。
 
+def _prompt_draft(draft: dict) -> dict:
+    """进提示词的那份草稿：几何区域这一格**整个不给**。
+
+    两个理由，第二个是走查当场撞出来的：
+    ① 坐标是给 :func:`in_regions` 算「这个目标落在哪块里」用的，模型看着 0~1 的数对应不到画面
+       （11-25 量过：让它报「这个事件由第几个目标支撑」可以，让它读框判断在不在框内不行）；
+    ② 只给名字也不行 —— 11-26 走查时模型把「机动车道、店前人行道」这些块名原样抄进了
+       ``region``，紧接着 :func:`ambiguity_kind` 就按「区域对不上画面里认得出的位置」反问一句，
+       客户明明刚圈好框，却被问「你说的是哪块」。圈好的块不该反过来变成一句没头没脑的追问。
+
+    区域这件事从界面到结果全程走代码：界面圈 → ``config.regions`` → 目标落块 → 事件级区域结论。
+    提示词里只留客户**嘴上说**的那句 ``region`` 提示（「院子里」「门口那块」），那才是需要模型
+    理解的部分。顺带这条也让正文在没圈框时与今天逐字节相同，基线钉子不受影响。
+    """
+    return {k: v for k, v in draft.items() if k != "regions"}
+
+
 def _intent_system(draft: dict | None, pending: Any, lang: str = "") -> str:
     """把设置中心那三份清单和会话状态填进「意图理解正文」。
 
@@ -764,7 +781,7 @@ def _intent_system(draft: dict | None, pending: Any, lang: str = "") -> str:
                    events="、".join(supported_events()),
                    unsupported="；".join(unsupported_notes()),
                    scene_enum="|".join(supported_scenes()),
-                   draft=draft or draft_default(),
+                   draft=_prompt_draft(draft or draft_default()),
                    pending="None" if pending is None else pending)
     return f"{body}{lang_rule(lang)}"
 
@@ -786,8 +803,12 @@ def _perceive_system(lang: str = "") -> str:
 
 
 def draft_default() -> dict:
+    # regions 是 11-26 补的一格：客户在界面上圈的那几块几何范围。以前配置这一路只有
+    # region 那句文字，圈框这件事在接口上无处安放 —— 于是「先圈范围再说一句」在 demo 里
+    # 必然断成两套状态（手机圈的手机圈的，接口回的接口回的）。现在它进草稿、进确认复述、
+    # 进出参 config（没圈时这一格整个不给，老调用方形状不变，见 :func:`outward_config`）。
     return {"scene": "未提及", "focus_events": [], "mute_events": [],
-            "mute_abstract": False, "time_range": None, "region": None}
+            "mute_abstract": False, "time_range": None, "region": None, "regions": []}
 
 
 def norm_tr(tr) -> dict | None:
@@ -1076,6 +1097,21 @@ def with_cross_day(config):
     return dict(config, time_range=dict(tr, cross_day=str(tr["start"]) > str(tr["end"])))
 
 
+def outward_config(draft: dict | None) -> Any:
+    """回给宏视的 config：补 ``cross_day``，并把**没圈**的 ``regions`` 整格摘掉。
+
+    「没有就不给」是这两个接口一贯的口径（``dropped_events`` 就是因为恒为空数组被整格撤掉的）。
+    几何区域是新加的一格，只在真圈了框时出现；没圈时回包与今天逐字节相同，
+    已经在解析 config 的调用方不需要改一行代码。
+    """
+    if not isinstance(draft, dict):
+        return draft
+    out = with_cross_day(draft)
+    if not out.get("regions"):
+        out = {k: v for k, v in out.items() if k != "regions"}
+    return out
+
+
 async def extract_intent(message: str, draft=None, pending=None, *,
                          model: str | None = None,
                          enable_thinking: bool | None = None,
@@ -1149,6 +1185,13 @@ def merge_draft(draft: dict, ext: dict) -> dict:
         # 按 :data:`REGION_HINT_MAX_CHARS` 截齐：这一句只是给模型的提示，截掉的部分
         # 在确认文案里也一并看不到，不会出现「屏上写的和存的不是一份」
         draft["region"] = str(ext["region"])[:REGION_HINT_MAX_CHARS]
+    # 几何区域：只有**这次明确给了**才覆盖，没给就保留草稿里那份。
+    # 判据是「客户圈过的框不能被下一句『改成晚上8点后』顺手抹掉」—— 那句话没提区域，
+    # 模型也不会回这一格，缺省就当没变化。（清空要显式给空列表，界面上就是「全不选」。）
+    if "regions" in ext:
+        # 与候选区域、接口二入参同一把尺子（bbox 归一、同名去重、截到 REGION_LIMIT）：
+        # 客户在界面上圈的框和模型识别出来的框，从这里开始是同一个形状
+        draft["regions"] = validate_regions({"regions": ext.get("regions") or []})
     return draft
 
 
@@ -1199,8 +1242,17 @@ def confirm_text(draft: dict, lang: str = "") -> str:
                      else "画面只有环境类干扰（起雾/反光等）、没有有效目标时不提醒")
     if en:
         region = f", monitored area: {draft['region']}" if draft.get("region") else ""
+        if not region and draft.get("regions"):
+            names = ", ".join(str(r.get("name") or "") for r in draft["regions"] if r.get("name"))
+            region = (f", monitored area: {names}" if names
+                      else f", monitored area: {len(draft['regions'])} box(es)")
         return f"Set as: {t}; " + "; ".join(parts) + region + "." + note
     region = f"，值守区域：{draft['region']}" if draft.get("region") else ""
+    if not region and draft.get("regions"):
+        # 只圈了框、没写那句文字时也要念出来：否则客户在画面上圈了 3 块，确认屏上却
+        # 一个字不提，下一屏他会以为白圈了（这正是「断层」那一问的另一半）
+        names = "、".join(str(r.get("name") or "") for r in draft["regions"] if r.get("name"))
+        region = f"，检测范围：{names}" if names else f"，检测范围：已圈 {len(draft['regions'])} 块"
     return f"你希望设置为：{t}，" + "；".join(parts) + region + "。" + note
 
 
@@ -1390,9 +1442,26 @@ def ambiguity_kind(draft: dict) -> str:
         return ASK_SCENE
     region = str(draft.get("region") or "").strip()
     # 没提区域是合法选择（整个画面都管），只有「提了但对不上画面里认得出的位置」才问
-    if region and not any(w in region for w in place_words()):
+    if region and not any(w in region for w in place_words())             and not _region_is_the_drawn_boxes(region, draft.get("regions")):
         return ASK_REGION
     return ""
+
+
+def _region_is_the_drawn_boxes(region: str, regions) -> bool:
+    """那句区域提示说的就是**已经圈好的这几块**时，不叫歧义。
+
+    11-26 走查撞出来的：界面（H5 与宏视 App 都会这么拼）把勾选的块名 join 成 ``region``
+    一起发过来，块名是「机动车道」「店前人行道」这种画面上的位置，不在场景位置词表里，
+    于是 ``ambiguity_kind`` 判成「你说的这块对不上画面」——客户刚圈完框，系统回他一句
+    「你说的是哪块」。圈好的框本身就是答案，不是问题。
+    只认「全部由已圈块名拼成」这一种：混进别的词（「机动车道和院子里」）照旧追问。
+    """
+    boxes = [str(r.get("name") or "").strip() for r in (regions or []) if isinstance(r, dict)]
+    boxes = [b for b in boxes if b]
+    if not boxes:
+        return False
+    parts = [x.strip() for x in re.split(r"[、，,;；/]+", region) if x.strip()]
+    return bool(parts) and all(x in boxes for x in parts)
 
 
 def ask_question(kind: str, lang: str = "") -> str:

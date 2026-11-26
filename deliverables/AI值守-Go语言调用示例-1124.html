@@ -33,7 +33,7 @@
 <body><div class="wrap">
 
 <h1>Go 语言调用示例</h1>
-<p class="sub">对应代码口径 <code>5bdde9796289</code>（本机与宏视测试 ECS 现在跑的就是这一枚；本文成稿时两枚指纹逐字节相同）。覆盖四件事：<b>配置接口</b>（一句话 → 规则）、<b>识别接口</b>（一帧图 → 结果，同步与异步两种用法）、<b>任务口</b>（按 <code>task_id</code> 查状态/取结果/对账/取消）、<b>回调接收端</b>（验签与去重）。字段名不是照文档抄的，是从本机活服务的真报文逐格比出来的（<code>logs/live_doc_1124.json</code>），比对脚本见文末。</p>
+<p class="sub">对应代码口径 <code>6e7825a5a09c</code>（本机与宏视测试 ECS 现在跑的就是这一枚；本文成稿时两枚指纹逐字节相同）。覆盖四件事：<b>配置接口</b>（一句话 → 规则）、<b>识别接口</b>（一帧图 → 结果，同步与异步两种用法）、<b>任务口</b>（按 <code>task_id</code> 查状态/取结果/对账/取消）、<b>回调接收端</b>（验签与去重）。字段名不是照文档抄的，是从本机活服务的真报文逐格比出来的（<code>logs/live_doc_1124.json</code>），比对脚本见文末。</p>
 
 <h2><span class="no">0</span>前置</h2>
 <table>
@@ -210,12 +210,29 @@ type IntentRequest struct {
 	Message   string `json:"message"`              // 用户原话，最长 200 字
 	SessionID string `json:"session_id,omitempty"` // 一轮对话的标识；续问/确认都带同一个
 	Action    string `json:"action,omitempty"`     // "confirm" = 用户按了确认
+	Current   *CurrentConfig `json:"current,omitempty"` // 11-26 起可选：界面上当前这份配置（含圈好的框），这句话在它之上改
 	WaitSecs  *int   `json:"wait_secs,omitempty"`  // 默认 60，范围 1~120
 	Lang      string `json:"lang,omitempty"`       // 24 个语言码；不传 = 中文
 }
 
-// RuleConfig 是接口一回包里的 config：6 格，含 scene、不含 regions。
-// 配置接口不产几何坐标 —— 框只随告警请求带（见 RecognizeRequest.Config）。
+// CurrentConfig 是接口一 11-26 新加的可选入参 current：界面上**当前这份**配置。
+// 传了就以它为这一句话的起点 —— 没在这句里提到的部分原样留着（说「改成晚上10点后」
+// 不会把客户刚圈的框抹掉）。语义是「起点」不是「结果」，保存仍然只在这句被确认之后。
+// 形状 = 接口二的 config 再加一格 scene；坏框、超长标签、超过 8 块都在登记前 400，不进模型。
+type CurrentConfig struct {
+	Scene        string      `json:"scene,omitempty"`          // 界面选中的场景；不在清单里按没给处理
+	FocusEvents  []string    `json:"focus_events,omitempty"`
+	MuteEvents   []string    `json:"mute_events,omitempty"`
+	MuteAbstract bool        `json:"mute_abstract,omitempty"`
+	TimeRange    *TimeWindow `json:"time_range,omitempty"`
+	Region       *string     `json:"region,omitempty"`         // 客户嘴上说的那句区域提示
+	Regions      []RegionBox `json:"regions,omitempty"`        // 画面上圈好的几何框（最多 8 块）
+}
+
+// RuleConfig 是接口一回包里的 config：7 格，含 scene，也含 regions。
+// 11-26 起这一路认几何区域了 —— 但**只在真圈了框时出现**，没圈时整个键不给（与
+// dropped_events 当年被撤同一口径），所以这里必须是 *[]RegionBox 而不是 []RegionBox。
+// 配置接口自己不产坐标：框要么在 H5/APP 的画面上拉，要么由「识别候选区域」给候选后确认。
 type RuleConfig struct {
 	Scene        string      `json:"scene"`                 // 10 个场景之一，或「未提及」
 	FocusEvents  []string    `json:"focus_events"`          // 重点关注事件
@@ -223,6 +240,7 @@ type RuleConfig struct {
 	MuteAbstract bool        `json:"mute_abstract"`         // 环境类干扰勿扰
 	TimeRange    *TimeWindow `json:"time_range"`            // null = 没配时段（按全天）
 	Region       *string     `json:"region"`                // 一句话区域提示，不过滤
+	Regions      *[]RegionBox `json:"regions,omitempty"`     // 11-26 起：只在真圈了几何区域时出现，没圈整个键不给
 }
 
 // TimeWindow 的两个端点都是两位小时、两位分钟；start &gt; end 表示跨天。

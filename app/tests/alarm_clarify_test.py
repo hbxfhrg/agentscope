@@ -92,6 +92,22 @@ class KindTest(_Clean):
         self.assertEqual(ac.ambiguity_kind(draft(region="院子东侧")), "")
         self.assertEqual(ac.ambiguity_kind(draft(region="那块地方")), REGION)
 
+    def test_drawn_boxes_are_not_an_unmatched_region(self) -> None:
+        """客户刚圈好的那几块，不该反过来变成一句「你说的是哪块」。
+
+        11-26 走查撞出来的：界面把勾选的块名 join 成 ``region`` 一起发过来
+        （「机动车道、店前人行道」），这些名字不在场景位置词表里，于是区域那一问被触发 ——
+        画面上的框本身就是答案。混进别的说法（「机动车道和院子里」）仍然照问。
+        """
+        boxes = [{"name": "机动车道", "bbox": [0, 0.08, 0.99, 0.35]},
+                 {"name": "店前人行道", "bbox": [0, 0.72, 0.75, 0.95]}]
+        self.assertEqual(ac.ambiguity_kind(draft(region="机动车道、店前人行道", regions=boxes)), "")
+        # 「院子里」本来就在位置词表里，所以那句不算对不上；真正该问的是既不在表里、
+        # 也不是已圈块名的那种说法
+        self.assertEqual(ac.ambiguity_kind(draft(region="机动车道和那块空地", regions=boxes)), REGION)
+        self.assertEqual(ac.ambiguity_kind(draft(region="机动车道")), REGION, "没圈框时照旧追问")
+        self.assertTrue(ac._region_is_the_drawn_boxes("机动车道，店前人行道", boxes))
+
     def test_a_finished_draft_asks_nothing(self):
         self.assertEqual(ac.ambiguity_kind(draft()), "")
 

@@ -36,6 +36,22 @@ from pydantic import BaseModel, Field, field_validator
 
 from common import alarm_core as core
 from common import error_codes as ec
+
+# 配置形状的那一套校验只有接口二写过，这里直接借用：同一把尺子量两处，
+# 不出现「报警请求收得下、配置请求拒了」这种两边不一致的边界
+from api.recognize import AlarmConfig
+
+
+class CurrentConfig(AlarmConfig):
+    """``current`` 那一格的形状 = 接口二的 config 再加一格 ``scene``。
+
+    为什么不直接复用 AlarmConfig：识别接口不看场景（画面里是什么就是什么），而配置这一路
+    客户界面上确实选过场景，那一格得能带回来当起点。场景不在清单里也不拒 ——
+    :func:`common.alarm_core.merge_draft` 本来就只认清单内的值，清单外等于没给。
+    """
+
+    scene: Optional[str] = Field(default=None, max_length=16,
+                                 description="界面上选中的使用场景；不在场景清单里的值按没给处理")
 from common import task_db, task_repo
 from common.flow_runner import FlowTimeout, run_flow
 
@@ -71,6 +87,16 @@ class IntentRequest(BaseModel):
         去掉空白对模型也是更好的输入：首尾换行、全角空格本来就不该原样进提示词。
         """
         return v.strip() if isinstance(v, str) else v
+    current: Optional[CurrentConfig] = Field(
+        default=None,
+        description="界面上**当前这份**告警配置（含圈选好的几何区域 regions）。传了就以它为"
+                    "这一句话的起点，模型只改它说到的那部分；不传 = 沿用同一 session_id 上一行"
+                    "的草稿，再没有就是空配置。语义是「起点」不是「结果」——"
+                    "不要把它当成要保存的内容，保存仍然只在这句被确认之后。"
+                    "为什么要有这一格：以前配置接口只收一句话，客户在画面上圈的几何区域"
+                    "在接口这边无处安放，于是「先圈范围、再说要盯什么」这条正常顺序被拆成"
+                    "两套状态：手机圈手机的，接口回接口的。形状闸门与接口二的 config 同一把尺子"
+                    "（坏框、超长标签、超过 8 块都在登记前 400，不进模型）。")
     session_id: Optional[str] = None
     action: Optional[str] = Field(default=None, description="confirm=确认保存")
     wait_secs: float = Field(default=60, ge=1, le=120,
@@ -218,6 +244,21 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
         await task_repo.request_cancel(sess.task_id)
         resume = False
         decision = None
+    # 界面上当前那份配置带过来了，它就是这句话的起点 —— 比会话里那份更贴近用户眼前看到的
+    # （客户可能在手机上手动改过区域、勾过事件，那些从没提交过接口，会话里自然也没有）。
+    # 只覆盖「这一句没提到的部分照它来」，合并规则仍是 merge_draft：事件追加、标量覆盖、
+    # regions 没在这句里被说动就原样留着。
+    if req.current is not None:
+        cur = req.current.model_dump()
+        ctx["draft"] = core.merge_draft(core.draft_default(), {
+            "scene": cur.get("scene"),
+            "focus_events": cur.get("focus_events") or [],
+            "mute_events": cur.get("mute_events") or [],
+            "mute_abstract": bool(cur.get("mute_abstract")),
+            "time_range": cur.get("time_range"),
+            "region": cur.get("region"),
+            "regions": cur.get("regions") or [],
+        })
 
     try:
         result = await run_flow(
@@ -229,7 +270,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
         return await _ok({
             "session_id": sid, "status": "running", "task_id": e.task_id,
             "reply": core.ui_text("running", lang),
-            "config": core.with_cross_day(ctx.get("draft") or core.draft_default()),
+            "config": core.outward_config(ctx.get("draft") or core.draft_default()),
             "clarify": None, "confirm_text": None,
             "lang": lang or "cn",
             "elapsed_ms": int((time.time() - start) * 1000),
@@ -249,7 +290,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
             "reply": reply,
             # 「这句做不到」不该顺手把确认屏上那份草稿抹平：改规则那一轮失败时回的还是
             # 刚才待确认的配置，调用方屏幕上显示的和库里能接着确认的是同一份。
-            "config": core.with_cross_day(ctx.get("draft") or core.draft_default()),
+            "config": core.outward_config(ctx.get("draft") or core.draft_default()),
             "clarify": None, "confirm_text": None,
             "lang": lang or "cn",
             "elapsed_ms": int((time.time() - start) * 1000),
@@ -274,7 +315,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
                      or core.draft_default())
             payload = {
                 "status": "clarify", "reply": reason,
-                "config": core.with_cross_day(draft),
+                "config": core.outward_config(draft),
                 "clarify": {"question": reason,
                             "options": result.get("_suspend_options") or [],
                             "options_display": _options_display(
@@ -289,7 +330,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
             text = core.confirm_text(cfg, lang)
             payload = {
                 "status": "pending_confirm", "reply": text,
-                "config": core.with_cross_day(cfg),
+                "config": core.outward_config(cfg),
                 "clarify": None, "confirm_text": text,
                 "lang": lang or "cn",
                 **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
@@ -304,7 +345,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
     return await _ok({
         "session_id": sid, "task_id": result.get("_fid"), "status": "saved",
         "reply": core.ui_text("saved", lang),
-        "config": core.with_cross_day(final.get("config")), "clarify": None,
+        "config": core.outward_config(final.get("config")), "clarify": None,
         "confirm_text": final.get("confirm_text"),
         "lang": lang or "cn",
         **({"display": _display(final.get("config"), lang)}

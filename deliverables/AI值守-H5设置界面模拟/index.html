@@ -256,7 +256,9 @@
           <span id="shotCap">真实抓图 · 2025-06-06 12:12:55 · 宏视提供</span>
           <span id="shotMode">拖框 = 移动 · 拖角 = 改大小 · 空白处拉 = 新框 · 按住不动 = 改名</span>
         </div>
-        <p class="hint" id="regionHint">候选区域需你确认或调整后才生效。框随时可以直接拖、直接拉角改大小，不用先开任何开关。</p>
+        <p class="hint" id="regionHint">框随时可以直接拖、直接拉角改大小，不用先开任何开关；
+      勾上的这几块会跟着你说的每一句话一起发出去（<b>先圈范围、再说要盯什么</b>就是这条顺序）。
+      候选区域需你确认或调整后才生效。</p>
         <div class="chips" id="regionChips" style="margin-top:8px"></div>
         <div style="margin-top:8px; display:flex; gap:8px;">
           <button class="btn gray sm" id="btnRegionReset">重置候选区域</button>
@@ -471,7 +473,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-11-25 R8";
+const BUILD = "2026-11-26 R10";
 $("aboutBuild").textContent = BUILD + " —— 本条把 §5.2.4 那一格补上：选完本地图片后真的调一次视觉模型"
   + "（POST /api/ai/regions，图从 uploads/ 取出来内联送给模型），回来的候选区域画成可点选、可拖动、可改名、可删除的框，"
   + "确认后才写进配置。刷新页面重开同一张图不会自动再认一次 —— 那要重新点「识别候选区域」，因为一次识别是真花钱的调用。"
@@ -1169,6 +1171,11 @@ function renderChat() {
           + cfg.mute_events.map(e => '<span class="tg m">勿扰 ' + esc(e) + "</span>").join("")
           + (cfg.mute_abstract ? '<span class="tg m">环境干扰不提醒</span>' : "")
           + '<span class="tg m">' + esc(trText(cfg.time_range)) + "</span>"
+          // 圈过的框必须在这一条里露出来：这一条就是接口回的那份 config，
+          // 客户要能看出「我圈的这两块还在、这句话只改了时间」
+          + (cfg.regions && cfg.regions.length
+             ? '<span class="tg m">范围 ' + esc(cfg.regions.map(r => r.name).join("、")) + "</span>"
+             : "")
           + "</div>";
       }
       if (st === "clarify" && m.clarify && m.clarify.options && m.clarify.options.length) {
@@ -1245,7 +1252,15 @@ async function api(path, opt) {
 }
 async function sendLive(text, cfgHint, action) {
   S.busy = true; renderNlHint();
-  const body = {message: text, wait_secs: 60};
+  // 把界面上当前这份配置一起带过去（含刚圈的几何区域）：以前只发一句话，接口那边
+  // 不知道客户已经圈好了哪几块，于是「先圈范围、再说要盯什么」这条顺序在接口上断成两套状态
+  // —— 圈的是圈，说的是说，回包里的 config 也不会带区域。
+  // current 里的 region 这一格给 null：界面上那串「机动车道、店前人行道」是把勾选的块名
+  // 拼起来**显示**用的，不是客户嘴上说的区域提示。当成提示发过去，后端会按「区域对不上画面」
+  // 反问一句刚圈好框的客户。块本身照走 regions 那一格，几何全程由代码算。
+  const cur = draft();
+  cur.region = null;
+  const body = {message: text, wait_secs: 60, current: cur};
   if (S.session) body.session_id = S.session;
   if (action) body.action = action;
   try {

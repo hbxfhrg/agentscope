@@ -458,10 +458,37 @@ function ConfigPane({ catalog, config, setConfig, saved, receipt }) {
         />
         <div style={hint}>
           这一格是一句话提示（原样附加给模型「优先关注该区域」），不过滤任何东西。
-          要几何框（回 <code>targets[].in_region</code> 那种）在右边「推一条报警」的图上传后框选，
-          已选 {((config.regions || []).length)} 块 —— 配置接口自己不产坐标，
-          坐标只随告警请求带过去。
+          几何范围用下面这些块表示，配置接口自己不产坐标 —— 坐标只在 ① 那台手机的画面上拉，
+          或在 ③ 上传本地图后由模型给候选。
         </div>
+
+        {/* 圈好的框必须在这栏看得见：以前只有一句「已选 N 块」写在旁话里，
+            ① 保存过来 5 块、这里一行都不显示，客户自然觉得两处不是一件事。 */}
+        {(config.regions || []).length > 0 ? (
+          <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 4 }}>
+            {(config.regions || []).map((r, i) => {
+              const b = r.bbox || [0, 0, 0, 0];
+              const w = Math.round(Math.max(0, b[2] - b[0]) * 100);
+              const h = Math.round(Math.max(0, b[3] - b[1]) * 100);
+              return (
+                <div key={`${r.name}-${i}`} style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  <Chip text={r.name || `区域${i + 1}`} on tone={C.blue}
+                    onClick={() => setConfig({ ...config, regions: (config.regions || []).filter((_, j) => j !== i) })} />
+                  <span style={sub}>{`${w}×${h}% · 点一下去掉`}</span>
+                </div>
+              );
+            })}
+            <span style={sub}>
+              这 {` ${(config.regions || []).length}`.trim()} 块会随 ① 里每一句话一起发出去，
+              也会随下一条报警带过去；只报每个目标落在哪块里，<b>不做任何过滤</b>。
+            </span>
+          </div>
+        ) : (
+          <div style={{ ...hint, marginTop: 8 }}>
+            这一屏还没圈几何区域。要圈就在 ① 那台手机的画面上直接拉框（或识别候选后勾），
+            勾上的块会立刻出现在这里。
+          </div>
+        )}
       </Field>
     </div>
   );

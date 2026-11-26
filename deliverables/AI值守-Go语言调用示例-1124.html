@@ -281,7 +281,9 @@ type RegionBox struct {
 }
 
 // AlertConfig 是接口二的入参 config：6 格，含 regions、不含 scene。
-// 事件标签不再是封闭清单：画面里认得出什么就能关注什么，写法每条 ≤12 字、一条规则 ≤20 项。
+// 事件标签不再是封闭清单：画面里认得出什么就能关注什么。写法闸门：汉字每条 ≤12 个字、
+// 其他文字每条 ≤6 个词（"person walking" 合法，整句话不合法），一条规则 ≤20 项。
+// 带 Lang 的请求里，事件标签按 Lang 那门语言回；规范层四词（人员出现等）仍是中文原词。
 type AlertConfig struct {
 	FocusEvents  []string     `json:"focus_events,omitempty"`
 	MuteEvents   []string     `json:"mute_events,omitempty"`

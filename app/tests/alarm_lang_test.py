@@ -107,8 +107,9 @@ class LangRulesTest(unittest.TestCase):
         # 和 alarm_prompts_test 那份冻结基线同一个值（11-25「不许输出我方内部记法」那一版，
         # 上一版是 11-23 开放事件标签的 7d1b3d77262f）：两处对不上就是有人动了正文
         # 2ac775f2a14f/2598 = 同日再加「判不了时给最相近可行说法 + 差在哪一层」那条之后的值
-        # （与 alarm_prompts_test 的 intent.system 同一枚；上一枚是内部记法那一句的 ac91bb2d8257）
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "2ac775f2a14f")
+        # 41f53ffacfd6/2910 = 11-26 把「有草稿时输出的是这一句之后的完整清单」写进第 6 条之后的值
+        # （与 alarm_prompts_test 的 intent.system 同一枚）
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "41f53ffacfd6")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")
@@ -164,6 +165,30 @@ class LangRulesTest(unittest.TestCase):
         self.assertEqual(core.ui_text("ask_confirm", "ja"),
                          core.UI_TEXTS["ask_confirm"]["en"],
                          "没有日文模板时底稿是英文（改写照不合格时的回落位），不是中文")
+
+
+class LabelShapeByScriptTest(unittest.TestCase):
+    """标签这把形状尺：汉字量字数，别的文字量词数 —— 本意都是「一个短说法，不是一句话」。
+
+    以前对任何文字都量 12 个字符，于是 ``person walking``（14 个字符、2 个词）这种合法规则
+    在入参就被拒、在识别出口被静默抹掉 —— 那是把汉字的量法套在别的语言上。
+    """
+
+    def test_latin_labels_are_counted_by_words(self) -> None:
+        self.assertEqual(core.norm_label("person walking"), "person walking")
+        self.assertEqual(core.norm_label("person carrying a package"),
+                         "person carrying a package")
+        self.assertEqual(core.norm_label("person walking past the door and then leaving"), "",
+                         "六个词以上就是一句话，不是标签")
+
+    def test_han_labels_keep_the_char_ruler(self) -> None:
+        self.assertEqual(core.norm_label("人员出现"), "人员出现")
+        self.assertEqual(core.norm_label("超过十二个字的标签写法就不能用了"), "")
+
+    def test_the_two_sides_use_the_same_ruler(self) -> None:
+        """入参、识别出口、规则比对过的是同一个函数：不许两套判据。"""
+        for v in ("person walking", "人员出现", "a b c d e f g"):
+            self.assertEqual(bool(core.norm_label(v)), core.label_fits(v.strip()), v)
 
 
 class LabelDisplayTest(unittest.TestCase):
@@ -247,9 +272,13 @@ class RecognizeLangTest(unittest.TestCase):
 
     def test_perceive_suffix_keeps_labels_chinese(self) -> None:
         en = core._perceive_system("en")
-        self.assertTrue(en.startswith(core._perceive_system()))
+        # 11-26 起语言那一格改在正文自己身上（{detail_shape} 那一槽），不再是整句往后追加：
+        # 追加那句实测压不过正文里那句「一律写成简洁中文短语」加它的例子。
+        self.assertIn("4~12 个汉字", core._perceive_system())
         self.assertIn("补充：summary 与 rationale 用 English", en)
-        self.assertIn("labels、scene 和 JSON 结构一律保持", en)
+        self.assertIn("用 English（英语） 写、不超过 6 个词", en)
+        self.assertIn("规范层那四个词（人员出现、车辆出现、宠物出现、包裹出现）、scene 和 JSON 结构"
+                      "一律保持", en)
         self.assertIn("人员进入", en, "中文事件清单必须还在正文里")
         # 11-25 放开白名单：清单外成形的码也加那一句，但加的是归一化后的码，
         # 原始入参（含空格、句点、指令味的那一串）永远不进正文

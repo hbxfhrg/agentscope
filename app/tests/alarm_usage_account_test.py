@@ -131,25 +131,44 @@ class ConfigFlowUsageTest(_AlarmBase, _ChatBilling):
         full = await task_repo.step_full(data["task_id"], "clarify_time")
         self.assertEqual(full["data"]["usage"], {"calls": 0})
 
-    async def test_the_clarify_answer_is_billed_separately(self) -> None:
-        """追问那一句另打一次模型，另开一格账 —— 不与 understand 合账。
+    async def test_the_option_click_bills_no_call(self) -> None:
+        """点那两颗现成的选项就是确定答案：这一步一次模型都不打。
 
-        两步各持各的桶：合在一起就读不出「问清楚了花几遍」，配置一条规则实际是两次调用，
-        语料里过半要走完这两次。
+        以前「全天（每天24小时）」「晚上10点到早上8点」这两句也要走一遍时间抽取，
+        花的是能省的一笔 —— 答案的字符串本来就是我们从回包里发出去的。
+        """
+        chat = self._billing_chat(_intent_json(time_range=None), _time_json_ok())
+        first = await self._intent("有人进店提醒我", "sess-bill-opt")
+        self.assertEqual(first["status"], "clarify", first)
+        second = await self._intent("晚上10点到早上8点", "sess-bill-opt")
+        self.assertIn(second["status"], {"pending_confirm", "saved"}, second)
+        self.assertEqual(chat.n, 1, "第二轮吃的是选项原文，不该再打模型")
+        u = (await task_repo.step_full(second["task_id"],
+                                       "clarify_time"))["data"]["usage"]
+        self.assertEqual(u, {"calls": 0}, u)
+        self.assertEqual(second["config"]["time_range"]["start"], "22:00")
+
+    async def test_the_clarify_answer_is_billed_separately(self) -> None:
+        """追问那一句另打模型，另开一格账 —— 不与 understand 合账。
+
+        两步各持各的桶：合在一起就读不出「问清楚了花几遍」。自由文本的回答现在打两遍
+        （时间那一遍 + 「这句除了时间还说了什么」那一遍），11-26 那一刀换来的：
+        挂着时间那一问说「有车辆也提醒」，以前只留时间、客户加的项静默消失。
         """
         chat = self._billing_chat(_intent_json(time_range=None), _time_json_ok())
         first = await self._intent("有人进店提醒我", "sess-bill-3")
         self.assertEqual(first["status"], "clarify", first)
         self.assertEqual(chat.n, 1)
-        second = await self._intent("晚上10点到早上8点", "sess-bill-3")
+        second = await self._intent("晚上11点到早上7点", "sess-bill-3")
         self.assertIn(second["status"], {"pending_confirm", "saved"}, second)
-        self.assertEqual(chat.n, 2)
-        # 第二次调用吃的是用户的回答原文，不是第一句需求
-        self.assertIn("晚上10点到早上8点", chat.last_user())
+        self.assertEqual(chat.n, 3)
+        # 这两次吃的都是用户的回答原文，不是第一句需求
+        self.assertIn("晚上11点到早上7点", chat.last_user())
         u = (await task_repo.step_full(second["task_id"],
                                        "clarify_time"))["data"]["usage"]
         self.assertEqual((u["prompt"], u["completion"], u["calls"]),
-                         (1800, 240, 1), "这一步只打了澄清那一遍，understand 的账不进来")
+                         (4500, 600, 2),
+                         "时间那一遍 + 「这句还说了什么」那一遍，都记在这一步")
 
     async def test_unsupported_still_bills_the_answer_it_gave(self) -> None:
         """「这句不支持」是模型答完才判的，那一次调用的钱照样花：账走 trace 的 ``failed_data``。

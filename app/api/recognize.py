@@ -114,16 +114,21 @@ class AlarmConfig(BaseModel):
     focus_events: list[str] = Field(
         default_factory=list,
         json_schema_extra={"x-item-max-chars": core.EVENT_LABEL_MAX_CHARS,
+                           "x-item-max-words": core.EVENT_LABEL_MAX_WORDS,
                            "x-max-items": core.EVENT_MAX_COUNT},
         description="重点关注事件。标签不限于我方常见清单（人员进入/车辆出现等 7 条只是写法"
                     "示例）——画面里识别得出的对象都能关注，如「火焰出现」「叉车进场」。"
-                    "每条不超过 12 字、一条规则最多 20 条，这是形状闸门不是值域。")
+                    "形状闸门（不是值域）：汉字每条不超过 12 个字，其他文字每条不超过 6 个词"
+                    "（\"person walking\" 合法，整句话不合法）；一条规则最多 20 条。"
+                    "带 lang 的请求里，这一格的写法跟着 lang 那门语言给，规范层四个词"
+                    "（人员出现/车辆出现/宠物出现/包裹出现）仍是中文原词。")
     mute_events: list[str] = Field(
         default_factory=list,
         json_schema_extra={"x-item-max-chars": core.EVENT_LABEL_MAX_CHARS,
+                           "x-item-max-words": core.EVENT_LABEL_MAX_WORDS,
                            "x-max-items": core.EVENT_MAX_COUNT},
-        description="勿扰事件。同上不限清单，树叶晃动、光影变化、镜头起雾这类写法都合法；"
-                    "整类环境干扰也可以直接勾 mute_abstract。")
+        description="勿扰事件。同上不限清单，也同上那道形状闸门；树叶晃动、光影变化、镜头起雾"
+                    "这类写法都合法，整类环境干扰也可以直接勾 mute_abstract。")
     # 环境/画面质量类干扰（镜头起雾、光线反光、风吹晃动）：不列具体事件，整类勿扰。
     # 文档 5.2.4.2 第二类的原意是「画面里没有有价值的目标就别告警」，落在 has_valuable_target
     # 那一格，不是「有目标也压掉」—— 真有人在镜头里，勾了这一项也照样提醒。
@@ -177,16 +182,19 @@ class AlarmConfig(BaseModel):
         11-23 的口径是「画面里识别出什么就能关注什么」，所以 ``["火焰出现", "叉车进场"]``
         是合法规则；把清单当值域会让宏视的新规则在入参就被拒（而同一批标签我们自己在识别
         结果里照样发得出去）。这里只拦真正没法用的写法：空项、非字符串、超过
-        ``EVENT_LABEL_MAX_CHARS`` 字，以及超出 ``EVENT_MAX_COUNT`` 条的截断。
+        ``EVENT_LABEL_MAX_CHARS`` 字（非汉字的写法按 ``EVENT_LABEL_MAX_WORDS`` 个词量），
+        以及超出 ``EVENT_MAX_COUNT`` 条的截断。
         """
         kept, bad = core.clean_events(v)
         if bad:
             raise PydanticCustomError(
                 "event_shape",
-                "focus_events 里有没法比对的写法：{bad}。事件标签要是一句不超过 {lim} 字的"
-                "中文短语（如「人员进入」「火焰出现」），不限死在常见清单里",
+                "focus_events 里有没法比对的写法：{bad}。事件标签要是一个短说法 —— 汉字不超过"
+                " {lim} 个字、其他文字不超过 {words} 个词（如「人员进入」「person entering」），"
+                "不限死在常见清单里",
                 {"bad": "、".join(repr(b) for b in bad),
-                 "lim": core.EVENT_LABEL_MAX_CHARS})
+                 "lim": core.EVENT_LABEL_MAX_CHARS,
+                 "words": core.EVENT_LABEL_MAX_WORDS})
         return kept
 
     @field_validator("mute_events")
@@ -202,10 +210,12 @@ class AlarmConfig(BaseModel):
         if bad:
             raise PydanticCustomError(
                 "event_shape",
-                "mute_events 里有没法比对的写法：{bad}。事件标签要是一句不超过 {lim} 字的"
-                "中文短语（如「光影变化」「镜头起雾」），不限死在常见清单里",
+                "mute_events 里有没法比对的写法：{bad}。事件标签要是一个短说法 —— 汉字不超过"
+                " {lim} 个字、其他文字不超过 {words} 个词（如「光影变化」「camera fogging」），"
+                "不限死在常见清单里",
                 {"bad": "、".join(repr(b) for b in bad),
-                 "lim": core.EVENT_LABEL_MAX_CHARS})
+                 "lim": core.EVENT_LABEL_MAX_CHARS,
+                 "words": core.EVENT_LABEL_MAX_WORDS})
         return kept
 
 

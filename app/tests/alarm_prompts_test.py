@@ -20,6 +20,7 @@
 """
 import os
 import sys
+import hashlib
 import unittest
 from unittest import mock
 
@@ -105,7 +106,7 @@ class PromptBaselineTest(_Clean):
         # 同日再加第 8 条与 schema 两格（判不了时由模型给「最相近的可行说法」+「差在哪一层」，
         # 见 :func:`alarm_core._nearest_way_out`）→ 2253 字变 2598 字。这 345 字只进**配置**链路
         # （每人每天几屏），不进识别链路（每台日均 100 条），所以按输入算不到成本账上。
-        "intent.system": ("2ac775f2a14f", 2598),
+        "intent.system": ("41f53ffacfd6", 2910),
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),
         "time.system": ("20ce388b723b", 205),
@@ -184,6 +185,19 @@ class PromptBaselineTest(_Clean):
         # 「不限于」和「逐字照抄」必须同时在场：只留前者等于回到自由写法，只留后者等于又收成值域
         self.assertIn("不限于", sys_txt)
         self.assertNotIn("供你优先对齐用", sys_txt, "这句软写法是实测落空的来源，不能留在正文里")
+
+    def test_the_language_slots_are_filled_in_both_branches(self):
+        """标签量法这两格必须真被填上：槽位没在 spec 里声明时，模型看到的是裸花括号，
+        那句「非中文会话用那一门语言写」就等于没说过 —— 这一条就是那次现形后补的。"""
+        for lang in ("", "en", "th"):
+            intent = ac._intent_system(ac.draft_default(), None, lang=lang)
+            perceive = ac._perceive_system(lang)
+            self.assertNotIn("{label_shape}", intent, lang)
+            self.assertNotIn("{detail_shape}", perceive, lang)
+        self.assertIn("4~12 个汉字", ac._perceive_system())
+        self.assertIn("简洁中文短语", ac._intent_system(ac.draft_default(), None))
+        self.assertIn("用 English", ac._perceive_system("en"))
+        self.assertIn("用 English", ac._intent_system(ac.draft_default(), None, lang="en"))
 
     def test_the_slots_are_still_filled_from_settings(self):
         """值域三张清单仍然是程序现填的，不是抄进正文的第二份事实。"""
@@ -323,7 +337,9 @@ class ValidateTest(_Clean):
 
         槽位照写，只加一个没转义的花括号 —— 否则先撞上「必须保留 xxx」那条，测不到这里。
         """
-        slots = "{labels}{schema}{scenes}{crowd_min}"
+        # 槽位从 spec 现读，不手写第二份：加一格槽位时这条测线自己跟着走
+        slots = "".join("{%s}" % k
+                        for k in ap.spec_of(R, P_NODE, "system")["placeholders"])
         self._reject(self.rmod, P_NODE, "system", f"看这张图 {slots} 之外的别管 }}",
                      "落单的花括号")
         self._reject(self.rmod, P_NODE, "system", f"看这张图 {slots} 还有 {{scene}}",

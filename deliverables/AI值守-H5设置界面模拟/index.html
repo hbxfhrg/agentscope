@@ -480,12 +480,13 @@ const S = {
   ev: {}, abstract: false, allDay: true, tStart: "22:00", tEnd: "08:00",
   tab: "scene",
   session: null, chat: [], busy: false,
+  nlCfg: null, tabBase: null,
 };
 DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-11-26 R19";
+const BUILD = "2026-11-26 R20";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1307,6 +1308,23 @@ function pickData(res) {
 async function api(path, opt) {
   return pickData(await fetchJson(path, opt));
 }
+/* 这一句要带过去的「当前这份」：以前只发界面那一份，而界面（按场景设置那一屏）在说过话之后
+   还是空的 —— 于是每说一句都等于把上一句清零，客户说「有车辆也提醒」，回包里只剩车辆出现，
+   第一句的人员出现静默消失。现在以接口上一轮回的那份打底，界面上用户真动过的格子覆盖它，
+   圈好的框永远以界面为准。 */
+function currentForTurn() {
+  const tab = draft();
+  if (S.tabBase === null) S.tabBase = JSON.parse(JSON.stringify(tab));
+  if (!S.nlCfg) { S.tabBase = JSON.parse(JSON.stringify(tab)); return tab; }
+  const changed = {};
+  ["scene", "focus_events", "mute_events", "mute_abstract", "time_range"].forEach(k => {
+    if (JSON.stringify(tab[k]) !== JSON.stringify(S.tabBase[k])) changed[k] = tab[k];
+  });
+  const cur = Object.assign(JSON.parse(JSON.stringify(S.nlCfg)), changed);
+  cur.regions = tab.regions;
+  cur.region = tab.region;
+  return cur;
+}
 async function sendLive(text, cfgHint, action) {
   S.busy = true; renderNlHint();
   // 把界面上当前这份配置一起带过去（含刚圈的几何区域）：以前只发一句话，接口那边
@@ -1315,7 +1333,7 @@ async function sendLive(text, cfgHint, action) {
   // current 里的 region 这一格给 null：界面上那串「机动车道、店前人行道」是把勾选的块名
   // 拼起来**显示**用的，不是客户嘴上说的区域提示。当成提示发过去，后端会按「区域对不上画面」
   // 反问一句刚圈好框的客户。块本身照走 regions 那一格，几何全程由代码算。
-  const cur = draft();
+  const cur = currentForTurn();
   cur.region = null;
   const body = {message: text, wait_secs: 60, current: cur};
   if (S.session) body.session_id = S.session;
@@ -1326,6 +1344,7 @@ async function sendLive(text, cfgHint, action) {
       body: JSON.stringify(body)});
     const d = pickData(res);
     S.session = d.session_id || S.session;
+    if (d.config) S.nlCfg = JSON.parse(JSON.stringify(d.config));
     if (d.session_id) postHost("session", {session: d.session_id});
     if (d.status === "saved" && d.config) postHost("saved", {config: d.config});
     const m = {role: "ai", src: "真实接口", status: d.status, reply: d.reply, config: d.config || cfgHint,
@@ -1389,7 +1408,9 @@ async function send() {
 }
 $("btnSend").addEventListener("click", send);
 $("nlInput").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
-$("btnClearChat").addEventListener("click", () => { S.chat = []; S.session = null; renderChat(); });
+$("btnClearChat").addEventListener("click", () => {
+  S.chat = []; S.session = null; S.nlCfg = null; S.tabBase = null; renderChat();
+});
 $("btnKeySave").addEventListener("click", saveKey);
 $("btnKeyClear").addEventListener("click", () => { $("keyInput").value = ""; saveKey(); });
 function renderExamples() {

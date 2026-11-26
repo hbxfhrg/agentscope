@@ -104,8 +104,24 @@ def _intent_json(**over) -> str:
     return json.dumps(base, ensure_ascii=False)
 
 
+def _events_only_json(focus=None, mute=None) -> str:
+    """补抽那一趟的替身：默认「这句没新增任何事件」。"""
+    return json.dumps({"focus_events": list(focus or []),
+                       "mute_events": list(mute or [])}, ensure_ascii=False)
+
+
 def _time_json(start="22:00", end="08:00") -> str:
     return json.dumps({"start": start, "end": end})
+
+
+def _no_new_events_json() -> str:
+    """挂在时间那一问时，替身里那句回答「除了时间没新增事件」。
+
+    自由文本回答这一轮程序会打两遍（时间那一遍 + 「这句还说了什么」那一遍），
+    第二遍不给这一格的话，替身会把上面那份事件 JSON 当成新增项并进草稿，
+    断言里看到的就不是它本来要验的那件事了。
+    """
+    return json.dumps({"focus_events": [], "mute_events": []})
 
 
 class _VlPlan:
@@ -336,7 +352,9 @@ class IntentContractTest(_AlarmBase):
         self.assertEqual(len(first["clarify"]["options"]), 2)
         self.assertEqual(first["config"]["focus_events"], ["人员进入"])
 
-        time_called = self.script_chat(_time_json("20:00", "06:00"))
+        # 第二趟吃的是「这句除了时间还说了什么」那份补抽：回的是「这句没新增事件」，
+        # 否则并集会把替身里那份事件清单当真往草稿上加
+        time_called = self.script_chat(_time_json("20:00", "06:00"), _no_new_events_json())
         second = self.data(await self.client.post(
             "/api/ai/intent", json={"message": "晚上8点到早上6点",
                                     "session_id": "sess-clarify"}))
@@ -344,8 +362,8 @@ class IntentContractTest(_AlarmBase):
         self.assertEqual(second["task_id"], first["task_id"])
         self.assertEqual(second["config"]["time_range"],
                          {"start": "20:00", "end": "06:00", "cross_day": True})
-        # 挂起前那句 understand 已经被步骤表缓存，续跑只该多打澄清这一次模型
-        self.assertEqual(time_called.n, 1)
+        # 挂起前那句 understand 已经被步骤表缓存，续跑多打的是澄清那一遍 + 补抽那一遍
+        self.assertEqual(time_called.n, 2)
         self.assertEqual(time_called.last_user().count("晚上8点到早上6点"), 1)
 
     async def test_clarify_answer_unparsable_falls_back_to_allday(self) -> None:
@@ -2163,10 +2181,11 @@ class ConfigGateTest(_AlarmBase):
         self.assertEqual(second["config"]["focus_events"], ["人员进入"])
         self.assertEqual(second["config"]["scene"], "商铺/门店")
         # 交给模型的是「当前草稿 + 刚问的那句确认 + 这一句修改」，不是凭空一句
-        system, user = chat.calls[-1][0]
+        # 看第一趟：第二趟是那份只问「这句新提到哪些事件」的小正文，本来就不带草稿
+        system, user = chat.calls[0][0]
         self.assertIn("把时间段改成全天", user)
         self.assertIn("人员进入", system, "上一份草稿得跟着进提示词，否则改完事件就掉了")
-        self.assertEqual(chat.n, 1, "改一句只该重跑意图理解这一步")
+        self.assertEqual(chat.n, 2, "改一句重跑意图理解 + 一次事件补抽")
         # 旧那条挂起行留着，之后一次点击就会把过期草稿存回去
         self.assertEqual((await task_repo.get(first["task_id"])).status, task_db.CANCELED)
 
@@ -3200,7 +3219,7 @@ class CurrentConfigTest(_AlarmBase):
             "current": {"regions": self.BOXES}}))
         self.assertEqual(first["status"], "clarify")
         self.assertEqual(len(first["config"]["regions"]), 2)
-        self.script_chat(_time_json("22:00", "08:00"))
+        self.script_chat(_time_json("22:00", "08:00"), _no_new_events_json())
         second = self.data(await self.client.post(
             "/api/ai/intent", json={"message": "晚上10点到早上8点", "session_id": "cur-2b"}))
         self.assertEqual(second["config"]["time_range"]["start"], "22:00")

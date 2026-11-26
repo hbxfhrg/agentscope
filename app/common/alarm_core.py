@@ -39,6 +39,12 @@ SUPPORTED_EVENTS = [
 #: 一个事件标签的字数上限。**这是形状闸门，不是值域**：标签要进提示词、进规则、进对客
 #: 报文，一句话当标签就没法比对。12 字够写「电动车推进电梯轿厢」这类动宾短语。
 EVENT_LABEL_MAX_CHARS = 12
+#: 非汉字的写法按「几个词」量，不按「几个字符」量。这条尺子的本意一直是
+#: 「一个短说法，不是一句话」，可以前对任何文字都量 12 个字符 ——
+#: ``person walking``（14 个字符、2 个词）这种合法规则会在入参就被拒，
+#: 那是把汉字的量法套在别的语言上。识别出口、规则比对、入参闸门过的还是同一个函数。
+EVENT_LABEL_MAX_WORDS = 6
+EVENT_LABEL_MAX_LATIN_CHARS = 40
 #: 一条规则里事件标签的条数上限（同样是形状闸门）。真需要更多时由宏视提，我们改这一个数。
 EVENT_MAX_COUNT = 20
 
@@ -53,7 +59,15 @@ def norm_label(v) -> str:
         return ""
     folded = "".join(chr(ord(c) - 0xFEE0) if 0xFF01 <= ord(c) <= 0xFF5E else c for c in v)
     s = " ".join(folded.split())
-    return s if s and len(s) <= EVENT_LABEL_MAX_CHARS else ""
+    return s if s and label_fits(s) else ""
+
+
+def label_fits(s: str) -> bool:
+    """一个标签写法合不合形状：汉字看字数，别的文字看词数。"""
+    if re.search(SCRIPT_RANGES["han"], s):
+        return len(s) <= EVENT_LABEL_MAX_CHARS
+    return (0 < len(s.split()) <= EVENT_LABEL_MAX_WORDS
+            and len(s) <= EVENT_LABEL_MAX_LATIN_CHARS)
 
 
 def dedupe_labels(values) -> list[str]:
@@ -257,9 +271,11 @@ def lang_rule(lang: str | None) -> str:
     return (
         f"\n8. 输出语言：给人看的文字（summary、unsupported_reason、追问的问题与说明、"
         f"确认文案）一律用 {label} 写；"
-        f"但结构化取值不受这一条影响 —— scene / focus_events / mute_events 仍然只能用上面"
-        f"中文清单里的原词，追问给出的候选答案也保持中文原词，"
-        f"因为那些词同时就是用户回传时要填的值，翻译了就对不上清单。")
+        f"但有两格不受这一条影响：scene 仍然只能用上面中文清单里的原词，"
+        f"追问给出的候选答案也保持中文原词 —— 那些值同时是回传时要精确比对的键，"
+        f"focus_events / mute_events 按上面第 5 条那一格的说法给（非中文会话用 {label} 写，"
+        f"规范层那四个词仍是中文原词）—— 这一格是给用户看他那条规则怎么说的，"
+        f"算不算命中由识别那一趟按语义判，不比字符串。")
 
 
 #: 不经模型、由程序直接回给调用方的那几句（超时、已保存）。
@@ -793,6 +809,42 @@ def _prompt_draft(draft: dict) -> dict:
     return {k: v for k, v in draft.items() if k != "regions"}
 
 
+#: 标签这一格的两份填法。``LABEL_SHAPE_ZH`` 与 ``DETAIL_SHAPE_ZH`` 必须逐字节等于加槽位之前
+#: 那段正文 —— 中文会话是 24 万条老报文的基线，钉着 intent.system / perceive.system 的测线
+#: 不许因为这一刀漂动，所以量法的差别只允许出现在非中文那一支。
+LABEL_SHAPE_ZH = (
+    "一律写成简洁中文短语：外文说法能对上常见清单的用清单原词，对不上就把画面里\n"
+    "   那个对象译成中文标签（\"smoke\"→「烟雾出现」）")
+DETAIL_SHAPE_ZH = "4~12 个汉字"
+
+
+def _label_shape(lang: str | None) -> str:
+    """非中文会话里事件标签用那一门语言写；规范层那四个词仍是中文原词。
+
+    这一条以前只写在正文**之后**追加的第 8 条里，模型照旧回中文：正文里那句
+    「一律写成简洁中文短语」还带一个「smoke→烟雾出现」的例子，比后面那句追加硬得多。
+    所以要改就改在这句本身上，不靠后面再喊一遍。
+    """
+    code = lang_of(lang)
+    if not code or base_lang(code) == "zh":
+        return LABEL_SHAPE_ZH
+    name = lang_label(code)
+    return (f"用 {name} 写成简洁短语，**不要把用户的外文说法译成中文**："
+            f"能对上规范层四个词的（人员出现、车辆出现、宠物出现、包裹出现）仍给这四个中文原词，"
+            f"对不上的照用户那种语言给一个短说法（不超过 {EVENT_LABEL_MAX_WORDS} 个词）。"
+            f"例：\"person carrying a package\"→ \"person carrying a package\"，"
+            f"不是「人员携带包裹」；\"smoke\"→ \"smoke appearing\"，不是「烟雾出现」")
+
+
+def _detail_shape(lang: str | None) -> str:
+    """细节层那一格的量法：中文量字数，其余按会话语言量词数。"""
+    code = lang_of(lang)
+    if not code or base_lang(code) == "zh":
+        return DETAIL_SHAPE_ZH
+    return f"用 {lang_label(code)} 写、不超过 {EVENT_LABEL_MAX_WORDS} 个词"
+
+
+
 def _intent_system(draft: dict | None, pending: Any, lang: str = "") -> str:
     """把设置中心那三份清单和会话状态填进「意图理解正文」。
 
@@ -809,12 +861,14 @@ def _intent_system(draft: dict | None, pending: Any, lang: str = "") -> str:
                    unsupported="；".join(unsupported_notes()),
                    scene_enum="|".join(supported_scenes()),
                    draft=_prompt_draft(draft or draft_default()),
-                   pending="None" if pending is None else pending)
+                   pending="None" if pending is None else pending,
+                   label_shape=_label_shape(lang))
     return f"{body}{lang_rule(lang)}"
 
 
 def _perceive_system(lang: str = "") -> str:
     body = ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "system",
+                   detail_shape=_detail_shape(lang),
                    labels="、".join(supported_events()),
                    schema=ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "schema"),
                    scenes="、".join(supported_scenes() + ["其他"]),
@@ -822,11 +876,12 @@ def _perceive_system(lang: str = "") -> str:
                    crowd_min=str(crowd_min()))
     if not lang_rule(lang):
         return body
-    # 视觉这一路的附加句只动「说给人看的那两句」，schema 与标签一个字节都不改：
-    # 事件标签是下游规则比对用的键，改了就是「模型认得出人、程序对不上清单」。
+    # 视觉这一路：说给人看的两句和细节层标签跟着语言走；规范层四个词、scene 与 Schema
+    # 一个字节都不改 —— 规范层是「同一张图反复识别写法不漂」那把锚，锚换成自由写法就漂回去。
     return (body + "\n补充：summary 与 rationale 用 "
             + lang_label(lang_of(lang))
-            + " 写；labels、scene 和 JSON 结构一律保持上面中文清单与 Schema 的原样。")
+            + " 写；规范层那四个词（人员出现、车辆出现、宠物出现、包裹出现）、scene "
+            "和 JSON 结构一律保持上面中文清单与 Schema 的原样。")
 
 
 def draft_default() -> dict:
@@ -1887,6 +1942,43 @@ def no_event_text() -> str:
     return ("未识别到需要关注或勿扰的事件。常见的这些可以直接挑："
             + "、".join(supported_events())
             + "；说别的也行，只要画面里认得出来（如「火焰出现」「电动车进电梯」）。")
+
+
+def _events_only_lang_line(lang: str | None) -> str:
+    code = lang_of(lang)
+    if not code or base_lang(code) == "zh":
+        return ""
+    return (f"\n- 这一句是 {lang_label(code)} 的会话：事件写法用那一门语言，"
+            "能对上规范层四个词的仍给那四个中文原词")
+
+
+async def extract_events_only(text: str, *, lang: str = "",
+                              model: str | None = None,
+                              enable_thinking: bool | None = None,
+                              fallback: str | None = None,
+                              usage_out: dict | None = None) -> dict:
+    """只问「这一句新提到哪些事件」的那一遍补抽；打不通或答得不合形状就当没补到。
+
+    为什么要有这一遍：11-26 实测「草稿里已有人员出现 + 这句说有车辆也提醒」在整份意图正文
+    那一趟 6 轮只并上 3 轮 —— 小模型倾向把草稿那份清单原样抄回来，判据写在正文里也压不住。
+    这一份小正文不问别的，只问这句说了哪些事件，并集由程序做，说过的话就不会被下一句顶掉。
+    """
+    empty = {"focus_events": [], "mute_events": []}
+    try:
+        raw, _used = await with_fallback(
+            lambda model: chat_completion(
+                ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "events_only",
+                        lang_line=_events_only_lang_line(lang)),
+                text, temperature=0.0, model=model,
+                enable_thinking=enable_thinking, usage_out=usage_out),
+            model=model, backup=fallback)
+        d = _safe_json(raw)
+    except Exception:
+        return empty
+    if not isinstance(d, dict):
+        return empty
+    return {"focus_events": dedupe_labels(d.get("focus_events")),
+            "mute_events": dedupe_labels(d.get("mute_events"))}
 
 
 async def extract_time(text: str, *, model: str | None = None,

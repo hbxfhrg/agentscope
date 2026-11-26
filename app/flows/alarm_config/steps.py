@@ -73,6 +73,18 @@ async def understand(ctx: dict) -> StepResult:
         # 而模型给的业务文案是会为了让人看懂而改的句子，不能当分支条件。
         return StepResult.fail(f"{ec.NOT_SUPPORTED}: {core.unsupported_text(ext)}",
                                valuetype="json", data=_dead_end(usage, ext))
+    if base["focus_events"] or base["mute_events"]:
+        # 草稿里已经有事件 = 这是接着说的一句。整份意图正文那一趟倾向把草稿那份清单原样
+        # 抄回来（11-26 实测 6 轮只并上 3 轮），所以再拿一份只问「这句新提到哪些事件」的
+        # 小正文补抽一遍，并集由程序做 —— 客户说的「有车辆也提醒」不该被下一句顶掉。
+        # 代价只在追问轮付：第一句没有草稿，这一步一次都不多打。
+        more: dict = {}
+        ext2 = await core.extract_events_only(text, lang=lang, usage_out=more,
+                                              **pp.llm_args("understand"))
+        for k, v in more.items():
+            usage[k] = usage.get(k, 0) + v if isinstance(v, (int, float)) else v
+        for key in ("focus_events", "mute_events"):
+            ext[key] = core.dedupe_labels(list(ext.get(key) or []) + list(ext2[key]))
     draft = core.merge_draft(base, ext)
     # 「8点到10点不要提醒，14点到16点也不要提醒」这类**判不准的否定**：模型给的 time_range
     # 正是被排除的那一段，留着它往下走，挂起屏与确认屏都会带着一个反了的窗（用户点确认就存进去）。
@@ -188,11 +200,38 @@ async def clarify_time(ctx: dict) -> StepResult:
                           options=["全天（每天24小时）", "晚上10点到早上8点"])
     ctx.pop("__decision__", None)  # 已消费，防同次续跑中 confirm_save 误读为已确认
     usage: dict = {}
-    tr = await core.extract_time(str(decision), usage_out=usage,
+    answer = str(decision)
+    # 点了那两颗现成的选项就是确定答案，不必再打模型：以前这一句也要花一次时间抽取调用。
+    if answer == "全天（每天24小时）":
+        return StepResult.success({"draft": dict(draft, time_range=dict(_FALLBACK_TR)),
+                                   "clarified": True, "note": "", "answer": answer,
+                                   "usage": {"calls": 0}}, valuetype="json")
+    if answer == "晚上10点到早上8点":
+        night = {"start": "22:00", "end": "08:00"}
+        return StepResult.success({"draft": dict(draft, time_range=night),
+                                   "clarified": True, "note": "", "answer": answer,
+                                   "usage": {"calls": 0}}, valuetype="json")
+    tr = await core.extract_time(answer, usage_out=usage,
                                  **pp.llm_args("clarify_time"))
     note = ""
+    # 这一句除了时间之外说了什么，必须再抽一遍。判据不能只看 ``tr`` 是不是 None：
+    # 时间抽取器把「有车辆也提醒」这种没提钟点的句子答成全天（它的正文写着「全天为
+    # 00:00~23:59」），于是那一版实测 5 轮里漂了 2 轮 —— 客户加的项静默消失，
+    # 回包看着像答上了，status 还进了待确认。
+    #
+    # 这一趟只在自由文本上付：选项点击在上面已经短路，「晚上11点到早上7点」这类纯时间回答
+    # 多这一次轻量调用换「说过的话不丢」——配置链路每人每天几轮，识别链路（每台日均 100 条）
+    # 一分不多花。
+    lang = core.lang_of(ctx.get("lang"))
+    more: dict = {}
+    ext2 = await core.extract_events_only(answer, lang=lang, usage_out=more,
+                                          **pp.llm_args("understand"))
+    for k, v in more.items():
+        usage[k] = usage.get(k, 0) + v if isinstance(v, (int, float)) else v
+    draft = core.merge_draft(draft, ext2)
     if tr is None:
-        tr, note = dict(_FALLBACK_TR), "未能识别时间段，已默认全天"
+        tr = draft.get("time_range") or dict(_FALLBACK_TR)
+        note = "未能识别时间段，已默认全天" if not draft.get("time_range") else ""
     draft = dict(draft, time_range=tr)
     return StepResult.success({"draft": draft, "clarified": True, "note": note,
                                "answer": str(decision), "usage": usage}, valuetype="json")

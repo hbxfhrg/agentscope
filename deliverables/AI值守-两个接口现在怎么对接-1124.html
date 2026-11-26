@@ -38,7 +38,7 @@
 <h2><span class="no">0</span>三句话</h2>
 <div class="callout">
 ① 两个接口各自独立：配置接口负责"用户说了什么 → 一条结构化规则"，<b>规则存不存、怎么存由你们定</b>；识别接口负责"一帧图 → 看到了什么、命中规则哪几条"，<b>推不推由你们规则引擎判</b>。<br>
-② 事件标签<b>不再是封闭清单</b>：画面里认出什么就发什么，你们想关注什么就写什么，我们只校验写法（每条 ≤12 字、一条规则 ≤20 项）。<br>
+② 事件标签<b>不再是封闭清单</b>：画面里认出什么就发什么，你们想关注什么就写什么，我们只校验写法（汉字每条 ≤12 个字、其他文字每条 ≤6 个词；一条规则 ≤20 项）。<br>
 ③ 拼接图（双目 / 三目 / 四目）<b>整张按一张算一次</b>，不拆片：一条报警 = 一次视觉调用，配额和用量都按条数算。
 </div>
 
@@ -97,7 +97,7 @@ curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
     <tr><td><code>action</code></td><td>string</td><td>否</td><td><code>confirm</code> = 用户按了确认。也可以不传，直接把「确认」写进 <code>message</code>。</td></tr>
       <tr><td><code>current</code></td><td>object</td><td>否</td><td><b>11-26 新增</b>：界面上<b>当前这份</b>配置（含刚圈好的几何区域 <code>regions</code>）。传了就以它为这句话的起点，模型只改说到的部分；不传 = 沿用同 <code>session_id</code> 上一行的草稿。语义是「起点」不是「结果」。形状与接口二 <code>config</code> 同一把尺子，坏框/超长标签/超过 8 块都在登记前 400，<b>不进模型</b>。</td></tr>
     <tr><td><code>wait_secs</code></td><td>number</td><td>否</td><td>同步等待秒数，默认 60（1~120）。超时回 <code>status:"running"</code> + <code>task_id</code>，任务不丢。</td></tr>
-    <tr><td>这一屏给人看的文字用哪种语言。<b>11-26 起不再限制在那 24 个码</b>：凡是形状像一个语言码的值（如 <code>yue</code> / <code>fil</code> / <code>my</code> / <code>km</code>）都照收，我们把它交给模型去认是哪门语言；<b>认不出或不该信的（畸形、带指令味的长串）落英文</b> —— 英文不会乱码，也比一句汉字更好读。不传 = 按 <code>message</code> 那句话本身写的文字回（汉字→中文、拉丁→英文、其余按那一门），生效值在回包 <code>lang</code> 里回显；传了 <code>lang</code> 就以 <code>lang</code> 为准。<b>11-25 起整屏都跟着这一格走</b>：状态句、追问句、候选显示名、确认复述、我方补的那句 note，全部按 <code>lang</code> 的语言给（中英之外的语种由我方多做一次轻量改写，你们不需要多传任何字段）。<b>规范值不受它影响</b>：事件标签、场景名、坐标、<code>config</code> 与 <code>clarify.options</code> 的回传值永远是中文原词 —— 那是落库和比对的键。</td></tr>
+    <tr><td>这一屏给人看的文字用哪种语言。<b>11-26 起不再限制在那 24 个码</b>：凡是形状像一个语言码的值（如 <code>yue</code> / <code>fil</code> / <code>my</code> / <code>km</code>）都照收，我们把它交给模型去认是哪门语言；<b>认不出或不该信的（畸形、带指令味的长串）落英文</b> —— 英文不会乱码，也比一句汉字更好读。不传 = 按 <code>message</code> 那句话本身写的文字回（汉字→中文、拉丁→英文、其余按那一门），生效值在回包 <code>lang</code> 里回显；传了 <code>lang</code> 就以 <code>lang</code> 为准。<b>11-25 起整屏都跟着这一格走</b>：状态句、追问句、候选显示名、确认复述、我方补的那句 note，全部按 <code>lang</code> 的语言给（中英之外的语种由我方多做一次轻量改写，你们不需要多传任何字段）。<b>11-26 起事件标签也跟着这一格写</b>：<code>focus_events</code> / <code>mute_events</code> 与识别结果里细节层的写法用 <code>lang</code> 那门语言给（英文会话回 "person carrying a package"，不再回「人员携带包裹」）；能对上规范层四个词的（人员出现、车辆出现、宠物出现、包裹出现）仍给这四个中文原词，显示名成对放在 <code>display</code> 里。<b>其余规范值不受它影响</b>：场景名、坐标、<code>clarify.options</code> 的回传值永远是中文原词 —— 那是落库和比对的键。</td></tr>
   </tbody>
 </table>
 
@@ -197,7 +197,7 @@ curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
 <table>
   <thead><tr><th>字段</th><th>类型</th><th>空值</th><th>口径</th></tr></thead>
   <tbody>
-    <tr><td><code>focus_events</code></td><td>string[]</td><td>空数组</td><td>重点关注事件。<b>不再限清单</b>：画面里认得出什么就能关注什么，「火焰出现」「叉车进场」「货物倒塌」都是合法写法。写法闸门：每条 ≤12 字、一条规则 ≤20 项；空项、非文本、超长句会 400（拦在扣费之前）。首尾空白、全角、重复项我们顺手补正合并，不算错。</td></tr>
+    <tr><td><code>focus_events</code></td><td>string[]</td><td>空数组</td><td>重点关注事件。<b>不再限清单</b>：画面里认得出什么就能关注什么，「火焰出现」「叉车进场」「货物倒塌」都是合法写法。写法闸门：汉字每条 ≤12 个字、其他文字每条 ≤6 个词（"person walking" 合法，整句话不合法）；一条规则 ≤20 项；空项、非文本、超长句会 400（拦在扣费之前）。首尾空白、全角、重复项我们顺手补正合并，不算错。</td></tr>
     <tr><td><code>mute_events</code></td><td>string[]</td><td>空数组</td><td>勿扰事件，同上。允许和 <code>focus_events</code> 重合——重合时两边命中都回给你，<code>business_reason</code> 会把冲突说明白。</td></tr>
     <tr><td><code>mute_abstract</code></td><td>bool</td><td>false</td><td>环境类干扰勿扰：画面无有效目标时不告警，<b>不压掉真实目标</b>（真有人在镜头里，勾了这一项也照样提醒）。</td></tr>
     <tr><td><code>time_range</code></td><td>{start,end}</td><td>null</td><td>检测时段。<b>两位小时、两位分钟都要写满</b>（<code>8:00</code> 我们会补成 <code>08:00</code> 再用；<code>25:00</code>、<code>9:5</code> 这种补不出唯一值的 400）。<b>start &gt; end 表示跨天</b>。你们回传里那格 <code>cross_day</code> 是派生值，不看、不采信。</td></tr>
@@ -329,9 +329,13 @@ HTTP 400
   </tbody>
 </table>
 
-<h2><span class="no">6</span>相对上一版，对外的变化就这十四条</h2>
+<h2><span class="no">6</span>相对上一版，对外的变化就这些</h2>
 <ul>
-  <li>事件标签<b>不再是封闭清单</b>，入参不再因"不在清单里"被拒或被削；只校验写法（≤12 字 / ≤20 项）。</li>
+  <li>事件标签<b>不再是封闭清单</b>，入参不再因"不在清单里"被拒或被削；只校验写法（汉字 ≤12 个字 / 其他文字 ≤6 个词 / ≤20 项）。</li>
+  <li><b>接着说一句不会把前一句顶掉</b>（11-26 修）：草稿里已有「人员出现」时再说
+   「有车辆也提醒」，回包里两条都在。改前这种追加实测 6 轮只并上 3 轮 —— 模型会把草稿那份
+   清单原样抄回来，现在由程序再抽一遍「这句新提到哪些事件」做并集。你们的调用不用变。</li>
+  <li><b>非中文会话里事件标签用那一门语言写</b>（11-26 起）：配置侧的 <code>focus_events</code> 与识别结果细节层都跟着 <code>lang</code>，规范层那四个词仍是中文原词、显示名在 <code>display</code> 里。你们若在自己系统里比对这些字符串，请改比 <code>config</code> 回传的那一份，或直接用回包里的 <code>focus_hit</code> / <code>rule_hits</code>。</li>
   <li><b>撤掉 <code>dropped_events</code></b>（此前恒为空数组）。</li>
   <li><code>frame_layout</code> <b>不再参与处理</b>：整张按一次算，<code>usage.llm_calls</code> 恒为 1（除回灌重试）。</li>
   <li>接口一新增 <code>data.note</code>（我方替用户补的话）；没有可补时整个键不给，老调用方键集不变。</li>

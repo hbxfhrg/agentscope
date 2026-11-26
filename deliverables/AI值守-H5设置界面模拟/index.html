@@ -22,10 +22,6 @@
     display:flex; align-items:center; justify-content:center; min-height:100vh; padding:24px 12px;
   }
   .stage{display:flex; gap:28px; align-items:flex-start; flex-wrap:wrap; justify-content:center;}
-  .side{color:#c8d2cf; max-width:300px; font-size:13px; line-height:1.8;}
-  .side h1{font-size:17px; color:#fff; margin:0 0 10px;}
-  .side p{margin:0 0 10px;}
-  .side code{background:#1b2226; border-radius:5px; padding:1px 5px; color:#9fd6cd; font-size:12px;}
   .phone{
     width:392px; height:844px; background:var(--bg); border-radius:34px; overflow:hidden;
     box-shadow:0 24px 70px rgba(0,0,0,.55), 0 0 0 10px #171d21, 0 0 0 12px #2a3237;
@@ -34,7 +30,6 @@
   @media (max-width:460px){
     body{padding:0; background:var(--bg);}
     .stage{gap:0;}
-    .side{display:none;}
     .phone{width:100vw; height:100vh; height:100dvh; border-radius:0; box-shadow:none;}
   }
   .statusbar{
@@ -228,14 +223,6 @@
 </head>
 <body>
 <div class="stage">
-  <aside class="side">
-    <h1>AI 值守 · 告警设置模拟页</h1>
-    <p>按《202609-AI服务-AI值守-项目需求及技术对接说明（委外）》§3.3 的两条用户配置链路做的移动端模拟界面：场景化配置（§3.3.1）与自然语言配置（§3.3.2，含 A/B/C 三种判断后处理）。</p>
-    <p>画面为宏视提供的真实抓图（双目 / 三目拼接图），候选区域框为演示值，可以直接点选、拖动、拉角改大小，也可以在空白处拉出一个新框。</p>
-    <p>常见写法与推荐模板优先读本机服务 <code>/api/ai/sim/scripts</code>、<code>/api/ai/recommend</code>；读不到时用代码默认值并标注「演示值域」。自然语言那一屏只走真实接口，没有写好的样例分支——<b>这一页看到的每一次判断，都是接口自己给的</b>。</p>
-    <p>本页不写库、不下发设备；保存动作只展示将写入的契约字段。</p>
-  </aside>
-
   <div class="phone" id="phone">
     <div class="statusbar"><span>9:41</span><span>AI 值守 · 模拟</span><span>100%</span></div>
     <header class="app">
@@ -338,6 +325,10 @@
           <p class="hint" id="nlHint"></p>
         </section>
       </div>
+
+      <!-- 全页就留这一句，而且放在最底下：上面每一屏显示的都是接口真回的东西，
+           不需要一段前言告诉客户「这是什么」；要看细节有右上角「说明」。 -->
+      <p class="footnote" style="text-align:center;margin:2px 0 10px">本页不写库、不下发设备；保存动作只展示将写入的契约字段。</p>
     </div>
 
     <div class="savebar" id="saveBar">
@@ -480,7 +471,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-11-25 R7";
+const BUILD = "2026-11-25 R8";
 $("aboutBuild").textContent = BUILD + " —— 本条把 §5.2.4 那一格补上：选完本地图片后真的调一次视觉模型"
   + "（POST /api/ai/regions，图从 uploads/ 取出来内联送给模型），回来的候选区域画成可点选、可拖动、可改名、可删除的框，"
   + "确认后才写进配置。刷新页面重开同一张图不会自动再认一次 —— 那要重新点「识别候选区域」，因为一次识别是真花钱的调用。"

@@ -106,7 +106,42 @@ class KindTest(_Clean):
         # 也不是已圈块名的那种说法
         self.assertEqual(ac.ambiguity_kind(draft(region="机动车道和那块空地", regions=boxes)), REGION)
         self.assertEqual(ac.ambiguity_kind(draft(region="机动车道")), REGION, "没圈框时照旧追问")
-        self.assertTrue(ac._region_is_the_drawn_boxes("机动车道，店前人行道", boxes))
+
+    def test_the_drawn_blocks_are_part_of_the_ruler(self) -> None:
+        """客户自己圈的块名，也算「画面里认得出的位置」。
+
+        11-26 现场那句「这区间完全认不出来吗？」：他圈了「广场步行通道」，说
+        「步行通道有人提醒我」，系统回「你说的这块区域暂时对不上画面里认得出的位置」——
+        认不认得只比了场景清单拆出来的位置词，没比用户画的那几块。
+        """
+        boxes = [{"name": "广场步行通道", "bbox": [0.01, 0.24, 0.35, 0.42]},
+                 {"name": "店门口桌椅区", "bbox": [0.36, 0.05, 0.76, 0.23]}]
+        for said in ("步行通道", "广场步行通道", "店门口桌椅区、广场步行通道"):
+            self.assertEqual(ac.ambiguity_kind(draft(region=said, regions=boxes)), "", said)
+        # 认得出就换成那一块的原名：这一句要原样附加给视觉模型，也得和回包里的
+        # regions[].name、界面上那个框是同一个字符串
+        self.assertEqual(ac.merge_draft(draft(regions=boxes), {"region": "步行通道"})["region"],
+                         "广场步行通道")
+
+    def test_nothing_is_recognised_out_of_thin_air(self) -> None:
+        """没圈块时不凭空认；一个字都不挨着的说法照旧问；认得出就不算歧义。"""
+        boxes = [{"name": "广场步行通道", "bbox": [0.01, 0.24, 0.35, 0.42]}]
+        self.assertEqual(ac.ambiguity_kind(draft(region="步行通道", regions=[])), REGION)
+        self.assertEqual(ac.ambiguity_kind(draft(region="那块空地", regions=boxes)), REGION)
+        self.assertEqual(ac.ambiguity_kind(draft(region="通道", regions=boxes)), "",
+                         "两个字的重合算同一条通道：宁可认下来，也别把客户刚画的东西说成不认识")
+        self.assertEqual(ac.ambiguity_kind(draft(region="院子", regions=boxes)), "",
+                         "清单里的位置词仍然认得，这条口径没被换掉")
+
+    def test_the_region_candidates_lead_with_the_drawn_blocks(self) -> None:
+        """候选项里客户自己圈的块排最前，点它要落得下去。"""
+        boxes = [{"name": "广场步行通道", "bbox": [0.01, 0.24, 0.35, 0.42]}]
+        opts = ac.ask_options(REGION, draft(region="那块空地", regions=boxes))
+        self.assertEqual(opts[0], "广场步行通道", opts)
+        self.assertEqual(opts[-1], ac.NO_REGION)
+        hit = ac.apply_choice(REGION, "广场步行通道", draft(region="那块空地", regions=boxes))
+        self.assertIsNotNone(hit, "候选里有、点了却落不进去 = 这一格是装饰品")
+        self.assertEqual(hit["region"], "广场步行通道")
 
     def test_a_finished_draft_asks_nothing(self):
         self.assertEqual(ac.ambiguity_kind(draft()), "")

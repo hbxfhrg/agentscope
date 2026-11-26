@@ -1181,17 +1181,21 @@ def merge_draft(draft: dict, ext: dict) -> dict:
     tr = norm_tr(ext.get("time_range"))
     if tr:
         draft["time_range"] = tr
-    if ext.get("region"):
-        # 按 :data:`REGION_HINT_MAX_CHARS` 截齐：这一句只是给模型的提示，截掉的部分
-        # 在确认文案里也一并看不到，不会出现「屏上写的和存的不是一份」
-        draft["region"] = str(ext["region"])[:REGION_HINT_MAX_CHARS]
-    # 几何区域：只有**这次明确给了**才覆盖，没给就保留草稿里那份。
+    # 几何区域先落：只有**这次明确给了**才覆盖，没给就保留草稿里那份。
     # 判据是「客户圈过的框不能被下一句『改成晚上8点后』顺手抹掉」—— 那句话没提区域，
     # 模型也不会回这一格，缺省就当没变化。（清空要显式给空列表，界面上就是「全不选」。）
     if "regions" in ext:
         # 与候选区域、接口二入参同一把尺子（bbox 归一、同名去重、截到 REGION_LIMIT）：
         # 客户在界面上圈的框和模型识别出来的框，从这里开始是同一个形状
         draft["regions"] = validate_regions({"regions": ext.get("regions") or []})
+    if ext.get("region"):
+        # 按 :data:`REGION_HINT_MAX_CHARS` 截齐：这一句只是给模型的提示，截掉的部分
+        # 在确认文案里也一并看不到，不会出现「屏上写的和存的不是一份」
+        said = str(ext["region"])[:REGION_HINT_MAX_CHARS]
+        # 认得出是哪一块就换成那一块的原名（「步行通道」→「广场步行通道」）：这一句要原样
+        # 附加给视觉模型，也要和回包里的 regions[].name、界面上那个框是同一个字符串。
+        # 认不出就照原样留着 —— 那句可能是「院子里那棵树下」这种清单外的说法，不该被硬掰。
+        draft["region"] = match_region_name(said, draft) or said
     return draft
 
 
@@ -1424,13 +1428,86 @@ def place_display(lang: str) -> list[str]:
 
 
 def place_words() -> list[str]:
-    """场景清单拆出来的位置词。区域那一问的候选、以及「这句区域认不认得」都吃这一份。"""
+    """场景清单拆出来的位置词（「商铺/门店」→ 商铺、门店）。"""
     out: list[str] = []
     for scene in supported_scenes():
         for w in str(scene).split("/"):
             if w and w not in _NOT_A_PLACE and w not in out:
                 out.append(w)
     return out
+
+
+def drawn_region_names(draft: dict) -> list[str]:
+    """客户自己在画面上圈的那几块的名字，按配置顺序。
+
+    区域这一件事有两个来源：清单拆出来的位置词，和用户画的框。**后者是用户起的名字**，
+    他说「步行通道有人提醒我」指的就是那块「广场步行通道」—— 11-26 现场那句「这区间
+    完全认不出来吗？」就是这个：只比前者的话，客户刚圈好的东西系统装作不认识，
+    还反问一句「你说的是哪块」。
+    """
+    out: list[str] = []
+    for r in (draft or {}).get("regions") or []:
+        name = str(r.get("name") or "").strip() if isinstance(r, dict) else ""
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+def region_words(draft: dict) -> list[str]:
+    """「这句区域认不认得」的那把尺子 = 已圈块名在前，场景位置词在后。
+
+    顺序有意义：候选项按这一份列，客户先看见的是自己画的那几块，其次才是清单里的位置词。
+    """
+    words = drawn_region_names(draft)
+    for w in place_words():
+        if w not in words:
+            words.append(w)
+    return words
+
+
+def region_known(spoken: str, draft: dict) -> bool:
+    """说出来的这块，是不是清单里认得出的某一块（可以是好几块，用顿号/逗号分开）。
+
+    两条规则，都不需要模型：
+    - **互为子串**且至少两个字：「步行通道」↔「广场步行通道」算认得，「通道」↔「车道」这种
+      一个字的重合不算（宁可多问一句，不要把客户指的地方配成别处）；
+    - 每一部分都要有归属：「步行通道和那块空地」里后半截谁也不认，整句就还是当没认出来。
+    """
+    parts = _region_parts(spoken)
+    if not parts:
+        return False
+    words = region_words(draft)
+    return all(any(len(a) >= 2 and (a in w or w in a) for w in words) for a in parts)
+
+
+def _region_parts(spoken: str) -> list[str]:
+    """把嘴上说的区域切成「几块」：顿号逗号分号斜杠，以及中文里那几个连接词。
+
+    分隔符里必须有「和/及/与/跟」：不切的话「门口和那块空地」是一整串，而它包含
+    「门口」，就会被当成认得出 —— 后半截谁也不认，客户指的其实是一个画面里没有的地方，
+    这种认下来比反问一句更糟（配出来的区域是他没说的另一块）。
+    """
+    parts = [x.strip() for x in re.split(r"[、，,;；/]|以及|和|及|与|跟", str(spoken or "")) if x.strip()]
+    return parts
+
+
+def match_region_name(spoken: str, draft: dict) -> str | None:
+    """把客户说的那块换成清单里的原词（认得出才换，换不出就原样留着）。
+
+    换原词不是为了好看：``region`` 这一句要原样附加给视觉模型（「优先关注该区域」），
+    写「步行通道」和写「广场步行通道」指的是同一块，但后者与界面上那个框、与回包里的
+    ``regions[].name`` 是同一个字符串，客户对得上。
+    """
+    parts = _region_parts(spoken)
+    if not parts or not region_known(spoken, draft):
+        return None
+    words = region_words(draft)
+    hit: list[str] = []
+    for a in parts:
+        w = next((w for w in words if len(a) >= 2 and (a in w or w in a)), a)
+        if w not in hit:
+            hit.append(w)
+    return "、".join(hit)
 
 
 def ambiguity_kind(draft: dict) -> str:
@@ -1441,27 +1518,11 @@ def ambiguity_kind(draft: dict) -> str:
     if draft.get("scene") in (None, "", "未提及"):
         return ASK_SCENE
     region = str(draft.get("region") or "").strip()
-    # 没提区域是合法选择（整个画面都管），只有「提了但对不上画面里认得出的位置」才问
-    if region and not any(w in region for w in place_words())             and not _region_is_the_drawn_boxes(region, draft.get("regions")):
+    # 没提区域是合法选择（整个画面都管），只有「提了但对不上认得出的位置」才问 ——
+    # 认得出 = 清单位置词，或客户自己圈的那几块（11-26 现场：说「步行通道」被问「哪块」）
+    if region and not region_known(region, draft):
         return ASK_REGION
     return ""
-
-
-def _region_is_the_drawn_boxes(region: str, regions) -> bool:
-    """那句区域提示说的就是**已经圈好的这几块**时，不叫歧义。
-
-    11-26 走查撞出来的：界面（H5 与宏视 App 都会这么拼）把勾选的块名 join 成 ``region``
-    一起发过来，块名是「机动车道」「店前人行道」这种画面上的位置，不在场景位置词表里，
-    于是 ``ambiguity_kind`` 判成「你说的这块对不上画面」——客户刚圈完框，系统回他一句
-    「你说的是哪块」。圈好的框本身就是答案，不是问题。
-    只认「全部由已圈块名拼成」这一种：混进别的词（「机动车道和院子里」）照旧追问。
-    """
-    boxes = [str(r.get("name") or "").strip() for r in (regions or []) if isinstance(r, dict)]
-    boxes = [b for b in boxes if b]
-    if not boxes:
-        return False
-    parts = [x.strip() for x in re.split(r"[、，,;；/]+", region) if x.strip()]
-    return bool(parts) and all(x in boxes for x in parts)
 
 
 def ask_question(kind: str, lang: str = "") -> str:
@@ -1503,7 +1564,8 @@ def ask_options(kind: str, draft: dict) -> list[str]:
         heads = [s for s in supported_scenes() if s in RECOMMEND_TABLE]
         return heads + [s for s in supported_scenes() if s not in heads] + [NO_SCENE]
     if kind == ASK_REGION:
-        return place_words() + [NO_REGION]
+        # 客户自己圈的块排最前：他刚画完，候选里却只有清单上那些词，看着就像没听见
+        return region_words(draft) + [NO_REGION]
     raise KeyError(f"没有这一类歧义：{kind}")
 
 
@@ -1551,7 +1613,9 @@ def apply_choice(kind: str, answer: str, draft: dict) -> dict | None:
         if answer == NO_REGION:
             d["region"] = None
             return d
-        if answer in place_words():
+        if answer in region_words(d):
+            # 用 region_words 而不是 place_words：候选项里已经排进了客户自己圈的那几块，
+            # 判据还停在清单上，点那块名字就等于没点
             d["region"] = answer
             return d
     return None

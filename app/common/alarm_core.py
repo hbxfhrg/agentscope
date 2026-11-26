@@ -1559,14 +1559,53 @@ _REGION_FILLERS = ("那个", "那条", "那块", "这片", "这块", "那里", "
 
 
 def _region_cores(spoken: str) -> list[str]:
-    """每一小段话剥掉指示词后的核心（剥空了就退回原话，别把「的」这种说法判成没提区域）。"""
+    """每一小段话的首尾指示词剥掉后的核心，**原话也一起留着**当第二个候选。
+
+    只剥首尾：这张表里有「内」「里」「面」「边」这些单字，整串替换会把客户自己起的名字改坏 ——
+    11-26 现场：圈好的那块叫「室内走廊」，客户原话说「室内走廊」，被剥成「室走廊」之后
+    谁也不挨着谁，于是反问一句「你说的是哪一块」。原话留着，全等和子串两条路都还在。
+    """
+    fillers = sorted(_REGION_FILLERS, key=len, reverse=True)
     out: list[str] = []
     for part in _region_parts(spoken):
-        core = part
-        for f in sorted(_REGION_FILLERS, key=len, reverse=True):
-            core = core.replace(f, "")
-        out.append(core.strip() or part)
+        raw = part.strip()
+        core = raw
+        while True:
+            hit = next((f for f in fillers
+                        if len(core) > len(f) and (core.startswith(f) or core.endswith(f))), None)
+            if not hit:
+                break
+            core = (core[len(hit):] if core.startswith(hit) else core[:-len(hit)]).strip()
+        for cand in (core, raw):
+            if len(cand) >= 2 and cand not in out:
+                out.append(cand)
+        if not out or out[-1] not in (core, raw):
+            out.append(raw or core)
     return out
+
+
+def _region_longest_slice(core: str, names: list[str]) -> list[str]:
+    """说法整串对不上时，退一步找**最长的那一截**能对上的块。
+
+    客户嘴里的区域常夹着时间、条件、动作：「走廊晚上」「店门口那块空地」，整串去比块名
+    谁也不含谁。这里不建时间词表（那是把宏视刚撤掉的码表捡回来），只按块名本身找最长交集：
+    「走廊晚上」里最长能落进某块名的是「走廊」→ 室内走廊。截断到两个字以下就不找了，
+    再短就成了拿「区」「口」这种字去撞名字。
+    """
+    best_len, hits = 0, []
+    for i in range(len(core)):
+        for j in range(i + 2, len(core) + 1):
+            slice_ = core[i:j]
+            found = [w for w in names if slice_ in w]
+            if not found:
+                continue
+            if len(slice_) > best_len:
+                best_len, hits = len(slice_), list(found)
+            elif len(slice_) == best_len:
+                for w in found:
+                    if w not in hits:
+                        hits.append(w)
+    return hits
 
 
 def region_candidates(spoken: str, draft: dict) -> list[str]:
@@ -1584,6 +1623,11 @@ def region_candidates(spoken: str, draft: dict) -> list[str]:
         for w in boxes:
             if len(core) >= 2 and (core in w or w in core) and w not in hit:
                 hit.append(w)
+    if not hit:
+        for core in _region_cores(spoken):
+            for w in _region_longest_slice(core, boxes):
+                if w not in hit:
+                    hit.append(w)
     if hit:
         return hit
     for core in _region_cores(spoken):

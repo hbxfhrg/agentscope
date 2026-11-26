@@ -180,6 +180,38 @@ class KindTest(_Clean):
         self.assertIsNotNone(hit, "候选里有、点了却落不进去 = 这一格是装饰品")
         self.assertEqual(hit["region"], "广场步行通道")
 
+    def test_a_block_name_is_never_mangled_by_the_filler_strip(self) -> None:
+        """客户原话报自己圈的那块，永远要认得 —— 剥指示词只许剥首尾。
+
+        11-26 现场：圈好的块叫「室内走廊」，说「室内走廊」被整串替换剥成「室走廊」，
+        谁也不挨着谁，于是反问一句「你说的是哪一块」。这张表里有「内」「里」「面」「边」
+        这些单字，中间一替换就把名字改坏了。
+        """
+        boxes = [{"name": "室内走廊", "bbox": [0.3, 0.1, 0.5, 0.9]},
+                 {"name": "客厅沙发区", "bbox": [0.01, 0.24, 0.35, 0.42]}]
+        for said in ("室内走廊", "走廊", "那条走廊", "走廊那里"):
+            self.assertTrue(ac.region_known(said, draft(regions=boxes)), said)
+            self.assertEqual(ac.match_region_name(said, draft(regions=boxes)), "室内走廊", said)
+
+    def test_a_time_word_glued_onto_the_place_still_lands(self) -> None:
+        """模型把时间词一起塞进 region 时，退一步找最长那一截，不反问客户。
+
+        「当走廊晚上有人经过时提醒我」这句，region 回来是「走廊晚上」这种夹了时间的串；
+        整串比块名谁也不含谁。这里不建时间词表（那是把宏视刚撤掉的码表捡回来），
+        只按块名本身找最长交集。
+        """
+        boxes = [{"name": "室内走廊", "bbox": [0.3, 0.1, 0.5, 0.9]}]
+        for said in ("走廊晚上", "晚上走廊", "当走廊晚上"):
+            d = draft(region=said, regions=boxes, focus_events=["人员出现"])
+            self.assertEqual(ac.ambiguity_kind(d), "", said)
+            self.assertEqual(ac.match_region_name(said, d), "室内走廊", said)
+
+    def test_a_saying_that_reaches_two_places_still_asks(self) -> None:
+        """两截说法里有一截谁也不是，还是得问 —— 认下来就是替客户把地方换了。"""
+        boxes = [{"name": "客厅沙发区", "bbox": [0.01, 0.24, 0.35, 0.42]}]
+        self.assertEqual(ac.ambiguity_kind(draft(region="沙发区和那块空地", regions=boxes,
+                                                 focus_events=["人员出现"])), REGION)
+
     def test_a_finished_draft_asks_nothing(self):
         self.assertEqual(ac.ambiguity_kind(draft()), "")
 

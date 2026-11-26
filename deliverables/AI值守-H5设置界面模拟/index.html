@@ -485,7 +485,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-11-26 R18";
+const BUILD = "2026-11-26 R19";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1198,11 +1198,14 @@ function renderChat() {
         + '<span class="st ' + esc(st) + '">' + esc(stName) + "</span>"
         + "<div>" + esc(m.reply || "") + "</div>";
       const cfg = m.config;
+      /* 值本身是规范层的中文原词（回传要逐字比对的键），给人看的是接口贴上去的显示名：
+         有 display 就用 display，按下标对齐；没有就回规范值，这一屏不自己翻译。 */
+      const dv = (key, i, v) => { const a = m.display && m.display[key]; return (Array.isArray(a) && a[i]) || v; };
       if (cfg && (cfg.focus_events.length || cfg.mute_events.length || cfg.mute_abstract || cfg.time_range)) {
         html += '<div class="cfgline">'
-          + (cfg.scene && cfg.scene !== "未提及" ? '<span class="tg m">' + esc(cfg.scene) + "</span>" : "")
-          + cfg.focus_events.map(e => '<span class="tg f">关注 ' + esc(e) + "</span>").join("")
-          + cfg.mute_events.map(e => '<span class="tg m">勿扰 ' + esc(e) + "</span>").join("")
+          + (cfg.scene && cfg.scene !== "未提及" ? '<span class="tg m">' + esc((m.display && m.display.scene) || cfg.scene) + "</span>" : "")
+          + cfg.focus_events.map((e, i) => '<span class="tg f">关注 ' + esc(dv("focus_events", i, e)) + "</span>").join("")
+          + cfg.mute_events.map((e, i) => '<span class="tg m">勿扰 ' + esc(dv("mute_events", i, e)) + "</span>").join("")
           + (cfg.mute_abstract ? '<span class="tg m">环境干扰不提醒</span>' : "")
           + '<span class="tg m">' + esc(trText(cfg.time_range)) + "</span>"
           // 圈过的框必须在这一条里露出来：这一条就是接口回的那份 config，
@@ -1213,8 +1216,9 @@ function renderChat() {
           + "</div>";
       }
       if (st === "clarify" && m.clarify && m.clarify.options && m.clarify.options.length) {
+        const shown = m.clarify.options_display || [];
         html += '<div class="optrow">' + m.clarify.options.map((o, j) =>
-          '<button class="chip small" data-opt="' + i + ":" + j + '">' + esc(o) + "</button>").join("") + "</div>";
+          '<button class="chip small" data-opt="' + i + ":" + j + '">' + esc(shown[j] || o) + "</button>").join("") + "</div>";
       }
       if (st === "pending_confirm") {
         html += '<div class="optrow"><button class="btn sm" data-confirm="' + i + '">确认保存</button>'
@@ -1255,7 +1259,8 @@ async function answerOpt(key) {
   const [i, j] = key.split(":").map(Number);
   const m = S.chat[i];
   const opt = m.clarify.options[j];
-  pushMsg({role: "me", text: opt});
+  // 回传用规范值（那是精确比对的键），气泡上给人看的是这一语言下的显示名
+  pushMsg({role: "me", text: (m.clarify.options_display || [])[j] || opt});
   const cfg = JSON.parse(JSON.stringify(m.config || emptyDraft()));
   if (opt === "全天都提醒") cfg.time_range = null;
   else {
@@ -1325,6 +1330,7 @@ async function sendLive(text, cfgHint, action) {
     if (d.status === "saved" && d.config) postHost("saved", {config: d.config});
     const m = {role: "ai", src: "真实接口", status: d.status, reply: d.reply, config: d.config || cfgHint,
       clarify: d.clarify, confirm_text: d.confirm_text, task_id: d.task_id,
+      lang: d.lang, display: d.display || null,
       // 返回码在顶层信封那一格（原来在 data.code）；成功码不标出来，界面只在非 SUCCESS 上多一行
       code: res.body.code && res.body.code !== "SUCCESS" ? res.body.code : null};
     pushMsg(m);

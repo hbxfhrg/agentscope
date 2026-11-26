@@ -409,6 +409,33 @@ def _script_kinds(text) -> set[str]:
     return {name for name, pat in SCRIPT_RANGES.items() if re.search(pat, t)}
 
 
+#: 没带 ``lang`` 时，从这句话自己的文字取语种用的那张表。一种文字基本只服务一门语言的
+#: 才进来；``hi`` / ``he`` / ``my`` / ``km`` / ``ka`` / ``am`` 不在那 24 码里，但形状像个码，
+#: :func:`lang_of` 收得下，交给模型按 ISO 639 去认。
+TEXT_LANG_BY_SCRIPT = (
+    ("khmer", "km"), ("myanmar", "my"), ("georgian", "ka"), ("ethiopic", "am"),
+    ("thai", "th"), ("devanagari", "hi"), ("hangul", "ko"), ("kana", "ja"),
+    ("arabic", "ar"), ("hebrew", "he"), ("cyrillic", "ru"),
+    ("han", ""), ("latin", "en"),
+)
+
+
+def lang_of_text(text: str) -> str:
+    """这一句没带 ``lang`` 时，按这句话自己写的是什么文字判语种。
+
+    「传啥语言就用啥语言回」还有另一半没落地：宏视不传 ``lang`` 是常态（挂起续跑只回一句
+    答案），于是一句英文收到的是整句中文，客户读着像机器没听懂。汉字仍回 ``LANG_DEFAULT``
+    ——那是 24 万条老报文逐字节不变的基线；纯数字、纯标点这种没有文字可判的也回基线，
+    不凭空换语言。拉丁一律英文：越南语、印尼语、西班牙语都用拉丁，程序无从分辨，
+    而英文正是定过的兜底（不乱码、外语客户至少读得懂）。
+    """
+    t = _to_ascii_digits(text)
+    for name, code in TEXT_LANG_BY_SCRIPT:
+        if re.search(SCRIPT_RANGES[name], t):
+            return code
+    return ""
+
+
 def needs_localize(lang: str | None) -> bool:
     """这一条要不要花一次调用做本地化。
 
@@ -1224,22 +1251,21 @@ def conflict_note(draft: dict, lang: str = "") -> str:
 def confirm_text(draft: dict, lang: str = "") -> str:
     """确认那一屏的句子。
 
-    英文版的连接词翻译，**事件名保持中文原值**：``focus_events`` 这些是存进规则、也是
-    宏视回传时要对上的清单值，把显示值也翻译掉就会出现「屏上写 Person entering、
-    库里存的是人员进入」两套说法，而这两套在下一屏的点选比对里必须一模一样。
+    英文版念的是显示名（对照表里有哪一行就念哪一行，没有的回规范值）：库里存的仍是
+    中文规范值，回传比对走的是 ``config`` 那一格而不是这句话，所以句子里放汉字
+    「屏上英文、库里中文」那套风险并不存在，存在的只有客户读不懂。
     """
     en = base_lang(lang_of(lang)) == "en"
     t = tr_text(draft.get("time_range"), lang)
     note = conflict_note(draft, lang)
     # 标点也跟着语言：全角冒号和顿号混进英文句子里，读起来就是机器拼的
     colon, sep = (": ", ", ") if en else ("：", "、")
+    named = (lambda vs: sep.join(display_of(v, lang) for v in vs)) if en else (lambda vs: sep.join(vs))
     parts = []
     if draft.get("focus_events"):
-        parts.append(f"{'watch for' if en else '重点关注'}{colon}"
-                     f"{sep.join(draft['focus_events'])}")
+        parts.append(f"{'watch for' if en else '重点关注'}{colon}{named(draft['focus_events'])}")
     if draft.get("mute_events"):
-        parts.append(f"{'ignore' if en else '勿扰事件'}{colon}"
-                     f"{sep.join(draft['mute_events'])}")
+        parts.append(f"{'ignore' if en else '勿扰事件'}{colon}{named(draft['mute_events'])}")
     if draft.get("mute_abstract"):
         parts.append("no alert when the frame only has environmental noise "
                      "(fog, glare, wind)" if en
@@ -1576,6 +1602,17 @@ def ambiguity_kind(draft: dict) -> str:
     return ""
 
 
+def _ask_values(lang: str, names: dict[str, list[str]]) -> dict[str, str]:
+    """问话里那几格清单：中文屏用顿号念规范值，英文屏用逗号念显示名。
+
+    英文句子中间夹一串汉字，客户读到的是「这句没听懂」而不是「这些是选项」；显示名表里
+    没有的词仍回规范值 —— 不为没校对过的词编名字（与 :func:`display_of` 同一条判据）。
+    """
+    if base_lang(lang_of(lang)) == "en":
+        return {k: ", ".join(display_of(v, lang) for v in vs) for k, vs in names.items()}
+    return {k: "、".join(vs) for k, vs in names.items()}
+
+
 def ask_question(kind: str, lang: str = "", draft: dict | None = None) -> str:
     """追问那句话：正文在编排台上（``understand`` 结点的三个追问格），清单由程序现填。
 
@@ -1584,9 +1621,9 @@ def ask_question(kind: str, lang: str = "", draft: dict | None = None) -> str:
     的句子，机翻一句发给客户算我方拔高，不是我方能力。
     候选值（``ask_options``）任何语言都不翻译，它同时是 :func:`apply_choice` 精确比对的键。
     """
-    values = {"events": "、".join(supported_events()),
-              "scenes": "、".join(supported_scenes()),
-              "places": "、".join(place_words())}
+    names = {"events": supported_events(),
+             "scenes": supported_scenes(),
+             "places": place_words()}
     if kind == ASK_REGION_MULTI and draft is not None:
         # 「是哪一块」那一问里，{places} 必须是**撞上的那几块**：客户刚说过这个说法，
         # 再把整个清单重念一遍等于没听他说话（候选项那边已经是这个口径，问话不能是另一份）
@@ -1596,7 +1633,8 @@ def ask_question(kind: str, lang: str = "", draft: dict | None = None) -> str:
                 if w not in hit:
                     hit.append(w)
         if hit:
-            values["places"] = "、".join(hit)
+            names["places"] = hit
+    values = _ask_values(lang, names)
     if base_lang(lang_of(lang)) == "en":
         en = ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, f"{kind}.en", **values)
         if en.strip():

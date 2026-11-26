@@ -74,6 +74,21 @@ class LangRulesTest(unittest.TestCase):
         self.assertEqual(core.lang_of(junk), "en")
         self.assertNotIn(junk, core.lang_rule(junk))
 
+    def test_the_sentence_itself_carries_the_language(self) -> None:
+        """没带 ``lang`` 时看这句话：宏视不传是常态，英文句子不该收到整句中文。"""
+        self.assertEqual(core.lang_of_text("店门口有人来了通知我"), "",
+                         "汉字仍是逐字节不变的基线，不因为这一判就多出附加句")
+        self.assertEqual(core.lang_of_text("1234567890"), "",
+                         "纯数字没有文字可判，别凭空换语言")
+        self.assertEqual(core.lang_of_text("Someone carrying a package"), "en")
+        self.assertEqual(core.lang_of_text("夜10時から人が入ったら教えて"), "ja")
+        self.assertEqual(core.lang_of_text("사람이 들어오면 알려줘"), "ko")
+        # 汉字在前、泰文在后：一种文字命中就定，别被句中那几个杂字带走
+        self.assertEqual(core.lang_of_text("店 มีคนเดินเข้าร้าน"), "th")
+        self.assertEqual(core.lang_of_text("Привет, уведомь меня"), "ru")
+        # 拉丁分辨不出越南语/印尼语/西班牙语，所以一律英文 —— 定过的兜底
+        self.assertEqual(core.lang_of_text("Nhắc tôi khi có người"), "en")
+
     def test_english_line_keeps_values_chinese(self) -> None:
         rule = core.lang_rule("en")
         self.assertIn(LANG_LINE, rule)
@@ -108,8 +123,10 @@ class LangRulesTest(unittest.TestCase):
         self.assertTrue(en.startswith("This request did not say"))
         self.assertEqual(ja, core.ask_question(core.ASK_SCENE, "en"),
                          "没给日文模板时回英文底稿（11-25 起不再回中文），本地化再把这句改成日文")
-        # 清单值在英文版里仍是中文原词：它同时是回传时要精确比对的键
-        self.assertIn("商铺/门店", en)
+        # 问话里念的是这一语言下的显示名 —— 英文句子中间夹一串汉字，客户读到的是
+        # 「这句没听懂」而不是「这些是选项」；回传要精确比对的键在 clarify.options，不在句子里
+        self.assertIn("Shop / Store", en)
+        self.assertNotIn("商铺/门店", en)
 
     def test_confirm_text_english_punctuation(self) -> None:
         draft = {"scene": "商铺/门店", "focus_events": ["人员进入", "宠物出现"],
@@ -122,7 +139,8 @@ class LangRulesTest(unittest.TestCase):
         self.assertNotIn("：", en)
         self.assertNotIn("、", en)
         self.assertIn("22:00 to 08:00 next day", en)     # 跨天在英文版里同样要说破
-        self.assertIn("watch for: 人员进入, 宠物出现", en)
+        self.assertIn("watch for: Person entering, Pet detected", en)
+        self.assertNotIn("人员进入", en, "确认屏念显示名；库里与回传的键仍是规范值")
 
     def test_fixed_replies_follow_lang(self) -> None:
         self.assertEqual(core.ui_text("saved"), "已保存你的告警配置。")
@@ -331,6 +349,13 @@ class LangApiTest(IsolatedAsyncioTestCase):
         data = (await self._intent("晚上10点后有人进店提醒我，宠物别提醒"))["data"]
         self.assertEqual(data["lang"], "cn")
         self.assertNotIn(LANG_LINE, calls[0])
+
+    async def test_english_sentence_without_lang_is_served_in_english(self) -> None:
+        """``lang`` 不是必填格：这一句写的是英文，生效语种就得是英文。"""
+        _, calls = self.script(_intent_json())
+        data = (await self._intent("alert me when someone enters after 22:00"))["data"]
+        self.assertEqual(data["lang"], "en")
+        self.assertIn(LANG_LINE, calls[0])
 
     async def test_lang_en_reaches_the_model_and_echoes_back(self) -> None:
         _, calls = self.script(_intent_json())

@@ -222,8 +222,11 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
     # 生效语种：这一句没带就沿用上会话上一行存的（挂起续跑时宏视只回一句答案，不带 lang 是常态）。
     # 11-25 起用 ``lang_of`` 而不是 ``normalize_lang``：清单外的码（yue/fil/my/km/hi…）以前
     # 被当成「没带」，于是模型明明认得的语言被我们自己的 24 码表挡在门外。
-    lang = core.lang_of(req.lang if str(req.lang or "").strip() else
-                         (getattr(sess, "input", None) or {}).get("lang"))
+    raw_lang = str(req.lang or "").strip() or str(
+        (getattr(sess, "input", None) or {}).get("lang") or "").strip()
+    # 这一句和上一会话行都没带语种，就看这句话本身写的是什么文字：
+    # 英文句子收到整句中文回复，客户读着就是「机器没听懂」，而 ``lang`` 从来不是必填格。
+    lang = core.lang_of(raw_lang) if raw_lang else core.lang_of_text(req.message)
 
     is_confirm = req.action == "confirm" or core.is_confirm_word(req.message)
     decision = req.message if resume else None

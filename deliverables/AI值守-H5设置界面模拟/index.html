@@ -779,7 +779,11 @@ function shotLabel(name) {
 }
 
 function useLocalImg(rec, wantAi) {
-  S.local = {img: (rec.base || "") + "/api/upload/" + rec.id, name: shotLabel(rec.name),
+  /* 取件那一条 11-26 起要带凭证（见 api/upload.py 第 4 条约束）。<img> 发不了请求头，
+     所以沿用服务认的第二种携带方式 ?api_key=（_auth.verify_api_key 本来就支持）。 */
+  const k = apiKey();
+  S.local = {img: (rec.base || "") + "/api/upload/" + rec.id + (k ? "?api_key=" + encodeURIComponent(k) : ""),
+    name: shotLabel(rec.name),
     raw: String(rec.name || ""),
     size: rec.kb, id: rec.id, uploaded: true, why: ""};
   S.device = "local"; S.customSeq = 0; S.renaming = null;

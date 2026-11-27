@@ -750,13 +750,6 @@ async def localize_screen(payload: dict, lang: str, *, usage_out: dict | None = 
         if not dropped:
             break
 
-    fell = {d.split(":")[0] for d in dropped}
-    used = [k for k in ("note", "confirm_text", "question", "options_display",
-                        "names_display", "reply")
-            # 「换了」只报**这次真的用上了**的：模型没答这格、或整格因别项被丢，都不算
-            if k in lines and k in got and k not in fell]
-    print(f"[localize] lang={code} 换了 {used or '无'} 回落 {dropped or '无'} "
-          f"tokens {billed.get('prompt', 0)}/{billed.get('completion', 0)}", flush=True)
     return out
 
 

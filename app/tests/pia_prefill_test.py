@@ -36,9 +36,9 @@ _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
-from common import pia_knowledge as pk            # noqa: E402
-from common import pia_material as pimat          # noqa: E402
-from common import pia_pipeline as pipe           # noqa: E402
+from common.pia import knowledge as pk            # noqa: E402
+from common.pia import material as pimat          # noqa: E402
+from common.pia import pipeline as pipe           # noqa: E402
 from common import task_db                        # noqa: E402
 from flows.engine import FlowFailure, MockStore   # noqa: E402
 from flows.pia_prefill import FLOW_META, build_flow   # noqa: E402
@@ -358,7 +358,7 @@ class ElementGateTest(_FlowCase):
     async def test_naked_person_name_is_admitted_not_masked(self) -> None:
         """裸出现的姓名遮不住（本机没有中文人名标注器），这条把限度钉在测试里。
 
-        ``项目负责人张三`` 没有「：」这类标签分隔，而 :mod:`common.pia_pii` 按标签认姓名，
+        ``项目负责人张三`` 没有「：」这类标签分隔，而 :mod:`common.pia.pii` 按标签认姓名，
         所以它照原文进模型。承认它，比拿同一套正则自扫一遍装作「全遮住了」诚实。
         """
         await self._run_ok()

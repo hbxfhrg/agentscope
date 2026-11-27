@@ -2329,12 +2329,12 @@ async def inline_image(image_url: str) -> str:
     取图口单独放一个函数，是为了让测线能只打桩这一层：视觉替身今天不看图、只看调用次数，
     真下载会让所有报警测线去连一个假地址。
     """
-    from common import alarm_tiles
+    from common import uploads
 
     url = str(image_url or "")
     if url.startswith("data:") or not url:
         return url
-    return alarm_tiles.data_url(await alarm_tiles.frame_bytes(url))
+    return uploads.data_url(await uploads.fetch_image_bytes(url))
 
 
 def _rule_hits_note(rules: dict | None) -> str:

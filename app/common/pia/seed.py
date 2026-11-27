@@ -10,7 +10,7 @@
 - 问的**编号、主题分组、组内顺序、字段形状**是真的（方案里写了「每 6–8 问一组」）；
 - 问的**原文、判定口径、材料映射、出处**一律留空或写成「槽位说明」，不替业务编；
 - 每一行 ``demo=1``，``source_ref`` 都指向「待冻结会提供」这份材料名 ——
-  :func:`common.pia_knowledge.readiness` 会据此报「现在生效的全是示例」。
+  :func:`common.pia.knowledge.readiness` 会据此报「现在生效的全是示例」。
 
 场景编号 1 / 9（固定适用）和 6 / 8 / 15（择一）来自方案本身，属于已给的输入；那三个
 择一场景在这里一律 ``enabled=0``，因为「首期只放开被确认的那一个」这个确认还没发生。
@@ -18,14 +18,14 @@
 真材料到了怎么办
 ----------------
 不碰这个文件。后台「知识底座」那屏导入客户的 Excel（问题项表 + 规则表 + 案例表），
-推生效，``demo`` 列不填即为 0，:func:`common.pia_knowledge.readiness` 的示例警告自动
+推生效，``demo`` 列不填即为 0，:func:`common.pia.knowledge.readiness` 的示例警告自动
 消失。这份种子的价值到那一刻就结束了，留在库里只为了随时能再验一次链路。
 """
 from __future__ import annotations
 
 from typing import Any
 
-from common import pia_knowledge as pk
+from . import knowledge as pk
 
 # 出处统一写这一句：导入界面和页面上都要能看出「这不是客户材料」。
 TODO_REF = "结构示例 · 待 11.10–11.14 规则冻结会提供"

@@ -24,7 +24,7 @@
 
 风险等级为什么不在模型那一格
 --------------------------
-对外只有 ``risk_advice``（低/中/高，由 :func:`common.pia_review.overall_advice` 按固定
+对外只有 ``risk_advice``（低/中/高，由 :func:`common.pia.review.overall_advice` 按固定
 阶梯算）和一句「预审建议，最终以人工审批结论为准」，**没有** ``risk_level`` 让 AI 填。
 留一个空字段在那儿，下一个人就会往里写值，而方案把定级权明确留给了合规人员。
 """
@@ -34,12 +34,12 @@ import hashlib
 import json
 from typing import Any
 
-from common import pia_docs as pdocs
-from common import pia_knowledge as pk
-from common import pia_material as pimat
-from common import pia_pipeline as pipe
-from common import pia_pii as pii
-from common import pia_review as pr
+from common.pia import docs as pdocs
+from common.pia import knowledge as pk
+from common.pia import material as pimat
+from common.pia import pipeline as pipe
+from common.pia import pii as pii
+from common.pia import review as pr
 from common import step_view, task_db, task_repo
 from common.llm_client import merge_usage, model_json
 from flows.engine import Flow, StepResult, step
@@ -197,7 +197,7 @@ async def read_material(ctx: dict) -> StepResult:
     方案第一级那个例子是「表单填的人数和名单条数对不对得上」，如果这个数也从表单抄，
     规则比的就是同一个数填了两遍，永远相等。材料里数不出来时把这一格从卡片上摘掉，
     让那条规则判不了 → 转人工，比拿表单的值自证自清白得多（见
-    :func:`common.pia_review.roster_from_doc`）。
+    :func:`common.pia.review.roster_from_doc`）。
     """
     form = ctx.get("form")
     inline = {k: ctx[k] for k in INLINE_KEYS if ctx.get(k) not in (None, "")}
@@ -635,7 +635,7 @@ async def _reused_cards(task_id: str, want: set[str]) -> dict[str, dict[str, Any
 
 
 def _filled(answers: dict[str, Any], qno: str) -> str:
-    """表单上已填的那条结论（原文照抄，归一交给 :func:`common.pia_pipeline.norm_satisfy`）。"""
+    """表单上已填的那条结论（原文照抄，归一交给 :func:`common.pia.pipeline.norm_satisfy`）。"""
     return _text((answers.get(qno) or {}).get("satisfy"))
 
 

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PIA 共用层（common/pia_pipeline.py）单测。
+"""PIA 共用层（common/pia/pipeline.py）单测。
 
 跑法::
 
@@ -26,8 +26,8 @@ _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
-from common import pia_knowledge as pk      # noqa: E402
-from common import pia_pipeline as pipe     # noqa: E402
+from common.pia import knowledge as pk      # noqa: E402
+from common.pia import pipeline as pipe     # noqa: E402
 
 
 class FactCardShapeTest(unittest.TestCase):

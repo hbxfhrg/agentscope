@@ -11,11 +11,11 @@
 闸门在哪、模型在哪
 ------------------
 模型只干两件事：抄取值、判结论。**成不成立一律由程序判**（
-:func:`common.pia_pipeline.gate_elements` / :func:`~common.pia_pipeline.card_status`），
+:func:`common.pia.pipeline.gate_elements` / :func:`~common.pia.pipeline.card_status`），
 判据是「引文逐字命中本次送出去的那份正文」。所以这里没有「模型置信度」那一格 ——
-模型自己报 0.9 不改变任何处理，见 :func:`common.pia_pipeline.confidence_of_item`。
+模型自己报 0.9 不改变任何处理，见 :func:`common.pia.pipeline.confidence_of_item`。
 
-为什么用 :func:`common.pia_pipeline.fan_out` 而不是引擎的 ``add_parallel``
+为什么用 :func:`common.pia.pipeline.fan_out` 而不是引擎的 ``add_parallel``
 -------------------------------------------------------------------------
 引擎的并行扇出在**建流程时**摊平成步骤行，而这一条的分组来自数据库里的问题项表：业务导入
 58 问、重新分组，都不该要求重启服务。代价是进度条只有「这一整步在做」的粒度，组内的成败
@@ -32,11 +32,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from common import pia_docs as pdocs
-from common import pia_knowledge as pk
-from common import pia_material as pimat
-from common import pia_pipeline as pipe
-from common import pia_pii as pii
+from common.pia import docs as pdocs
+from common.pia import knowledge as pk
+from common.pia import material as pimat
+from common.pia import pipeline as pipe
+from common.pia import pii as pii
 from common.llm_client import merge_usage, model_json
 from flows.engine import Flow, StepResult, step
 
@@ -97,7 +97,7 @@ async def read_material(ctx: dict) -> StepResult:
     「58 问全部需人工」的空结果，读起来像模型不行，实际是没人传文件。
 
     附件在这一条里收的是**引用**（上传件的 ``file_id``、下载地址、本地路径、带内容的对象、
-    只有文件名），怎么变成字节见 :mod:`common.pia_material`。事实卡片那一格仍然只放文件名：
+    只有文件名），怎么变成字节见 :mod:`common.pia.material`。事实卡片那一格仍然只放文件名：
     业务写的条件是「附件里有没有同意书」（``op=contains``），把整条引用塞进去会让那一格
     读起来像坏了。
     """
@@ -240,7 +240,7 @@ async def answer_questions(ctx: dict) -> StepResult:
     """扇出 + 校验在这一格里发生，因为它俩必须用同一份遮罩和同一份编号索引。
 
     每组回来的答案先按 ``qno`` 对回该问（对不上的一律不收，防止模型自造编号），再过
-    :func:`common.pia_pipeline.card_status` 那道闸。漏答、编号对不上、出处不成立三种形态
+    :func:`common.pia.pipeline.card_status` 那道闸。漏答、编号对不上、出处不成立三种形态
     都会变成「需人工 + 那一句原因」，不会静默变成「这一条没值」。
 
     这一步不吃 ``extract_elements`` 的结果：抽出来的要素带的是**明文**（回填之后），而这里的

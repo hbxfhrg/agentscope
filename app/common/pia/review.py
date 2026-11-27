@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """能力③ 合规预审核的纯函数层：审查落点、风险建议阶梯、字段 diff、风险视图。
 
-和 :mod:`common.pia_pipeline` 的分工
+和 :mod:`common.pia.pipeline` 的分工
 ----------------------------------
 那一层是三个能力共用的（事实卡片、出处闸、分组扇出、置信度）；这一层只有预审核用得上
 ——「表单上**已经填好**的那条成不成立」是它独有的问题：能力① 判要不要走评估，能力②
@@ -10,7 +10,7 @@
 两条规矩在这里定死，流程侧不再各判一遍
 ------------------------------------
 **风险建议由程序算，不由模型自评。** 和置信度同一个理由（见
-:func:`common.pia_pipeline.confidence_of_item`）：让被审的那份材料给自己打分，门槛就
+:func:`common.pia.pipeline.confidence_of_item`）：让被审的那份材料给自己打分，门槛就
 没有门槛。模型只交「成立 / 不成立 / 判不了」和它依据的那句原句，档位由
 :func:`advice_of_card` 按固定阶梯算出来。
 
@@ -25,8 +25,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from common import pia_knowledge as pk
-from common import pia_pipeline as pipe
+from . import knowledge as pk
+from . import pipeline as pipe
 
 #: 方案要求所有输出都带这一句。它是契约字段而不是页面文案：报告会被转发、被贴进评审
 #: 记录，那句话跟着 payload 走才不会在转发路上丢掉。
@@ -41,7 +41,7 @@ RISK_RANK = {"低": 0, "中": 1, "高": 2}
 UPHOLD_YES, UPHOLD_NO, UPHOLD_UNKNOWN = "成立", "不成立", "判不了"
 UPHOLD_VALUES = (UPHOLD_YES, UPHOLD_NO, UPHOLD_UNKNOWN)
 
-#: 认得出来的几种写法。认不出的**留原文**（和 :func:`common.pia_pipeline.norm_satisfy`
+#: 认得出来的几种写法。认不出的**留原文**（和 :func:`common.pia.pipeline.norm_satisfy`
 #: 同一条规矩）：把「基本成立」猜成「成立」等于让一份没核验过的结论过关。
 _UPHOLD = {
     "成立": UPHOLD_YES, "是": UPHOLD_YES, "支持": UPHOLD_YES, "支撑": UPHOLD_YES,
@@ -155,13 +155,13 @@ def roster_from_doc(doc: dict[str, Any]) -> dict[str, Any]:
     """材料里的表格行数 → 名单条数（确定性，一次模型都不打）。
 
     方案第一级那个例子是「表单填的人数与附件名单条数是否一致」。名单条数必须来自材料
-    而不是表单，否则比的是同一个数填了两遍。表格行在 :mod:`common.pia_docs` 里已经带
+    而不是表单，否则比的是同一个数填了两遍。表格行在 :mod:`common.pia.docs` 里已经带
     ``type=table`` 和「文件名 · 工作表 · 第 N 行」的位置，数它就是数名单。
 
     三种情形**不给数**（回 ``count=None`` 加一句为什么），让规则判不了 → 转人工：
     材料被截过（数出来的是残表）、一张表都没有、多份材料都带表（认不出哪份是名单）。
     凭感觉挑一份去比，会让规则引擎把一份看起来正常的错结论写进报告 —— 那正是
-    :func:`common.pia_pipeline.gate_elements` 那段注释里说的「把幻觉变成结论的机器」。
+    :func:`common.pia.pipeline.gate_elements` 那段注释里说的「把幻觉变成结论的机器」。
     """
     if doc.get("truncated"):
         return {"count": None, "source": "",
@@ -189,12 +189,12 @@ def diff_facts(before: dict[str, Any] | None,
                after: dict[str, Any] | None) -> dict[str, Any]:
     """两份事实卡片 → 字段 diff（二次回传只推变更字段，重审范围由它定）。
 
-    比的是 :func:`common.pia_pipeline.fact_card` 那四个槽位，逐路径比归一后的字符串：
+    比的是 :func:`common.pia.pipeline.fact_card` 那四个槽位，逐路径比归一后的字符串：
     多一个空格、``None`` 换成空串都不算变更 —— OA 重推一遍整份表单时字段值常常没变，
     按原始对象比会把「什么都没改」判成「全都改了」，增量重审就白做了。
 
     ``attachments_changed`` 只说附件清单变没变。材料**内容**变没变由流程侧比片段指纹
-    （:func:`common.pia_pipeline.number_segments` 那份索引的 sha256）：文件名没变而内容
+    （:func:`common.pia.pipeline.number_segments` 那份索引的 sha256）：文件名没变而内容
     换了是二次回传的常态，光比清单会把这一种漏掉。要素值（``doc.*``）变了不算材料变，
     它影响的是第一级那些比字段的规则，而第一级每次都全跑。
     """
@@ -282,7 +282,7 @@ def summarize_review(cards: list[dict[str, Any]],
                      hard_rows: list[dict[str, Any]]) -> dict[str, Any]:
     """预审报告的账。分母一律用「该审的条数」，不用「模型答了几条」。
 
-    出处成立率正着数（和 :func:`common.pia_pipeline.summarize_cards` 同一条规矩）：一张
+    出处成立率正着数（和 :func:`common.pia.pipeline.summarize_cards` 同一条规矩）：一张
     没跑过校验的卡既不是成立也不是不成立，按减法它会被算成成立。
 
     出处看的是 ``cite.found`` 而不是另存一个「出处成立」字段：那个布尔本来就是从
@@ -355,7 +355,7 @@ def rules_for_unit(rules: list[dict[str, Any]], qnos: list[str]) -> list[dict[st
 def render_review_line(card: dict[str, Any]) -> str:
     """一张预审卡 → 一行可读依据（进 ``basis``）。
 
-    和预填卡那一行（:func:`common.pia_pipeline.render_card_line`）分开写，不是因为懒得复用，
+    和预填卡那一行（:func:`common.pia.pipeline.render_card_line`）分开写，不是因为懒得复用，
     而是因为两句话问的本来就不是同一件事：预填卡说的是「这一问该填什么」，预审卡说的是
     「表单上已经填的那条成不成立」。共用一个渲染，迟早有一种会被印成另一种的说法。
 

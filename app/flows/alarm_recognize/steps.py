@@ -17,9 +17,10 @@
 ``frame_layout`` 从今天起**不参与处理**。宏视 11-23 定的口径是「整张拼接图按一张图算一次」，
 双目、三目、四目都不切：这一格照收、照原样带进任务行（排障时要知道对方传了什么），但不再
 解析、不再切图，也不再因为 "3×3" 这种写法拒单 —— 既然不做事，拒它就是「传了不做事还挨一顿」。
-切图机制留在 :mod:`common.alarm_tiles` 里没删：这条口径三个月内改过三轮，真要回摆时不该
-从头再写一遍。取消切片也**不改变取件方式**：11-20 起 ``core.perceive`` 一律先由我方下载
-再转 base64 内联送模型（百炼的网关取不到 OSS 内网端点），拼接图和单画面本来就是同一条路。
+切图机制留在 :mod:`flows.alarm_recognize.tiles` 里没删：这条口径三个月内改过三轮，真要回摆时
+不该从头再写一遍。取消切片也**不改变取件方式**：11-20 起 ``core.perceive`` 一律先由我方下载
+再转 base64 内联送模型（百炼的网关取不到 OSS 内网端点），取图那一步在 :func:`common.uploads.fetch_image_bytes`，
+拼接图和单画面本来就是同一条路。
 
 本地上传件（模拟页选的本地图）：JSON 里给 ``image_file_id``（POST /api/upload 的返回值）
 代替 ``image_url``，二者只给一个。任务入参里只存这个 id，不存 base64 —— 图在 perceive
@@ -118,7 +119,7 @@ async def receive_alarm(ctx: dict) -> StepResult:
     # 11-23 口径改了：整张拼接图按一张图算一次，双目、三目、四目都不切。
     # ``frame_layout`` 照收、照原样往下带（排障时要知道对方传了什么），但不再解析、不再切图，
     # 也不再因为 "3x3" 这种写法拒单 —— 一格既然不参与处理，拒它就是「传了不做事还挨一顿」。
-    # 切图那套机制留在 ``common/alarm_tiles.py`` 里没删：这条口径三个月内改过三轮，
+    # 切图那套机制留在 ``flows/alarm_recognize/tiles.py`` 里没删：这条口径三个月内改过三轮，
     # 真要回摆时不该重写一遍。
     return StepResult.success({
         "image_url": image_url,

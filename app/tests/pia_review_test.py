@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""能力③ 纯函数层（``common/pia_review.py``）的单测。
+"""能力③ 纯函数层（``common/pia/review.py``）的单测。
 
 跑法::
 
@@ -31,9 +31,9 @@ _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
-from common import pia_knowledge as pk          # noqa: E402
-from common import pia_pipeline as pipe         # noqa: E402
-from common import pia_review as pr             # noqa: E402
+from common.pia import knowledge as pk          # noqa: E402
+from common.pia import pipeline as pipe         # noqa: E402
+from common.pia import review as pr             # noqa: E402
 
 
 def _cite(*, found: bool = True, how: str = pipe.HOW_IN_SEGMENT,

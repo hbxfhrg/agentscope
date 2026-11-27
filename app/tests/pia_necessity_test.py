@@ -33,7 +33,7 @@ _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
-from common import pia_knowledge as pk            # noqa: E402
+from common.pia import knowledge as pk            # noqa: E402
 from common import task_db                        # noqa: E402
 from flows.engine import FlowFailure, MockStore   # noqa: E402
 from flows.pia_necessity import FLOW_META, build_flow            # noqa: E402
@@ -310,7 +310,7 @@ class MaskingTest(_FlowCase):
     async def test_bare_name_is_not_masked_and_not_counted(self) -> None:
         """本机没有人名标注器：裸出现的 ``员工张三`` 遮不住，账上也扫不出来。
 
-        这是 ``common/pia_pii`` 模块文档里写明的已知漏遮面（姓名靠「标签紧邻」认）。
+        这是 ``common/pia/pii`` 模块文档里写明的已知漏遮面（姓名靠「标签紧邻」认）。
         两面同时钉住：送出去的正文带着明文，而 ``report()`` 只说「遮到了什么」，所以对
         这一条它就是零。正因为 ``pii.scan`` 用的是遮罩那同一套识别器、扫遮完的正文永远
         回零条，这一层不给「漏遮计数」—— 加了等于把已知漏遮面报成 0，读的人会以为全

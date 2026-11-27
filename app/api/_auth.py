@@ -214,6 +214,36 @@ async def reject_tenant_admin(request: Request) -> None:
                    "健康检查）；租户管理员请只看任务与用量")
 
 
+async def require_identified(request: Request) -> None:
+    """「必须带着真凭证来」的一道门：不给开发模式的匿名直通用。
+
+    为什么单开一条（11-26 渗透报告第 4/5 条）
+    ---------------------------------------
+    上传件按系统级共享设计：file_id 是 uuid4、没有列文件的口，所以「拿到 id」本身就算授权，
+    这一条不改。要改的是**id 可以从哪来**：``verify_api_key`` 在没配 ``API_KEY`` 的部署上
+    是放行的（``/api/upload/{id}`` 那个口今天谁都能读，实测就是这样），而配了的那半边走的
+    是「全局密钥」而不是「登录态」—— 一把装在服务器环境变量里的钥匙，泄漏面比一次登录大得多，
+    却比一次登录更持久。上传件读的是客户材料，不该由这两种匿名形态敞开。
+
+    认哪三种凭证：后台会话（超管/租户登录都算，过期算没带）、租户 ``qk-`` 钥匙（父路由已经
+    认过，落在 ``request.state`` 上）、全局 ``API_KEY``（要真配了且对得上）。
+    都不带 → 401。开发模式（没配全局钥匙又不带别的）从「放行」变成「401」，这是本条的目的。
+    """
+    if getattr(request.state, "tenant_source", "") in ("key", "session"):
+        return
+    if await admin_sessions.verify_request(request) is not None:
+        return
+    provided = (request.headers.get("x-api-key")
+                or request.query_params.get("api_key") or "").strip()
+    expected = _expected_key()
+    if provided and expected and _same_key(provided, expected):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="取件/上传要带凭证（后台登录后浏览器自动带的会话 cookie、租户 qk- 钥匙，"
+               "或服务端配了全局密钥时的 X-API-Key）；这台服务没配密钥时不再匿名放行这一条。")
+
+
 def require_feature(key: str):
     """按**功能位**收权的一道门：这一格有没有开放给这一家。
 

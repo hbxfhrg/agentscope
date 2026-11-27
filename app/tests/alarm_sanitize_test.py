@@ -22,7 +22,7 @@
 3. **幂等**：两个收口点都会调同一个函数，第二次不许改形。
 4. **收口点真的接上了**：``AlarmError`` 构造器、``callback.deliver`` 的投递错误、
    ``task_repo.finish_failed`` 的 ``error`` 列、``worker._log`` 的 stdout、入参回显那一句。
-5. **同一把尺子**：个人信息遮的是 :mod:`common.pia_pii` 那 12 类，本模块不另写一份正则。
+5. **同一把尺子**：个人信息遮的是 :mod:`common.pia.pii` 那 12 类，本模块不另写一份正则。
 6. **边界说明白**：这一刀不动对外结论（``summary`` / ``rationale``），也不动 ``input`` 里
    的 ``image_url``。这两条用断言钉住，是为了将来要动的时候在这里撞一下，而不是悄悄换口径。
 """
@@ -45,10 +45,10 @@ if _APP_ROOT not in sys.path:
 
 from common import callback                      # noqa: E402
 from common import error_codes as ec             # noqa: E402
-from common import pia_pii as pii                # noqa: E402
+from common.pia import pii as pii                # noqa: E402
 from common import sanitize as sz                # noqa: E402
 from common import settings, task_db, task_repo, worker  # noqa: E402
-from common import alarm_tiles as tiles          # noqa: E402
+from common import uploads                       # noqa: E402
 
 API_KEY = "***"
 
@@ -278,9 +278,9 @@ class AlarmErrorGateTest(unittest.TestCase):
                 raise boom
 
         async def run():
-            with mock.patch.object(tiles.httpx, "AsyncClient", _Boom):
+            with mock.patch.object(uploads.httpx, "AsyncClient", _Boom):
                 try:
-                    await tiles.frame_bytes(PRESIGNED)
+                    await uploads.fetch_image_bytes(PRESIGNED)
                 except ec.AlarmError as e:
                     return e
                 self.fail("下载失败该抛 AlarmError")

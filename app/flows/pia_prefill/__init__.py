@@ -13,7 +13,7 @@
 
 规则/模型的分界在这里和①不一样：①里规则能判的绝不问模型，而这一颗**没有规则可问**——
 「这一问材料里写没写、写的是哪个值」是纯检索任务。所以模型的活只有两件：抄取值、判结论；
-第三件事「这句引用是不是真的在材料里」由程序逐字核（:func:`common.pia_pipeline.resolve_cite`），
+第三件事「这句引用是不是真的在材料里」由程序逐字核（:func:`common.pia.pipeline.resolve_cite`），
 核不过的那一条一律不进表单。方案里「预填可核对」靠的就是这一道，而不是 prompt 里那句
 「请不要编造」。
 
@@ -23,7 +23,7 @@
 ``activity_type`` / ``answers`` / ``elements`` / ``attachments`` 平铺在提交体里；平台上传口
 那个 ``file_id`` 也直接认。``attachments`` 收的是**引用**：上传件的 ``file_id``、内网下载
 地址、``uploads/`` 下的本地路径、带 ``payload``/``base64`` 的对象，或者只有文件名（挡板期
-的常态，记一条「没读到内容」继续走）。怎么变成字节见 :mod:`common.pia_material`。
+的常态，记一条「没读到内容」继续走）。怎么变成字节见 :mod:`common.pia.material`。
 """
 from .steps import build_flow
 

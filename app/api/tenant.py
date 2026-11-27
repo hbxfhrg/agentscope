@@ -181,8 +181,8 @@ async def tenant_tasks(
     status: str | None = None,
     created_from: str | None = Query(default=None, description="起始日期 YYYY-MM-DD"),
     created_to: str | None = Query(default=None, description="截止日期 YYYY-MM-DD"),
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(default=50, le=1_000_000),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
 ) -> dict:
     """这一家的任务列表（后台档案那份在 ``/api/admin/tasks``）。
 

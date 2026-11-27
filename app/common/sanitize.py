@@ -13,7 +13,7 @@
   一句「抓图下载失败」的错误文案，能把「下载这张图」的钥匙一起交出去。
 * **个人信息字面量**：会出现在这三处句子 —— 网关响应体（习惯回显请求内容片段）、
   宏视接收端对回调体的回显（那个 body 里就是我们的 ``summary``）、入参值原样回显那一句
-  （``receive_alarm`` 的 ``model_tier``）。判据不另写一份，直接用 :mod:`common.pia_pii`
+  （``receive_alarm`` 的 ``model_tier``）。判据不另写一份，直接用 :mod:`common.pia.pii`
   那 12 类正则 —— 两处各写一遍的话，「入模前遮的口径」和「落库时遮的口径」迟早分家，
   而分家的结果通常是库里那份漏遮。画面叙述本身进的是正文和对外结论，不在这一层，见下面。
 
@@ -22,7 +22,7 @@
 1. :func:`text` 打在 :class:`common.error_codes.AlarmError` 的构造器上，以及
    :func:`common.callback.deliver` 拼投递错误那两句上 —— 判据是「外面的原文第一次进我方
    句子」。已经出事的是两处：``classify_exc`` 拼网关响应体的前 500 字、
-   ``alarm_tiles.frame_bytes`` 拼 httpx 异常 ``str``（那后面就是宏视给的预签名地址）。
+   ``common.uploads.fetch_image_bytes`` 拼 httpx 异常 ``str``（那后面就是宏视给的预签名地址）。
    这一句接下来去四个地方：stdout、任务表的 ``error`` 列、按 event_id 查询的响应、出站
    回调体，挡在构造器就是四个方向同时收口。还有一条今天没踩上、形状却一样的路：
    ``common/alarm_core.py`` 的回灌重试把 ``last.detail`` 拼回 user 消息再问模型一遍 ——
@@ -56,7 +56,7 @@ from __future__ import annotations
 
 import re
 
-from common import pia_pii as pii
+from common.pia import pii as pii
 
 #: 遮掉的凭证一律换成这三个星号：不报长度、不留首尾字符，否则等于给了校验和。
 MASK = "***"

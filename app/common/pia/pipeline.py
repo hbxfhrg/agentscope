@@ -3,7 +3,7 @@
 
 这一层只管「把外面给的东西整成条件式吃得下的形状」，不含任何业务口径
 --------------------------------------------------------------------
-:mod:`common.pia_knowledge` 里那份 ``FACT_PATHS`` 是**业务写的条件**和**程序造的事实
+:mod:`common.pia.knowledge` 里那份 ``FACT_PATHS`` 是**业务写的条件**和**程序造的事实
 卡片**之间唯一的对照表。它对不上会发生什么：条件永远取不到值 → 三值逻辑给 None →
 每个场景都「判不了」→ 全部转人工。而报告上读起来像是「材料不足」，没人往形状上想。
 所以本模块的构造器只认四个键（``meta`` / ``q`` / ``doc`` / ``attachments``），
@@ -31,8 +31,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from common import pia_docs as pdocs
-from common import pia_knowledge as pk
+from . import docs as pdocs
+from . import knowledge as pk
 
 #: 事实卡片的五个槽位。``doc`` / ``q`` 的下一层键由数据决定，``meta`` 是这三条。
 META_KEYS = ("form_id", "scenario", "activity_type")
@@ -262,7 +262,7 @@ def confidence_of(ok: bool | None, *, pending: int = 0, judged: int = 0) -> str:
 
     「取不到值的字段」不进这一档的判据，这不是漏：三值逻辑已经把结论撑住了 —— ``all``
     里有一条比不出，整条就是「判不了」；``any`` 里已经有一条命中，比不出的那几条就不影响
-    结论。而**影响**结论的形态 :func:`common.pia_knowledge.evaluate_tree` 一律回
+    结论。而**影响**结论的形态 :func:`common.pia.knowledge.evaluate_tree` 一律回
     ``ok=None``，这里照样落到「低」。缺哪些字段仍然逐条进依据清单，人看得见。
 
     「中」不给更高的原因：这一档的结论里混进了大模型的语义判断，而方案里那句
@@ -320,7 +320,7 @@ def knowledge_stamp(scenarios: list[dict[str, Any]] | None = None,
 # 方案的硬要求是「每条预填/审查结论都带证据出处，且引用必须逐字命中原文」。这句话
 # 落到工程上只有两件事要办：**模型抄得动出处**，**程序查得回来**。
 #
-# 抄得动 —— :func:`number_segments` 把 :mod:`common.pia_docs` 那份带位置标记的片段表
+# 抄得动 —— :func:`number_segments` 把 :mod:`common.pia.docs` 那份带位置标记的片段表
 # 收成「材料[12]｜位置｜正文」的编号正文。位置串本身长这样「名单.xlsx · 表1 第3行」，
 # 让模型原样抄回来不是不行，但它会开始只抄文件名、或者多打两个空格 —— 于是每条都得
 # 再做一次模糊匹配才认得出来。编号是个短整数，抄错的成本低一个数量级，程序反查是 O(1)。

@@ -766,9 +766,9 @@ class FlowModelRow(Base):
 #   上一行再推上去。为什么不另开 hist 表：hist 是「当前行的历史副本」，读生效口径要
 #   join 或者取最新，等于同一个事实两种查法；这里按版本摊开行，``status='active'``
 #   一条 where 就是全部真相。``pia_questions.qno`` 这类编号因此不再是唯一行，
-#   「一个编号只有一行生效」由 ``common/pia_knowledge.promote`` 保证。
+#   「一个编号只有一行生效」由 ``common/pia/knowledge.promote`` 保证。
 # - ``flow_tasks`` 那一行只多记一个「这次吃的是哪一版知识底座」的指纹（见
-#   ``common/pia_knowledge.fingerprint``），回溯时能对上。
+#   ``common/pia/knowledge.fingerprint``），回溯时能对上。
 
 
 class PiaScenarioRow(Base):
@@ -776,7 +776,7 @@ class PiaScenarioRow(Base):
 
     ``tree`` 是审批必要性判断的决策树：一串可枚举条件，规则引擎按结构化字段直接比
     （零误判、零成本、可解释），只有语义模糊的子问题才交给大模型。形状见
-    ``common/pia_knowledge.evaluate_tree`` 的文档 —— 这一列的形状是程序和业务之间
+    ``common/pia/knowledge.evaluate_tree`` 的文档 —— 这一列的形状是程序和业务之间
     唯一的契约，页面上编辑它时也是照这个形状读写，不留第二种写法。
     """
 

@@ -116,28 +116,72 @@ class TestUploadFetch(_UploadBase):
         self.assertEqual(r.headers["x-content-type-options"], "nosniff")
 
     async def test_saved_inside_uploads_dir(self) -> None:
-        """saved_path 必须落在 uploads/ 里：客户端文件名不参与拼接，只留后缀。"""
+        """客户端文件名不参与拼接，只留后缀：件必须落在 uploads/ 里那一个 uuid 名下。
+
+        11-26 报告第 8 条之后响应不再回显 ``saved_path``（那是部署路径泄露），所以这一条
+        改成直接看盘 —— 判据没变，只是不再借响应体当证据。
+        """
         body = await self._post("../../evil.png", _PNG, "image/png")
         self.assertTrue(body["ok"], body)
-        self.assertTrue(
-            Path(body["data"]["saved_path"]).resolve().is_relative_to(
-                self.updir.resolve()
-            ),
-            body["data"]["saved_path"],
-        )
+        self.assertNotIn("saved_path", body["data"], "响应里不该再出现服务器绝对路径")
+        fid = body["data"]["file_id"]
+        hit = self.up.find_image(fid)
+        self.assertIsNotNone(hit, f"{fid} 没落到 uploads/ 里")
+        self.assertTrue(hit[0].resolve().is_relative_to(self.updir.resolve()), str(hit[0]))
+        self.assertEqual(hit[0].name, f"{fid}.png")
+
+    async def test_anonymous_cannot_read_or_write_a_file(self) -> None:
+        """11-26 报告第 5 条：上传件是系统级共享，但共享给的是「带凭证的人」，不是路人。
+
+        没配全局密钥的部署上父路由是直通的，所以这一条必须单独钉：不带任何凭证时，
+        取件和存件都要 401，而不是照旧 200。
+        """
+        body = await self._post("抓图.png", _PNG, "image/png")
+        fid = body["data"]["file_id"]
+        bare = httpx.AsyncClient(transport=httpx.ASGITransport(app=_build_app()),
+                                 base_url="http://svc", timeout=10)
+        try:
+            r = await bare.get(f"/api/upload/{fid}")
+            self.assertEqual(r.status_code, 401, r.text)
+            r = await bare.post("/api/upload", files={"file": ("a.png", _PNG, "image/png")})
+            self.assertEqual(r.status_code, 401, r.text)
+            r = await bare.post("/api/ai/regions", json={"file_id": fid})
+            self.assertEqual(r.status_code, 401, r.text)
+        finally:
+            await bare.aclose()
+
+    async def test_script_like_suffix_is_refused_on_write(self) -> None:
+        """11-26 报告第 8 条：可执行/脚本类后缀压根不落盘，而不是「落进去再指望读侧拦住」。
+
+        双后缀按最后一段判 —— ``a.png.html`` 和单写 ``.html`` 是同一件事。
+        """
+        for name in ("x.html", "a.png.html", "run.exe", "top.svg"):
+            body = await self._post(name, b"<script>alert(1)</script>", "text/html")
+            self.assertFalse(body["ok"], f"{name} 居然存进去了：{body}")
+        self.assertEqual(list(self.updir.glob("*.html")), [], "被拒的后缀不该留下文件")
+
+    async def test_material_suffixes_still_get_through(self) -> None:
+        """黑名单只挡脚本/可执行：客户真要传的材料（表格、文档、录音、图）不能跟着一起被挡。"""
+        for name in ("规则表.xlsx", "方案.docx", "现场录音.wav", "抓图.png", "说明.md"):
+            body = await self._post(name, b"payload", "application/octet-stream")
+            self.assertTrue(body["ok"], f"{name} 被误拒：{body}")
 
     async def test_non_image_upload_is_not_served(self) -> None:
-        """非图片后缀的上传件不许被当内容取回 —— 这条一松就是上传即 XSS。"""
-        body = await self._post("x.html", b"<script>alert(1)</script>", "text/html")
+        """非图片后缀的上传件不许被当内容取回 —— 这条一松就是上传即 XSS。
+
+        office 材料仍要能存（客户靠它走 PIA 那条链），所以这一条留着盯**读侧**那道闸：
+        能存 ≠ 能被任何人当页面取走。
+        """
+        body = await self._post("notes.md", b"# heading <b>x</b>", "text/markdown")
         self.assertTrue(body["ok"], body)
         fid = body["data"]["file_id"]
-        self.assertTrue((self.updir / f"{fid}.html").exists())
+        self.assertTrue((self.updir / f"{fid}.md").exists())
 
         r = await self.client.get(f"/api/upload/{fid}")
         env = r.json()
         self.assertFalse(env["ok"])
         self.assertEqual(env["code"], "FILE_NOT_FOUND")
-        self.assertNotIn("alert", r.text)
+        self.assertNotIn("<b>", r.text)
 
     async def test_missing_file_id_reports_not_found(self) -> None:
         env = (await self.client.get(f"/api/upload/{'0' * 32}")).json()

@@ -44,17 +44,17 @@ if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
 from common import flow_store, task_db, task_repo    # noqa: E402
-from common import pia_knowledge as pk               # noqa: E402
-from common import pia_material as pimat             # noqa: E402
-from common import pia_pipeline as pipe              # noqa: E402
-from common import pia_review as pr                  # noqa: E402
+from common.pia import knowledge as pk               # noqa: E402
+from common.pia import material as pimat             # noqa: E402
+from common.pia import pipeline as pipe              # noqa: E402
+from common.pia import review as pr                  # noqa: E402
 from flows.engine import FlowFailure, MockStore      # noqa: E402
 from flows.pia_prereview import FLOW_META, build_flow   # noqa: E402
 from flows.pia_prereview import steps as st          # noqa: E402
 
 #: 一份五行、每行一句话的材料（行数 = 编号，测试里能数出来）。第五行专门埋了姓名和
 #: 手机号：那是「明文不许进模型」那几例的靶子，正常那几问都不引用它。姓名写成
-#: 「项目负责人：张三」这个带标签的形态 —— :mod:`common.pia_pii` 靠标签紧邻认姓名，
+#: 「项目负责人：张三」这个带标签的形态 —— :mod:`common.pia.pii` 靠标签紧邻认姓名，
 #: 裸出现在叙述里的「员工张三」它认不出（表单字段那种要靠 ``extras`` 显式传进来）。
 TEXT = "\n".join([
     "活动名称：员工人脸识别登录上线，2026 年 3 月 1 日起试点。",

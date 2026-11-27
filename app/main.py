@@ -197,6 +197,7 @@ so anything you want them to see MUST be sent through `TeamSay`.""",
 # ---------------------------------------------------------------------------
 from api import routers
 from api._errors import install as install_error_shape
+from api._security import SecurityHeaders
 from api._surface import SurfaceAllowlist
 
 # 入口面白名单：只有 /api/*、/web、/h5、/healthz 进得来，其余（上游控制台那二十多个
@@ -204,6 +205,8 @@ from api._surface import SurfaceAllowlist
 # 用 add_middleware 而不是塞进 create_app：Starlette 的 add_middleware 是往外层加，
 # 这一层必须比鉴权、CORS 都更外，才有「压根没这个口」的效果。
 app.add_middleware(SurfaceAllowlist)
+# 安全响应头挂在最外层：连白名单那记 404 也带上（扫描器拿到的每条响应都该是同一副样子）。
+app.add_middleware(SecurityHeaders)
 
 for _router in routers:
     app.include_router(_router)

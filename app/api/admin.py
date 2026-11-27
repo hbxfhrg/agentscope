@@ -216,10 +216,10 @@ async def login(request: Request, response: Response, body: LoginBody) -> dict:
     """
     await settings.load()
     ip = gate.client_ip(request)
-    wait = gate.gate(ip)
+    wait = gate.gate(ip, body.username)
     if wait:
-        # 这一句回的是「等多久」而不是「你被拉黑了多久」：限流按来源 IP 计，
-        # 同一出口 NAT 后面换个人也会被这段挡住，所以要说清是暂时的。
+        # 这一句回的是「等多久」而不是「你被拉黑了多久」：锁分两把键，账号级只锁这一个
+        # 登录名，IP 级只在散号试（多个不同名字）时才锁整段 —— 说清是暂时的，别让人以为被封死。
         # 上一版这条只挂在超管那条路上，登租户名的失败次数根本不进账 —— 现在两种身份
         # 走同一段代码，限流也就天然覆盖两边了。
         # 这里必须自己构造响应而不是 raise HTTPException：异常处理器会新建一份响应，
@@ -239,12 +239,12 @@ async def login(request: Request, response: Response, body: LoginBody) -> dict:
         # 名字查不到也要把哈希比一次：否则「查不到」比「密码错」快几十毫秒，
         # 而延时差本身就是那扇枚举口。拿一串固定假哈希凑等长工作量。
         await asyncio.to_thread(settings.verify_passcode, _dummy_hash(), body.passcode)
-        gate.note_failure(ip)
+        gate.note_failure(ip, body.username)
         raise HTTPException(status_code=401, detail="登录名或密码不正确")
     ok = await asyncio.to_thread(settings.verify_passcode,
                                  found["passcode_hash"], body.passcode)
     if not ok:
-        gate.note_failure(ip)
+        gate.note_failure(ip, body.username)
         raise HTTPException(status_code=401, detail="登录名或密码不正确")
     acct = found
 
@@ -252,15 +252,15 @@ async def login(request: Request, response: Response, body: LoginBody) -> dict:
         # 停一家租户要连带停掉这家的登录：账号行自己没表态，但这一家整体不做了。
         row = await tenants.get(acct["tenant_id"])
         if row is None:
-            gate.note_failure(ip)
+            gate.note_failure(ip, body.username)
             raise HTTPException(status_code=401, detail="登录名或密码不正确")
         if str(row.get("status") or "") not in ("", "enabled", "active"):
-            gate.note_failure(ip)
+            gate.note_failure(ip, body.username)
             raise HTTPException(
                 status_code=403,
                 detail=f"这家租户已停用（{row.get('status')}），登录账号同样登不进来")
 
-    gate.note_success(ip)
+    gate.note_success(ip, body.username)
     issued, err = await _issue_session(
         request, response, role=acct["role"],
         tenant_id=acct["tenant_id"] or None,
@@ -625,10 +625,14 @@ async def admin_tasks(
         default=None, description="起始日期（含当天）：YYYY-MM-DD"),
     created_to: str | None = Query(
         default=None, description="截止日期（含当天）：YYYY-MM-DD，展开成次日 00:00 右开"),
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(default=50, le=1_000_000),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
 ) -> dict:
     """后台列表：状态/类型/回调状态/关键词/调用方/起止日期筛选 + 分页 + 总数。
+
+    分页两格都有区间（11-26 报告第 9 条）：``offset`` 以前不设上界，``offset=10^20`` 会一路
+    走到 MySQL 才炸成 500 裸文本，所以两边都设界；``limit`` 不设下界 —— 负数由仓储层钳成 1
+    并回显（``limit=9999`` 拿到 200 同一条规矩），那是页面在吃的行为，不是缺陷。
 
     ``tenant`` 收租户 ID，或 ``unassigned`` —— 后者是「后台自己跑的 + 历史上没记归属」
     那一档，214 条老任务全在这里。

@@ -5,11 +5,17 @@
 写在这儿，而后台口令存在服务同源浏览器的 localStorage 里。所以「哪些后缀能被读走」只在
 这里写一次：取回给浏览器看、base64 内联送给视觉模型，都先过 find_image 这一关，松一次
 就是上传即 XSS。
+
+网络地址的抓图也收在这一份里（:func:`frame_bytes`）：单画面路径把 URL 交给视觉网关、由
+**网关**下载，而 11-20 起宏视给的是我方取不到的内网端点，取图改由**我方**做 —— 下载这一
+刀和上传件走的是同一把字节尺子（:data:`MAX_IMAGE_BYTES`），分开写迟早两套上限。
 """
 import asyncio
 import base64
 import re
 from pathlib import Path
+
+import httpx
 
 from common import error_codes as ec
 
@@ -26,6 +32,9 @@ SERVE_TYPES = {  # 只有这几种后缀能被取回去看，其余一律当作�
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
 _FILE_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
+
+#: 取整图的超时。比模型调用短得多：下载不到图属于「图片无法获取」，不该拖满一次视觉调用的额度。
+DOWNLOAD_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 
 
 def looks_like_file_id(file_id: str) -> bool:
@@ -59,3 +68,63 @@ async def image_data_url(file_id: str) -> str | None:
                             "先压到 1~2MB 再选（识别不需要原始分辨率）")
     data = await asyncio.to_thread(path.read_bytes)
     return f"data:{mime};base64," + base64.b64encode(data).decode()
+
+
+async def fetch_image_bytes(image_url: str, image_file_id: str = "") -> bytes:
+    """要送模型的那张图 → 原始字节：本地上传件从 ``uploads/`` 读，公网地址由我方下载。
+
+    取不到一律 ``IMAGE_UNAVAILABLE``，不静默重试、也不降级成「没看到图」。错误文案按状态码
+    分四类写在下载这一步，不交给 ``classify_exc``：那一套是给模型网关的异常归类的，拿它判
+    我方自己的下载，403 会变成「模型调用失败」，宏视按码分支就去查模型侧了，而这里该查的是取图。
+    """
+    if image_file_id:
+        hit = find_image(image_file_id)
+        if hit is None:
+            raise ec.AlarmError(ec.IMAGE_UNAVAILABLE,
+                                f"uploads/ 里没有这个 file_id 的图片件（{image_file_id}）")
+        path, _mime = hit
+        if path.stat().st_size > MAX_IMAGE_BYTES:
+            raise ec.AlarmError(ec.IMAGE_UNAVAILABLE,
+                                f"整图超过 {MAX_IMAGE_BYTES // 1024 // 1024}MB，切片要先解像素，"
+                                "先压到 1~2MB 再推")
+        return await asyncio.to_thread(path.read_bytes)
+    try:
+        async with httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT, follow_redirects=True) as client:
+            resp = await client.get(image_url)
+            resp.raise_for_status()
+            body = resp.content
+    except httpx.HTTPStatusError as e:
+        code = e.response.status_code
+        why = {401: "签名缺失或已失效",
+               403: "预签名已过期，或该对象不允许匿名 GET",
+               404: "对象不存在（路径里的 %2F 之类转义被解掉了也会 404）"}.get(
+            code, f"回 HTTP {code}")
+        raise ec.AlarmError(
+            ec.IMAGE_UNAVAILABLE, f"我方下载抓图失败：{why}") from e
+    except httpx.TimeoutException as e:
+        raise ec.AlarmError(
+            ec.IMAGE_UNAVAILABLE,
+            f"我方下载抓图超时（连接 {DOWNLOAD_TIMEOUT.connect:.0f} 秒、"
+            f"整体 {DOWNLOAD_TIMEOUT.read:.0f} 秒）") from e
+    except httpx.RequestError as e:
+        # 连不上和 DNS 解析失败都归这一类：对 OSS 内网端点来说，答案不是「加白名单」，
+        # 而是「我方这台机器和 bucket 是不是同一个地域」。
+        raise ec.AlarmError(
+            ec.IMAGE_UNAVAILABLE,
+            f"我方连不到这个地址（{type(e).__name__}）：内网端点只在同地域内网可路由"
+            "（本部署在 cn-hangzhou）；跨地域内网端点、或必须带鉴权头才给图的地址，"
+            "请改用同地域内网端点或公网端点") from e
+    except Exception as e:  # noqa: BLE001
+        raise ec.AlarmError(ec.IMAGE_UNAVAILABLE,
+                            f"我方下载抓图失败（{type(e).__name__}: {e}）") from e
+    if not body:
+        raise ec.AlarmError(ec.IMAGE_UNAVAILABLE, "抓图地址回的是空内容（0 字节）")
+    if len(body) > MAX_IMAGE_BYTES:
+        raise ec.AlarmError(ec.IMAGE_UNAVAILABLE,
+                            f"抓图 {len(body) // 1024} KB 超过 {MAX_IMAGE_BYTES // 1024 // 1024}MB")
+    return body
+
+
+def data_url(jpeg_bytes: bytes, mime: str = "image/jpeg") -> str:
+    """字节 → 视觉接口认的 base64 内联图片（切片那层送每片时也用它）。"""
+    return f"data:{mime};base64," + base64.b64encode(jpeg_bytes).decode()

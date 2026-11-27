@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """OA 传上来的附件 → 一份能送进模型、也能逐段查回去的材料。
 
-这一段是 :mod:`common.pia_docs` 和流程之间的那半截：``pia_docs`` 收的是
+这一段是 :mod:`common.pia.docs` 和流程之间的那半截：``pia_docs`` 收的是
 ``(bytes, filename)``，而 OA 那边给的是一串形态各异的引用 —— 有的给上传后的 ``file_id``，
 有的直接给内网下载地址，挡板阶段还有人只把文件名贴上来。这半截不办就得每个流程各写一份，
 而两份的差别最后都会变成「材料明明传了，这一条却说没读到」。
@@ -36,7 +36,7 @@ import binascii
 from pathlib import Path
 from typing import Any, Iterable
 
-from common import pia_docs as pdocs
+from . import docs as pdocs
 
 #: 和 ``/api/upload`` 同一个目录；两边不一致时上传的文件流程就找不到。
 UPLOAD_DIR = Path(__file__).resolve().parent.parent / "uploads"
@@ -81,7 +81,7 @@ def name_of(ref: Any) -> str:
     """一条引用**给人看**的名字。
 
     事实卡片的 ``attachments`` 那一格要的是文件名（业务写的条件是「附件里有没有同意书」，
-    :meth:`~common.pia_knowledge` 的 ``op=contains`` 比的就是这一格）。直接把整条引用塞进
+    :meth:`~common.pia.knowledge` 的 ``op=contains`` 比的就是这一格）。直接把整条引用塞进
     去会得到 ``{'filename': '名单.xlsx', ...}`` 这样的 repr：``contains`` 侥幸还能比中，
     而页面上那份附件清单读起来像坏了。
     """
@@ -193,7 +193,7 @@ async def load(refs: Iterable[Any], *, name: str = "材料合集",
                usage_out: dict | None = None) -> dict[str, Any]:
     """一批引用 → ``{"doc", "items", "counts"}``。
 
-    ``doc`` 是 :func:`common.pia_docs.read_all` 那份合并片段表（读不到任何一份时它抛
+    ``doc`` 是 :func:`common.pia.docs.read_all` 那份合并片段表（读不到任何一份时它抛
     ``DocError``，那才是真事故：说明附件根本没跟着任务进来）。``items`` 是每条引用的落点，
     给人看的那一句「这六份读到了、那一份没读到」从这里拼。
     """

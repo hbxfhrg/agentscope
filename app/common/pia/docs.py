@@ -39,7 +39,7 @@ from typing import Any, Callable
 
 # 上限与知识层同源：解析出来的正文最后要落进 pia_cases.text / 任务留痕，两处用两个
 # 数字迟早撞在一起（材料层截到 30 万、落库时校验上限 20 万 → 任务当场失败）。
-from common.pia_knowledge import MAX_TEXT_CHARS
+from common.pia.knowledge import MAX_TEXT_CHARS
 
 MAX_CHARS = MAX_TEXT_CHARS
 MAX_SEGMENTS = 4000          # 单份材料的片段数上限：docx 一段一片，四千段已是几十页正文

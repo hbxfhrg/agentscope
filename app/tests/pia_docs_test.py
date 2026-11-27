@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PIA 材料解析（common/pia_docs.py）单测。
+"""PIA 材料解析（common/pia/docs.py）单测。
 
 跑法（和仓库里其它测试一样，从 ``app/`` 目录起）::
 
@@ -36,8 +36,8 @@ if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
 from common import llm_client                                   # noqa: E402
-from common import pia_docs as pd                                # noqa: E402
-from common import pia_knowledge as pk                           # noqa: E402
+from common.pia import docs as pd                                # noqa: E402
+from common.pia import knowledge as pk                           # noqa: E402
 
 
 # ---------------------------------------------------------------------------

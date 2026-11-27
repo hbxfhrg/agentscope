@@ -15,9 +15,10 @@
 """
 import time
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
+from ._auth import require_identified
 from common import alarm_core as core
 from common import error_codes as ec
 from common import uploads
@@ -31,7 +32,7 @@ class RegionsRequest(BaseModel):
     file_id: str = Field(description="POST /api/upload 返回的 file_id")
 
 
-@router.post("/api/ai/regions")
+@router.post("/api/ai/regions", dependencies=[Depends(require_identified)])
 async def ai_regions(req: RegionsRequest) -> dict:
     """一张上传的抓图 → 候选区域清单（``name`` + 0~1 归一化 ``bbox``）。
 

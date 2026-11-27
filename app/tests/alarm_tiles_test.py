@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""双目/多目拼接图的切片适配层（:mod:`common.alarm_tiles`）。
+"""双目/多目拼接图的切片适配层（:mod:`flows.alarm_recognize.tiles`）。
 
 跑法::
 
@@ -44,7 +44,7 @@ from common import alarm_core as core            # noqa: E402
 # 基类的取图桩在 setUp 里已经把 core.inline_image 换掉了，这里必须在打桩之前
 # 就把真函数绑住，否则「换回真函数」换到的还是那个桩。
 from common.alarm_core import inline_image as real_inline_image  # noqa: E402
-from common import alarm_tiles as tiles          # noqa: E402
+from flows.alarm_recognize import tiles             # noqa: E402
 from common import error_codes as ec             # noqa: E402
 from common import task_db, task_repo, uploads   # noqa: E402
 from flows.alarm_recognize import steps as st    # noqa: E402
@@ -223,7 +223,7 @@ class SliceFrameTest(unittest.TestCase):
         data = _frame(3, 1, 640, 360)
         for _ in range(300):
             pieces, _rects = tiles.slice_frame(data, 3, 1)
-            urls = [tiles.data_url(x) for x in pieces]
+            urls = [uploads.data_url(x) for x in pieces]
             del pieces, urls
         gc.collect()
         live = [o for o in gc.get_objects() if isinstance(o, Image.Image)]
@@ -383,8 +383,8 @@ class FrameBytesTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_public_url_bytes_come_back(self):
         client = _FakeClient(_FakeResp(b"abc"))
-        with mock.patch.object(tiles.httpx, "AsyncClient", lambda *a, **kw: client):
-            self.assertEqual(await tiles.frame_bytes("http://img/1.jpg"), b"abc")
+        with mock.patch.object(uploads.httpx, "AsyncClient", lambda *a, **kw: client):
+            self.assertEqual(await uploads.fetch_image_bytes("http://img/1.jpg"), b"abc")
         self.assertEqual(client.urls, ["http://img/1.jpg"])
 
     async def test_an_unreachable_or_empty_capture_is_IMAGE_UNAVAILABLE(self):
@@ -396,8 +396,8 @@ class FrameBytesTest(unittest.IsolatedAsyncioTestCase):
             client = _FakeClient(resp_or_exc) if not isinstance(resp_or_exc, Exception) \
                 else _FakeClient(exc=resp_or_exc)
             with self.subTest(case=str(resp_or_exc)), \
-                    mock.patch.object(tiles.httpx, "AsyncClient", lambda *a, **kw: client):
-                got = await self._expect(tiles.frame_bytes("http://img/x.jpg"))
+                    mock.patch.object(uploads.httpx, "AsyncClient", lambda *a, **kw: client):
+                got = await self._expect(uploads.fetch_image_bytes("http://img/x.jpg"))
                 self.assertIn(ec.IMAGE_UNAVAILABLE, got.as_text())
 
     async def test_each_fetch_failure_names_its_own_cause(self):
@@ -419,8 +419,8 @@ class FrameBytesTest(unittest.IsolatedAsyncioTestCase):
         for item, want in cases:
             client = item if isinstance(item, _FakeClient) else _FakeClient(item)
             with self.subTest(case=want), \
-                    mock.patch.object(tiles.httpx, "AsyncClient", lambda *a, **kw: client):
-                got = await self._expect(tiles.frame_bytes("http://img/x.jpg"))
+                    mock.patch.object(uploads.httpx, "AsyncClient", lambda *a, **kw: client):
+                got = await self._expect(uploads.fetch_image_bytes("http://img/x.jpg"))
                 text = got.as_text()
                 self.assertIn(ec.IMAGE_UNAVAILABLE, text)
                 self.assertIn(want, text)
@@ -428,25 +428,25 @@ class FrameBytesTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_frame_bigger_than_the_budget_is_refused_not_decoded(self):
         """切片要先解像素，超大图在解码那一步就把 worker 线程占住几秒，不如当场说清超限。"""
-        with mock.patch.object(tiles, "MAX_FRAME_BYTES", 2):
+        with mock.patch.object(uploads, "MAX_IMAGE_BYTES", 2):
             client = _FakeClient(_FakeResp(b"abcdef"))
-            with mock.patch.object(tiles.httpx, "AsyncClient", lambda *a, **kw: client):
-                got = await self._expect(tiles.frame_bytes("http://img/big.jpg"))
+            with mock.patch.object(uploads.httpx, "AsyncClient", lambda *a, **kw: client):
+                got = await self._expect(uploads.fetch_image_bytes("http://img/big.jpg"))
             self.assertIn(ec.IMAGE_UNAVAILABLE, got.as_text())
             self.assertIn("MB", got.as_text())
 
     async def test_local_upload_is_read_from_disk(self):
         fid = uuid.uuid4().hex
         (self.updir / f"{fid}.jpg").write_bytes(b"jpegbytes")
-        self.assertEqual(await tiles.frame_bytes("", fid), b"jpegbytes")
-        got = await self._expect(tiles.frame_bytes("", "0" * 32))
+        self.assertEqual(await uploads.fetch_image_bytes("", fid), b"jpegbytes")
+        got = await self._expect(uploads.fetch_image_bytes("", "0" * 32))
         self.assertIn(ec.IMAGE_UNAVAILABLE, got.as_text())
 
     async def test_oversized_upload_is_refused_before_the_decode(self):
         fid = uuid.uuid4().hex
         (self.updir / f"{fid}.jpg").write_bytes(b"0" * 100)
-        with mock.patch.object(tiles, "MAX_FRAME_BYTES", 10):
-            got = await self._expect(tiles.frame_bytes("", fid))
+        with mock.patch.object(uploads, "MAX_IMAGE_BYTES", 10):
+            got = await self._expect(uploads.fetch_image_bytes("", fid))
         self.assertIn(ec.IMAGE_UNAVAILABLE, got.as_text())
 
     async def _expect(self, coro) -> ec.AlarmError:
@@ -491,7 +491,7 @@ class _FakePerceive:
 class PerceiveStitchedTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         # 取图这一刀替掉：本类测的是「切片 → 逐片送 → 还原合并」的编排，字节从哪儿来不归它管
-        patch = mock.patch.object(tiles, "frame_bytes",
+        patch = mock.patch.object(tiles.uploads, "fetch_image_bytes",
                                   mock.AsyncMock(return_value=_frame(2, 1, 200, 100)))
         patch.start()
         self.addCleanup(patch.stop)
@@ -579,7 +579,7 @@ class ReceiveAlarmTest(unittest.IsolatedAsyncioTestCase):
 
     留下的两条规矩：① ``frame_layout`` 原样带进任务行（排障要看对方传了什么）；
     ② 任何写法都不拦，也不改变处理 —— 一条报警一次视觉调用，双目三目四目都一样。
-    切图机制本身还在 :mod:`common.alarm_tiles`，上面那几组单元测试钉的就是它；
+    切图机制本身还在 :mod:`flows.alarm_recognize.tiles`，上面那几组单元测试钉的就是它；
     真要回摆，先回摆的是那几组，不是这一组。
     """
     async def _run(self, payload: dict):
@@ -669,7 +669,7 @@ class TriLensStitchedTest(unittest.IsolatedAsyncioTestCase):
     """三目走完整编排：三片各送一次、并发、合并成一份整图口径。"""
 
     async def test_three_pieces_are_sent_and_merged_as_one_frame_result(self) -> None:
-        with mock.patch.object(tiles, "frame_bytes",
+        with mock.patch.object(tiles.uploads, "fetch_image_bytes",
                                mock.AsyncMock(return_value=_frame(3, 1, 640, 360))):
             fake = _FakePerceive()
             merged = await tiles.perceive_stitched("http://img/1.jpg", "", (3, 1),
@@ -700,7 +700,7 @@ class TriLensStitchedTest(unittest.IsolatedAsyncioTestCase):
                                  "confidence": 0.8}],
                     "summary": "有人", "rationale": "画面里有人", "model": "m"}
 
-        with mock.patch.object(tiles, "frame_bytes",
+        with mock.patch.object(tiles.uploads, "fetch_image_bytes",
                                mock.AsyncMock(return_value=_frame(3, 1, 640, 360))):
             merged = await tiles.perceive_stitched("http://img/1.jpg", "", (3, 1),
                                                    perceive=barrier)
@@ -726,7 +726,7 @@ class TilesContractTest(_AlarmBase):
         # 而不是走本地上传件：这样测的是真接口 + 真下载接线，且能看见「我方到底下没下这张图」。
         self.frame = _frame(2, 1, 320, 240)
         self.dl = _FakeClient(_FakeResp(self.frame))
-        patch = mock.patch.object(tiles.httpx, "AsyncClient", lambda *a, **kw: self.dl)
+        patch = mock.patch.object(uploads.httpx, "AsyncClient", lambda *a, **kw: self.dl)
         patch.start()
         self._patches.append(patch)
         # 这一组测的就是「谁去取这张图」，所以把基类那层取图桩换回真函数；

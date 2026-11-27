@@ -562,6 +562,21 @@ class AdminApiTest(IsolatedAsyncioTestCase):
         resp = await self.api("GET", "/api/admin/tasks?limit=9999")
         self.assertEqual(resp.json()["data"]["limit"], 200)
 
+    async def test_pagination_bounds_are_refused_not_crashed(self) -> None:
+        """11-26 报告第 9 条：越界的分页参数要 400，不能走到库里炸 500。
+
+        ``limit`` 的负数与超量仍按现行为钳掉并回显（页面在吃这个行为），所以这里钉的是
+        **超界**那一头：``offset=10^20`` 以前透传给 MySQL 才报错，回的是裸 500 文本。
+        """
+        r = await self.api("GET", "/api/admin/tasks?offset=999999999999999999999&limit=1")
+        self.assertIn(r.status_code, (400, 422), r.text[:200])
+        self.assertNotEqual(r.status_code, 500, "超界不许再走到库里炸")
+        r = await self.api("GET", "/api/admin/tasks?offset=-5")
+        self.assertIn(r.status_code, (400, 422), "负 offset 也一样：形状不对就当场说")
+        r = await self.api("GET", "/api/admin/tasks?limit=-5")
+        self.assertEqual(r.status_code, 200, "limit 的钳制是页面在用的行为，不改成拒绝")
+        self.assertEqual(r.json()["data"]["limit"], 1)
+
     async def test_created_range_picks_whole_local_days(self) -> None:
         """起止日期筛的是「本地日历日」：右开，所以「止」那一天含当天最后一秒。
 
@@ -983,6 +998,47 @@ class LoginGateTest(IsolatedAsyncioTestCase):
                                    json={"username": "gate.ops-1121",
                                          "passcode": "ops-pass-123"})
         self.assertEqual(r.status_code, 429, "对的路也被上一条锁住了才对")
+
+    async def test_scattered_names_lock_the_ip_but_one_name_does_not(self) -> None:
+        """11-26 报告第 2 条：换着名字试要把整段锁住，只试一个名字不该顺手锁死同出口的人。
+
+        上一版只按 IP 计，于是「22 次不同用户名」和「22 次同一个用户名」是同一个后果 ——
+        前者该锁（散号撞库），后者把同一 NAT 后面的同事一起关在门外（对管理员是 DoS）。
+        """
+        await self._set_passcode("right-123456")
+        for i in range(gate.NAME_LIMIT):
+            r = await self.client.post("/api/admin/login",
+                                       json={"username": f"nobody-{i}", "passcode": "x"})
+            self.assertEqual(r.status_code, 401, f"第 {i + 1} 个名字当场不该被锁")
+        r = await self.client.post("/api/admin/login",
+                                   json={"username": "nobody-again", "passcode": "x"})
+        self.assertEqual(r.status_code, 429, f"试过 {gate.NAME_LIMIT} 个不同名字就该整段锁")
+        # 整段锁期间，连正确口令的超管也被挡住（这就是 IP 级的语义）
+        r = await self.client.post("/api/admin/login",
+                                   json={"username": ADMIN_USER, "passcode": "right-123456"})
+        self.assertEqual(r.status_code, 429, r.text)
+
+    async def test_one_name_failing_to_the_limit_locks_only_that_name(self) -> None:
+        """账号级：一个名字试满 10 次只锁它自己，同来源换别的名字照样进得来。"""
+        await self._set_passcode("right-123456")
+        from common import tenants as _t
+        info, _ = await _t.create("只锁一个名字那家")
+        await admin_accounts.create("gate.other-1126", "other-pass-123",
+                                    role=admin_accounts.ROLE_TENANT,
+                                    tenant_id=info["tenant_id"])
+        for i in range(gate.FAIL_LIMIT):
+            r = await self.client.post("/api/admin/login",
+                                       json={"username": ADMIN_USER, "passcode": f"nope-{i}"})
+            self.assertEqual(r.status_code, 401, r.text)
+        r = await self.client.post("/api/admin/login",
+                                   json={"username": ADMIN_USER, "passcode": "right-123456"})
+        self.assertEqual(r.status_code, 429, "这个名字自己试满了，该锁它")
+        r = await self.client.post("/api/admin/login",
+                                   json={"username": "gate.other-1126", "passcode": "other-pass-123"})
+        self.assertEqual(r.status_code, 200, f"同 IP 的另一个账号不该被牵连：{r.text}")
+        r = await self.client.post("/api/admin/login",
+                                   json={"username": ADMIN_USER, "passcode": "right-123456"})
+        self.assertEqual(r.status_code, 429, "上一个登成功也不该把锁着的名字顺手解开")
 
     async def test_anonymous_cannot_read_passcode_state(self) -> None:
         """没带钥匙也没会话时，只看得到自己没登进来，看不到「口令设过没有」。"""

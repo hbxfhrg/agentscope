@@ -26,6 +26,7 @@ os.environ.setdefault("FLOW_RUNTIME", "off")   # 不拉 worker，这套只测入
 
 import httpx  # noqa: E402
 
+from api._security import SecurityHeaders, policy_for  # noqa: E402
 from api._surface import SurfaceAllowlist  # noqa: E402
 
 #: 渗透报告里被点名的上游端点，一个都不该从公网打到东西
@@ -85,11 +86,11 @@ class CorsKnobTest(unittest.TestCase):
                          "通配来源 + 带凭证是浏览器禁止的组合，别留这种配置")
 
 
-class SurfaceHttpTest(IsolatedAsyncioTestCase):
-    """真发请求：上游那些口必须 404，我们自己的照旧能通。
+class _HttpBase(IsolatedAsyncioTestCase):  # noqa: PLW1641 - 抽象架子，测试方法在子类里
+    """真发请求的公共架子：临时 SQLite + 一把测线自己的密钥，绝不碰开发库那台共享 RDS。
 
     ``ASGITransport`` 只能配异步客户端（同步 ``httpx.Client`` 在 ``__enter__`` 就抛），
-    所以这一套是异步用例，app 在 ``asyncSetUp`` 里取一次。
+    所以这两套都是异步用例，app 在 ``asyncSetUp`` 里取一次。
     """
 
     async def asyncSetUp(self) -> None:
@@ -145,6 +146,51 @@ class SurfaceHttpTest(IsolatedAsyncioTestCase):
         text = r.text.lower()
         for leak in ("version", "component", "storage", "message_bus", "2.0."):
             self.assertNotIn(leak, text, f"/healthz 里漏了 {leak!r}")
+
+
+class SurfaceHttpTest(_HttpBase):
+    """真发请求：上游那些口必须 404，我们自己的照旧能通。"""
+
+
+class SecurityHeadersTest(_HttpBase):
+    """11-26 报告第 7 条：那几个安全头得由中间件统一盖，不能指望每个页面自己写。"""
+
+    async def test_every_response_carries_the_basics(self) -> None:
+        for path in ("/healthz", "/web/", "/api/admin/session", "/docs"):
+            r = await self._get(path)
+            self.assertEqual(r.headers.get("x-content-type-options"), "nosniff", path)
+            self.assertEqual(r.headers.get("x-frame-options"), "DENY", path)
+            self.assertEqual(r.headers.get("referrer-policy"), "same-origin", path)
+            csp = r.headers.get("content-security-policy", "")
+            self.assertIn("default-src 'self'", csp, path)
+            self.assertIn("frame-ancestors 'none'", csp, path)
+            self.assertIn("object-src 'none'", csp, path)
+
+    async def test_inline_scripts_are_allowed_only_on_the_hand_written_pages(self) -> None:
+        """管理台是外链包，不给内联例外；H5 与 qc_view 那两页写了行内脚本，只能放行。"""
+        web = (await self._get("/web/")).headers.get("content-security-policy", "")
+        self.assertNotIn("script-src 'self' 'unsafe-inline'", web,
+                         "/web 不需要内联脚本例外，给了就等于把 CSP 的脚本那一半关掉")
+        self.assertIn("script-src 'self' 'unsafe-inline'",
+                      policy_for("/h5/index.html"), "H5 那份单文件页面会被自家脚本挡住")
+        self.assertIn("script-src 'self' 'unsafe-inline'", policy_for("/api/qc/view"))
+
+    async def test_hsts_only_over_https(self) -> None:
+        """这台 ECS 现在是纯 HTTP：先发 HSTS 会把明文那次记进「只能走 https」的名单。"""
+        self.assertNotIn("strict-transport-security", (await self._get("/healthz")).headers)
+        secure = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="https://svc", timeout=10)
+        forwarded = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://svc", timeout=10,
+            headers={"X-Forwarded-Proto": "https"})
+        self.addAsyncCleanup(secure.aclose)
+        self.addAsyncCleanup(forwarded.aclose)
+        r = await secure.get("/healthz")
+        self.assertIn("max-age=31536000", r.headers.get("strict-transport-security", ""),
+                      "直连 https 就该带 HSTS")
+        r = await forwarded.get("/healthz")
+        self.assertIn("max-age=31536000", r.headers.get("strict-transport-security", ""),
+                      "反代说前面是 https 也要带")
 
 
 if __name__ == "__main__":

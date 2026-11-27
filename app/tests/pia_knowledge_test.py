@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PIA 知识底座（common/pia_knowledge.py + pia_seed.py）单测。
+"""PIA 知识底座（common/pia/knowledge.py + seed.py）单测。
 
 跑法（和仓库里其它测试一样，从 ``app/`` 目录起）::
 
@@ -30,8 +30,8 @@ _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
-from common import pia_knowledge as pk          # noqa: E402
-from common import pia_seed                     # noqa: E402
+from common.pia import knowledge as pk          # noqa: E402
+from common.pia import seed                     # noqa: E402
 from common import task_db                      # noqa: E402
 
 
@@ -547,37 +547,37 @@ class FeedbackTest(_DbCase):
 class SeedTest(_DbCase):
     async def test_seed_is_marked_demo_all_the_way_down(self):
         """种子里不许有任何编出来的判据：口径、材料映射必须空着。"""
-        for group in (pia_seed.SCENARIOS, pia_seed.QUESTIONS, pia_seed.RULES,
-                      pia_seed.CASES):
+        for group in (seed.SCENARIOS, seed.QUESTIONS, seed.RULES,
+                      seed.CASES):
             for row in group:
                 self.assertEqual(int(row.get("demo", 1)), 1, row)
-        for q in pia_seed.QUESTIONS:
+        for q in seed.QUESTIONS:
             self.assertEqual(q["criteria"], "", f"{q['qno']} 填了判定口径，那是编的")
             self.assertEqual(q["materials"], [], f"{q['qno']} 填了材料映射")
             self.assertIn("待", q["text"])
-        self.assertTrue(all(q["source_ref"] == pia_seed.TODO_REF
-                            for q in pia_seed.QUESTIONS))
+        self.assertTrue(all(q["source_ref"] == seed.TODO_REF
+                            for q in seed.QUESTIONS))
 
     async def test_choice_scenarios_start_disabled(self):
-        choice = [s for s in pia_seed.SCENARIOS if s["kind"] == pk.KIND_CHOICE]
+        choice = [s for s in seed.SCENARIOS if s["kind"] == pk.KIND_CHOICE]
         self.assertEqual(sorted(s["code"] for s in choice), ["15", "6", "8"])
         self.assertTrue(all(int(s["enabled"]) == 0 for s in choice),
                         "择一场景放开哪个要冻结会定，默认必须是不放开")
 
     async def test_seed_runs_twice_without_creating_versions(self):
-        first = await pia_seed.seed(activate=True)
+        first = await seed.seed(activate=True)
         fp1 = first["fingerprint"]
         self.assertTrue(first["demo_only"])
-        second = await pia_seed.seed()
+        second = await seed.seed()
         self.assertEqual(second["created"]["question"], [], "已存在的编号要跳过")
-        self.assertEqual(len(second["skipped"]["question"]), len(pia_seed.QUESTIONS))
+        self.assertEqual(len(second["skipped"]["question"]), len(seed.QUESTIONS))
         await self.refresh()
-        self.assertEqual((await pk.readiness())["questions"], len(pia_seed.QUESTIONS))
+        self.assertEqual((await pk.readiness())["questions"], len(seed.QUESTIONS))
         self.assertEqual(await pk.fingerprint(), fp1, "重复跑种子不许动生效内容")
 
     async def test_seeded_rules_and_trees_are_loadable_by_the_engine(self):
         """种子写的比较式必须能被同一个求值器跑：写歪了链路第一天就是断的。"""
-        await pia_seed.seed(activate=True)
+        await seed.seed(activate=True)
         await self.refresh()
         for r in await pk.rules_for("", pk.RULE_HARD):
             res = pk.evaluate_tree(r["check"], {"q": {"D1-1": {"satisfy": "是"}},

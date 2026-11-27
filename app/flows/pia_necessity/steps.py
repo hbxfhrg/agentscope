@@ -20,14 +20,14 @@
 ``form`` 传整个表单实例（对象或 JSON 字符串都收），或者把 ``form_id`` / ``scenario`` /
 ``activity_type`` / ``answers`` / ``elements`` / ``attachments`` 直接平铺在提交体里。
 后者是给「OA 还没接上、先用 curl 验一条」这种场合留的，两种形状在
-``common.pia_pipeline.fact_card`` 里汇成同一份事实卡片。
+``common.pia.pipeline.fact_card`` 里汇成同一份事实卡片。
 """
 import json
 
 from flows.engine import Flow, StepResult, step
-from common import pia_knowledge as pk
-from common import pia_pii as pii
-from common import pia_pipeline as pipe
+from common.pia import knowledge as pk
+from common.pia import pii as pii
+from common.pia import pipeline as pipe
 from common.llm_client import model_json
 from flows.pia_necessity import prompt_parts as pp
 
@@ -186,7 +186,7 @@ async def judge_semantics(ctx: dict) -> StepResult:
     这一格只说「遮到了什么」，不说「还有什么没遮」：本机没装中文人名标注器，裸出现的
     ``员工张三`` 遮不住，而 ``pii.scan`` 用的正是遮罩那套识别器 —— 拿它扫遮完的正文永远
     扫出零条。自扫自的计数器会把已知漏遮面报成 0，读的人会以为全遮住了；补那一面的正确
-    办法是把确定已知的取值传进 ``extras``（见 ``common/pia_pii`` 模块文档）。
+    办法是把确定已知的取值传进 ``extras``（见 ``common/pia/pii`` 模块文档）。
     """
     matched = ctx["match_scenarios"]
     pend = matched["pending"]

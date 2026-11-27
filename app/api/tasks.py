@@ -16,7 +16,7 @@ import asyncio
 import json
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -27,7 +27,7 @@ from common import outward, result_refs, runtime, step_view, task_db, task_repo
 # 对客文档了，判据就得和意图/识别那两个口一样 —— 客户端只读 `code`，不用先猜形状。
 from common.error_codes import fail_envelope, ok_envelope
 
-from ._auth import tenant_id_of, tenant_of
+from ._auth import reject_tenant_admin, tenant_id_of, tenant_of
 
 router = APIRouter()
 
@@ -168,8 +168,8 @@ async def list_tasks(
     request: Request,
     type: str | None = Query(default=None, alias="type"),
     status: str | None = None,
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(default=50, le=1_000_000),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
 ) -> dict:
     rec = tenant_of(request)
     if rec is None:
@@ -279,8 +279,9 @@ def _for_caller(request: Request, data: dict) -> dict:
 
 
 @router.get("/api/ai/tasks/{task_id}/events")
-async def get_events(request: Request, task_id: str, after: int = 0,
-                     limit: int = 200) -> dict:
+async def get_events(request: Request, task_id: str,
+                     after: int = Query(default=0, ge=0, le=1_000_000_000),
+                     limit: int = Query(default=200, le=1_000_000)) -> dict:
     """游标式事件拉取（不用 SSE 的调用方走这个）。"""
     await _owned(request, task_id)
     rows = await task_repo.read_events(task_id, after=after, limit=limit)
@@ -486,9 +487,15 @@ async def task_stream(
     )
 
 
-@router.get("/api/ai/runtime")
+@router.get("/api/ai/runtime", dependencies=[Depends(reject_tenant_admin)])
 async def runtime_status() -> dict:
-    """运行时自描述：worker 数、在跑任务、回调投递计数、当前 store 后端。"""
+    """运行时自描述：worker 数、在跑任务、回调投递计数、当前 store 后端。
+
+    ``qk-`` 钥匙早在 ``_INTERNAL_PATHS`` 那一条就被挡了（这格回的是内网主机名与并发数），
+    但**租户登录会话**没经过那道判定 —— 11-26 渗透报告把它算作后台面外泄的一格，补上
+    :func:`reject_tenant_admin` 后两边口径一致：门户看门户的（``/api/admin/overview`` 按家筛），
+    这台机器的运行时只给超管与运维。
+    """
     rt = runtime.get_runtime()
     counts = await task_repo.count_by_status()
     return ok_envelope(

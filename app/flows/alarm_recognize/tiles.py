@@ -17,18 +17,20 @@ D10 那一行仍是「待宏视提供」），所以这一层按**等分行列**
 （:func:`remap_bbox`），三个出口的 ``targets[].bbox`` 仍然是「整图归一化」这一个意思，
 宏视乘显示宽高就是像素框 —— 和单画面同一把尺子，不新增字段、也不改现有字段的含义。
 
-下载这一刀是新出现的：单画面路径把 URL 原样交给视觉网关，图是**网关**去下载的；切片要
-先解像素，只能**我方**把整图取回来。因此多目设备的报警地址必须能被我方出口 IP 直接下载
-（预签名有效期与白名单口径见对接确认单第 3 节第 2 条，那条今天就要宏视答复）。
+下载这一刀不在本层：切片要先解像素，只能**我方**把整图取回来，取图与它的错误码口径收在
+:func:`common.uploads.fetch_image_bytes`（和上传件同一把字节尺子）。因此多目设备的报警地址
+必须能被我方出口 IP 直接下载（预签名有效期与白名单口径见对接确认单第 3 节第 2 条）。
+
+**这一层今天不参与处理**：宏视 11-23 定的口径是「整张拼接图按一张图算一次」，
+``frame_layout`` 照收、照原样带进任务行，但 :func:`grid_of` / :func:`perceive_stitched`
+在主链路里没有调用方（见 :mod:`flows.alarm_recognize.steps`）。机制留着是因为这条口径三个月
+内改过三轮，真样张到位后要回摆，改的是这里的切法，接口形状与对外字段都不用动。
 """
 from __future__ import annotations
 
 import asyncio
-import base64
 import io
 from typing import Any, Awaitable, Callable
-
-import httpx
 
 from common import error_codes as ec
 from common import settings, uploads
@@ -41,11 +43,7 @@ TILE_LIMIT = 4
 #: 解码那一步就把 worker 线程占住几秒，不如当场说清超限。
 MAX_FRAME_BYTES = uploads.MAX_IMAGE_BYTES
 
-#: 取整图的超时。比模型调用短得多：下载不到图属于「图片无法获取」，不该拖满一次视觉调用的额度。
-DOWNLOAD_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
-
-#: 送给模型的子图内联格式。视觉接口收 data URL（本地上传件那条路今天就在用同一种写法）。
-_TILE_MIME = "image/jpeg"
+#: 切片重编码的质量。内联格式用 ``uploads.data_url`` 的默认 JPEG。
 _TILE_QUALITY = 90
 
 
@@ -95,62 +93,8 @@ def _bad_layout(why: str) -> ec.AlarmError:
 
 
 # ---------------------------------------------------------------------------
-# 二、取整图字节、切子图
+# 二、切子图（取整图字节见 common.uploads.fetch_image_bytes）
 # ---------------------------------------------------------------------------
-
-async def frame_bytes(image_url: str, image_file_id: str = "") -> bytes:
-    """整图字节：公网地址由我方下载，本地上传件从 ``uploads/`` 读。取不到抛 IMAGE_UNAVAILABLE。"""
-    if image_file_id:
-        hit = uploads.find_image(image_file_id)
-        if hit is None:
-            raise ec.AlarmError(ec.IMAGE_UNAVAILABLE,
-                                f"uploads/ 里没有这个 file_id 的图片件（{image_file_id}）")
-        path, _mime = hit
-        if path.stat().st_size > MAX_FRAME_BYTES:
-            raise ec.AlarmError(ec.IMAGE_UNAVAILABLE,
-                                f"整图超过 {MAX_FRAME_BYTES // 1024 // 1024}MB，切片要先解像素，"
-                                "先压到 1~2MB 再推")
-        return await asyncio.to_thread(path.read_bytes)
-    try:
-        async with httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT, follow_redirects=True) as client:
-            resp = await client.get(image_url)
-            resp.raise_for_status()
-            body = resp.content
-    except httpx.HTTPStatusError as e:
-        # 取图失败的码写在下载这一步，不交给 ``classify_exc``：那一套是给模型网关的异常
-        # 归类的，拿它判我方自己的下载，403 会变成「模型调用失败」，宏视按码分支就去查
-        # 模型侧了，而这里该查的是取图。文案按状态码分四类，一句里不混两种原因——
-        # 「或出口 IP 没加白」那种并列表述会让人去查一个与本问题无关的东西。
-        code = e.response.status_code
-        why = {401: "签名缺失或已失效",
-               403: "预签名已过期，或该对象不允许匿名 GET",
-               404: "对象不存在（路径里的 %2F 之类转义被解掉了也会 404）"}.get(
-            code, f"回 HTTP {code}")
-        raise ec.AlarmError(
-            ec.IMAGE_UNAVAILABLE, f"我方下载抓图失败：{why}") from e
-    except httpx.TimeoutException as e:
-        raise ec.AlarmError(
-            ec.IMAGE_UNAVAILABLE,
-            f"我方下载抓图超时（连接 {DOWNLOAD_TIMEOUT.connect:.0f} 秒、"
-            f"整体 {DOWNLOAD_TIMEOUT.read:.0f} 秒）") from e
-    except httpx.RequestError as e:
-        # 连不上和 DNS 解析失败都归这一类：对 OSS 内网端点来说，答案不是「加白名单」，
-        # 而是「我方这台机器和 bucket 是不是同一个地域」。
-        raise ec.AlarmError(
-            ec.IMAGE_UNAVAILABLE,
-            f"我方连不到这个地址（{type(e).__name__}）：内网端点只在同地域内网可路由"
-            "（本部署在 cn-hangzhou）；跨地域内网端点、或必须带鉴权头才给图的地址，"
-            "请改用同地域内网端点或公网端点") from e
-    except Exception as e:  # noqa: BLE001
-        raise ec.AlarmError(ec.IMAGE_UNAVAILABLE,
-                            f"我方下载抓图失败（{type(e).__name__}: {e}）") from e
-    if not body:
-        raise ec.AlarmError(ec.IMAGE_UNAVAILABLE, "抓图地址回的是空内容（0 字节）")
-    if len(body) > MAX_FRAME_BYTES:
-        raise ec.AlarmError(ec.IMAGE_UNAVAILABLE,
-                            f"抓图 {len(body) // 1024} KB 超过 {MAX_FRAME_BYTES // 1024 // 1024}MB")
-    return body
-
 
 def tile_rects(width: int, height: int, rows: int, cols: int) -> list[list[float]]:
     """整图尺寸 → 每片在**整图里的位置**，用 0~1 表示 ``[x0, y0, 片宽, 片高]``。
@@ -208,10 +152,6 @@ def slice_frame(data: bytes, rows: int, cols: int) -> tuple[list[bytes], list[li
                     rgb.save(buf, format="JPEG", quality=_TILE_QUALITY)
             pieces.append(buf.getvalue())
     return pieces, rects
-
-
-def data_url(png_or_jpeg: bytes) -> str:
-    return f"data:{_TILE_MIME};base64," + base64.b64encode(png_or_jpeg).decode()
 
 
 # ---------------------------------------------------------------------------
@@ -315,7 +255,7 @@ async def perceive_stitched(image_url: str, image_file_id: str, grid: tuple[int,
     失败前发出的其余调用照样花钱，账记在 ``usage_out`` 那个桶里，步骤的失败信封带得出去。
     """
     rows, cols = grid
-    data = await frame_bytes(image_url, image_file_id)
+    data = await uploads.fetch_image_bytes(image_url, image_file_id)
     pieces, rects = await asyncio.to_thread(slice_frame, data, rows, cols)
     bucket: dict = usage_out if usage_out is not None else {}
 
@@ -323,7 +263,7 @@ async def perceive_stitched(image_url: str, image_file_id: str, grid: tuple[int,
         # 每片一次完整感知：值域清洗、Schema 回灌重试、换备用档，全都复用 core.perceive
         # 那一套，不在这里另写一份——两处各写一遍的话，「切片路径」和「单画面路径」的
         # 判定口径迟早分家，而宏视看到的字段是同一份。
-        return await perceive(data_url(piece), region=region, usage_out=bucket, **llm)
+        return await perceive(uploads.data_url(piece), region=region, usage_out=bucket, **llm)
 
     got = await asyncio.gather(*(one(p) for p in pieces), return_exceptions=True)
     bad = next((g for g in got if isinstance(g, BaseException)), None)

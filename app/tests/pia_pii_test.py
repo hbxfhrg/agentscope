@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""``common.pia_pii`` 的离线断言。
+"""``common.pia.pii`` 的离线断言。
 
 这一层的失败形态都很安静，所以每条都要当场钉住：
 
@@ -9,7 +9,7 @@
    在下游表现为「模型没说」，没人往遮罩上想。
 3. **18 位身份证被判成银行卡** —— 报告里凭空多出一张不存在的卡。
 4. **回填排在校验之前** —— 出处明明是真的，因为多了两个汉字而被 :func:`pia_docs.locate`
-   判成编造（这是本层最贵的一种错，所以留了一条串到 :mod:`common.pia_docs` 的测试）。
+   判成编造（这是本层最贵的一种错，所以留了一条串到 :mod:`common.pia.docs` 的测试）。
 5. **映射表被顺手 ``str(vault)`` 写进留痕** —— ``__repr__`` 和 :func:`report` 都是
    「不回明文」的接口，改坏了没人报错。
 6. **模型把占位符写成全角括号或吞掉 ``#1``** —— 认不下来时选择「原样留着 + 记账」，
@@ -28,8 +28,8 @@ _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
-from common import pia_docs as pd  # noqa: E402
-from common import pia_pii as pp  # noqa: E402
+from common.pia import docs as pd  # noqa: E402
+from common.pia import pii as pp  # noqa: E402
 
 
 class RecognizerTest(unittest.TestCase):

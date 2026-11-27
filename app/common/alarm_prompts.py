@@ -342,7 +342,8 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
             _part("system", "意图理解正文（整份 system）", _TEMPLATE, "system",
                   INTENT_SYSTEM, whole=True, max_chars=12000,
                   placeholders=("scenes", "events", "unsupported",
-                                "scene_enum", "draft", "pending", "label_shape"),
+                                "scene_enum", "draft", "pending", "label_shape",
+                                "region_names", "region_pick"),
                   hint="这段就是配置助手收到的那条 system 消息。{scenes} {events} "
                        "{unsupported} 三处填设置中心里的场景值域 / 事件常见写法 / 判不了的那几类"
                        "（11-23 起事件那份**只是写法示例，不再当值域**）；"
@@ -350,7 +351,11 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
                        "{draft} {pending} 填当前会话状态 —— 把这四个花括号展开成固定文字，"
                        "这一节点从此不再跟着清单走。{label_shape} 填「事件标签怎么写」那一句："
                        "中文会话是『一律写成简洁中文短语…』，非中文会话换成用那一门语言写"
-                       "（规范层四个词仍给中文原词）。要输出字面花括号写两个。"),
+                       "（规范层四个词仍给中文原词）。{region_names} 与 {region_pick} 是"
+                       "「按检测区域设」那两格：草稿里画了框才填得进东西（挑哪几块的说明句 +"
+                       " 输出 Schema 里的 region_choice 那一行），没画框时两处都是空串 —— "
+                       "删掉这两个花括号，带框会话的追问和输出形状会一起漂。"
+                       "要输出字面花括号写两个。"),
             _part("user", "用户消息（整份）", _TEMPLATE, "user",
                   INTENT_USER, whole=True, max_chars=2000,
                   placeholders=("message",),

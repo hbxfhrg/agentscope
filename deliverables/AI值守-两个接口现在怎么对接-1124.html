@@ -203,10 +203,11 @@ curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
     <tr><td><code>time_range</code></td><td>{start,end}</td><td>null</td><td>检测时段。<b>两位小时、两位分钟都要写满</b>（<code>8:00</code> 我们会补成 <code>08:00</code> 再用；<code>25:00</code>、<code>9:5</code> 这种补不出唯一值的 400）。<b>start &gt; end 表示跨天</b>。你们回传里那格 <code>cross_day</code> 是派生值，不看、不采信。</td></tr>
     <tr><td><code>region</code></td><td>string</td><td>null</td><td>一句话的区域提示（≤200 字），原样附加给模型「优先关注该区域，但不局限于该区域」。<b>不过滤任何东西</b>。</td></tr>
     <tr><td><code>regions</code></td><td>{name,bbox}[]</td><td>null</td><td>区域的几何框，最多 8 块。<code>bbox=[x1,y1,x2,y2]</code>，<b>按报警图片整张算</b>（多路画面拼接后的那一张）、0~1 归一化、左上角为原点，与 <code>targets[].bbox</code> 同一把尺子，也收 0~1000 的相对坐标。<b>只用来算目标落在哪块区域，不参与任何过滤</b>；不传则结果里不多那两格，老调用方形状零变化。坏框（x1≥x2、负数、超出 1000、高宽为 0）在 400 就拒并指出是第几块。</td></tr>
+    <tr><td><code>watch_objects</code></td><td>string[]</td><td>空数组</td><td><b>11-28 新增</b>：点名要坐标的对象，如 <code>["电动车", "穿红衣服的人"]</code>。写了哪几样，结果里就按<b>你们写的这个说法</b>原样把对应的目标框还给你（<code>watch_targets</code>，见回包那一节）。<b>它不改变 <code>detected_events</code>、也不做任何过滤</b>——只是把这一帧已经认出来的目标按名字再归一次。形状闸门与事件标签同一把尺子：汉字每条 ≤12 字、其他文字每条 ≤6 词、一次最多 20 样；超了 400 当场拒，不静默丢掉最后几条——「没出现」在你们那边等于「画面里没有」，悄悄截断会把「没问过」读成「没认出来」。不传 = 结果里不多这一格。</td></tr>
   </tbody>
 </table>
 
-<h3>回包：业务字段 18 格（不带 <code>lang</code> 时出现 17 格）；带了 <code>config.regions</code> 再多 3 格</h3>
+<h3>回包：业务字段 18 格（不带 <code>lang</code> 时出现 17 格）；带了 <code>config.regions</code> 再多 3 格，带了 <code>config.watch_objects</code> 再多 1 格</h3>
 <p class="cap">同步回执的 <code>data</code>、查询口的 <code>data.result</code>、回调体的 <code>result</code>，<b>是同一份字段、同一份算法</b>。除 <code>display</code>（只在带 <code>lang</code> 时给）之外都在。</p>
 <table>
   <thead><tr><th>字段</th><th>类型</th><th>口径</th></tr></thead>
@@ -216,9 +217,10 @@ curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
     <tr><td><code>has_valuable_target</code></td><td>bool</td><td>这一帧有没有值得看的主体。起雾、反光、纯环境、空场景、无法辨识一律 false。</td></tr>
     <tr><td><code>detected_events</code></td><td>string[]</td><td><b>这一帧看到的事件，认出什么回什么，不再削成固定几类。</b>写法两层：能落到规范词的（人员出现 / 车辆出现 / 宠物出现 / 包裹出现）逐字照抄给上，在此之上再给具体写法（行人路过、三轮车停靠、路边停车……）。同一件事的写法在不同帧可能不同。<b>11-24 起这一格不再是规则比对的尺子</b>——命中由模型按语义判（见下面那段），所以「锚规范词还是锚细节词」<b>不再决定命不命中</b>；仍然建议规范词只为了两件事：这份清单可读、跨帧统计稳定。</td></tr>
     <tr><td><code>focus_hit</code> / <code>mute_hit</code></td><td>string[]</td><td><b>你们设的那几条里，这一帧成立的是哪几条</b>——回的是<b>你们自己写的原话</b>，不是我们归一后的规范说法。11-24 起这一格<b>不再拿字符串比写法</b>：你们写「人员经过」、画面报「人员出现」，也算命中（依据写在 <code>business_reason</code> 里）。允许同时非空（我们不替你们排优先级）。</td></tr>
-    <tr><td><code>targets</code></td><td>object[]</td><td>每个目标：多给了 <code>regions</code> 时是 5 格 —— <code>label</code> 是什么、<code>bbox</code> 在哪（整图 0~1，4 位小数）、<code>confidence</code> 多大把握、<code>in_region</code> 是否落在某块区域内、<code>in_region_names</code> 命中了哪几块（按配置顺序）。<b>后两格只在带 <code>regions</code> 时出现</b>；判据是目标框中心点是否落在区域内，只报事实、不过滤。</td></tr>
+    <tr><td><code>targets</code></td><td>object[]</td><td>每个目标：<code>label</code> 是什么（我们看到的写法，如「行人」「停放的电动车」）、<b><code>base</code> 属于哪一类基础物体（11-28 新增，值域固定八个：<code>人</code> / <code>车</code> / <code>宠</code> / <code>包裹</code> / <code>车牌</code> / <code>火焰</code> / <code>烟雾</code> / <code>无</code>）</b>、<code>base_code</code> 是同一件事的英文码（<code>Person</code> / <code>Vehicle</code> / <code>Pet</code> / <code>Package</code> / <code>License</code> / <code>Fire</code> / <code>Smoke</code> / <code>None</code>）、<code>bbox</code> 在哪（整图 0~1，<b>6 位小数</b>）、<code>confidence</code> 多大把握；多给了 <code>regions</code> 时再加 2 格 —— <code>in_region</code> 是否落在某块区域内、<code>in_region_names</code> 命中了哪几块（按配置顺序）。<b>后两格只在带 <code>regions</code> 时出现</b>；判据是目标框中心点是否落在区域内，只报事实、不过滤。<code>label</code> 与 <code>base</code> 各管各的：<code>label</code> 是给人看的写法，<code>base</code> 是你们按类别决定画不画框的开关 —— 认不出类别的落 <code>无</code>，我们不替它挑一个相近的。</td></tr>
     <tr><td><code>events_in_region</code> / <code>events_outside_region</code></td><td>string[]</td><td><b>11-25 新增，只在请求带了 <code>config.regions</code> 时出现。</b>这两格把 <code>detected_events</code> 分成两侧：<b>这条事件发生在你们框的区域内</b> / <b>这条事件的目标全在区域外</b>。<b>两个列表都不出现的那条 = 判不了</b>（这一帧我们没能把它对应到某个目标上），<u>不是</u>「在区域外」——把判不了说成区域外，你们那边就会拿没依据的结论去压推送。这条三态与 <code>time_in_range</code> 同源。</td></tr>
     <tr><td><code>region_check</code></td><td>object</td><td>同一件事的账目版，给做统计和排障用：<code>blocks</code>（配了几块）、<code>names</code>（区域名，按配置顺序）、<code>targets_in</code> / <code>targets_out</code>（框内外各几个目标）、<code>all_outside</code>（本帧是否一个都不在框里）、<code>events_in</code> / <code>events_out</code> / <code>events_unknown</code>（上面那两侧 + 判不了的那几条）。<b>判据是目标框中心点落在不在区域内，不是重叠比例</b>——你们自己算的时候按重叠会得到不同结果。</td></tr>
+    <tr><td><code>watch_targets</code></td><td>object[]</td><td><b>11-28 新增，只在请求带了 <code>config.watch_objects</code> 且这一帧真认出来时出现。</b>每个元素是 <code>{name, targets[]}</code>：<code>name</code> <b>逐字是你们写进去的那个说法</b>（不改写、不翻译，你们下游可以直接拿它当键），<code>targets</code> 是这一帧里属于它的目标，每条带 <code>label</code> / <code>base</code> / <code>base_code</code> / <code>bbox</code> / <code>confidence</code>，<b>框与 <code>targets[]</code> 是同一个框</b>（同一处坐标，不会出现两个版本）。<b>你们点了但这一帧没认出来的说法，那一整条不出现</b> —— 不是回一个空框：照着空框画就会画出一个画面里不存在的目标。一个说法对应多个目标就都列出来（如「电动车」点了两辆就回两条）。</td></tr>
     <tr><td><code>summary</code> / <code>rationale</code></td><td>string</td><td>一句话描述 + 判断依据（看到了什么线索）。<code>summary</code> 缺失会直接判失败（<code>FIELD_MISSING</code>），不会用空串糊过去。</td></tr>
     <tr><td><code>business_reason</code></td><td>string</td><td>命中归因的一句话，会把「命中关注」「同时命中勿扰」「不在时段内」都写清楚；<b>拿不准时还会追加「（疑似：这一帧最确定的目标置信度 0.29，低于 0.50；夜里红外、远处小目标、被遮挡时常见）」</b>；<b>带了区域时还会追加一句区域内外</b>——一个都不在框里时写「本帧 N 个目标都在你框的区域外（店门口）」，框内外都有时只报数「区域内外：框内 1 个、框外 4 个」。<b>给人看的，不要拿去解析</b>；机器判读用 <code>suggest_alarm</code> / <code>focus_hit</code> / <code>time_in_range</code> / <code>events_in_region</code>。</td></tr>
     <tr><td><code>time_in_range</code></td><td>bool / null</td><td><b>三态</b>：在窗内 true、不在 false、<b>判不了 null</b>（没给 <code>captured_at</code>、没配时段、格式认不出、只有日期没时刻）。</td></tr>
@@ -239,13 +241,14 @@ curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
 </div>
 
 <h3>真报文（同一条报警的三个出口 + 异步 + 拒绝）</h3>
-<p class="cap">同步一次（图是宏视那张 640×720 双目样张，config 带了一个区域框；耗时 12.4 秒）。</p>
+<p class="cap">同步一次（图是宏视那张 640×720 双目样张，config 带了一个区域框和两个点名对象；耗时 12.4 秒）。</p>
 <pre>POST /api/ai/recognize
 {"image_url":"https://…/1.jpg","event_id":"doc-ev-1","device_id":"94036568",
  "captured_at":"2025-06-06T12:12:55+08:00","image_width":640,"image_height":720,
  "config":{"focus_events":["人员出现","火焰出现"],"mute_events":["宠物出现"],
            "time_range":{"start":"22:00","end":"08:00"},
-           "regions":[{"name":"店门口","bbox":[0.0,0.2,0.5,0.6]}]}}
+           "regions":[{"name":"店门口","bbox":[0.0,0.2,0.5,0.6]}],
+           "watch_objects":["电动车","人"]}}
 
 {"ok":true,"valuetype":"json","data":{
   "event_id":"doc-ev-1","device_id":"94036568","captured_at":"2025-06-06T12:12:55+08:00",
@@ -253,11 +256,17 @@ curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
   "detected_events":["人员出现","车辆出现","行人路过","人员在店外休息","三轮车停靠","路边停车"],
   "focus_hit":["人员出现"],"mute_hit":[],
   "targets":[
-    {"bbox":[0.02,0.28,0.1,0.43],"label":"行人","confidence":0.95,"in_region":true,"in_region_names":["店门口"]},
-    {"bbox":[0.46,0.12,0.5,0.17],"label":"坐着的人","confidence":0.85,"in_region":false,"in_region_names":[]},
-    {"bbox":[0.5,0.72,0.6,0.82],"label":"三轮车","confidence":0.95,"in_region":false,"in_region_names":[]},
-    {"bbox":[0.58,0.72,0.65,0.78],"label":"轿车","confidence":0.9,"in_region":false,"in_region_names":[]},
-    {"bbox":[0.45,0.82,0.65,0.98],"label":"电动车","confidence":0.9,"in_region":false,"in_region_names":[]}],
+    {"bbox":[0.02,0.28,0.1,0.43],"label":"行人","base":"人","base_code":"Person","confidence":0.95,"in_region":true,"in_region_names":["店门口"]},
+    {"bbox":[0.46,0.12,0.5,0.17],"label":"坐着的人","base":"人","base_code":"Person","confidence":0.85,"in_region":false,"in_region_names":[]},
+    {"bbox":[0.5,0.72,0.6,0.82],"label":"三轮车","base":"车","base_code":"Vehicle","confidence":0.95,"in_region":false,"in_region_names":[]},
+    {"bbox":[0.58,0.72,0.65,0.78],"label":"轿车","base":"车","base_code":"Vehicle","confidence":0.9,"in_region":false,"in_region_names":[]},
+    {"bbox":[0.45,0.82,0.65,0.98],"label":"电动车","base":"车","base_code":"Vehicle","confidence":0.9,"in_region":false,"in_region_names":[]}],
+  "watch_targets":[
+    {"name":"人","targets":[
+      {"bbox":[0.02,0.28,0.1,0.43],"label":"行人","base":"人","base_code":"Person","confidence":0.95},
+      {"bbox":[0.46,0.12,0.5,0.17],"label":"坐着的人","base":"人","base_code":"Person","confidence":0.85}]},
+    {"name":"电动车","targets":[
+      {"bbox":[0.45,0.82,0.65,0.98],"label":"电动车","base":"车","base_code":"Vehicle","confidence":0.9}]}],
   "summary":"画面显示某商业店铺门前区域，一名女子正在行走，店内有人员休息，路边停放着红色三轮车、轿车及多辆电动车。",
   "rationale":"上半部分画面清晰可见一名黑衣女子在红砖路面上行走（行人路过），遮阳伞下有人员坐着；下半部分画面显示路边停有一辆带顶棚的红色三轮车和一辆白色轿车，以及一排停放的电动车，符合车辆出现的特征。",
   "business_reason":"命中重点关注事件：人员出现；拍摄时间不在检测时间段内（当天 22:00 至次日 08:00）。是否提醒由宏视规则引擎判定",
@@ -267,7 +276,7 @@ curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
   "usage":{"tokens_prompt":1219,"tokens_completion":446,"tokens_cached":0,"llm_calls":1},
   "elapsed_ms":12420,"queue_pending":0,"queue_running":0,"throttle":false},
  "error":null,"code":"SUCCESS"}</pre>
-<p class="legend">这一帧读得到三件事：① 规范层「人员出现 / 车辆出现」都在，细节层自由写法照给；② <code>llm_calls:1</code> —— 双目整张一次，没拆片；③ 命中关注但不在时段内，我们仍然建议推（<code>suggest_alarm:true</code>）并把冲突写进 <code>business_reason</code>，最终推不推在你们那边。</p>
+<p class="legend">这一帧读得到四件事：① 规范层「人员出现 / 车辆出现」都在，细节层自由写法照给；② <code>llm_calls:1</code> —— 双目整张一次，没拆片；③ 命中关注但不在时段内，我们仍然建议推（<code>suggest_alarm:true</code>）并把冲突写进 <code>business_reason</code>，最终推不推在你们那边；④ 点名「电动车」只回了一辆（画面里那辆带顶棚的三轮车归在 <code>车</code> 但没归进「电动车」这一条），点名「人」回了两条 —— <code>watch_targets</code> 里出现的说法就是这一帧真认出来的，没认出来的说法整条不出现。</p>
 
 <p class="cap">查询口 <code>GET /api/ai/recognize/{event_id}</code>：同一份 result，外面套任务状态。</p>
 <pre>{"ok":true,"data":{"task_id":"5083de1976404a7b90dfcc7537150db7","status":"succeeded",
@@ -331,6 +340,7 @@ HTTP 400
 
 <h2><span class="no">6</span>相对上一版，对外的变化就这些</h2>
 <ul>
+  <li><b>目标坐标升到类别级，并支持点名</b>（11-28 起，按你们那条「要基础标签和基础标签的坐标、且把基础标签与自定义标签分开」）：① <code>targets[]</code> 每个目标多两格 <code>base</code> / <code>base_code</code>，值域固定八个（人/车/宠/包裹/车牌/火焰/烟雾/无），<code>label</code> 照旧是自由写法不被改写 —— 你们按类别决定画不画框，不用再回来比字符串；② 入参加 <code>config.watch_objects</code>（点名列），结果多 <code>watch_targets</code>，<b>按你们写进去的那个说法原样</b>把对应的框归好还回来，点了但这一帧没认出来的说法整条不出现（不是回空框）；③ <code>bbox</code> 小数位从 4 位放到 6 位，配合你们 <code>round(x × W / 1000)</code> 的换算（我们出口是 0~1，先乘 1000 再套你们的式子即得像素）。<b>你们不传 <code>watch_objects</code> 时结果里不多任何一格</b>，老调用方键集与今天一致；坐标口径、事件值域、是否推送的判据都没动。</li>
   <li>事件标签<b>不再是封闭清单</b>，入参不再因"不在清单里"被拒或被削；只校验写法（汉字 ≤12 个字 / 其他文字 ≤6 个词 / ≤20 项）。</li>
   <li><b>区域说法对不上时，问的是你们圈好的那几块</b>（11-26 起）：客户圈过块再说一句对不上任何一块的位置，追问句会列出<b>他自己圈的那几块</b>让他点一下，不再念一份场景位置词清单说「没找到」；没圈过块时才回到那份清单。你们的调用不用变，<code>clarify.question</code> 与 <code>clarify.options</code> 的形状和条数一致。</li>
   <li><b>场景不再作为必要提示</b>（11-26 起）：用户没说场景时不再追问那一句，配置直接往下走；<code>scene</code> 这一格照旧由模型按画面填、照旧回传，你们不用改调用。界面上「检测范围/值守区域」这类说法统一成<b>检测区域</b>，确认复述同一步改。</li>

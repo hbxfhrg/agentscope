@@ -26,6 +26,9 @@ def windows() -> dict[str, int]:
         "events_secs": settings.get_int("FLOW_EVENT_RETENTION_SECS"),
         "steps_secs": settings.get_int("FLOW_STEP_RETENTION_DAYS") * DAY,
         "tasks_secs": settings.get_int("FLOW_TASK_RETENTION_DAYS") * DAY,
+        # 「等回答」的挂起行不是垃圾，但它也不能永远占着会话 —— 这一窗关的是状态不是行，
+        # 所以排在天删之前：同一轮里关掉的挂起，若也过了终态窗口就一起删掉。
+        "await_secs": settings.get_int("FLOW_AWAIT_EXPIRE_DAYS") * DAY,
     }
 
 
@@ -36,7 +39,10 @@ async def plan() -> dict[str, Any]:
     w = windows()
     out = {"windows": w, "events_rows": 0, "steps_rows": 0,
            "steps_stored_bytes": 0, "steps_raw_bytes": 0,
-           "tasks": 0, "task_steps": 0, "task_events": 0, "task_bytes": 0}
+           "tasks": 0, "task_steps": 0, "task_events": 0, "task_bytes": 0,
+           "awaiting_closed": 0}
+    if w.get("await_secs", 0) > 0:
+        out["awaiting_closed"] = await task_repo.count_awaiting_before(w["await_secs"])
     if w["events_secs"] > 0:
         out["events_rows"] = await task_repo.count_events_before(w["events_secs"])
     if w["steps_secs"] > 0:
@@ -63,6 +69,9 @@ async def apply(*, batch: int = 500) -> dict[str, int]:
 
     w = windows()
     done: dict[str, int] = {}
+    if w.get("await_secs", 0) > 0:
+        # 先关挂起，再删终态：这一轮关掉的行如果也过了终态窗口，同一遍就一起清了
+        done["awaiting_closed"] = await task_repo.expire_awaiting(w["await_secs"])
     if w["steps_secs"] > 0:
         done["steps"] = await task_repo.purge_steps(w["steps_secs"])
     if w["tasks_secs"] > 0:

@@ -443,6 +443,49 @@ class DeadEndSentencesTest(_Clean):
         self.assertTrue(got2.startswith(reason))
         self.assertIn("车辆出现", got2[len(reason):])
 
+    def test_two_or_three_way_outs_are_all_read_out(self):
+        """宏视 11-28 那份测试维度要「2~3 个可行替代方案」：给几条就念几条，不再只念第一个。"""
+        got = ac.unsupported_text({"unsupported_reason": "",
+                                   "nearest": ["人员出现", "行人经过", "包裹出现"],
+                                   "gap": "连续行为要跟踪"})
+        self.assertIn("最接近、而且能设上的有这几个：「人员出现」、「行人经过」、「包裹出现」", got)
+        self.assertIn("差在连续行为要跟踪这一层", got)
+
+    def test_more_than_three_are_cut_and_duplicates_dropped(self):
+        """上限之外不堆：一屏四五个候选比照着改一句更费劲；同一个词写两遍也算一条。"""
+        labels, _ = ac._nearest_way_out({"nearest": ["人员出现", "人员出现", "车辆出现",
+                                                    "宠物出现", "包裹出现"]})
+        self.assertEqual(labels, ["人员出现", "车辆出现", "宠物出现"])
+        self.assertLessEqual(len(labels), ac.NEAREST_MAX)
+
+    def test_a_bad_element_in_the_list_does_not_sink_the_others(self):
+        """列表里混一条写成整句话的：剔掉它，剩下能过形状闸的照给。
+
+        模型给多条时最常犯的错是把其中一条写成解释句，而那句没法照着设成规则。
+        """
+        labels, way = ac._nearest_way_out({"nearest": ["人员出现",
+                                                       "把画面里出现的人都立刻提醒我说一声",
+                                                       "", 7]})
+        self.assertEqual(labels, ["人员出现"])
+        self.assertIn("最接近、而且能设上的是「人员出现」", way)
+
+    def test_a_single_string_answer_still_reads_the_old_sentence(self):
+        """老写法（一个字符串）与只给一条时，句子逐字不变。
+
+        兜底话术与语料期望钉着「最接近、而且能设上的是…」那一句；支持列表不能顺手改掉它。
+        """
+        old = ac.unsupported_text({"unsupported_reason": "", "nearest": "车辆出现"})
+        new = ac.unsupported_text({"unsupported_reason": "", "nearest": ["车辆出现"]})
+        self.assertEqual(old, new)
+
+    def test_only_the_unnamed_way_outs_get_appended_to_a_reason(self):
+        """理由里已经念过「人员出现」时，三条出路只补剩下两条，且不重复。"""
+        reason = "画面里没有声音，改成「人员出现」就能设上"
+        got = ac.unsupported_text({"unsupported_reason": reason,
+                                   "nearest": ["人员出现", "车辆出现"]})
+        self.assertIn("最接近、而且能设上的是「车辆出现」", got)
+        self.assertNotIn("有这几个", got)
+
 
 # ---------------------------------------------------------------------------
 # 5. 步骤：挂起 / 点选 / 自由回答 / 一轮封顶
@@ -557,6 +600,55 @@ class StepTest(_Clean):
             got = self._run(ctx)
         self.assertFalse(got.ok)
         self.assertIn("暂不支持", got.error)
+
+
+class TurnCapTest(_Clean):
+    """问到第几轮就该收口，不能把同一句追问问第四遍（``ALARM_TURNS_MAX``，11-28 加）。
+
+    宏视那份测试维度里两条都指向这里：「可以支持沟通几轮」和「多次沟通仍无法达成一致能否
+    礼貌结束」。判的是会话累计轮数（由 ``api/intent.py`` 数任务行带进 ``ctx["turn"]``），
+    不是一次运行里的第几问 —— 一次运行本来就只问一问。
+    """
+
+    def _scope(self, turn, limit=2):
+        ctx = {"understand": {"draft": draft(focus_events=[], mute_events=[])},
+               "lang": "", "turn": turn}
+        with mock.patch.object(st.core, "turn_limit", return_value=limit):
+            return asyncio.run(st.clarify_scope(ctx))
+
+    def _time(self, turn, limit=2):
+        # 事件已经落上、**时间没说**（time_range 为空）：才会走到时间那一问
+        ctx = {"clarify_scope": {"draft": draft(time_range=None)},
+               "text": "有人进店提醒我", "lang": "", "turn": turn}
+        with mock.patch.object(st.core, "turn_limit", return_value=limit):
+            return asyncio.run(st.clarify_time(ctx))
+
+    def test_the_limit_round_still_asks(self) -> None:
+        """上限是「最多问几轮」，所以第 limit 轮照问 —— 收口发生在越过它之后。"""
+        with self.assertRaises(st.FlowSuspend):
+            self._scope(2)
+        with self.assertRaises(st.FlowSuspend):
+            self._time(2)
+
+    def test_one_round_past_the_limit_closes_politely(self) -> None:
+        for got in (self._scope(3), self._time(3)):
+            self.assertFalse(got.ok)
+            self.assertIn("NEED_MORE_INFO", got.error)
+            self.assertIn("先聊到这儿", got.error)
+            self.assertIn("先不设", got.error, "收尾那句要给一个结束的说法")
+            self.assertEqual(got.data["usage"]["calls"], 0, "收口这一步不该打模型")
+
+    def test_turn_limit_zero_means_no_cap(self) -> None:
+        """业务把这格设成 0 = 完全不管轮数（保留今天的行为）。"""
+        with self.assertRaises(st.FlowSuspend):
+            self._scope(99, limit=0)
+
+    def test_a_session_without_a_turn_count_is_treated_as_the_first(self) -> None:
+        """没带 ``turn``（内部直投、老调用方）按第 1 轮算，不能因为缺格就不问了。"""
+        ctx = {"understand": {"draft": draft(focus_events=[], mute_events=[])}, "lang": ""}
+        with mock.patch.object(st.core, "turn_limit", return_value=2):
+            with self.assertRaises(st.FlowSuspend):
+                asyncio.run(st.clarify_scope(ctx))
 
 
 if __name__ == "__main__":

@@ -246,6 +246,11 @@ class _AlarmBase(IsolatedAsyncioTestCase):
         p = mock.patch("common.alarm_core.inline_image", new=_no_fetch)
         p.start()
         self._patches.append(p)
+        # 换档冷却是按模型名记的进程内状态（llm_client._cooling_until）。不清的话，上一条
+        # 测试里「主档 429 → 换备用」会把主档冷却带到下一条：下一条第一次就直接走备用，
+        # 于是「三遍都在主档」那种断言会莫名变红 —— 看着像代码坏了，其实是上一笔的余温。
+        llm_client.reset_cooldowns()
+        self.addCleanup(llm_client.reset_cooldowns)
 
     async def asyncTearDown(self) -> None:
         for p in self._patches:
@@ -2868,7 +2873,16 @@ class WorthFallbackTest(unittest.TestCase):
 
 
 class WithFallbackTest(unittest.IsolatedAsyncioTestCase):
-    """换档机制本身：只换一次、不重试原档、该抛的照抛。"""
+    """换档机制本身：只换一次、不重试原档、该抛的照抛。
+
+    冷却是按模型名记的进程内状态，同一个解释器里跑几百条测试就会串味（这三条第一次全红
+    就是这个原因：前面某条测试把「主」记进冷却，这里第一次就直接走了「备」）。所以每例
+    前后各清一次，别指望跑的顺序。
+    """
+
+    def setUp(self) -> None:
+        llm_client.reset_cooldowns()
+        self.addCleanup(llm_client.reset_cooldowns)
 
     async def test_primary_success_calls_once(self) -> None:
         calls = []
@@ -2965,13 +2979,15 @@ class FallbackWiringTest(_AlarmBase):
         self.assertEqual({c[1]["model"] for c in vl.calls},
                          {llm_client.default_vl_model()})
 
-    async def test_a_dead_primary_plus_a_junk_backup_is_six_attempts(self) -> None:
-        """主档每轮都打不通、备用档每轮都答不对：两根轴会叠，最坏 6 次尝试。
+    async def test_a_dead_primary_cools_after_the_first_hit(self) -> None:
+        """主档每轮都打不通、备用档每轮都答不对：撞过一次之后就不再每条都撞。
 
-        上一条量的是「主档答得上」那一半，这一条量另一半：回灌的每一轮都先撞一次主档、
-        再换备用档，三轮就是 6 次。账上记的是 3 次而不是 6 次 —— ``add_usage`` 在
-        ``raise_for_status()`` 之后才调，打不通那三次网关没回 usage，一个 token 也没花。
-        尝试次数和花钱次数不是一回事，报成本时别把 6 当成 6 笔钱。
+        上一条量的是「主档答得上」那一半。这一条量另一半，也是 11-28 加冷却的原因：回灌的
+        每一轮原本都要先撞一次已知不通的主档，三轮就是 6 次尝试、白等三次连接耗时（识别链路
+        一条报警本来就 6~9 秒）。现在第一轮撞过之后主档进入冷却，后两轮直接走备用 ——
+        4 次尝试而不是 6 次。账上记的是 3 次而不是尝试数：``add_usage`` 在
+        ``raise_for_status()`` 之后才调，打不通那几次网关没回 usage，一个 token 也没花。
+        尝试次数和花钱次数不是一回事，报成本时别把前者当后者。
         """
         await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-vl-backup"})
         primary = llm_client.default_vl_model()
@@ -2988,6 +3004,26 @@ class FallbackWiringTest(_AlarmBase):
         body = self.body_of(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img/fb5.jpg", "event_id": "ev-fallback-mixed"}))
         self.assertEqual(body["code"], ec.AI_PARSE_FAILED)
+        self.assertEqual(seen, [primary, "qwen-vl-backup", "qwen-vl-backup",
+                                "qwen-vl-backup"], seen)
+
+    async def test_cooldown_zero_means_every_round_tries_the_primary(self) -> None:
+        """这格设 0 = 不冷却：回到「每轮回灌都先撞一次主档」的旧行为（6 次尝试）。"""
+        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-vl-backup",
+                                 "LLM_COOLDOWN_SECS": 0})
+        primary = llm_client.default_vl_model()
+        seen: list[str] = []
+
+        async def vl(system, user, image_url, **kw):
+            seen.append(kw.get("model"))
+            if kw.get("model") != "qwen-vl-backup":
+                raise _http_status(429, "Requests are throttled")
+            return "非 JSON"
+
+        self._patches.append(mock.patch("common.alarm_core.vl_completion", new=vl))
+        self._patches[-1].start()
+        await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/fb6.jpg", "event_id": "ev-fallback-nocool"})
         self.assertEqual(len(seen), 6, seen)
         self.assertEqual((seen.count(primary), seen.count("qwen-vl-backup")), (3, 3))
 

@@ -108,8 +108,9 @@ class LangRulesTest(unittest.TestCase):
         # 上一版是 11-23 开放事件标签的 7d1b3d77262f）：两处对不上就是有人动了正文
         # 2ac775f2a14f/2598 = 同日再加「判不了时给最相近可行说法 + 差在哪一层」那条之后的值
         # 41f53ffacfd6/2910 = 11-26 把「有草稿时输出的是这一句之后的完整清单」写进第 6 条之后的值
+        # a0d41891fce0/2965 = 11-28 那条出路从「一个」放开到「1~3 个、按最可行排」之后的值
         # （与 alarm_prompts_test 的 intent.system 同一枚）
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "41f53ffacfd6")
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "a0d41891fce0")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")

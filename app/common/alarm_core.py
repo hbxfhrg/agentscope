@@ -318,6 +318,16 @@ UI_TEXTS = {
         "zh": "已保存你的告警配置。",
         "en": "Your alert configuration has been saved.",
     },
+    # 问到上限还问不清时收口那一句（ALARM_TURNS_MAX，11-28 加）。三件事都要在里面：
+    # 说清「这次没设上」、给一条能照着说的例子、给一个结束的说法。
+    "ask_stop": {
+        "zh": "我们先聊到这儿吧，这句我还没把握设成规则。想再试的话说具体一点，"
+              "比如「晚上10点到早上8点，有人进店里就提醒我」；不想设了回一句「先不设」就行。",
+        "en": "Let's stop here for now — I am not confident about turning this into a rule "
+              "yet. To try again, be more specific, e.g. "
+              "\"between 22:00 and 08:00, alert me when someone enters the shop\". "
+              "If you do not want a rule, just say \"no thanks\".",
+    },
     # 这两句以前是硬编在步骤里的字面量：模型生成的文案跟着 lang 走了、它们不跟，
     # 于是英文会话里夹着一句中文追问 —— 11-19 在那台部署机上第一轮就撞出来了。
     "ask_time": {
@@ -2071,28 +2081,46 @@ def scrub_outward(obj: Any) -> Any:
 
 #: 「差在哪一层」那句的长度上限：这一句是给终端用户看的短语，超了就整句丢掉。
 GAP_MAX_CHARS = 40
+#: 出路最多念几条。宏视 11-28 那份测试维度里写的是「提供 2~3 个可行替代方案」，
+#: 再多就是一屏选项堆叠，用户照着挑的成本比照着改一句的成本高。
+NEAREST_MAX = 3
 
 
-def _nearest_way_out(ext: dict) -> tuple[str, str]:
-    """把模型给的两格出路洗成一句可直接发给客户的话；形状不对就当没给（回空串）。
+def _nearest_way_out(ext: dict) -> tuple[list[str], str]:
+    """把模型给的出路两格洗成一句可直接发给客户的话；形状不对就当没给（回空）。
 
     两道闸都只看形状，语义归模型 —— 与 11-24 那次「命中交给模型判、代码校验依据」同一口径：
-    ① ``nearest`` 过 :func:`norm_label`（非空、≤12 字、全角折半角）：这句是要用户照着设成
+    ① ``nearest`` 逐条过 :func:`norm_label`（非空、≤12 字、全角折半角）：这些是要用户照着设成
        规则的，写成整句话等于没给出路，而且它和事件标签共用一把尺子，界面上才能直接当候选；
     ② ``gap`` 超过 :data:`GAP_MAX_CHARS` 就丢掉整个短语：宁可少一句解释，也不把模型写的
        一段说明塞进那一屏。
 
-    回 ``(标签, 那句话)`` 两段而不是一段：调用方要拿标签去比模型自己那句理由里有没有提过，
-    提过就不重复挂。
+    11-28 从一条改成最多三条（:data:`NEAREST_MAX`）：模型可以给 ``["人员出现","行人经过"]``，
+    老写法给一个字符串照收（下面 ``isinstance`` 那一支），**只有一条时句子与今天逐字相同** ——
+    兜底话术与语料期望钉着那句，不能因为支持多条就改掉单条的说法。
+
+    回 ``(标签列表, 那句话)`` 两段而不是一段：调用方要拿标签去比模型自己那句理由里提过哪些，
+    提过的就不再挂一遍。
     """
-    label = norm_label(ext.get("nearest"))
-    if not label:
-        return "", ""
+    raw = ext.get("nearest")
+    if isinstance(raw, str):
+        raw = [raw]
+    labels: list[str] = []
+    for one in raw if isinstance(raw, list) else []:
+        s = norm_label(one)
+        if s and s not in labels:
+            labels.append(s)
+    labels = labels[:NEAREST_MAX]
+    if not labels:
+        return [], ""
     gap = str(ext.get("gap") or "").strip()
     if len(gap) > GAP_MAX_CHARS:
         gap = ""
     tail = f"（差在{gap}这一层）" if gap else ""
-    return label, f"最接近、而且能设上的是「{label}」{tail}。"
+    if len(labels) == 1:
+        return labels, f"最接近、而且能设上的是「{labels[0]}」{tail}。"
+    quoted = "、".join(f"「{x}」" for x in labels)
+    return labels, f"最接近、而且能设上的有这几个：{quoted}{tail}。"
 
 
 def unsupported_text(ext: dict) -> str:
@@ -2107,11 +2135,14 @@ def unsupported_text(ext: dict) -> str:
     用户的说法是开放集合，还要乘 24 种语言，表维护不动，而且这正是宏视否过的老路。
     """
     reason = str(ext.get("unsupported_reason") or "").strip()
-    label, way_out = _nearest_way_out(ext)
+    labels, _way = _nearest_way_out(ext)
+    # 模型自己在理由里往往已经写过其中一个近似说法（第 1 条任务就要求它给近似），
+    # 重复挂一遍就成了「…建议改为有人出现就提醒我。最接近的是「人员出现」」这种绕口令。
+    rest = [x for x in labels if x not in reason] if reason else labels
+    way_out = _nearest_way_out(dict(ext, nearest=rest))[1] if rest else ""
     if reason:
-        # 第 1 条任务本来就要求模型在理由里给一句近似，它自己已经写过这个标签就不再挂一遍
-        return reason if (not label or label in reason) else reason + way_out
-    if label:
+        return reason if not way_out else reason + way_out
+    if labels:
         return ("这句里的对象或状态我们能认出来，但这句话要的判断方式做不到。"
                 + way_out + "照这个说法再讲一遍就能设上。")
     return ("这句里的对象或状态我们能认出来，但这句话要的判断方式做不到，主要是："
@@ -2724,6 +2755,16 @@ def crowd_min() -> int:
     用户自己在需求里写了数字（「超过 5 个人」）时以那句为准，默认值只兜没说的情形。
     """
     return settings.get_int("ALARM_CROWD_MIN")
+
+
+def turn_limit() -> int:
+    """一轮对话最多追问几轮（``ALARM_TURNS_MAX``，0 = 不限）。
+
+    判的是**同一个 session_id 里已经说过几句**，不是这一次运行里问了几问 —— 一次运行
+    本来就只问一问（见 :func:`ambiguity_kind` 那一层的注释），堆到第四第五句还没说清的
+    是跨轮次的事，所以计数只能落在会话上。0 留着是给业务「先别管轮数」的退路。
+    """
+    return settings.get_int("ALARM_TURNS_MAX")
 
 
 def suspect_floor() -> float:

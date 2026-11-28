@@ -234,6 +234,10 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
         decision = "确认"
 
     ctx: dict[str, Any] = {"text": req.message, "lang": lang}
+    # 轮次上限（ALARM_TURNS_MAX）数的是「这个会话说过几句」，不是这一次运行里问了几问 ——
+    # 一次运行本来就只问一问，堆到第四第五句还说不清的才是跨轮次的事。这一句还没建行，
+    # 所以 +1 算作本轮。新会话第一句 = 第 1 轮。
+    ctx["turn"] = await task_repo.count_session_turns(sid, _CONFIG_FLOW, tenant_id=who) + 1
     # 挂在确认屏上收到的一句「既不是确认也不是驳回」= 用户在改规则，不是在按确认按钮。
     # 以前这一句原样递进 ``confirm_save`` 当 decision，那一步只认得出「是不是驳回」，于是
     # 存下的是 ``clarify_time`` 缓存里那份**改动前**的草稿，回给调用方却是 ``saved`` ——

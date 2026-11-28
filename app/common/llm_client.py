@@ -330,6 +330,49 @@ def worth_fallback(exc: Exception) -> bool:
     return False
 
 
+#: 主档打不通之后先绕开它多久（``LLM_COOLDOWN_SECS``，0 = 不冷却、每条都照今天先试主档）。
+COOLDOWN_DEFAULT_SECS = 60
+#: 模型名 → 冷却到什么时候（单调时钟）。进程内状态，见 :func:`with_fallback` 的注释。
+_cooling_until: dict[str, float] = {}
+
+
+def cooldown_secs() -> int:
+    """冷却窗口取设置中心那一格；读不到（老库还没这一列）就按默认，不能因此不绕主档。"""
+    try:
+        from common import settings
+
+        return int(settings.get_int("LLM_COOLDOWN_SECS"))
+    except Exception:
+        return COOLDOWN_DEFAULT_SECS
+
+
+def cooling(model: str | None) -> bool:
+    """这一档现在该不该绕开。到期顺手把键清掉，不让这张表只涨不落。"""
+    if not model:
+        return False
+    win = cooldown_secs()
+    if win <= 0:
+        return False
+    until = _cooling_until.get(model)
+    if until is None:
+        return False
+    if time.monotonic() >= until:
+        _cooling_until.pop(model, None)
+        return False
+    return True
+
+
+def _mark_cooling(model: str | None) -> None:
+    win = cooldown_secs()
+    if model and win > 0:
+        _cooling_until[model] = time.monotonic() + win
+
+
+def reset_cooldowns() -> None:
+    """清空冷却（测线与后台「换档状态」页用）。"""
+    _cooling_until.clear()
+
+
 async def with_fallback(call, *, model: str | None,
                         backup: str | None) -> tuple[Any, str | None]:
     """主档打不通就换备用档再打一次，返回 ``(结果, 实际出结果的档位)``。
@@ -341,12 +384,21 @@ async def with_fallback(call, *, model: str | None,
 
     备用档留空、与主档同名、或失败不属于换档能治的（:func:`worth_fallback`），原样把
     异常抛出去，让上层按七类码归类。
+
+    11-28 加了一层**冷却**：主档刚被打通过一次「换档能治」的失败，接下来一段时间直接走
+    备用档，不再每一条都先去撞一次已知不通的门（识别链路一条报警 6~9 秒，撞一次主档要
+    多等好几秒，而客户那份测试维度里写的正是「恢复后按策略切回、避免频繁切换」）。冷却
+    是按模型名记的进程内分钟级调度信息，不写库：重启丢掉它无所谓，写进库反而让一次瞬时
+    故障变成整集群的持久状态。到期后自动回到「先试主档」，主档还是不通就再冷却一轮。
     """
+    if backup and backup != model and cooling(model):
+        return await call(model=backup), backup
     try:
         return await call(model=model), model
     except Exception as exc:
         if not backup or backup == model or not worth_fallback(exc):
             raise
+        _mark_cooling(model)
     return await call(model=backup), backup
 
 

@@ -199,6 +199,26 @@ async def latest_by_session(
         )
 
 
+async def count_session_turns(
+    session_id: str, flow_type: str | None = None, tenant_id: str | None = None,
+) -> int:
+    """这个会话里已经说过几句（= 建了几行任务）。配置链路的轮次上限用它判。
+
+    数**行**而不是数「问了几个问题」：一次运行本来就只问一问，跨轮次堆叠才是那种「同一句
+    追问被问第四遍」的情形，而行就是轮次本身。确认屏上按「确认」那一句也算一行 —— 它确实
+    占了一轮。
+    """
+    cond = [FlowTaskRow.session_id == session_id]
+    if flow_type:
+        cond.append(FlowTaskRow.flow_type == flow_type)
+    if tenant_id:
+        cond.append(FlowTaskRow.tenant_id == tenant_id)
+    async with session() as s:
+        return int((await s.execute(
+            select(func.count()).select_from(FlowTaskRow).where(and_(*cond))
+        )).scalar() or 0)
+
+
 async def list_tasks(
     flow_type: str | None = None,
     status: str | None = None,
@@ -1020,6 +1040,51 @@ def _plus(dt, seconds: int):
 # ---------------------------------------------------------------------------
 # 保留窗口：按时间清理（后台「存储」页与 sweeper 共用）
 # ---------------------------------------------------------------------------
+
+async def count_awaiting_before(seconds: int) -> int:
+    """挂起超过这个时长、会被关掉的条数（dry-run 用，不落 UPDATE）。"""
+    cutoff = _plus(utcnow(), -abs(int(seconds)))
+    async with session() as s:
+        return int((await s.execute(
+            select(func.count()).select_from(FlowTaskRow)
+            .where(FlowTaskRow.status == AWAITING,
+                   FlowTaskRow.created_at < cutoff)
+        )).scalar() or 0)
+
+
+async def expire_awaiting(seconds: int, *, batch: int = 200) -> int:
+    """把「等用户回答」等过期的挂起任务关成 canceled，返回关掉的条数。
+
+    为什么这一条要存在：挂起行不占 worker，所以以前谁也不管它 —— ``latest_by_session``
+    只认最近一行是不是 awaiting，于是三天前那句没答完的话会一直占着这个会话，客户三天后
+    再说同一句，续跑的是当初那份草稿（他早换需求了）。关掉之后他再说一句就是新会话。
+
+    只碰 awaiting，不碰 running/pending（那是 worker 的活）；``error`` 那句是给客户看的
+    收口说明，走的是任务详情与后台列表，不进模型也不进日志打印路径。
+    """
+    if seconds <= 0:
+        return 0
+    now = utcnow()
+    cutoff = _plus(now, -abs(int(seconds)))
+    async with session() as s:
+        ids = list((await s.scalars(
+            select(FlowTaskRow.task_id)
+            .where(FlowTaskRow.status == AWAITING, FlowTaskRow.created_at < cutoff)
+            .limit(max(1, int(batch)))
+        )).all())
+        if not ids:
+            return 0
+        await s.execute(
+            update(FlowTaskRow)
+            .where(FlowTaskRow.task_id.in_(ids))
+            .values(status=CANCELED, finished_at=now, updated_at=now,
+                    lease_expires_at=None, processing_node=None,
+                    error=f"{ec.CANCELED}: 这一轮没等到你的回答，先关了；"
+                          f"再说一句会重新起")
+        )
+        await s.commit()
+    return len(ids)
+
 
 async def count_events_before(seconds: int) -> int:
     """将要被清掉的事件行数（dry-run 用，不落 DELETE）。"""

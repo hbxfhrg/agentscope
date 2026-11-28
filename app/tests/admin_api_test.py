@@ -772,6 +772,31 @@ class AdminApiTest(IsolatedAsyncioTestCase):
                                          token=token)).json()["ok"],
                          "单条删除也不能碰 awaiting")
 
+    async def test_stale_awaiting_is_closed_not_dropped(self) -> None:
+        """挂起等过 ``FLOW_AWAIT_EXPIRE_DAYS`` 关成 canceled，不是删行。
+
+        「不占 worker，所以可以等几天」在没有窗口时就变成了「等到天荒地老」：那条挂起行
+        一直占着 session，客户三天后再说同一句话，续跑的是当初那份草稿 —— 他早换需求了。
+        关成终态之后它既不再占会话，也能被终态窗口正常清理，单条删除也允许了。
+        """
+        fid = await self.drive("del-stale", outcome="awaiting")
+        async with task_db.session() as s:
+            row = await s.get(task_db.FlowTaskRow, fid)
+            row.created_at = utcnow() - timedelta(days=4)
+            await s.commit()
+
+        self.assertEqual((await retention.plan())["awaiting_closed"], 1)
+        self.assertEqual((await retention.apply())["awaiting_closed"], 1)
+
+        after = await task_repo.get(fid)
+        self.assertEqual(after.status, task_db.CANCELED)
+        self.assertIn("没等到", after.error or "")
+        self.assertIsNotNone(after, "关的是状态，不是把行删掉 —— 会话史还得查得到")
+        # 已经是终态，单条删除这道门就该放行了
+        token = await self.bootstrapped()
+        self.assertTrue((await self.api("DELETE", f"/api/admin/tasks/{fid}",
+                                        token=token)).json()["ok"])
+
     async def test_delete_needs_the_admin_token(self) -> None:
         fid = await self.drive("del-noauth")
         for kw in ({}, {"token": "forged"}):

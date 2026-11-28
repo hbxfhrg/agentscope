@@ -22,10 +22,29 @@ def _dead_end(usage: dict, ext: dict) -> dict:
     """「这句做不到」那一步的正文：账 + 模型给的两格出路**原样**（清洗前）。
 
     回包只带拼好的那句人话，事后查「为什么这条没给出路」会什么都看不到：分不清是模型
-    没填、还是被形状闸（≤12 字）挡下了。所以这里存清洗前那份，排查时在步骤正文里就能对。
+    没填、还是被形状闸（≤12 字、最多 3 条）挡下了。所以这里存清洗前那份，排查时在步骤
+    正文里就能对。11-28 起 ``nearest`` 可以是一个列表，看板上按顿号连成一格显示。
     """
-    return {**billed(usage), "nearest": str(ext.get("nearest") or ""),
+    raw = ext.get("nearest")
+    if isinstance(raw, list):
+        raw = "、".join(str(x) for x in raw)
+    return {**billed(usage), "nearest": str(raw or ""),
             "gap": str(ext.get("gap") or "")}
+
+
+def _stop_asking(ctx: dict):
+    """问到上限还问不清时该回的那一句；没到上限回 ``None``（照今天继续问）。
+
+    上限判的是会话累计轮数（``ALARM_TURNS_MAX``，由 ``api/intent.py`` 数任务行带进来）。
+    确认屏**不在**这里管：那一屏问的是「按不按保存」，不是「还要问几轮」—— 在它上面收口
+    等于让人永远存不下。
+    """
+    limit = core.turn_limit()
+    if limit <= 0 or int(ctx.get("turn") or 1) <= limit:
+        return None
+    lang = core.lang_of(ctx.get("lang"))
+    return StepResult.fail(f"{ec.NEED_MORE_INFO}: {core.ui_text('ask_stop', lang)}",
+                           valuetype="json", data={"usage": {"calls": 0}})
 
 
 @step(desc="意图理解：问句先答不存 + 能力边界判断 + 结构化抽取")
@@ -46,6 +65,9 @@ async def understand(ctx: dict) -> StepResult:
         # 「货架下面有人能看到吗」这类句子问的是能力，不是在设规则。以前它会被抽成
         # focus_events=[] 然后一路走到「未识别到事件」那句兜底，或者更糟：被复述成
         # 「已设置：货架下面有人能看到时提醒您」。这里当场把答案回出去、一步模型都不打。
+        stopped = _stop_asking(ctx)
+        if stopped is not None:
+            return stopped
         raise FlowSuspend(core.ui_text("ask_capability", lang), options=[core.NO_QUESTION])
     # 确认屏上说的「修改」句子会带着上一份草稿重跑这一步（路由在 ``api/intent.py``）。
     # 没有这一格就是新会话，草稿从默认值起；seed 先过一遍 merge_draft，顺手把老库里
@@ -125,6 +147,9 @@ async def clarify_scope(ctx: dict) -> StepResult:
             return StepResult.success({"draft": draft, "asked": kind, "via": "",
                                        "note": "", "usage": {"calls": 0}},
                                       valuetype="json")
+        stopped = _stop_asking(ctx)
+        if stopped is not None:
+            return stopped
         raise FlowSuspend(question, options=core.ask_options(kind, draft))
     ctx.pop("__decision__", None)  # 已消费，防同次续跑里后面的步骤误读为已确认
     answer = str(decision)
@@ -196,6 +221,9 @@ async def clarify_time(ctx: dict) -> StepResult:
                                    "usage": {"calls": 0}}, valuetype="json")
     decision = ctx.get("__decision__")
     if decision is None:
+        stopped = _stop_asking(ctx)
+        if stopped is not None:
+            return stopped
         raise FlowSuspend(core.ui_text("ask_time", core.lang_of(ctx.get("lang"))),
                           options=["全天（每天24小时）", "晚上10点到早上8点"])
     ctx.pop("__decision__", None)  # 已消费，防同次续跑中 confirm_save 误读为已确认

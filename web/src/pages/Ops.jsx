@@ -475,7 +475,9 @@ export default function OpsPage({ role = "admin" }) {
                 <KV k="事件窗口" v={`${((p.windows?.events_secs ?? 0) / 86400).toFixed(1)} 天`} />
                 <KV k="正文窗口" v={`${p.windows?.steps_secs ? p.windows.steps_secs / 86400 : 0} 天`} />
                 <KV k="任务窗口" v={`${p.windows?.tasks_secs ? p.windows.tasks_secs / 86400 : 0} 天`} />
+                <KV k="挂起等待" v={`${p.windows?.await_secs ? p.windows.await_secs / 86400 : 0} 天（超期关成已取消）`} />
                 <div style={{ height: 1, background: C.line, margin: "8px 0" }} />
+                <KV k="将关挂起" v={`${p.awaiting_closed ?? 0} 条`} />
                 <KV k="将删任务" v={`${p.tasks ?? retention.tasks ?? 0} 条（连带步骤 ${p.task_steps ?? 0}、事件 ${p.task_events ?? 0}）`} />
                 <KV k="将删步骤行" v={`${p.steps_rows ?? 0} 行`} />
                 <KV k="将删事件行" v={`${p.events_rows ?? 0} 行`} />

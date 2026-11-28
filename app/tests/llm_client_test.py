@@ -569,5 +569,85 @@ class ModelJsonTest(IsolatedAsyncioTestCase):
         self.assertIn("DASHSCOPE_API_KEY", out["error"])
 
 
+class CooldownTest(IsolatedAsyncioTestCase):
+    """主档在故障里时不再每条都去撞一次（``LLM_COOLDOWN_SECS``，11-28 加）。
+
+    判据四条：撞一次就记冷却、冷却期内直接走备用、到期回到先试主档、没配备用档时**照旧**
+    每次试主档（没有别处可去，绕开等于把调用打死）。
+    """
+
+    async def asyncSetUp(self) -> None:
+        ll.reset_cooldowns()
+        self.addCleanup(ll.reset_cooldowns)
+
+    @staticmethod
+    def _down_on_main():
+        seen: list[str] = []
+
+        async def call(*, model):
+            seen.append(model)
+            if model == "main":
+                raise httpx.ConnectError("connection refused")
+            return "ok"
+
+        return call, seen
+
+    async def test_one_failure_starts_a_cooldown(self) -> None:
+        call, seen = self._down_on_main()
+        with mock.patch.object(ll, "cooldown_secs", return_value=60):
+            out, used = await ll.with_fallback(call, model="main", backup="bak")
+        self.assertEqual((out, used), ("ok", "bak"))
+        self.assertEqual(seen, ["main", "bak"], "第一次仍然是先撞主档再换")
+        self.assertTrue(ll.cooling("main"))
+
+    async def test_while_cooling_the_primary_is_not_tried(self) -> None:
+        call, seen = self._down_on_main()
+        with mock.patch.object(ll, "cooldown_secs", return_value=60):
+            await ll.with_fallback(call, model="main", backup="bak")
+            seen.clear()
+            _out, used = await ll.with_fallback(call, model="main", backup="bak")
+        self.assertEqual(used, "bak")
+        self.assertEqual(seen, ["bak"], "冷却期内不该再撞已知不通的主档")
+
+    async def test_the_window_expires_and_primary_gets_another_try(self) -> None:
+        """恢复机制就是「到期先试主档」：主档好了自然切回，坏了再冷却一轮，不需要探活。"""
+        call, seen = self._down_on_main()
+        with mock.patch.object(ll, "cooldown_secs", return_value=60):
+            await ll.with_fallback(call, model="main", backup="bak")
+            # 把冷却推到已经过期
+            ll._cooling_until["main"] = 0.0
+            seen.clear()
+            await ll.with_fallback(call, model="main", backup="bak")
+        self.assertEqual(seen, ["main", "bak"], "到期后又要先试一次主档")
+
+    async def test_zero_window_keeps_today_behaviour(self) -> None:
+        """这格设 0 = 不冷却（每条都先试主档），留给业务当退路。"""
+        call, seen = self._down_on_main()
+        with mock.patch.object(ll, "cooldown_secs", return_value=0):
+            for _ in range(3):
+                await ll.with_fallback(call, model="main", backup="bak")
+        self.assertEqual(seen, ["main", "bak"] * 3)
+        self.assertFalse(ll.cooling("main"))
+
+    async def test_without_a_backup_the_primary_is_always_tried(self) -> None:
+        """没备用档可去时绕开主档等于把这条调用打死 —— 冷却只在看别处有用。"""
+        call, seen = self._down_on_main()
+        with mock.patch.object(ll, "cooldown_secs", return_value=60):
+            for _ in range(2):
+                with self.assertRaises(httpx.ConnectError):
+                    await ll.with_fallback(call, model="main", backup=None)
+        self.assertEqual(seen, ["main", "main"])
+
+    async def test_only_fallback_worth_failures_cool_the_model(self) -> None:
+        """入参写错(400)不换档也不冷却：那件事换模型、等一会儿都不会自己变好。"""
+        async def bad_request(*, model):
+            raise ValueError("入参不符合约定")
+
+        with mock.patch.object(ll, "cooldown_secs", return_value=60):
+            with self.assertRaises(ValueError):
+                await ll.with_fallback(bad_request, model="main", backup="bak")
+        self.assertFalse(ll.cooling("main"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

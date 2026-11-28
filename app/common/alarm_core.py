@@ -637,7 +637,7 @@ def _line_ok(text, lang: str, want: set[tuple[int, int]], source: str,
         if not name and text.strip() == str(source or "").strip():
             return "与原文一字未改"
         if not _clocks_match(text, want):
-            return f"钟点与 config 不一致 {sorted(_clock_pairs(text))} ∉ {sorted(want)}"
+            return f"钟点与 config 不一致 {sorted(_clock_pairs(text))} 不属于 {sorted(want)}"
         return ""
     if lang not in HAN_OK_LANGS and "han" in kinds and not (quote and set(allow) - {"latin"}):
         return "出现中文"          # 汉字单独一句：日志里这两种说法要能分开看
@@ -659,7 +659,7 @@ def _line_ok(text, lang: str, want: set[tuple[int, int]], source: str,
         # 非汉字语言仍然由上面那条「出现中文」挡住没翻的。
         return "与原文一字未改"
     if not _clocks_match(text, want):
-        return f"钟点与 config 不一致 {sorted(_clock_pairs(text))} ∉ {sorted(want)}"
+        return f"钟点与 config 不一致 {sorted(_clock_pairs(text))} 不属于 {sorted(want)}"
     return ""
 
 

@@ -608,8 +608,25 @@ def _tr_clocks(cfg: dict) -> set[tuple[int, int]]:
     return out
 
 
+def _han_runs(text) -> list[str]:
+    return re.findall(r"[\u4e00-\u9fff]+", str(text or ""))
+
+
+def _stray_han(text, allow_han: set[str] | None) -> str:
+    """外语译文里**不属于取值清单**的汉字片段，用 ``/`` 连起来；干净就回空串。
+
+    11-28 ECS 实测撞出来的：泰语那句翻成「ตรงกับการแจ้งเตือน重点关注」——
+    ``重点关注`` 是我方自己的术语，模型把它原样留在泰文里。那不是「引用用户写的规则名」，
+    是没翻完。所以 ``quote=True`` 那一路不能只判「有没有本屏文字」（半生不熟的一句也能过），
+    还要判「句里的汉字是不是就那么几个允许的取值」——依据归代码核，语义归模型判，同一条口径。
+    """
+    allowed = allow_han or set()
+    return "/".join(r for r in _han_runs(text) if r not in allowed)
+
+
 def _line_ok(text, lang: str, want: set[tuple[int, int]], source: str,
-             *, name: bool = False, quote: bool = False) -> str:
+             *, name: bool = False, quote: bool = False,
+             allow_han: set[str] | None = None) -> str:
     """这一句能不能发给客户。
 
     清单外的码（``LANG_WRITING`` 里没有）不校验「用的是什么文字」—— 我们不知道该拿哪把尺子，
@@ -624,6 +641,12 @@ def _line_ok(text, lang: str, want: set[tuple[int, int]], source: str,
     if "```" in text or "<|" in text:
         return "带代码块或控制标记"
     kinds = _script_kinds(text)
+    if quote and lang not in HAN_OK_LANGS:
+        # 外语屏上允许留下的汉字只有：用户自己写的规则名、画面报告过的标签、客户圈的块名
+        # （都在这条任务的取值里，见 :func:`localize_screen` 算的那份 allow_han）
+        stray = _stray_han(text, allow_han)
+        if stray:
+            return f"汉字不属于取值：{stray[:40]}"
     known = lang in LANG_WRITING
     allow = LANG_WRITING.get(lang, ((), ""))[0]
     if not kinds:
@@ -742,6 +765,12 @@ async def localize_screen(payload: dict, lang: str, *, usage_out: dict | None = 
     # 钟点那份在调用入参里，所以给它留一个显式入口（11-26 加）。
     cfg = config if config is not None else (payload.get("config") or {})
     want = _tr_clocks(cfg)
+    # 归因句里可以合法留下的汉字：用户自己写的规则名（focus/mute 收的就是原话）、画面报告过
+    # 的标签、客户自己圈的块名。外语屏上出现别的汉字，就是没翻完（见 :func:`_stray_han`）。
+    allow_han = {str(x) for x in (
+        list(payload.get("focus_hit") or []) + list(payload.get("mute_hit") or [])
+        + list(payload.get("detected_events") or [])
+        + list(((payload.get("region_check") or {}).get("names")) or [])) if x}
     allow, name = LANG_WRITING.get(code, ((), code))
     label = name or lang_label(code)
     system = ap.LOCALIZE_SYSTEM.replace(
@@ -785,7 +814,8 @@ async def localize_screen(payload: dict, lang: str, *, usage_out: dict | None = 
             return out if attempt == 2 else payload
         prev = got
         out, dropped = _apply_lines(out, got, lines, code, want,
-                                    reply_was_confirm=reply_was_confirm)
+                                    reply_was_confirm=reply_was_confirm,
+                                    allow_han=allow_han)
         if not dropped:
             break
 
@@ -793,7 +823,8 @@ async def localize_screen(payload: dict, lang: str, *, usage_out: dict | None = 
 
 
 def _apply_lines(out: dict, got: dict, lines: dict, code: str,
-                 want: set[tuple[int, int]], *, reply_was_confirm: bool = False
+                 want: set[tuple[int, int]], *, reply_was_confirm: bool = False,
+                 allow_han: set[str] | None = None
                  ) -> tuple[dict, list[str]]:
     """把模型那一份答案逐格过闸，能发的发、不能发的记原因。返回（新 payload，回落清单）。
 
@@ -808,7 +839,8 @@ def _apply_lines(out: dict, got: dict, lines: dict, code: str,
             continue
         # 归因句里念的是用户自己写的规则原文，允许那一截是汉字（判据见 :func:`_line_ok`）
         why = _line_ok(got.get(key), code, want, src,
-                       quote=(key == "business_reason"))
+                       quote=(key == "business_reason"),
+                       allow_han=allow_han if key == "business_reason" else None)
         if why:
             dropped.append(f"{key}:{why}")
         else:

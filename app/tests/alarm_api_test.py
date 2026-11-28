@@ -3548,6 +3548,35 @@ class RecognizeLocalizeTest(_AlarmBase):
         self.assertNotIn("12:00", reason, "模型自己补的钟点不许留在屏上")
 
 
+    async def test_a_half_translated_line_is_refused(self) -> None:
+        """翻了一半的译文不许发：汉字只允许是用户自己写的规则名或画面报告过的标签。
+
+        11-28 在 ECS 上实测撞到的原句：``ตรงกับการแจ้งเตือน重点关注``——
+        ``重点关注`` 是我方术语，不是引用，属于没翻完。整句退回英文底稿，比发一句
+        泰文里嵌着一个没人解释过的中文词强。
+        """
+        self.script_vl(_perception_json())
+        self.script_chat(json.dumps(
+            {"business_reason": "ตรงกับการแจ้งเตือน重点关注: 人员进入 "
+                                "(อ้างอิงจาก: การปรากฏตัวของบุคคล)",
+             "names_display": ["คนเข้าร้าน", "ร้านค้า"]}, ensure_ascii=False))
+        data = await self._recognize(lang="th", tag="stray")
+        self.assertIn("Matched watch events", data["business_reason"])
+        self.assertNotIn("แจ้งเตือน", data["business_reason"], "回落就不该留下那句半生不熟的")
+
+    async def test_quoting_the_users_own_rule_name_is_allowed(self) -> None:
+        """同一个位置换成用户自己写的那条规则名（在取值清单里），就该收下。"""
+        self.script_vl(_perception_json())
+        self.script_chat(json.dumps(
+            {"business_reason": "ตรงกับเหตุการณ์เฝ้าระวัง: 人员进入 "
+                                "(อ้างอิงจากรูปภาพหนึ่งเฟรม)",
+             "names_display": ["คนเข้าร้าน", "ร้านค้า"]}, ensure_ascii=False))
+        data = await self._recognize(lang="th", tag="quote-ok")
+        self.assertIn("ตรงกับเหตุการณ์เฝ้าระวัง", data["business_reason"])
+        self.assertIn("人员进入", data["business_reason"], "用户写的那条原话该照留")
+
+
+
 class WatchTargetsTest(_AlarmBase):
     """点名要坐标（宏视 11-27：「画框，要有指定对象才出对象坐标的功能」）。
 

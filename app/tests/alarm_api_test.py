@@ -705,9 +705,11 @@ class RecognizeContractTest(_AlarmBase):
         # 所以期望集合要把它剔掉 —— 而不是让代码在中文场景下也吐一个空 dict。
         # 带 lang 时它长什么样，钉在 alarm_lang_test.RecognizeDisplayApiTest。
         # 区域那三格同理是「带了 config.regions 才出现」（11-25 加），这一条没带区域。
+        # watch_targets 同理是「带了 config.watch_objects 才出现」（11-27 加），这一条没点名。
         # 通用规矩就一条：**条件出现的格子必须在这里显式减掉**，不能靠代码补空值来凑齐键集 ——
         # 凑齐的那一格会让下游以为「有这格、值是空」，而事实是「这次没配」。
-        conditional = {"display", "events_in_region", "events_outside_region", "region_check"}
+        conditional = {"display", "events_in_region", "events_outside_region",
+                       "region_check", "watch_targets"}
         base = declared - conditional
         self.assertEqual(set(data), base | {"task_id", "elapsed_ms", "usage",
                                            "queue_pending", "queue_running", "throttle"})
@@ -1155,6 +1157,70 @@ class RecognizeContractTest(_AlarmBase):
             "image_url": "http://img/11.jpg", "event_id": "ev-badbox",
             "config": {"focus_events": ["人员进入"]}}))
         self.assertEqual([t["label"] for t in data["targets"]], ["车"])
+
+    async def test_base_category_is_returned_per_target(self) -> None:
+        """宏视 11-27 要「基础标签与自定义标签分开」：每个目标多两格 ``base``/``base_code``。
+
+        值域锁死成他们那八个（人/车/宠/包裹/车牌/火焰/烟雾/无）—— 这一格是下游决定画不画框
+        的开关，开关有两套写法就等于没有开关。``label`` 不改写：白色SUV 还是白色SUV。
+        """
+        self.script_vl(_perception_json(targets=[
+            {"label": "白色SUV", "base": "车", "bbox": [0.1, 0.1, 0.4, 0.5], "confidence": 0.9},
+            {"label": "车牌特写", "base": "车牌", "bbox": [0.5, 0.5, 0.7, 0.6], "confidence": 0.7},
+        ]))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/base1.jpg", "event_id": "ev-base1",
+            "config": {"focus_events": ["人员进入"]}}))
+        self.assertEqual([(t["label"], t["base"], t["base_code"]) for t in data["targets"]],
+                         [("白色SUV", "车", "Vehicle"), ("车牌特写", "车牌", "License")])
+
+    async def test_an_unknown_base_falls_back_to_none_not_to_a_guess(self) -> None:
+        """模型给了值域外的类别：落「无」，不替它挑一个相近的 —— 挑错对方就照着画框。"""
+        self.script_vl(_perception_json(targets=[
+            {"label": "增氧机", "base": "设备", "bbox": [0.1, 0.1, 0.4, 0.5], "confidence": 0.9},
+        ]))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/base2.jpg", "event_id": "ev-base2"}))
+        self.assertEqual([(data["targets"][0]["base"], data["targets"][0]["base_code"])],
+                         [("无", "None")])
+
+    async def test_a_missing_base_is_derived_from_the_label_word(self) -> None:
+        """模型没答 base（旧版正文、漏答）：按词根降级判，历史任务行重跑也是同一个形状。
+
+        降级那一刀**会判错复合说法**：「骑电动车的人」里「电动车」排在「人」前面，落的是
+        ``车``。这是不重跑模型就能给历史数据补上类别的代价 —— 权威来源始终是模型给的
+        ``base``，词根只是兜底，所以测线把这个已知偏差钉住而不是藏起来。
+        """
+        self.script_vl(_perception_json(targets=[
+            {"label": "金毛犬", "bbox": [0.1, 0.1, 0.3, 0.4], "confidence": 0.8},
+            {"label": "骑电动车的人", "bbox": [0.4, 0.2, 0.6, 0.9], "confidence": 0.8},
+            {"label": "纸箱货物", "bbox": [0.7, 0.7, 0.9, 0.95], "confidence": 0.6},
+            {"label": "一棵树", "bbox": [0.05, 0.05, 0.1, 0.1], "confidence": 0.4},
+        ]))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/base3.jpg", "event_id": "ev-base3"}))
+        self.assertEqual([t["base"] for t in data["targets"]], ["宠", "车", "包裹", "无"])
+
+    async def test_unit_bbox_keeps_enough_digits_for_their_pixel_formula(self) -> None:
+        """宏视的换算是 ``round(xmin × W / 1000)``，其中 ``xmin`` 是 **0~1000** 那一套。
+
+        我们出口给的是 0~1，所以对方要先乘 1000 再套他的式子。4 位小数（改造前）在乘 1000
+        之后最多差 0.05 像素、6 位是 0.0005 像素 —— 这一条钉的就是那位数字够不够他用。
+        """
+        self.script_vl(_perception_json(targets=[
+            {"label": "人", "bbox": [123, 456, 789, 999], "confidence": 0.9}]))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/base4.jpg", "event_id": "ev-base4"}))
+        box = data["targets"][0]["bbox"]
+        self.assertEqual(box, [0.123, 0.456, 0.789, 0.999])
+        thousand = [round(v * 1000) for v in box]          # 换回他那套 0~1000
+        self.assertEqual(thousand, [123, 456, 789, 999])
+        self.assertEqual([round(thousand[0] * 3000 / 1000), round(thousand[1] * 2000 / 1000),
+                          round(thousand[2] * 3000 / 1000), round(thousand[3] * 2000 / 1000)],
+                         [369, 912, 2367, 1998])
+        self.assertEqual([round(thousand[0] * 1920 / 1000), round(thousand[1] * 1080 / 1000),
+                          round(thousand[2] * 1920 / 1000), round(thousand[3] * 1080 / 1000)],
+                         [236, 492, 1515, 1079])
 
     async def test_new_event_labels_pass_through(self) -> None:
         """模型回了清单外的事件（「有人跌倒」）照原样发出去 —— 11-23 起不再有削减这一手。
@@ -3444,6 +3510,95 @@ class RecognizeLocalizeTest(_AlarmBase):
         self.assertIn("08:00", reason)
         self.assertIn("next day", reason, "跨天必须说破，和中文那句同一把尺子")
         self.assertNotIn("12:00", reason, "模型自己补的钟点不许留在屏上")
+
+
+class WatchTargetsTest(_AlarmBase):
+    """点名要坐标（宏视 11-27：「画框，要有指定对象才出对象坐标的功能」）。
+
+    判据三条：**按客户自己写的说法回**（不改写，否则他下游的键对不上）、**没认出来就整条
+    不出现**（不是回一个空框让人照着画）、**没点名的请求一分不多花**（那段附加句不拼进去）。
+    坐标不另起一套口径：框是从 ``targets[].bbox`` 现取的，和 ``config.regions`` 同一把尺子。
+    """
+
+    _TARGETS = [{"label": "骑电动车的人", "base": "车", "base_code": "Vehicle",
+                 "bbox": [0.10, 0.20, 0.40, 0.90], "confidence": 0.9},
+                {"label": "行人", "base": "人", "base_code": "Person",
+                 "bbox": [0.60, 0.30, 0.80, 0.85], "confidence": 0.8}]
+
+    def _reply(self, attr):
+        return _perception_json(detected_events=["人员出现", "电动车骑行"],
+                                targets=list(self._TARGETS),
+                                **({"watch_targets": attr} if attr is not None else {}))
+
+    async def _run(self, watch, attr):
+        self.script_vl(self._reply(attr))
+        cfg = {"focus_events": ["人员出现"]}
+        if watch is not None:
+            cfg["watch_objects"] = watch
+        return self.body_of(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img.invalid/w.jpg",
+            "event_id": "wt-" + str(abs(hash((str(watch), str(attr)))) % 99999),
+            "captured_at": "2026-11-27T10:00:00+08:00", "config": cfg}))
+
+    async def test_a_named_object_comes_back_with_its_boxes(self) -> None:
+        body = await self._run(["电动车"], {"电动车": [0]})
+        self.assertTrue(body["ok"], body)
+        got = body["data"]["watch_targets"]
+        self.assertEqual([(g["name"], [t["bbox"] for t in g["targets"]]) for g in got],
+                         [("电动车", [[0.10, 0.20, 0.40, 0.90]])])
+        # 基础类别跟着一起回来：他按类别决定画不画，不用再去比 label 的写法
+        self.assertEqual(got[0]["targets"][0]["base_code"], "Vehicle")
+
+    async def test_an_object_the_frame_did_not_show_is_absent_not_empty(self) -> None:
+        """名单里有、画面里没有：那一整条不出现。空框会被照着画出一个不存在的目标。"""
+        body = await self._run(["电动车", "火焰"], {"电动车": [0]})
+        names = [g["name"] for g in body["data"]["watch_targets"]]
+        self.assertEqual(names, ["电动车"], "没认出来的说法不该占一条")
+
+    async def test_a_made_up_name_or_a_bad_index_is_dropped(self) -> None:
+        """名单外的键（模型自己加的）与越界下标都不许把框发出去 —— 和区域归属同一把尺子。"""
+        body = await self._run(["电动车"], {"电动车": [0, 9], "未知物体": [1]})
+        got = body["data"]["watch_targets"]
+        self.assertEqual([(g["name"], len(g["targets"])) for g in got], [("电动车", 1)])
+
+    async def test_nothing_named_adds_no_field_and_no_prompt(self) -> None:
+        """没点名：出口不多一格，提示词里那段附加句也不拼（没点的流量一分不多花）。"""
+        seen = []
+
+        async def spy(system, user, image_url, **kw):
+            seen.append(user)
+            return self._reply(None)
+
+        with mock.patch("common.alarm_core.vl_completion", new=spy):
+            for watch in (None, ["电动车"]):
+                cfg = {"focus_events": ["人员出现"]}
+                if watch:
+                    cfg["watch_objects"] = watch
+                await self.client.post("/api/ai/recognize", json={
+                    "image_url": "http://img.invalid/w2.jpg",
+                    "event_id": "wt-note-" + str(len(seen)), "config": cfg})
+        self.assertNotIn("watch_targets", seen[0], "没点名也追加了那段附加句")
+        self.assertIn("watch_targets", seen[1])
+        self.assertIn("电动车", seen[1], "名单没传给模型")
+        self.assertIn("你不要另外输出任何坐标数字", seen[1], "又让模型自己报坐标了")
+
+    async def test_an_over_long_name_is_refused_not_silently_cut(self) -> None:
+        """形状闸门与事件标签同一把尺子；超条数是当场拒（400 + 信封），不是悄悄丢掉最后几条。"""
+        resp = await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img.invalid/w3.jpg", "event_id": "wt-shape",
+            "config": {"watch_objects": ["门口停着的那辆红色的三轮电动货车带篷的"]}})
+        self.assertEqual(resp.status_code, 400, resp.text[:200])
+        body = resp.json()
+        self.assertFalse(body["ok"], body)
+        self.assertIn("watch_objects", str(body), "拒的原因没指到那一格，客户要猜半天")
+
+    async def test_the_field_is_conditional_in_the_contract(self) -> None:
+        """带了点名的请求，出口键集 = 声明的契约 + 那几格计量；没带时 watch_targets 不出现。"""
+        from flows import FLOW_REGISTRY
+        declared = set(FLOW_REGISTRY["alarm_recognize"]["output"]["fields"])
+        self.assertIn("watch_targets", declared, "契约声明里没这一格，查询口与回调会把它剔掉")
+        body = await self._run(["电动车"], {"电动车": [0]})
+        self.assertIn("watch_targets", body["data"])
 
 
 if __name__ == "__main__":

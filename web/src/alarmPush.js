@@ -19,6 +19,8 @@ export function alarmConfigPayload(config) {
     // 忘了带，用户那一项设置就在页面里静默消失了（这条测线 test_sim_page_sends_every_config_field
     // 钉的就是这个）。
     regions: c.regions || null,
+    // 点名要坐标：同样「键必须带」，否则后端多出来的这一格在页面上静默消失。
+    watch_objects: c.watch_objects || null,
   };
 }
 

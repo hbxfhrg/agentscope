@@ -39,6 +39,8 @@ FLOW_META = {
             # 区域那三格只在请求带了 config.regions 时出现（出口按「没有这键就跳过」处理，
             # 没带区域的调用方读到的字段集合一格不变）。判据与三态口径见 alarm_core.match。
             "events_in_region", "events_outside_region", "region_check",
+            # 同理，只在请求带了 config.watch_objects 时出现：按客户自己写的说法回目标框。
+            "watch_targets",
             "summary", "rationale", "business_reason",
             "time_in_range", "suggest_alarm",
             "image_width", "image_height",

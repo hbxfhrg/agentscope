@@ -176,7 +176,9 @@ async def perceive_image(ctx: dict) -> StepResult:
                                   rules=cfg,
                                   # 带了几何区域再多要一层「事件 ↔ 目标下标」，
                                   # 区域结论由代码算（见 core.match 与 region_events_note）
-                                  regions=cfg.get("regions") or None, **llm)
+                                  regions=cfg.get("regions") or None,
+                                  # 点名要坐标同理：多要一层「说法 ↔ 下标」，框由代码现取
+                                  watch=cfg.get("watch_objects") or None, **llm)
     except ec.AlarmError as e:
         # 三次都没出合规结果 = 三次真打了模型。桶在调用方手里，异常照样把钱留在原地。
         return StepResult.fail(e.as_text(), valuetype="json", data=billed(usage))

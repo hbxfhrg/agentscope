@@ -129,6 +129,35 @@ def supported_events() -> list[str]:
     return _boundary_list("ALARM_EVENTS", SUPPORTED_EVENTS)
 
 
+#: 基础物体类别（宏视 11-27 给的清单：人/车/宠/包裹/车牌/火焰/烟雾/无）。
+#: 这一层和事件标签那两层不一样：**值域收回**，只有这八个 —— 它不是给人读的说法，
+#: 而是下游按类别决定画不画框的开关；开关有两套写法就等于没有开关。
+TARGET_BASE = {
+    "人": "Person", "车": "Vehicle", "宠": "Pet", "包裹": "Package",
+    "车牌": "License", "火焰": "Fire", "烟雾": "Smoke", "无": "None",
+}
+
+#: 模型没给 ``base`` 时的兜底词根（历史任务行、漏答、以及「白色SUV」这种只写了细节层的）。
+#: 只作降级用：认不出就落「无」，不猜 —— 猜错的那一格下游会照着画框。
+_BASE_FALLBACK = (("车牌", "车牌"), ("烟雾", "烟雾"), ("火焰", "火焰"), ("火", "火焰"),
+                  ("烟", "烟雾"), ("包裹", "包裹"), ("货物", "包裹"), ("纸箱", "包裹"),
+                  ("猫", "宠"), ("狗", "宠"), ("犬", "宠"), ("宠物", "宠"),
+                  ("电动车", "车"), ("摩托", "车"), ("三轮", "车"), ("车", "车"),
+                  ("人", "人"))
+
+
+def target_base_of(raw_base: Any, label: str) -> tuple[str, str]:
+    """一个目标 → ``(基础类别中文, 对外码)``；两格都认不出回 ``("无", "None")``。"""
+    base = str(raw_base or "").strip()
+    if base in TARGET_BASE:
+        return base, TARGET_BASE[base]
+    text = str(label or "")
+    for word, cat in _BASE_FALLBACK:
+        if word in text:
+            return cat, TARGET_BASE[cat]
+    return "无", "None"
+
+
 def supported_scenes() -> list[str]:
     return _boundary_list("ALARM_SCENES", SUPPORTED_SCENES)
 
@@ -2174,6 +2203,10 @@ def bbox_to_unit(bbox) -> list[float] | None:
     感知里的目标框和配置页里的候选区域框吃同一把尺子：模型给 0~1 小数照收，给 Qwen-VL
     原生的 0~1000 相对坐标除以 1000，其余（负数、x1≥x2、超出 1000、不是四个数）一律丢弃。
     两处各写一份的话，「区域框」这条新链很容易只认 0~1，撞上原生坐标就整批被剔空。
+
+    留 6 位小数（11-27 从 4 位改过来）：宏视按 ``round(x × W / 1000)`` 换像素，4 位精度
+    每格最多差 0.00005，摊到 3000 宽的图上是 0.15 像素 —— 一像素以内本来就不该重画，
+    但没必要让对方对着我们的数字再补一位。
     """
     if not (isinstance(bbox, list) and len(bbox) == 4
             and all(isinstance(v, (int, float)) and v >= 0 for v in bbox)
@@ -2184,7 +2217,7 @@ def bbox_to_unit(bbox) -> list[float] | None:
         if not all(v <= 1000 for v in vals):
             return None
         vals = [v / 1000 for v in vals]
-    return [round(v, 4) for v in vals]
+    return [round(v, 6) for v in vals]
 
 
 #: 一次感知最多收多少条命中判定（关注 + 勿扰两边各 20 项，再加余量；超出的按模型输出顺序丢）。
@@ -2222,21 +2255,28 @@ def _clean_rule_hits(raw, detected: list[str]) -> list[dict]:
     return out
 
 
-def _clean_event_targets(raw, detected: list[str], n_targets: int) -> dict:
-    """洗「事件 → 目标下标」：键必须逐字是 detected_events 里那个词，下标必须在范围内。
+def _clean_targets_attr(raw, allowed: set[str], n_targets: int,
+                        *, strict_keys: bool = False) -> dict:
+    """洗「说法 → 目标下标」：键必须在 ``allowed`` 里、下标必须在范围内。
 
-    这一格唯一的用处是让代码拿目标框去算「这条事件落在区域内没有」。所以两种脏数据必须当场
-    剔掉，不能留：键是编出来的事件（那会凭空多出一条没报告过的结论）、下标越界
-    （``validate_perception`` 会把 0~1000 那种相对坐标也当成数，越界一个就指到别的目标上）。
-    剔掉的方向是**判不了**，不是「不算发生」——和 ``time_in_range`` 的三态同一条规矩。
+    两条链路共用这一把尺子：
+
+    * ``event_targets``（配了几何区域时）：``allowed`` 是清洗后的 ``detected_events``，
+      键要先过 :func:`norm_label` —— 模型给的事件写法和报告里那条可能差个空格；
+    * ``watch_targets``（点名要坐标时）：``allowed`` 是**调用方给的名单**，逐字比 ——
+      这一格的用途是把框交回给念着那个名字的人，改写一次就对不上他下游的键。
+
+    两种脏数据必须当场剔掉，不能留：键是编出来的（那会凭空多出一条没报告过的结论、或者
+    一个客户没要的框）、下标越界（``validate_perception`` 会把 0~1000 那种相对坐标也当成数，
+    越界一个就指到别的目标上）。剔掉的方向是**判不了**，不是「没有」——
+    和 ``time_in_range`` 的三态同一条规矩。
     """
     if not isinstance(raw, dict):
         return {}
-    known = set(detected)
     out: dict[str, list[int]] = {}
     for key, idx in raw.items():
-        word = norm_label(key)
-        if word not in known or not isinstance(idx, list):
+        word = str(key or "") if strict_keys else norm_label(key)
+        if word not in allowed or not isinstance(idx, list):
             continue
         good = [i for i in idx if isinstance(i, int) and not isinstance(i, bool)
                 and 0 <= i < n_targets]
@@ -2246,7 +2286,7 @@ def _clean_event_targets(raw, detected: list[str], n_targets: int) -> dict:
     return out
 
 
-def validate_perception(d) -> dict:
+def validate_perception(d, *, watch: list[str] | None = None) -> dict:
     """校验并清洗感知输出（含 0~1000 相对坐标自动归一化）。
 
     模型真实输出和「模拟页」提交的替身都走这一把尺子。11-23 起**事件标签不再比清单**：
@@ -2295,7 +2335,9 @@ def validate_perception(d) -> dict:
         conf = t.get("confidence", 0.5)
         if isinstance(conf, (int, float)) and conf > 1:
             conf = conf / 1000 if conf <= 1000 else 0.5
+        base_cn, base_code = target_base_of(t.get("base"), t.get("label", ""))
         targets.append({"label": str(t.get("label", "")),
+                        "base": base_cn, "base_code": base_code,
                         "bbox": vals,
                         "confidence": round(float(conf), 4) if 0 <= conf <= 1 else 0.5})
     d["targets"] = targets
@@ -2303,11 +2345,20 @@ def validate_perception(d) -> dict:
     # 洗完全空就**不写这一格**：替身剧本的正文本来没有它，凭空补一个空 dict 会让
     # 「剧本正文本身就是合规输出」那条测线报红 —— 这条昨天在 rule_hits 上刚踩过一次，
     # 今天同一个错在第二格上重犯，说明「没有就不给」得写成一条通用规矩而不是逐格记得。
-    targets_attr = _clean_event_targets(d.get("event_targets"), kept, len(targets))
+    targets_attr = _clean_targets_attr(d.get("event_targets"), set(kept), len(targets))
     if targets_attr:
         d["event_targets"] = targets_attr
     else:
         d.pop("event_targets", None)
+    # 点名要坐标那一格（只有请求带了 config.watch_objects 时模型才会给）：名单外的键整条剔掉，
+    # 不替客户凑一个他没要的框。同样「没有就不给」，替身剧本与没点名的请求都不带这格。
+    watch_attr = _clean_targets_attr(d.get("watch_targets"),
+                                     {str(w or "") for w in (watch or [])},
+                                     len(targets), strict_keys=True)
+    if watch_attr:
+        d["watch_targets"] = watch_attr
+    else:
+        d.pop("watch_targets", None)
     d["has_valuable_target"] = bool(d.get("has_valuable_target"))
     if not isinstance(d.get("summary"), str) or not d.get("summary"):
         raise ec.AlarmError(ec.FIELD_MISSING, "感知结果缺必要字段 summary")
@@ -2354,7 +2405,8 @@ async def perceive(image_url: str, region: str | None = None,
                    fallback: str | None = None,
                    usage_out: dict | None = None,
                    rules: dict | None = None,
-                   regions: list[dict] | None = None) -> dict:
+                   regions: list[dict] | None = None,
+                   watch: list[str] | None = None) -> dict:
     """视觉感知：报警抓图 → 场景/事件/目标归一化坐标。非法输出回灌重试 3 次。
 
     抛 :class:`common.error_codes.AlarmError`：调用方的异常一类归一类（超时、下载不到图、
@@ -2401,6 +2453,12 @@ async def perceive(image_url: str, region: str | None = None,
         if brief:
             user += "\n" + ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "region_events_note",
                                    regions=json.dumps(brief, ensure_ascii=False))
+    # 点名要坐标：客户念着哪个说法，就得按那个说法原样把框还给他（键逐字比，不改写）。
+    # 只在这一次调用里多要一格下标，不另起一次模型请求；没点名的流量一分不多花。
+    names = [str(w or "").strip() for w in (watch or []) if str(w or "").strip()]
+    if names:
+        user += "\n" + ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "watch_targets_note",
+                               watch=json.dumps(names, ensure_ascii=False))
     # 取图统一在我方这一侧完成：甲方给的是 OSS 内网端点的预签名地址，阿里云的抓取服务
     # 不在他们的 VPC 里，把地址原样递过去必然取不到（11-20 实测：同地域 ECS 0.006 秒拿到
     # 403、公网侧连接超时）。下载只做一次，回灌重试与换备用档都复用这一份字节。
@@ -2424,7 +2482,7 @@ async def perceive(image_url: str, region: str | None = None,
             last = ec.AlarmError(ec.AI_PARSE_FAILED, f"模型返回的不是 JSON（{e}）")
         else:
             try:
-                p = validate_perception(data)
+                p = validate_perception(data, watch=watch)
             except ec.AlarmError as e:
                 last = e
             else:
@@ -2902,6 +2960,24 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
         out["events_in_region"] = region_check["events_in"]
         out["events_outside_region"] = region_check["events_out"]
         out["region_check"] = region_check
+    # 点名要坐标那一格（config.watch_objects）：按**客户自己念的那个说法**回框，坐标从
+    # targets 现取 —— 不在这里重算几何，也不新增第二种坐标口径。名单里没匹配上的说法整条
+    # 不出现：那是「画面里没有」，不是「有一个空框」，对方照着空框画就是凭空多一个目标。
+    # 只在请求带了这一格时出现，没点的老调用方读到的字段集合与今天完全一致。
+    watch_names = [str(w or "").strip() for w in ((cfg or {}).get("watch_objects") or [])
+                   if str(w or "").strip()]
+    if watch_names:
+        attr = perception.get("watch_targets") or {}
+        picked = [{"name": w,
+                   "targets": [{"label": targets[i].get("label", ""),
+                                "base": targets[i].get("base", "无"),
+                                "base_code": targets[i].get("base_code", "None"),
+                                "bbox": targets[i].get("bbox"),
+                                "confidence": targets[i].get("confidence")}
+                               for i in attr[w] if i < len(targets)]}
+                  for w in watch_names if w in attr]
+        if picked:
+            out["watch_targets"] = picked
     return out
 
 

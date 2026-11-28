@@ -146,6 +146,39 @@ class AlarmConfig(BaseModel):
                     "不做任何过滤**：区域外的目标照样进 detected_events、照样可能命中关注事件，"
                     "是否推送由你们判断（11-23 双方确认的口径）。不传 = 结果里不多这一格，"
                     "老调用方形状零变化。")
+    watch_objects: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={"x-item-max-chars": core.EVENT_LABEL_MAX_CHARS,
+                           "x-item-max-words": core.EVENT_LABEL_MAX_WORDS,
+                           "x-max-items": core.EVENT_MAX_COUNT},
+        description="点名要坐标的对象，如 [\"电动车\", \"穿红衣服的人\"]。我方在同一次识别里"
+                    "回 watch_targets：按**你写的这个说法**原样列在 name 上，下面挂着画面里"
+                    "属于它的目标框（bbox 与 targets[].bbox 同一把尺子，0~1 归一化）。"
+                    "名单只是「要哪几样的坐标」，不改变 detected_events，也不做任何过滤；"
+                    "名单里有、这一帧没认出来的，那一整条不出现在 watch_targets 里（不是空框）。"
+                    "不传 = 结果里不多这一格。")
+
+    @field_validator("watch_objects")
+    @classmethod
+    def _watch_objects_shape(cls, v: list[str]):
+        """形状闸门（不是值域）：写法与事件标签同一把尺子，超出条数的当场拒。
+
+        为什么不静默截断：这一格的用途是「没出现就是没认出来」，悄悄丢掉最后几条会让人
+        把「没问」读成「画面里没有」。
+        """
+        kept = core.dedupe_labels(v)
+        if len(kept) < len([str(x or "").strip() for x in v if str(x or "").strip()]):
+            raise PydanticCustomError(
+                "watch_shape",
+                "watch_objects 每一项是一个对象的说法：汉字不超过 {c} 个字、其他文字不超过 "
+                "{w} 个词，且不能是整句话（要关注的事件请用 focus_events）",
+                {"c": core.EVENT_LABEL_MAX_CHARS, "w": core.EVENT_LABEL_MAX_WORDS})
+        if len(kept) > core.EVENT_MAX_COUNT:
+            raise PydanticCustomError(
+                "watch_limit",
+                "watch_objects 一次最多点 {lim} 样（本次 {n} 样）",
+                {"lim": core.EVENT_MAX_COUNT, "n": len(kept)})
+        return kept
 
     @field_validator("region", mode="before")
     @classmethod

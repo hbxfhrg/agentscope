@@ -89,11 +89,17 @@ def _target(label: str, index: int, total: int) -> dict:
 
     这里要是写死步长，支持事件一加就会算出 x2 > 1 的框 —— 而 ``validate_perception``
     看见大于 1 的数字当成 Qwen-VL 的 0~1000 相对坐标去除，剧本会静默变形。
+
+    ``base`` 一起写进正文而不是等清洗去补：这套剧本的用途就是「正文本身就是合规输出」，
+    清洗那一步（``core.perceive``）对它应当是**恒等**的；靠清洗补出来的形状，剧本和真链路
+    对不上，宏视照着剧本写的下游代码会在真回包上撞缺格。
     """
     stride = 0.9 / max(total, 1)
     x1 = round(0.02 + index * stride, 4)
     x2 = round(min(x1 + stride * 0.8, 0.99), 4)
-    return {"label": label, "bbox": [x1, 0.22, x2, 0.81], "confidence": 0.92}
+    base_cn, base_code = core.target_base_of("", label)
+    return {"label": label, "base": base_cn, "base_code": base_code,
+            "bbox": [x1, 0.22, x2, 0.81], "confidence": 0.92}
 
 
 def _body(events: list[str], scene: str, summary: str, *, valuable: bool = True,

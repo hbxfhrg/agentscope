@@ -50,6 +50,25 @@ def _intent_json(**over) -> str:
 class LangRulesTest(unittest.TestCase):
     """纯函数那一层：白名单、附加句、两种语言的展示文案。"""
 
+    def test_every_whitelisted_code_has_a_language_name(self) -> None:
+        """24 码必须每一门都上 ``LANG_WRITING``，且第二格不能是码本身。
+
+        这张表原先只登了 10 码，其余走 ``LANG_WRITING.get(code, ((), code))`` 的默认值 ——
+        第二格是**给模型看的语言名**，填成码本身等于对模型说「翻成 kd」。ISO 上能查到的
+        （fr/de/es…）侥幸猜对，宏视那份表里的 ``kd``（丹麦语，不是 ISO 码）就被猜成韩语，
+        真机 10 屏里 8 屏出韩文。这条测线钉的就是「别再有第二门这么倒」。
+        """
+        # ``cn`` 是现状基线、``en`` 是校对过的常量 —— 这两门根本不发改写调用，
+        # 所以不需要上这张表；除此之外的每一码都要在，否则就落回「把码当语言名」。
+        should = {c for c in core.LANG_LABELS if c not in core.NO_LOCALIZE_LANGS}
+        missing = sorted(should - set(core.LANG_WRITING))
+        self.assertEqual(missing, [], f"这些码没上文字表：{missing}")
+        bare = [c for c, (_allow, nm) in core.LANG_WRITING.items() if nm == c or not nm]
+        self.assertEqual(bare, [], f"这些码的语言名写成了码本身或空：{bare}")
+        # 丹麦语那一门要的是 dansk，不是「kd」，也不是韩语
+        self.assertEqual(core.LANG_WRITING["kd"][1], "dansk")
+        self.assertNotIn("한국어", core.LANG_WRITING["kd"][1])
+
     def test_only_whitelisted_codes_survive(self) -> None:
         self.assertEqual(core.normalize_lang("EN "), "en")
         # 码表按宏视那 24 个收：zh / it / da / pt-BR 这些常见写法都当别名认

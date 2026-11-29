@@ -505,6 +505,25 @@ LANG_WRITING = {
     "hi": (("devanagari", "latin"), "हिन्दी"),
     "ru": (("cyrillic", "latin"), "русский"),
     "uk": (("cyrillic", "latin"), "українська"),
+    # 下面这 14 码是 11-29 补的：这张表原先只登了 10 码，其余走
+    # ``LANG_WRITING.get(code, ((), code))`` 那个默认值 —— 第二格是**给模型看的语言名**，
+    # 填成码本身等于只告诉模型「target_language = kd」。能认出的 ISO 码（fr/de/es…）侥幸还对，
+    # ``kd``（宏视那 24 码里的丹麦语，不是 ISO 码）就被猜成了韩语，实测 10 屏里 8 屏出韩文。
+    # 现在每门都上表：拉丁文字的语言尺子是 latin，名字用该语言的自称。
+    "de": (("latin",), "Deutsch"),
+    "fr": (("latin",), "français"),
+    "ita": (("latin",), "italiano"),
+    "es": (("latin",), "español"),
+    "pt": (("latin",), "português"),
+    "tr": (("latin",), "Türkçe"),
+    "hu": (("latin",), "magyar"),
+    "ro": (("latin",), "română"),
+    "id": (("latin",), "Bahasa Indonesia"),
+    "cs": (("latin",), "čeština"),
+    "sk": (("latin",), "slovenčina"),
+    "pl": (("latin",), "polski"),
+    "vi": (("latin",), "tiếng Việt"),
+    "kd": (("latin",), "dansk"),
 }
 #: 汉字对这些语言是本族文字；其余语言屏上出现汉字就是没翻
 HAN_OK_LANGS = frozenset({"cn", "cht", "ja"})
@@ -771,7 +790,9 @@ async def localize_screen(payload: dict, lang: str, *, usage_out: dict | None = 
         list(payload.get("focus_hit") or []) + list(payload.get("mute_hit") or [])
         + list(payload.get("detected_events") or [])
         + list(((payload.get("region_check") or {}).get("names")) or [])) if x}
-    allow, name = LANG_WRITING.get(code, ((), code))
+    # 表外码第二格必须留空：``label = name or lang_label(code)`` 才会落到「按 ISO 639 去认」
+    # 那句说明上。以前默认是码本身，等于把 ``kd`` 这种非 ISO 写法直接当语言名发给模型。
+    allow, name = LANG_WRITING.get(code, ((), ""))
     label = name or lang_label(code)
     system = ap.LOCALIZE_SYSTEM.replace(
         "{script}", f"{label}（这一屏允许出现的文字：{'/'.join(sorted(allow))}）")

@@ -107,6 +107,12 @@ async def understand(ctx: dict) -> StepResult:
             usage[k] = usage.get(k, 0) + v if isinstance(v, (int, float)) else v
         for key in ("focus_events", "mute_events"):
             ext[key] = core.dedupe_labels(list(ext.get(key) or []) + list(ext2[key]))
+    # 模型偶尔会把句子里的动作推断成一个地点（「有人进店」→ region=「店铺」），而用户从没说过
+    # 任何一块 —— 那种说法不算用户指定的区域，否则下一问就是「你说的这块对不上画面」，
+    # 客户只会莫名其妙（判据与实测见 :func:`common.alarm_core.region_is_the_users_own_words`）。
+    if ext.get("region") and not core.region_is_the_users_own_words(
+            ext["region"], text, base.get("regions")):
+        ext = {**ext, "region": None}
     draft = core.merge_draft(base, ext)
     # 「8点到10点不要提醒，14点到16点也不要提醒」这类**判不准的否定**：模型给的 time_range
     # 正是被排除的那一段，留着它往下走，挂起屏与确认屏都会带着一个反了的窗（用户点确认就存进去）。
@@ -173,6 +179,9 @@ async def clarify_scope(ctx: dict) -> StepResult:
     if not ext.get("understood") or not ext.get("supported"):
         return StepResult.fail(f"{ec.NOT_SUPPORTED}: {core.unsupported_text(ext)}",
                                valuetype="json", data=_dead_end(usage, ext))
+    if ext.get("region") and not core.region_is_the_users_own_words(
+            ext["region"], answer, draft.get("regions")):
+        ext = {**ext, "region": None}
     merged = core.merge_draft(draft, ext)
     if kind == core.ASK_EVENTS and not merged["focus_events"] \
             and not merged["mute_events"] and not merged["mute_abstract"]:

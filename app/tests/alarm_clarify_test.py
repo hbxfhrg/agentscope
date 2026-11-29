@@ -651,5 +651,56 @@ class TurnCapTest(_Clean):
                 asyncio.run(st.clarify_scope(ctx))
 
 
+class RegionOwnWordsTest(_Clean):
+    """``region`` 只认用户自己说过的说法（11-29，24 码 × 10 屏照出来的）。
+
+    一句「打烊后有人进店提醒我」里没有任何地点，模型会把「进店」推断成 ``region=店铺/店内``；
+    代码拿它去比位置词表，比不中就问「你说的这块对不上画面里认得出的位置」——客户从没说过一块，
+    这句追问就是凭空的。发生率 8/240 屏。
+    """
+
+    def test_a_guessed_place_is_not_the_users_own_words(self) -> None:
+        self.assertFalse(ac.region_is_the_users_own_words("店铺", "打烊后有人进店提醒我"))
+        self.assertFalse(ac.region_is_the_users_own_words("店内", "打烊后有人进店提醒我"))
+
+    def test_a_place_the_user_said_counts(self) -> None:
+        self.assertTrue(ac.region_is_the_users_own_words("门口", "门口有人就提醒我"))
+        self.assertTrue(ac.region_is_the_users_own_words("院子东侧", "院子东侧有车就提醒"))
+        # 空白与全角空格不该把「说过的」判成没说过的
+        self.assertTrue(ac.region_is_the_users_own_words("店 门口", "店门口 有人就提醒我"))
+
+    def test_drawn_box_names_are_allowed_even_when_not_said(self) -> None:
+        """界面把勾选的块名拼进 region 那一类：那是客户圈的，不是模型猜的。"""
+        boxes = [{"name": "机动车道", "bbox": [0, 0.1, 1, 0.4]}]
+        self.assertTrue(ac.region_is_the_users_own_words("机动车道", "有车就提醒我", boxes))
+        self.assertFalse(ac.region_is_the_users_own_words("机动车道", "有车就提醒我", None))
+
+    def test_the_step_drops_a_guessed_region_before_merging(self) -> None:
+        """走到草稿那一步时它已经不存在，后面才不会再问那一句。"""
+        async def fake(message, draft=None, pending=None, **kw):
+            return {"understood": True, "supported": True, "unsupported_reason": "",
+                    "scene": "商铺/门店", "focus_events": ["人员进入"], "mute_events": [],
+                    "mute_abstract": False, "time_range": {"start": "22:00", "end": "08:00"},
+                    "region": "店铺", "summary": "打烊后有人进店提醒"}
+
+        with mock.patch.object(ac, "extract_intent", fake):
+            got = asyncio.run(st.understand({"text": "打烊后有人进店提醒我", "lang": ""}))
+        self.assertTrue(got.ok)
+        self.assertIsNone(got.data["draft"]["region"])
+
+    def test_a_region_the_user_said_still_survives_the_step(self) -> None:
+        async def fake(message, draft=None, pending=None, **kw):
+            return {"understood": True, "supported": True, "unsupported_reason": "",
+                    "scene": "商铺/门店", "focus_events": ["人员进入"], "mute_events": [],
+                    "mute_abstract": False, "time_range": None,
+                    "region": "店门口", "summary": "店门口有人提醒我"}
+
+        with mock.patch.object(ac, "extract_intent", fake):
+            got = asyncio.run(st.understand({"text": "店门口有人提醒我", "lang": ""}))
+        # 「店门口」会被收成清单里的「门口」（11-26 那笔：剥指示词只剥首尾 + 最长那一截），
+        # 这一刀要保住的是**它没被当成没提区域**，不是字符串逐字
+        self.assertEqual(got.data["draft"]["region"], "门口")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

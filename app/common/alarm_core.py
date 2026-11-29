@@ -2139,6 +2139,30 @@ GAP_MAX_CHARS = 40
 NEAREST_MAX = 3
 
 
+def region_is_the_users_own_words(region, text, boxes=None) -> bool:
+    """这一格 ``region`` 是不是**用户自己说过**的说法（或就是他圈好的那几块的块名）。
+
+    实测到的错法（11-29，24 码 × 10 屏）：一句「打烊后有人进店提醒我」里没有任何地点，
+    模型把「进店」推断成 ``region=店铺`` / ``店内`` —— 那是它猜的场所，不是客户指定的区域。
+    代码拿它去比位置词表，比不中就回一句「你说的这块对不上画面里认得出的位置，指一下是哪一块」，
+    而客户从没说过任何一块。发生率 8/240 屏。
+
+    判据只看一件事：这句话里有没有出现过这几个字（空白忽略）。这是**代码核依据**，
+    不是拿词表判语义 —— 哪个说法算地点仍归模型，这里只不许它把没被人说过的词冒充成用户指定。
+    """
+    raw = str(region or "").strip()
+    if not raw:
+        return False
+    names = drawn_region_names({"regions": boxes or []})
+    if names:
+        # 整串都是客户圈过的块名（界面会把勾选的块名拼进这一格）：那是他自己起的名字
+        parts = [p for p in _region_parts(raw) if p]
+        if parts and all(p in names for p in parts):
+            return True
+    t = re.sub(r"\s+", "", str(text or ""))
+    return bool(t) and re.sub(r"\s+", "", raw) in t
+
+
 def _nearest_way_out(ext: dict) -> tuple[list[str], str]:
     """把模型给的出路两格洗成一句可直接发给客户的话；形状不对就当没给（回空）。
 

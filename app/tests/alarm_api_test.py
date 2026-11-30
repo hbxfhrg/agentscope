@@ -3456,6 +3456,71 @@ class LocalizeGateTest(_AlarmBase):
         self.assertIn("Set as:", body["data"]["confirm_text"], "改写没成时留英文底稿，不能空着")
 
 
+class ResetTurnTest(_AlarmBase):
+    """「重新开始」那颗按钮（11-30 加）：结束这一次对话，不动已保存的配置。
+
+    为什么要有服务端这一脚：以前前端自己把会话号一清就完事，可服务端那条挂在等回答上的
+    任务还活着 —— 它会占住这个会话直到三天后过期。所以 reset 由服务端取消挂起、换一个全新
+    会话号，屏上留的是接口自己回的那一句。
+    """
+
+    async def _reset(self, session=None, lang=None):
+        body = {"message": "重新开始", "action": "reset"}
+        if session:
+            body["session_id"] = session
+        if lang:
+            body["lang"] = lang
+        return self.data(await self.client.post("/api/ai/intent", json=body))
+
+    async def test_reset_cancels_the_pending_turn_and_hands_back_a_new_session(self) -> None:
+        self.script_chat(_intent_json())
+        before = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "晚上10点以后有人进店提醒我",
+                                    "session_id": "sess-reset-1"}))
+        self.assertEqual(before["status"], "pending_confirm")
+
+        after = await self._reset(session="sess-reset-1")
+        self.assertEqual(after["status"], "clarify")
+        self.assertIn("重新开始", after["reply"])
+        self.assertNotEqual(after["session_id"], "sess-reset-1",
+                            "换了会话号才算全新开始：下一句不会带着刚才那半截草稿")
+        row = await task_repo.get(before["task_id"])
+        self.assertEqual(row.status, task_db.CANCELED,
+                         "旧挂起行必须当场关掉，不然是它在占这个会话")
+
+    async def test_reset_leaves_a_saved_turn_alone(self) -> None:
+        """已保存的那一份不受影响：我方不落规则库，保存动作只把契约字段回给调用方。"""
+        self.script_chat(_intent_json())
+        await self.client.post("/api/ai/intent", json={
+            "message": "晚上10点以后有人进店提醒我", "session_id": "sess-reset-2"})
+        saved = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "确认", "action": "confirm", "session_id": "sess-reset-2"}))
+        self.assertEqual(saved["status"], "saved")
+
+        after = await self._reset(session="sess-reset-2")
+        self.assertEqual(after["status"], "clarify")
+        row = await task_repo.get(saved["task_id"])
+        self.assertEqual(row.status, task_db.SUCCEEDED,
+                         "已经跑完的那一轮不该被「重新开始」改动状态")
+
+    async def test_reset_without_any_pending_turn_still_answers(self) -> None:
+        """没谈过也能点：回同一句引导，会话号是新的，config 是空草稿。"""
+        after = await self._reset()
+        self.assertEqual(after["status"], "clarify")
+        self.assertIn("重新开始", after["reply"])
+        self.assertEqual(after["config"]["focus_events"], [])
+
+    async def test_the_reset_sentence_follows_the_language(self) -> None:
+        """这一句也是程序文案：外语屏要跟着改写，不能留一句汉字。"""
+        thai = json.dumps({"reply": "เริ่มการสนทนาใหม่", "question": "เริ่มการสนทนาใหม่"},
+                          ensure_ascii=False)
+        self.script_chat(thai)
+        after = await self._reset(lang="th")
+        self.assertIn("เริ่มการสนทนาใหม่", after["reply"])
+        self.assertFalse(any("一" <= ch <= "鿿" for ch in after["reply"]),
+                         f"外语屏留了汉字：{after['reply']}")
+
+
 class RecognizeLocalizeTest(_AlarmBase):
     """接口二的归因句按 ``lang`` 出单语底稿 + 非中英改写（11-26）。
 

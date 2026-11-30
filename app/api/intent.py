@@ -98,7 +98,10 @@ class IntentRequest(BaseModel):
                     "两套状态：手机圈手机的，接口回接口的。形状闸门与接口二的 config 同一把尺子"
                     "（坏框、超长标签、超过 8 块都在登记前 400，不进模型）。")
     session_id: Optional[str] = None
-    action: Optional[str] = Field(default=None, description="confirm=确认保存")
+    action: Optional[str] = Field(
+        default=None,
+        description="confirm=确认保存；reset=重新开始这一次对话（取消当前挂起、换一个新会话，"
+                    "已保存的规则不受影响）")
     wait_secs: float = Field(default=60, ge=1, le=120,
                              description="同步等待秒数，超时返回 running + task_id")
     lang: Optional[str] = Field(
@@ -227,6 +230,24 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
     # 这一句和上一会话行都没带语种，就看这句话本身写的是什么文字：
     # 英文句子收到整句中文回复，客户读着就是「机器没听懂」，而 ``lang`` 从来不是必填格。
     lang = core.lang_of(raw_lang) if raw_lang else core.lang_of_text(req.message)
+
+    if req.action == "reset":
+        # 「重新开始」：只结束这一次对话。旧挂起行当场取消（不取消的话它一直占着这个会话，
+        # 三天后才过期），会话号换成新的 —— 下一句从空草稿起，不会把刚才没谈拢的半截带进去。
+        # 已保存的规则一份都不动：那是设备侧生效配置，而且规则存在宏视那边，
+        # 聊天区的一颗按钮不该去删它（这一条 11-30 定的口径）。
+        if sess is not None and sess.status == task_db.AWAITING:
+            await task_repo.request_cancel(sess.task_id)
+        sid = uuid.uuid4().hex[:12]
+        reply = core.ui_text("ask_reset", lang)
+        return await _ok({
+            "session_id": sid, "task_id": None,
+            "elapsed_ms": int((time.time() - start) * 1000),
+            "status": "clarify", "reply": reply,
+            "config": core.outward_config(core.draft_default()),
+            "clarify": {"question": reply, "options": [], "options_display": []},
+            "confirm_text": None, "lang": lang or "cn",
+        }, lang)
 
     is_confirm = req.action == "confirm" or core.is_confirm_word(req.message)
     decision = req.message if resume else None

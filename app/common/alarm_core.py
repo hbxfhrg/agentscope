@@ -339,6 +339,15 @@ UI_TEXTS = {
         "zh": "请确认是否保存该告警配置？（看板点确认保存 / 驳回取消）",
         "en": "Confirm saving this alert rule? (Approve to save, or reject to cancel.)",
     },
+    # 「重新开始」按钮点下去的那一句。要说清两件事：这一次对话结束了、以及**已保存的规则
+    # 一份没动** —— 那颗按钮在聊天区，客户很容易以为它是"把配置清掉"，而那件事归贵方侧管。
+    "ask_reset": {
+        "zh": "已重新开始，刚才没谈拢的那份我没有保存（已经保存好的配置不受影响）。"
+              "请再说一句您要的告警规则，比如「晚上10点到早上8点，有人进店里就提醒我」。",
+        "en": "Starting over — nothing from that attempt was saved (a rule you already "
+              "saved stays as it is). Tell me the alert rule you want, e.g. \"between "
+              "22:00 and 08:00, alert me when someone enters the shop\".",
+    },
     # 只说代称（打烊后、凌晨、上班时间）时套默认值要念的这一句。放在程序侧而不是模型侧，
     # 是因为默认值本身就是程序查表得来的 —— 让模型复写一遍就成了第二份事实，而这张表宏视
     # 会改。{note} 由调用方带逗号或留空，空话时这句仍然读得通。

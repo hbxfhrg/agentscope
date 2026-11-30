@@ -323,7 +323,8 @@
       <div id="paneNl" hidden>
         <div class="modebar">
           <span class="grow" style="flex:1"></span>
-          <button class="chip small" id="btnClearChat">清空对话</button>
+          <button class="chip small" id="btnClearChat"
+                  title="结束这一次对话：刚才没谈拢的半截不带进下一句。已经保存好的配置不受影响。">重新开始</button>
         </div>
         <section class="card">
           <h3><span class="no">1</span>试着说一句</h3>
@@ -1434,8 +1435,15 @@ async function send() {
 }
 $("btnSend").addEventListener("click", send);
 $("nlInput").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
-$("btnClearChat").addEventListener("click", () => {
-  S.chat = []; S.session = null; S.nlCfg = null; S.tabBase = null; renderChat();
+$("btnClearChat").addEventListener("click", async () => {
+  if (S.busy) return;
+  // 「重新开始」不是前端自己清一下就算了：服务端那一侧还挂着一条等回答的任务，
+  // 不清掉它，这个会话会被那句没答完的追问占住（三天后才过期）。所以发一次 action=reset，
+  // 由服务端取消挂起、换一个新会话号，屏上留的是**接口回的那一句**（这页的原则是
+  // 屏上每个字都来自接口，不在前端另写一句）。已保存的规则一份不动：那颗按钮结束的是
+  // 这一次对话，不是设备上的生效配置。
+  S.chat = []; S.nlCfg = null; S.tabBase = null; renderChat();
+  await sendLive("重新开始", null, "reset");
 });
 $("btnKeySave").addEventListener("click", saveKey);
 $("btnKeyClear").addEventListener("click", () => { $("keyInput").value = ""; saveKey(); });

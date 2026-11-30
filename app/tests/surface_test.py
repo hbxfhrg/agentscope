@@ -26,7 +26,7 @@ os.environ.setdefault("FLOW_RUNTIME", "off")   # 不拉 worker，这套只测入
 
 import httpx  # noqa: E402
 
-from api._security import SecurityHeaders, policy_for  # noqa: E402
+from api._security import SecurityHeaders, frame_options_for, policy_for  # noqa: E402
 from api._surface import SurfaceAllowlist  # noqa: E402
 
 #: 渗透报告里被点名的上游端点，一个都不该从公网打到东西
@@ -165,6 +165,32 @@ class SecurityHeadersTest(_HttpBase):
             self.assertIn("default-src 'self'", csp, path)
             self.assertIn("frame-ancestors 'none'", csp, path)
             self.assertIn("object-src 'none'", csp, path)
+
+    async def test_the_h5_page_stays_framable_by_our_own_console(self) -> None:
+        """管理台 ① 那一栏是 ``<iframe src="/h5/index.html">``，同源嵌自家交付页。
+
+        拦人的判据在**被嵌那一页**的头上：11-26 加安全头时给每条响应都发了
+        ``frame-ancestors 'none'``，于是 11-29 那一栏整块空白，控制台报
+        ``Framing 'http://…:8000/' violates frame-ancestors 'none'``。
+        这一条钉住例外：H5 允许被同源嵌，内联脚本例外也还在。
+        """
+        r = await self._get("/h5/index.html")
+        csp = r.headers.get("content-security-policy", "")
+        self.assertIn("frame-ancestors 'self'", csp, "自家页面嵌不了自家页面，等于把链的第一屏打死")
+        self.assertNotIn("frame-ancestors 'none'", csp)
+        self.assertEqual(r.headers.get("x-frame-options"), "SAMEORIGIN")
+        self.assertIn("script-src 'self' 'unsafe-inline'", csp)
+
+    async def test_the_exception_is_only_h5(self) -> None:
+        """例外只给 H5 那一页：后台、接口、健康检查仍然谁都不许嵌。"""
+        for path in ("/web/", "/api/admin/session", "/healthz", "/docs"):
+            r = await self._get(path)
+            self.assertIn("frame-ancestors 'none'",
+                          r.headers.get("content-security-policy", ""), path)
+            self.assertEqual(r.headers.get("x-frame-options"), "DENY", path)
+        self.assertEqual(frame_options_for("/h5/index.html"), "SAMEORIGIN")
+        self.assertEqual(frame_options_for("/api/qc/view"), "DENY",
+                         "qc_view 那页放行的是内联脚本，不是可嵌")
 
     async def test_inline_scripts_are_allowed_only_on_the_hand_written_pages(self) -> None:
         """管理台是外链包，不给内联例外；H5 与 qc_view 那两页写了行内脚本，只能放行。"""

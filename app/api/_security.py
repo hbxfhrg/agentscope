@@ -18,8 +18,13 @@
 2. **HSTS 只在这次请求确实是 HTTPS 时才发**：这台 ECS 现在是纯 HTTP，先发 HSTS 等于
    让浏览器把明文那一次记进「以后只能走 https」的名单，反而把人锁在门外。协议判定
    复用 ``admin._is_https``（直连 scheme 或反代的第一跳 ``X-Forwarded-Proto``）。
-3. **frame-ancestors 'none' 与 ``X-Frame-Options: DENY`` 同时给**：前者是现代判据、后者是
-   老浏览器的回退，挡的是「把后台页面嵌进别人页面再骗点击」这一类。
+3. **默认谁都不许被嵌（``frame-ancestors 'none'`` + ``X-Frame-Options: DENY``）**：挡的是
+   「把后台页面嵌进别人页面再骗点击」这一类。
+   **唯一的例外是 ``/h5``**：管理台的 AI 值守模拟页 ① 那一栏就是 ``<iframe src="/h5/index.html">``
+   —— 同源嵌交付物那一份，客户在真机上看到什么这一栏就是什么。被拦的判据在**被嵌那一页**的头上，
+   所以「none」会把自家这一嵌一起拦掉（11-29 实测：① 整栏空白，控制台报
+   ``Framing 'http://…:8000/' violates frame-ancestors 'none'``）。改成 ``'self'`` /
+   ``SAMEORIGIN``：自家嵌得动，别人家仍然嵌不了，防点击劫持的目的一点没让。
 """
 from __future__ import annotations
 
@@ -27,29 +32,57 @@ from __future__ import annotations
 #: ``<script>`` 而不是外链 —— 每多一处例外，CSP 就少守一片地方。
 INLINE_SCRIPT_PREFIXES = ("/h5", "/api/qc/")
 
+#: 允许被**同源**页面嵌入的路径前缀。只有自家管理台嵌交付 H5 这一处真实用法；
+#: 加进来之前要先确认这个页面确实是被同源 iframe 用的，否则保持默认「谁都不许」。
+FRAME_SELF_PREFIXES = ("/h5",)
+
 #: 允许回连的本机服务地址：那份 H5 支持从桌面双击打开（``file://``），此时接口地址是
 #: 页面里写死的 ``http://127.0.0.1:8000``；管理台本地联调也常出现「页面开在一个端口、
 #: 接口指向 8000」。不给这两条，CSP 会把它们一起打空 —— 只放开本机端口，不放开通配。
 _LOCAL_SERVICE = "http://127.0.0.1:8000 http://localhost:8000"
+
+def _policy(*, inline: bool, ancestors: str) -> str:
+    """拼一条 CSP。只有两处按页面性质变：脚本要不要放行内联、允许被谁嵌。"""
+    parts = ["default-src 'self'"]
+    if inline:
+        parts += ["script-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline'"]
+    parts += [f"connect-src 'self' {_LOCAL_SERVICE}",
+              f"frame-ancestors '{ancestors}'",
+              "object-src 'none'", "base-uri 'self'", "form-action 'self'"]
+    return "; ".join(parts)
+
 
 BASE_HEADERS = {
     # 上传件按图片后缀白名单发，万一某天后缀判定被绕过，这一条让它不被当脚本执行。
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "same-origin",
-    # 默认什么都只从同源取；脚本那条在下面按页面性质分两支。
-    "Content-Security-Policy": (
-        "default-src 'self'; connect-src 'self' " + _LOCAL_SERVICE + "; "
-        "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"),
+    # 默认什么都只从同源取；脚本与可嵌范围在下面按路径分支。
+    "Content-Security-Policy": _policy(inline=False, ancestors="none"),
 }
-
-INLINE_SCRIPT_POLICY = (
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-    f"connect-src 'self' {_LOCAL_SERVICE}; "
-    "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'")
 
 #: 一年 + includeSubDomains。只有 HTTPS 响应才带（见模块文档第 2 条）。
 HSTS_HEADER = ("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+
+
+def _starts(path: str, prefixes) -> bool:
+    return any(path.startswith(p) for p in prefixes)
+
+
+def _framed_by_us(path: str) -> bool:
+    """这一页是不是自家管理台要嵌的那一份（判据见模块文档第 3 条的例外）。"""
+    return _starts(path, FRAME_SELF_PREFIXES)
+
+
+def policy_for(path: str) -> str:
+    """这一条响应该带哪条 CSP：内联脚本与可嵌范围各按路径分支。"""
+    return _policy(inline=_starts(path, INLINE_SCRIPT_PREFIXES),
+                   ancestors="self" if _framed_by_us(path) else "none")
+
+
+def frame_options_for(path: str) -> str:
+    """老浏览器的回退头，必须与 CSP 里的 ``frame-ancestors`` 同一支笔，不能一边 self 一边 DENY。"""
+    return "SAMEORIGIN" if _framed_by_us(path) else "DENY"
 
 
 def _is_https(scope: dict) -> bool:
@@ -62,11 +95,6 @@ def _is_https(scope: dict) -> bool:
         first = raw_value.decode("latin-1").split(",")[0].strip().lower()
         return first == "https"
     return False
-
-
-def policy_for(path: str) -> str:
-    return INLINE_SCRIPT_POLICY if path.startswith(INLINE_SCRIPT_PREFIXES) \
-        else BASE_HEADERS["Content-Security-Policy"]
 
 
 class SecurityHeaders:
@@ -88,6 +116,7 @@ class SecurityHeaders:
                 have = {name.decode("latin-1").lower() for name, _ in headers}
                 wanted = dict(BASE_HEADERS)
                 wanted["Content-Security-Policy"] = policy_for(path)
+                wanted["X-Frame-Options"] = frame_options_for(path)
                 if https and "strict-transport-security" not in have:
                     wanted[HSTS_HEADER[0]] = HSTS_HEADER[1]
                 headers += [(name.lower().encode("latin-1"), value.encode("latin-1"))

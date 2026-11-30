@@ -211,6 +211,17 @@ async def match_rules(ctx: dict) -> StepResult:
     data["device_id"] = a.get("device_id")
     data["image_width"] = a.get("image_width")
     data["image_height"] = a.get("image_height")
+    # 像素框：宏视 11-27 那条明确「要原坐标」（如 640×720 图上的 120,160），而判定用的
+    # 归一值他们还得自己乘一次宽高。这一格是**出口派生**：只在请求带了合法规格时给，
+    # 判定、区域归属、命中一律仍按 0~1 的 ``bbox`` 算（与 ``cross_day`` 同一做法 ——
+    # 派生值不落库、不参与算，免得同一件事出现两份说法）。
+    W, H = a.get("image_width"), a.get("image_height")
+    if W and H:
+        for one in data.get("targets") or []:
+            box = one.get("bbox")
+            if isinstance(box, list) and len(box) == 4:
+                one["pixel_bbox"] = [round(box[0] * W), round(box[1] * H),
+                                     round(box[2] * W), round(box[3] * H)]
     # 归因句和显示名是程序拼的对客文字，非中英在这一步改写成本屏那门语言（中英流量一次
     # 调用都不多发，和接口一同一把尺子：改写不过闸就留中英底稿，宁可看不懂也不能说错钟点）。
     #

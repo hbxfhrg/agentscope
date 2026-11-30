@@ -3521,6 +3521,49 @@ class ResetTurnTest(_AlarmBase):
                          f"外语屏留了汉字：{after['reply']}")
 
 
+class PixelBoxTest(_AlarmBase):
+    """出口派生的整数像素框 ``pixel_bbox``（11-30，宏视 11-27 那条「要原坐标」）。
+
+    判定仍只看 0~1 的 ``bbox``：这一格是给客户前端画框用的派生值，不落库、不参与算 ——
+    和 ``cross_day`` 同一个做法。没带宽高（或带得不合法规格）就整格不给，老调用方
+    读到的字段集合与今天逐字节一致。
+    """
+
+    async def _one(self, **over):
+        body = {"image_url": "http://img/pb.jpg", "event_id": f"pb-{uuid.uuid4().hex[:8]}",
+                "config": {"focus_events": ["人员进入"], "mute_events": []}}
+        body.update(over)
+        self.script_vl(_perception_json())
+        return self.data(await self.client.post("/api/ai/recognize", json=body))
+
+    async def test_pixels_when_the_caller_sends_dimensions(self) -> None:
+        data = await self._one(image_width=640, image_height=720)
+        box = data["targets"][0]
+        self.assertEqual(box["bbox"], [0.1, 0.2, 0.3, 0.6])
+        self.assertEqual(box["pixel_bbox"], [64, 144, 192, 432],
+                         "像素 = 归一值 × 宽或高，四角一起给")
+
+    async def test_no_pixel_box_without_dimensions(self) -> None:
+        """没带尺寸就不凭空造：我们不解码图片，没有可靠的 W/H 可乘。"""
+        for over in ({}, {"image_width": 640}, {"image_width": 0, "image_height": 720},
+                    {"image_width": -400, "image_height": 720}):
+            data = await self._one(**over)
+            self.assertNotIn("pixel_bbox", data["targets"][0], f"{over} 还给了像素框")
+
+    async def test_the_verdict_still_uses_the_normalized_box(self) -> None:
+        """区域归属不许因为多了这一格就换算法：带不带尺寸，in_region 必须一致。"""
+        regions = [{"name": "门口", "bbox": [0.0, 0.0, 0.5, 0.5]}]
+        plain = await self._one(config={"focus_events": ["人员进入"], "mute_events": [],
+                                        "regions": regions})
+        with_px = await self._one(image_width=640, image_height=720,
+                                  config={"focus_events": ["人员进入"], "mute_events": [],
+                                          "regions": regions})
+        self.assertEqual([t["in_region"] for t in plain["targets"]],
+                         [t["in_region"] for t in with_px["targets"]])
+        self.assertEqual(with_px["targets"][0]["pixel_bbox"],
+                         [64, 144, 192, 432])
+
+
 class RecognizeLocalizeTest(_AlarmBase):
     """接口二的归因句按 ``lang`` 出单语底稿 + 非中英改写（11-26）。
 

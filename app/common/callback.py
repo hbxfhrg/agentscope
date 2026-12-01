@@ -94,6 +94,10 @@ def build_payload(task, result: Any = None) -> dict[str, Any]:
         return v.isoformat(timespec="seconds") + "Z"
 
     code, detail = error_codes.split_for_outward(task.error)
+    # 网关请求号从句子搬到独立一格（宏视 11-30：出错要拿 request_id 去网关侧查这次调用）。
+    # 没有号就连这格都不给 —— 连接失败、超时这类根本没有，硬塞 null 等于让对方分支一个
+    # 不存在的查询。
+    detail, rid = error_codes.request_id_of(detail)
     # 回调体的 ``code`` 和接口信封同一张表、同一句判据：``SUCCESS`` 之外都按码兜底。
     # 跑成功时 ``error`` 列是空的，摘不出码，那不等于「没结果」，所以给 SUCCESS；
     # 失败却摘不出码 = 有条路没按表归类，兜给 PROVIDER_ERROR（对方的动作本来就是
@@ -114,6 +118,8 @@ def build_payload(task, result: Any = None) -> dict[str, Any]:
         "created_at": _iso(task.created_at),
         "finished_at": _iso(task.finished_at),
     }
+    if rid:
+        payload["request_id"] = rid
     # 按条结算的流程（``FLOW_META["usage_outward"]``）另外带一格 token 总账，宏视拿它
     # 对账。不在这里默认打开：这一份是所有流程共用的出口，多塞一格等于替没提这个诉求的
     # 调用方改契约 —— 上一轮刚把 ``attempt`` 那四格内部诊断收回去，道理是同一句。

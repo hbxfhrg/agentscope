@@ -36,6 +36,7 @@
 from typing import Mapping
 
 import httpx
+import re
 from urllib.parse import urlparse
 
 from common import sanitize
@@ -189,6 +190,62 @@ def _proxy_hint() -> str:
     return ""
 
 
+#: 网关原文里那一格请求号（百炼 compatible-mode 把它放在 JSON **最末尾**）。
+_REQUEST_ID_RE = re.compile(r'"request_id"\s*:\s*"([^"]+)"')
+#: 我方从原文里摘出来后拼在句尾的那一句（任务行只有 error 一列，靠它把号带到三个出口）。
+_REQUEST_ID_SUFFIX_RE = re.compile(r"（request_id=([0-9A-Za-z\-]+)）\Z")
+
+
+def request_id_of(text: str | None) -> tuple[str | None, str | None]:
+    """一句失败原因 → ``(给 error 那格的文本, 单独一格的 request_id)``。
+
+    宏视 11-30 那条：出错报文要能拿到 ``request_id`` 去网关侧查这次调用。那个号埋在原文
+    JSON 的**尾巴上**，距结尾只有 51 个字符 —— 我方句子截到 500 字，一旦切到它就没处查了。
+    所以出口统一把它摘成独立一格：**原文照发（仍截 500 字），号另走一格**。
+
+    两种来源都认，且不留下第二份：号本来就在截断后的原文里时句子一个字不动（只取值），
+    只有被切掉的那种才是 :func:`_ensure_request_id` 补在句尾的那一小句（摘完从 ``error``
+    里删掉）。
+
+    这一格按「没有就不给」出：连接失败、超时这类根本没有网关号，硬塞一个 null 会让对方
+    写 ``if request_id is None`` 去分支一个本来就不存在的查询。
+    """
+    if not text:
+        return text, None
+    m = _REQUEST_ID_SUFFIX_RE.search(text)
+    if m:
+        return text[:m.start()], m.group(1)
+    m = _REQUEST_ID_RE.search(text)
+    if m:
+        return text, m.group(1)
+    return text, None
+
+
+def _ensure_request_id(msg: str, body: str) -> str:
+    """截断正好切掉 ``request_id`` 时，在句尾补一句，出口再把它拆成独立那格。
+
+    号已经在截断后的原文里就**不补**：补了就成了「原文里一份、句尾又一份」，对方读 ``error``
+    和读 ``request_id`` 会拿到两处同一个值，改哪一处都不算数。
+    """
+    m = _REQUEST_ID_RE.search(body or "")
+    if m and m.group(1) not in msg:
+        return f"{msg}（request_id={m.group(1)}）"
+    return msg
+
+
+def append_context(text: str | None, note: str) -> str:
+    """把一句补充说明插在 ``（request_id=…）`` **之前**，号始终留在尾巴上。
+
+    换备用档那条要用它：主档那次的原文必须原样出去，句尾再补一句「备用档也没打通」。
+    直接拼在后面的话，号就被挤到中间，:func:`request_id_of` 按尾巴判的那一条会认不出来。
+    """
+    s = text or ""
+    m = _REQUEST_ID_SUFFIX_RE.search(s)
+    if m:
+        return f"{s[:m.start()]}{note}{s[m.start():]}"
+    return f"{s}{note}"
+
+
 def classify_exc(e: Exception) -> AlarmError:
     """把一次模型/网关调用的异常归到码表里，返回 :class:`AlarmError`。
 
@@ -201,15 +258,23 @@ def classify_exc(e: Exception) -> AlarmError:
     if isinstance(e, httpx.HTTPStatusError):
         body = ""
         try:
-            body = e.response.text[:500]
+            body = e.response.text
         except Exception:
             pass
         low = body.lower()
-        if "download" in low or "image" in low or "url" in low:
-            return AlarmError(IMAGE_UNAVAILABLE,
-                              f"抓图无法被模型下载（HTTP {e.response.status_code}）: {body or e}")
-        return AlarmError(PROVIDER_ERROR,
-                          f"模型网关返回 HTTP {e.response.status_code}: {body or e}")
+        cut = body[:500]
+        head = (f"抓图无法被模型下载（HTTP {e.response.status_code}）"
+                if ("download" in low or "image" in low or "url" in low)
+                else f"模型网关返回 HTTP {e.response.status_code}")
+        msg = _ensure_request_id(f"{head}: {cut or e}", body)
+        # 换过备用档还没打通时，那一档的说明由 :func:`common.llm_client.with_fallback` 挂在
+        # 异常上带过来（它不直接改 ``str(e)``：那样会把 request_id 从尾巴上挤走，而任务表
+        # 那一列存的就是这句话的字符串形态，拼在号后面等于出口再也摘不出号）。
+        note = getattr(e, "_fallback_note", None)
+        if note:
+            msg = append_context(msg, note)
+        code = IMAGE_UNAVAILABLE if head.startswith("抓图") else PROVIDER_ERROR
+        return AlarmError(code, msg)
     if isinstance(e, httpx.RequestError):
         return AlarmError(MODEL_CALL_FAILED,
                           f"请求未送达模型网关（{type(e).__name__}）: {e}{_proxy_hint()}")
@@ -290,6 +355,9 @@ def fail_envelope(text: str | None, valuetype: str = "object", data=None) -> dic
     from common.result import fail_envelope as _fail
 
     code, detail = split_for_outward(text)
+    detail, rid = request_id_of(detail)
     env = _fail(detail, valuetype, code=code, data=data)
     env.setdefault("code", None)
+    if rid:
+        env["request_id"] = rid
     return env

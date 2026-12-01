@@ -128,3 +128,28 @@ async def fetch_image_bytes(image_url: str, image_file_id: str = "") -> bytes:
 def data_url(jpeg_bytes: bytes, mime: str = "image/jpeg") -> str:
     """字节 → 视觉接口认的 base64 内联图片（切片那层送每片时也用它）。"""
     return f"data:{mime};base64," + base64.b64encode(jpeg_bytes).decode()
+
+
+def measure_data_url(data_url: str) -> tuple[int, int] | None:
+    """内联那张图的**真实宽高**（读文件头，不解码像素）；读不出就回 ``None``。
+
+    为什么要有这一格：``pixel_bbox`` 以前只在调用方自己声明 ``image_width/height`` 时才给，
+    而图是**我方下载**的 —— 尺寸本来就是我们手里的事实，不该等对方补。对方不声明也能给像素框；
+    对方声明错了（拼接图、缩放后再推）也能当场看出来差在哪。
+    ``Image.open`` 只看文件头就返回 ``size``，代价是微秒级，不碰 :func:`slice_frame`
+    那条「先按像素拒再解码」的闸门。
+    """
+    import io
+
+    from PIL import Image
+
+    raw = str(data_url or "")
+    if not raw.startswith("data:") or "," not in raw:
+        return None
+    try:
+        data = base64.b64decode(raw.split(",", 1)[1])
+        with Image.open(io.BytesIO(data)) as src:
+            w, h = src.size
+    except Exception:  # noqa: BLE001 - 读不出尺寸不是失败理由，回 None 让对方那份继续走
+        return None
+    return (int(w), int(h)) if w and h else None

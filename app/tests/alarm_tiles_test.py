@@ -785,7 +785,8 @@ class TilesContractTest(_AlarmBase):
         self.assertEqual(self.dl.urls, ["http://img/stereo.jpg"], "整图仍只下载一次")
         self.assertEqual(set(data), (declared - {"display", "events_in_region",
                                                  "events_outside_region", "region_check",
-                                                 "watch_targets"})
+                                                 "watch_targets", "standard_events",
+                                                 "custom_events"})
                          | {"task_id", "elapsed_ms", "usage",
                             "queue_pending", "queue_running", "throttle"},
                          "不切之后对外字段一条不多一条不少"

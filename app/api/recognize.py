@@ -18,10 +18,10 @@ token 四格（取自 ``flow_tasks.usage_*``，含重投与回灌的每一遍）
 """
 import json
 import time
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from common import alarm_core as core
@@ -87,7 +87,7 @@ class Region(BaseModel):
         min_length=4, max_length=4,
         description="范围 [x1, y1, x2, y2]。**按报警图片整张（多路画面拼接后的那一张）算，"
                     "0~1 归一化**，左上角为原点——和我方返回 targets[].bbox 用的是同一把尺子，"
-                    "你们把框和区域画在同一张图上可以直接核对。也收 0~1000 的相对坐标。")
+                    "你们把框和区域画在同一张图上可以直接核对。只收这一种尺度。")
 
     @field_validator("bbox")
     @classmethod
@@ -103,32 +103,165 @@ class Region(BaseModel):
         if box is None:
             raise PydanticCustomError(
                 "bbox_shape",
-                "regions[].bbox 要的是 [x1, y1, x2, y2] 四个数、x1<x2 且 y1<y2"
-                "（0~1 归一化或 0~1000 相对坐标都收），实为 {value}",
+                "regions[].bbox 要的是 [x1, y1, x2, y2] 四个数、x1<x2 且 y1<y2，"
+                "每个数都在 0~1（按整张图归一化，左上角为原点），实为 {value}",
                 {"value": repr(v)})
         return box
 
 
+class RuleEvent(BaseModel):
+    """一条关注/勿扰规则，可以只挂在某几块检测区域上（宏视 11-30 在问题记录里提的「多个区域」）。
+
+    语义必须说死，否则同一句话在不同人手里会推出不同的告警：
+    ``{"label": "人员出现", "regions": ["店门口"]}`` = **这一条只在店门口那块里算命中**；
+    人员出现在别处，这条规则不计中（``region_check.rule_regions`` 里会写 ``outside``）。
+    不写 ``regions``（或直接给一个字符串）= 全局规则，整张图都算，行为与今天逐字一致。
+    """
+    label: str = Field(description="事件写法，与纯字符串那一种同一条形状闸门")
+    regions: Optional[list[str]] = Field(
+        default=None, max_length=core.REGION_LIMIT,
+        description="这一条规则生效的检测区域名，逐字取 config.regions 里的 name；"
+                    "不传或传空 = 全局")
+
+    @field_validator("regions")
+    @classmethod
+    def _region_names_are_text(cls, v: Optional[list[str]]):
+        if v is None:
+            return None
+        out: list[str] = []
+        for one in v:
+            name = str(one or "").strip()
+            if not name:
+                raise PydanticCustomError(
+                    "rule_region_blank",
+                    "regions 里不能有空的块名（要么写 config.regions 里那个名字，要么整格不传）",
+                    {})
+            if name not in out:
+                out.append(name)
+        return out
+
+
+def _kind_name(v: Any) -> str:
+    """给报错用的人话类型名：对客报文里不该出现 ``str`` / ``dict`` 这种框架词。"""
+    return {"str": "文本", "dict": "对象", "list": "数组", "int": "数字",
+            "float": "数字", "bool": "布尔值", "NoneType": "空"}.get(type(v).__name__,
+                                                                    type(v).__name__)
+
+
+def _rules_with_shape(raw: list, field: str) -> list:
+    """规则列表的统一清洗：写法归一 + 形状闸门，**对象写法把 regions 带着走**。
+
+    纯字符串那一种今天就是 ``clean_events`` 的产物，一个字不改；对象那一种只洗 ``label``，
+    块名在前面那道校验里已经核过真存在。同一个标签既写成全局又写成带归属 —— 全局那份赢，
+    因为「整张图都算」比「只在这几块算」宽，静默按窄的那份会让客户配了却不响。
+    """
+    pairs = [(item, []) if not isinstance(item, RuleEvent) else (item.label, item.regions)
+             for item in (raw or [])]
+    labels = [lab for lab, _ in pairs]
+    kept, bad = core.clean_events(labels)
+    if bad:
+        raise PydanticCustomError(
+            "event_shape",
+            f"{field} 里有没法比对的写法：{{bad}}。事件标签要是一个短说法 —— 汉字不超过"
+            " {{lim}} 个字、其他文字不超过 {{words}} 个词（如「人员进入」「person entering」），"
+            "不限死在常见清单里",
+            {"bad": "、".join(repr(b) for b in bad),
+             "lim": core.EVENT_LABEL_MAX_CHARS,
+             "words": core.EVENT_LABEL_MAX_WORDS})
+    scope = {lab: regs for lab, regs in pairs if lab and regs}
+    out: list = []
+    for lab in kept:
+        regs = scope.get(lab)
+        out.append({"label": lab, "regions": list(regs)} if regs else lab)
+    return out
+
+
 class AlarmConfig(BaseModel):
-    """用户自定义告警配置（意图理解确认保存后的结构化规则）。"""
-    focus_events: list[str] = Field(
+    """用户自定义告警配置（意图理解确认保存后的结构化规则）。
+
+    这一格声明成 ``list[Any]`` 而不是 ``list[str | RuleEvent]``，是被实测逼的：联合类型默认
+    会拿 ``RuleEvent`` 先试，而它的 ``label`` 是必填字符串，于是老写法 ``["人员出现"]``
+    被塞成 ``label="人员出现", regions=["人","员","出","现"]``（字符串当可迭代用了）——
+    一句正常的规则当场变成一条永远不响的。现在类型上只收 ``str`` 或 ``RuleEvent``
+    （下面 ``_rules_are_labels_or_objects`` 那道），形状闸门照旧在 ``_rules_with_shape`` 里。
+    """
+    focus_events: list[Any] = Field(
         default_factory=list,
         json_schema_extra={"x-item-max-chars": core.EVENT_LABEL_MAX_CHARS,
                            "x-item-max-words": core.EVENT_LABEL_MAX_WORDS,
                            "x-max-items": core.EVENT_MAX_COUNT},
-        description="重点关注事件。标签不限于我方常见清单（人员进入/车辆出现等 7 条只是写法"
+        description="重点关注事件。两种写法都收：纯字符串（全局规则，与今天一致）或对象"
+                    "``{\"label\": \"人员出现\", \"regions\": [\"店门口\"]}``（这一条只在"
+                    "那几块里算命中）。标签不限于我方常见清单（人员进入/车辆出现等 7 条只是写法"
                     "示例）——画面里识别得出的对象都能关注，如「火焰出现」「叉车进场」。"
                     "形状闸门（不是值域）：汉字每条不超过 12 个字，其他文字每条不超过 6 个词"
                     "（\"person walking\" 合法，整句话不合法）；一条规则最多 20 条。"
                     "带 lang 的请求里，这一格的写法跟着 lang 那门语言给，规范层四个词"
                     "（人员出现/车辆出现/宠物出现/包裹出现）仍是中文原词。")
-    mute_events: list[str] = Field(
+    mute_events: list[Any] = Field(
         default_factory=list,
         json_schema_extra={"x-item-max-chars": core.EVENT_LABEL_MAX_CHARS,
                            "x-item-max-words": core.EVENT_LABEL_MAX_WORDS,
                            "x-max-items": core.EVENT_MAX_COUNT},
-        description="勿扰事件。同上不限清单，也同上那道形状闸门；树叶晃动、光影变化、镜头起雾"
-                    "这类写法都合法，整类环境干扰也可以直接勾 mute_abstract。")
+        description="勿扰事件。同上不限清单，也同上那道形状闸门；也可以按对象写法绑定某几块。"
+                    "树叶晃动、光影变化、镜头起雾这类写法都合法，整类环境干扰也可以直接勾 mute_abstract。")
+
+    @field_validator("focus_events", "mute_events", mode="before")
+    @classmethod
+    def _rules_are_labels_or_objects(cls, v: Any, info):
+        """规则列表只认两种东西：一个字符串，或一个带写法的对象（可再带生效区域）。
+
+        对象之外的 dict（键名写错、把整句话塞进来、传了个数组）一律 400，不能让它悄悄变成
+        一条全局规则 —— 那比拒收更难查。整格给成文本也要当场说：``"人员出现"`` 是字符串，
+        不拦的话会被逐字当成四个规则项扫过去，一句正常配置变成四条不响的。
+        """
+        if v is not None and not isinstance(v, list):
+            raise PydanticCustomError(
+                "rule_list",
+                "config.{field} 要的是一个数组，本次给的是{got}",
+                {"field": info.field_name, "got": _kind_name(v)})
+        out = []
+        for i, item in enumerate(v or []):
+            if isinstance(item, str):
+                out.append(item)
+            elif isinstance(item, dict) and "label" in item:
+                out.append(RuleEvent.model_validate(item))
+            else:
+                raise PydanticCustomError(
+                    "rule_shape",
+                    "config.{field}[{i}] 要么是一个字符串，要么是一个带写法的对象"
+                    "（形如 {\"写法\": \"人员出现\", \"生效区域\": [块名]}，"
+                    "两个键名以英文为准：label、regions）；这一项收到的是 {got}",
+                    {"field": info.field_name, "i": i, "got": _kind_name(item)})
+        return out
+
+    @model_validator(mode="after")
+    def _rule_regions_exist(self):
+        """规则里点了的块名必须真在 config.regions 里。
+
+        不拦的失败形态很难查：名字打错一个字，那条规则就变成「永远不在那块里」，
+        客户看到的是「配了却不响」，而报文每一格都合法。
+        """
+        known = {str((r.name or "")).strip() for r in (self.regions or [])}
+        for field, rules in (("focus_events", self.focus_events),
+                             ("mute_events", self.mute_events)):
+            for i, item in enumerate(rules):
+                # 上面那道清洗已经把对象写法落成 {label, regions} 了，这里读那份而不是
+                # 再判 isinstance(RuleEvent) —— 判对象类型的话这一刀永远不生效，块名打错
+                # 就悄悄变成一条「永远不在那块里」的规则，报文每一格都合法。
+                regs = (item.get("regions") if isinstance(item, dict)
+                        else getattr(item, "regions", None))
+                if not regs:
+                    continue
+                for name in regs:
+                    if name not in known:
+                        raise PydanticCustomError(
+                            "rule_region_unknown",
+                            "config.{field}[{i}].regions 里的「{name}」在 config.regions 里"
+                            "没有这块；要么用已圈的那几块的名字，要么把 regions 整格去掉"
+                            "（去掉就是全局规则）",
+                            {"field": field, "i": i, "name": name})
+        return self
     # 环境/画面质量类干扰（镜头起雾、光线反光、风吹晃动）：不列具体事件，整类勿扰。
     # 文档 5.2.4.2 第二类的原意是「画面里没有有价值的目标就别告警」，落在 has_valuable_target
     # 那一格，不是「有目标也压掉」—— 真有人在镜头里，勾了这一项也照样提醒。
@@ -218,17 +351,7 @@ class AlarmConfig(BaseModel):
         ``EVENT_LABEL_MAX_CHARS`` 字（非汉字的写法按 ``EVENT_LABEL_MAX_WORDS`` 个词量），
         以及超出 ``EVENT_MAX_COUNT`` 条的截断。
         """
-        kept, bad = core.clean_events(v)
-        if bad:
-            raise PydanticCustomError(
-                "event_shape",
-                "focus_events 里有没法比对的写法：{bad}。事件标签要是一个短说法 —— 汉字不超过"
-                " {lim} 个字、其他文字不超过 {words} 个词（如「人员进入」「person entering」），"
-                "不限死在常见清单里",
-                {"bad": "、".join(repr(b) for b in bad),
-                 "lim": core.EVENT_LABEL_MAX_CHARS,
-                 "words": core.EVENT_LABEL_MAX_WORDS})
-        return kept
+        return _rules_with_shape(v, "focus_events")
 
     @field_validator("mute_events")
     @classmethod
@@ -239,17 +362,7 @@ class AlarmConfig(BaseModel):
         而它们不在清单）；值域放开之后这些词本来就合法，后门和它的特判一起消失。
         环境类勿扰的布尔勾选照旧认（``mute_abstract``）。
         """
-        kept, bad = core.clean_events(v)
-        if bad:
-            raise PydanticCustomError(
-                "event_shape",
-                "mute_events 里有没法比对的写法：{bad}。事件标签要是一个短说法 —— 汉字不超过"
-                " {lim} 个字、其他文字不超过 {words} 个词（如「光影变化」「camera fogging」），"
-                "不限死在常见清单里",
-                {"bad": "、".join(repr(b) for b in bad),
-                 "lim": core.EVENT_LABEL_MAX_CHARS,
-                 "words": core.EVENT_LABEL_MAX_WORDS})
-        return kept
+        return _rules_with_shape(v, "mute_events")
 
 
 class RecognizeRequest(BaseModel):
@@ -264,10 +377,6 @@ class RecognizeRequest(BaseModel):
     device_id: Optional[str] = None
     captured_at: Optional[str] = Field(default=None,
                                        description="拍摄时间（含时区），由宏视随告警事件携带")
-    image_width: Optional[int] = Field(
-        default=None, description="抓图像素宽，由宏视携带；单画面路径 AI 侧不下载图片、原样回显")
-    image_height: Optional[int] = Field(
-        default=None, description="抓图像素高，由宏视携带；单画面路径 AI 侧不下载图片、原样回显")
     model_tier: Optional[str] = Field(
         default=None, pattern=r"^(?:" + "|".join(nr.TIER_CHOICES) + r")$",
         description="这一次识别用哪一档，由宏视按自己的业务定："
@@ -320,7 +429,6 @@ def _strip_engine_prefix(msg: str) -> str:
 def _payload(req: RecognizeRequest) -> dict:
     return {"image_url": req.image_url, "captured_at": req.captured_at,
             "event_id": req.event_id, "device_id": req.device_id,
-            "image_width": req.image_width, "image_height": req.image_height,
             "model_tier": req.model_tier, "lang": core.lang_of(req.lang),
             "frame_layout": (req.frame_layout.model_dump() if req.frame_layout else None),
             "config": req.config.model_dump()}
@@ -468,6 +576,7 @@ async def recognize_result(request: Request, event_id: str) -> dict:
     # 「这次算哪类」只能有一处给值，``data.code`` 和顶层 ``code`` 并存时，客户端
     # 得先猜信谁。原来 ``data.code`` / ``data.error`` 两格就是并存的那一版。
     code, detail = ec.split_for_outward(row.error)
+    detail, rid = ec.request_id_of(detail)
     payload = {
         "task_id": row.task_id, "status": row.status,
         "result": data,
@@ -481,4 +590,6 @@ async def recognize_result(request: Request, event_id: str) -> dict:
     if code:
         env["code"] = code
         env["error"] = detail
+        if rid:
+            env["request_id"] = rid
     return env

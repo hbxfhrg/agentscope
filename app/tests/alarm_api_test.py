@@ -25,7 +25,7 @@
 4. **错误码**（文档 5.4.4.5 那七类）：``code`` 是机器可读的那一格、``error`` 只留可读原因，
    七类逐条从识别接口产得出（同步出口、异步查询出口、回调体三处同一个码），
    以及回灌重试真的跑满三遍才认输；
-5. **只测得动的才算测过**：非法 JSON、bbox 不合法、坐标给成 0~1000 这些脏输出，
+5. **只测得动的才算测过**：非法 JSON、bbox 不合法、坐标越界写成大数这些脏输出，
    都从接口的返回值上断言，不靠读代码确认；
 6. **成功信封只有四个键**：``ok`` / ``valuetype`` / ``data`` / ``error``；失败时多一个
    ``code``（归类到七类才填，业务性失败为 ``null``），多别的键就算对外契约的回归；
@@ -714,7 +714,8 @@ class RecognizeContractTest(_AlarmBase):
         # 通用规矩就一条：**条件出现的格子必须在这里显式减掉**，不能靠代码补空值来凑齐键集 ——
         # 凑齐的那一格会让下游以为「有这格、值是空」，而事实是「这次没配」。
         conditional = {"display", "events_in_region", "events_outside_region",
-                       "region_check", "watch_targets"}
+                       "region_check", "watch_targets", "standard_events", "custom_events",
+                       "measured_size"}
         base = declared - conditional
         self.assertEqual(set(data), base | {"task_id", "elapsed_ms", "usage",
                                            "queue_pending", "queue_running", "throttle"})
@@ -742,18 +743,28 @@ class RecognizeContractTest(_AlarmBase):
         full = await task_repo.step_full(data["task_id"], "match_rules")
         self.assertEqual(full["data"]["model"], llm_client.default_vl_model())
 
-    async def test_image_size_echoes_and_never_breaks_recognition(self) -> None:
-        """尺寸由宏视带、我们原样回显：三个出口同一份值，垃圾值不拖累识别。
+    async def test_image_size_is_measured_and_never_breaks_recognition(self) -> None:
+        """尺寸这两格现在是**我方量到的**：三个出口同一份值，量不到就是 null 且识别照跑。
 
-        AI 侧不下载图片也不读宽高，所以这两格既没校验也没换算 —— 它坏了必须只是
-        前端少了一把尺子，不能变成「这一帧没认出来」。非正数按没传处理，没传时键
-        恒在、值为 null（与「空值写法统一」那条口径一致）。
+        11-30 起这两个键不再是入参（图是我方下载的，尺寸本来就在我们手里）。所以这里钉的
+        从「原样回显对方给的数」变成「回的是我们量到的数」，另外三件事不能变：三个出口
+        同一份、量不到时键恒在值为 null、这一格坏了不许拖累判定。
         """
-        self.script_vl(_perception_json(detected_events=["人员进入"]))
-        data = self.data(await self.client.post("/api/ai/recognize", json={
-            "image_url": "http://img/size.jpg", "event_id": "ev-size",
-            "image_width": 1920, "image_height": 1080,
-            "config": {"focus_events": ["人员进入"]}}))
+        import io
+
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (1920, 1080), (10, 20, 30)).save(buf, format="PNG")
+        real = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+        async def fetch(_url: str) -> str:
+            return real
+
+        with mock.patch("common.alarm_core.inline_image", new=fetch):
+            self.script_vl(_perception_json(detected_events=["人员进入"]))
+            data = self.data(await self.client.post("/api/ai/recognize", json={
+                "image_url": "http://img/size.jpg", "event_id": "ev-size",
+                "config": {"focus_events": ["人员进入"]}}))
         self.assertEqual((data["image_width"], data["image_height"]), (1920, 1080))
 
         got = self.data(await self.client.get("/api/ai/recognize/ev-size"))
@@ -765,22 +776,24 @@ class RecognizeContractTest(_AlarmBase):
         self.assertEqual((payload["result"]["image_width"],
                           payload["result"]["image_height"]), (1920, 1080))
 
+        # 量不到（假地址、取图桩回原串）：键恒在、值为 null，业务字段一格不少
         plain = self.data(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img/size-none.jpg", "event_id": "ev-size-none",
             "config": {"focus_events": ["人员进入"]}}))
         self.assertIn("image_height", plain)
         self.assertIsNone(plain["image_width"])
         self.assertIsNone(plain["image_height"])
+        self.assertTrue(plain["suggest_alarm"])
+        self.assertEqual(plain["focus_hit"], ["人员进入"])
 
-        bad = self.data(await self.client.post("/api/ai/recognize", json={
+        # 入参撤掉了：再传这两个数（哪怕是垃圾值）也不进契约、不影响任何东西
+        junk = self.data(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img/size-bad.jpg", "event_id": "ev-size-bad",
             "image_width": 0, "image_height": -400,
             "config": {"focus_events": ["人员进入"]}}))
-        self.assertIsNone(bad["image_width"])
-        self.assertIsNone(bad["image_height"])
-        self.assertTrue(bad["suggest_alarm"])
-        self.assertEqual(bad["focus_hit"], ["人员进入"])
-
+        self.assertIsNone(junk["image_width"])
+        self.assertTrue(junk["suggest_alarm"])
+        self.assertEqual(junk["focus_hit"], ["人员进入"])
     async def test_node_tier_from_orchestrator_reaches_the_vl_call(self) -> None:
         """编排台上给 ``perceive_image`` 换档，识别那一次调用真发这个模型名。
 
@@ -1142,15 +1155,22 @@ class RecognizeContractTest(_AlarmBase):
         self.assertFalse(body["ok"])
         self.assertEqual(body["code"], ec.AI_PARSE_FAILED)
 
-    async def test_relative_1000_bbox_normalized_to_unit(self) -> None:
-        """Qwen-VL 原生给 0~1000 相对坐标，出口必须已经换算成 0~1 小数。"""
+    async def test_out_of_range_bbox_is_dropped_not_rescaled(self) -> None:
+        """模型把框写成 0~1000 那种数：越界就是越界，丢框，不猜它是哪种尺度。
+
+        以前这里就地除 1000 当成合法坐标收下 —— 那是照着一档早已下架的模型写的，实测
+        最近 200 条任务里 324 个目标**没有一个数越过 1**，那条分支从没生效过；留着它的代价
+        是「模型写错」会被悄悄读成另一个意思（0.35 和 350 谁是谁说不清），而框是要给对方
+        画到图上的。置信度同理：提示词说的是 0~1，回 900 就落默认值，不再除成 0.9。
+        """
         self.script_vl(_perception_json(
-            targets=[{"label": "人", "bbox": [200, 300, 600, 900], "confidence": 900}]))
+            targets=[{"label": "人", "bbox": [200, 300, 600, 900], "confidence": 900},
+                     {"label": "车", "bbox": [0.2, 0.3, 0.6, 0.9], "confidence": 0.8}]))
         data = self.data(await self.client.post("/api/ai/recognize", json={
-            "image_url": "http://img/10.jpg", "event_id": "ev-box",
+            "image_url": "http://img/10.jpg", "event_id": "ev-box-scale",
             "config": {"focus_events": ["人员进入"]}}))
-        self.assertEqual(data["targets"][0]["bbox"], [0.2, 0.3, 0.6, 0.9])
-        self.assertLessEqual(data["targets"][0]["confidence"], 1.0)
+        self.assertEqual([x["label"] for x in data["targets"]], ["车"], "越界那条没被丢掉")
+        self.assertEqual(data["targets"][0]["confidence"], 0.8)
 
     async def test_inverted_bbox_dropped_not_fatal(self) -> None:
         """坐标框反了（x1>x2）只丢那一个目标，不能整条识别失败。"""
@@ -1206,25 +1226,24 @@ class RecognizeContractTest(_AlarmBase):
             "image_url": "http://img/base3.jpg", "event_id": "ev-base3"}))
         self.assertEqual([t["base"] for t in data["targets"]], ["宠", "车", "包裹", "无"])
 
-    async def test_unit_bbox_keeps_enough_digits_for_their_pixel_formula(self) -> None:
-        """宏视的换算是 ``round(xmin × W / 1000)``，其中 ``xmin`` 是 **0~1000** 那一套。
+    async def test_unit_bbox_keeps_enough_digits_for_the_pixel_conversion(self) -> None:
+        """出口那串 0~1 归一值，乘回整图宽高就是像素框：``round(x × W)``。
 
-        我们出口给的是 0~1，所以对方要先乘 1000 再套他的式子。4 位小数（改造前）在乘 1000
-        之后最多差 0.05 像素、6 位是 0.0005 像素 —— 这一条钉的就是那位数字够不够他用。
+        4 位小数（改造前）最多差 0.05 像素、6 位是 0.0005 像素 —— 这一条钉的就是那位数字
+        够不够对方换像素。不再有「除 1000」那一层：我们出口是 0~1，他们要的是像素，
+        中间不需要第三种尺度：入参、模型输出、出口都是 0~1，越界的数一律不当合法坐标收。
         """
         self.script_vl(_perception_json(targets=[
-            {"label": "人", "bbox": [123, 456, 789, 999], "confidence": 0.9}]))
+            {"label": "人", "bbox": [0.123, 0.456, 0.789, 0.999], "confidence": 0.9}]))
         data = self.data(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img/base4.jpg", "event_id": "ev-base4"}))
         box = data["targets"][0]["bbox"]
         self.assertEqual(box, [0.123, 0.456, 0.789, 0.999])
-        thousand = [round(v * 1000) for v in box]          # 换回他那套 0~1000
-        self.assertEqual(thousand, [123, 456, 789, 999])
-        self.assertEqual([round(thousand[0] * 3000 / 1000), round(thousand[1] * 2000 / 1000),
-                          round(thousand[2] * 3000 / 1000), round(thousand[3] * 2000 / 1000)],
+        self.assertEqual([round(box[0] * 3000), round(box[1] * 2000),
+                          round(box[2] * 3000), round(box[3] * 2000)],
                          [369, 912, 2367, 1998])
-        self.assertEqual([round(thousand[0] * 1920 / 1000), round(thousand[1] * 1080 / 1000),
-                          round(thousand[2] * 1920 / 1000), round(thousand[3] * 1080 / 1000)],
+        self.assertEqual([round(box[0] * 1920), round(box[1] * 1080),
+                          round(box[2] * 1920), round(box[3] * 1080)],
                          [236, 492, 1515, 1079])
 
     async def test_new_event_labels_pass_through(self) -> None:
@@ -1696,7 +1715,7 @@ class StandInRecognizeTest(_AlarmBase):
         self.script_vl(_perception_json())
         dirty = {"scene": "火星", "has_valuable_target": True,
                  "detected_events": ["人员进入", "UFO", "", "这句话太长已经没法当事件标签了"],
-                 "targets": [{"label": "人", "bbox": [100, 200, 300, 600]}],
+                 "targets": [{"label": "人", "bbox": [0.1, 0.2, 0.3, 0.6]}],
                  "summary": "有人进店", "rationale": ""}
         _, match = await self._run(dirty, config={"focus_events": ["UFO"]})
         self.assertEqual(match["scene"], "其他")
@@ -1755,13 +1774,21 @@ class StandInRecognizeTest(_AlarmBase):
         self.assertNotIn("in_region", match["targets"][0])
         self.assertNotIn("in_region_names", match["targets"][0])
 
-    async def test_relative_region_coordinates_are_accepted(self) -> None:
-        """区域框收 0~1000 的相对坐标，和模型原生那把尺子一致；混用不会静默判成「不在区域内」。"""
+    async def test_region_coordinates_are_strictly_unit_scaled(self) -> None:
+        """区域框只认 0~1：写成 0~1000 那种数在门口就 400，不悄悄换算成另一种尺度。
+
+        全工程一把尺子（入参、模型输出、出口都是 0~1）；混着收的话，「这块框到底盖了多大」
+        会有两种读法，而 ``in_region`` 是按它判推送的。
+        """
         self.script_vl(_perception_json())
-        _, match = await self._run(self._two_targets(), config={
-            "regions": [{"name": "门口", "bbox": [0, 0, 500, 500]}]})
-        self.assertTrue(match["targets"][0]["in_region"])
-        self.assertFalse(match["targets"][1]["in_region"])
+        resp = await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/scale.jpg", "event_id": "ev-region-scale",
+            "config": {"focus_events": ["人员进入"],
+                       "regions": [{"name": "门口", "bbox": [0, 0, 500, 500]}]}})
+        self.assertEqual(resp.status_code, 400, resp.text[:200])
+        body = resp.json()
+        self.assertFalse(body["ok"], body)
+        self.assertIn("0~1", str(body["error"]), "拒的句子没说清只收哪一种尺度")
 
     async def test_every_hit_region_name_is_reported(self) -> None:
         """多块区域时命中的都列出来（按配置顺序），宏视才能区分「门口」和「左侧」。"""
@@ -2018,7 +2045,8 @@ class RegionEventMarkerTest(_AlarmBase):
         d = await self._push(["人员出现"],
                              [{"label": "行人", "bbox": [0.1, 0.3, 0.2, 0.4], "confidence": 0.9}],
                              {"人员出现": [0]}, with_regions=False)
-        for key in ("region_check", "events_in_region", "events_outside_region"):
+        for key in ("region_check", "events_in_region", "events_outside_region",
+                    "standard_events", "custom_events"):
             self.assertNotIn(key, d, f"没配区域还是多出了 {key}")
         for key in ("targets", "focus_hit", "business_reason"):
             self.assertIn(key, d, key)
@@ -2183,12 +2211,12 @@ class ConfigGateTest(_AlarmBase):
             self.assertIn("x1<x2", resp.json()["error"])
         self.assertEqual(vl.n, 0)
 
-        # 反向：0~1000 的相对坐标是同一把尺子的另一种写法，照收
-        ok = self.data(await self.client.post("/api/ai/recognize", json={
-            "image_url": "http://img/gate9.jpg", "event_id": "ev-gate-box-ok",
+        # 反向：写成 0~1000 那种数不再被「照收并换算」，而是当场拒
+        bad = await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate9.jpg", "event_id": "ev-gate-box-bad",
             "config": {"focus_events": ["人员进入"],
-                       "regions": [{"name": "门口", "bbox": [0, 0, 500, 500]}]}}))
-        self.assertTrue(ok["targets"][0]["in_region"])
+                       "regions": [{"name": "门口", "bbox": [0, 0, 500, 500]}]}})
+        self.assertEqual(bad.status_code, 400, bad.text[:160])
 
     async def test_the_region_count_limit_is_one_number_for_both_sides(self) -> None:
         """区域块数上限只有一处定义：接口入参和模型生成候选吃的是同一个 :data:`REGION_LIMIT`。
@@ -2931,20 +2959,30 @@ class WithFallbackTest(unittest.IsolatedAsyncioTestCase):
             await llm_client.with_fallback(call, model="主", backup="备")
         self.assertEqual(calls, ["主"])
 
-    async def test_backup_failure_propagates(self) -> None:
+    async def test_backup_failure_raises_the_primary_exception(self) -> None:
+        """备用档也失败时出去的是**主档那个异常**，不是备用档的。
+
+        以前这一条断言的是「备用档的错误原样抛出去」—— 那等于主档那一次的 HTTP 状态和
+        ``request_id`` 就此消失，宏视拿着一个另一个模型的错去网关侧查，什么都查不到
+        （11-30 他提的那条：出错报文要原样返回，因为要用 request_id 去查）。
+        备用档那一句现在挂在 ``_fallback_note`` 上，由 ``classify_exc`` 拼在号之前。
+        """
         async def call(*, model):
-            raise _http_status(503, f"{model} down")
+            raise _http_status(503 if model == "主" else 429, f"{model} down")
 
         with self.assertRaises(httpx.HTTPStatusError) as ctx:
             await llm_client.with_fallback(call, model="主", backup="备")
-        self.assertIn("备", ctx.exception.response.text)
+        self.assertIn("主 down", ctx.exception.response.text)
+        self.assertNotIn("备 down", ctx.exception.response.text)
+        self.assertEqual(ctx.exception.response.status_code, 503)
+        self.assertIn("备", str(getattr(ctx.exception, "_fallback_note", "")))
 
 
 class FallbackWiringTest(_AlarmBase):
     """设置中心 → 档位解析 → 调用点 → 记账，四段接没接上，从接口出口断言。"""
 
     async def test_vl_rate_limit_switches_and_accounts_the_backup(self) -> None:
-        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-vl-backup"})
+        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-backup-vl"})
         vl = self.script_vl(_http_status(429, "Requests are throttled"),
                             _perception_json())
         data = self.data(await self.client.post("/api/ai/recognize", json={
@@ -2953,14 +2991,14 @@ class FallbackWiringTest(_AlarmBase):
         self.assertTrue(data["suggest_alarm"])
         self.assertEqual(vl.n, 2)
         self.assertEqual(vl.calls[0][1]["model"], llm_client.default_vl_model())
-        self.assertEqual(vl.calls[1][1]["model"], "qwen-vl-backup")
+        self.assertEqual(vl.calls[1][1]["model"], "qwen-backup-vl")
         full = await task_repo.step_full(data["task_id"], "match_rules")
-        self.assertEqual(full["data"]["model"], "qwen-vl-backup",
+        self.assertEqual(full["data"]["model"], "qwen-backup-vl",
                          "换过档还报主档名字，等于让报表说谎")
 
     async def test_image_unavailable_does_not_switch(self) -> None:
         """图下载不到：换一档也认不出同一张图，一次就该按 IMAGE_UNAVAILABLE 出去。"""
-        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-vl-backup"})
+        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-backup-vl"})
         vl = self.script_vl(_http_status(400, "Failed to download the image from url"))
         body = self.body_of(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img/fb2.jpg", "event_id": "ev-fallback-img"}))
@@ -2970,7 +3008,7 @@ class FallbackWiringTest(_AlarmBase):
 
     async def test_content_retry_does_not_multiply_with_switching(self) -> None:
         """答得不对走回灌（三遍、都在主档），打不通才换档：主档答得上时不叠。"""
-        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-vl-backup"})
+        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-backup-vl"})
         vl = self.script_vl("非 JSON", "还是非 JSON", "仍然非 JSON")
         body = self.body_of(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img/fb3.jpg", "event_id": "ev-fallback-junk"}))
@@ -2989,13 +3027,13 @@ class FallbackWiringTest(_AlarmBase):
         ``raise_for_status()`` 之后才调，打不通那几次网关没回 usage，一个 token 也没花。
         尝试次数和花钱次数不是一回事，报成本时别把前者当后者。
         """
-        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-vl-backup"})
+        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-backup-vl"})
         primary = llm_client.default_vl_model()
         seen: list[str] = []
 
         async def vl(system, user, image_url, **kw):
             seen.append(kw.get("model"))
-            if kw.get("model") != "qwen-vl-backup":
+            if kw.get("model") != "qwen-backup-vl":
                 raise _http_status(429, "Requests are throttled")
             return "非 JSON"
 
@@ -3004,19 +3042,19 @@ class FallbackWiringTest(_AlarmBase):
         body = self.body_of(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img/fb5.jpg", "event_id": "ev-fallback-mixed"}))
         self.assertEqual(body["code"], ec.AI_PARSE_FAILED)
-        self.assertEqual(seen, [primary, "qwen-vl-backup", "qwen-vl-backup",
-                                "qwen-vl-backup"], seen)
+        self.assertEqual(seen, [primary, "qwen-backup-vl", "qwen-backup-vl",
+                                "qwen-backup-vl"], seen)
 
     async def test_cooldown_zero_means_every_round_tries_the_primary(self) -> None:
         """这格设 0 = 不冷却：回到「每轮回灌都先撞一次主档」的旧行为（6 次尝试）。"""
-        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-vl-backup",
+        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-backup-vl",
                                  "LLM_COOLDOWN_SECS": 0})
         primary = llm_client.default_vl_model()
         seen: list[str] = []
 
         async def vl(system, user, image_url, **kw):
             seen.append(kw.get("model"))
-            if kw.get("model") != "qwen-vl-backup":
+            if kw.get("model") != "qwen-backup-vl":
                 raise _http_status(429, "Requests are throttled")
             return "非 JSON"
 
@@ -3025,7 +3063,7 @@ class FallbackWiringTest(_AlarmBase):
         await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img/fb6.jpg", "event_id": "ev-fallback-nocool"})
         self.assertEqual(len(seen), 6, seen)
-        self.assertEqual((seen.count(primary), seen.count("qwen-vl-backup")), (3, 3))
+        self.assertEqual((seen.count(primary), seen.count("qwen-backup-vl")), (3, 3))
 
     async def test_blank_backup_keeps_today_behaviour(self) -> None:
         """没配备用档：限流直接按 PROVIDER_ERROR 出去，不偷偷多打一次。"""
@@ -3522,46 +3560,77 @@ class ResetTurnTest(_AlarmBase):
 
 
 class PixelBoxTest(_AlarmBase):
-    """出口派生的整数像素框 ``pixel_bbox``（11-30，宏视 11-27 那条「要原坐标」）。
+    """像素框与尺寸：11-30 起**尺寸是我方从图头量到的**，不再是入参。
 
-    判定仍只看 0~1 的 ``bbox``：这一格是给客户前端画框用的派生值，不落库、不参与算 ——
-    和 ``cross_day`` 同一个做法。没带宽高（或带得不合法规格）就整格不给，老调用方
-    读到的字段集合与今天逐字节一致。
+    以前 ``image_width`` / ``image_height`` 由调用方带、我方只回显，而 ``pixel_bbox`` 只在
+    他们主动声明时才给 —— 图是我们下载的，尺寸本来就是我们手里的事实，实测 200 条任务里
+    只有 6 条声明过，剩下 194 条明明能算却拿不到像素框。现在入参撤掉，出参那两格给的是
+    **量到的值**（老前端一行都不用改），``pixel_bbox`` 也只依赖它。
     """
 
-    async def _one(self, **over):
+    def _real_fetch(self, w: int = 640, h: int = 720):
+        """替身取图口：回一份**真能读出尺寸**的内联图（尺寸现造，不靠手拼的假头）。"""
+        import io
+
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (w, h), (180, 40, 40)).save(buf, format="PNG")
+        url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+        async def fetch(_url: str) -> str:
+            return url
+        return fetch
+
+    async def _one(self, *, fetch=None, **over):
         body = {"image_url": "http://img/pb.jpg", "event_id": f"pb-{uuid.uuid4().hex[:8]}",
                 "config": {"focus_events": ["人员进入"], "mute_events": []}}
         body.update(over)
         self.script_vl(_perception_json())
+        cm = mock.patch("common.alarm_core.inline_image", new=fetch) if fetch else None
+        if cm:
+            cm.start()
+            self.addCleanup(cm.stop)
         return self.data(await self.client.post("/api/ai/recognize", json=body))
 
-    async def test_pixels_when_the_caller_sends_dimensions(self) -> None:
-        data = await self._one(image_width=640, image_height=720)
-        box = data["targets"][0]
-        self.assertEqual(box["bbox"], [0.1, 0.2, 0.3, 0.6])
-        self.assertEqual(box["pixel_bbox"], [64, 144, 192, 432],
-                         "像素 = 归一值 × 宽或高，四角一起给")
+    async def test_measured_size_drives_both_echo_and_pixel_box(self) -> None:
+        """调用方什么都不声明：量到的尺寸同时填进 ``image_width/height`` 和 ``pixel_bbox``。"""
+        data = await self._one(fetch=self._real_fetch(640, 720))
+        self.assertEqual([data["image_width"], data["image_height"]], [640, 720])
+        self.assertEqual(data["measured_size"], [640, 720])
+        box = data["targets"][0]["bbox"]
+        self.assertEqual(data["targets"][0]["pixel_bbox"],
+                         [round(box[0] * 640), round(box[1] * 720),
+                          round(box[2] * 640), round(box[3] * 720)],
+                         "像素 = 归一值 × 量到的宽或高，四角一起给")
 
-    async def test_no_pixel_box_without_dimensions(self) -> None:
-        """没带尺寸就不凭空造：我们不解码图片，没有可靠的 W/H 可乘。"""
-        for over in ({}, {"image_width": 640}, {"image_width": 0, "image_height": 720},
-                    {"image_width": -400, "image_height": 720}):
+    async def test_the_declared_dimensions_are_no_longer_input(self) -> None:
+        """入参里这两个键已经撤掉：传了也不生效，回包给的是我们量到的数。
+
+        钉这一条是因为"传了被忽略"和"传了被采信"在报文上看不出差别，只有断言能钉住 ——
+        采信对方声明的话，一旦他们按缩放前的尺寸填，像素框会整体偏。
+        """
+        data = await self._one(fetch=self._real_fetch(320, 240),
+                               image_width=640, image_height=720)
+        self.assertEqual([data["image_width"], data["image_height"]], [320, 240])
+        self.assertEqual(data["measured_size"], [320, 240])
+
+    async def test_no_pixel_box_when_the_picture_cannot_be_measured(self) -> None:
+        """量不到尺寸（假地址、替身演示那条）：不凭空造，三处都不给 / 给 null。"""
+        for over in ({}, {"image_width": 640, "image_height": 720}):
             data = await self._one(**over)
             self.assertNotIn("pixel_bbox", data["targets"][0], f"{over} 还给了像素框")
+            self.assertNotIn("measured_size", data, f"{over} 还给了量到的尺寸")
+            self.assertIsNone(data["image_width"], f"{over} 凭空填了宽度")
 
     async def test_the_verdict_still_uses_the_normalized_box(self) -> None:
-        """区域归属不许因为多了这一格就换算法：带不带尺寸，in_region 必须一致。"""
+        """加了这些格也不许换算法：量到尺寸与量不到时，``in_region`` 必须逐条一致。"""
         regions = [{"name": "门口", "bbox": [0.0, 0.0, 0.5, 0.5]}]
-        plain = await self._one(config={"focus_events": ["人员进入"], "mute_events": [],
-                                        "regions": regions})
-        with_px = await self._one(image_width=640, image_height=720,
-                                  config={"focus_events": ["人员进入"], "mute_events": [],
-                                          "regions": regions})
+        plain = await self._one(config={"focus_events": ["人员进入"], "regions": regions})
+        with_px = await self._one(fetch=self._real_fetch(640, 720),
+                                  config={"focus_events": ["人员进入"], "regions": regions})
         self.assertEqual([t["in_region"] for t in plain["targets"]],
                          [t["in_region"] for t in with_px["targets"]])
-        self.assertEqual(with_px["targets"][0]["pixel_bbox"],
-                         [64, 144, 192, 432])
+        self.assertEqual(with_px["targets"][0]["pixel_bbox"], [64, 144, 192, 432])
 
 
 class RecognizeLocalizeTest(_AlarmBase):
@@ -3772,6 +3841,328 @@ class WatchTargetsTest(_AlarmBase):
         self.assertIn("watch_targets", declared, "契约声明里没这一格，查询口与回调会把它剔掉")
         body = await self._run(["电动车"], {"电动车": [0]})
         self.assertIn("watch_targets", body["data"])
+
+
+class RequestIdOutwardTest(_AlarmBase):
+    """出错报文里的网关请求号：原文照发，号单独一格（宏视 11-30 那条）。
+
+    百炼把 ``request_id`` 放在 JSON **最末尾**，实测距结尾只有 51 个字符；我方句子以前
+    截到 500 字，于是「错误消息本身长过 449 字」这一类会把对方唯一能去查的号正好切掉。
+    现在两头都要：原文仍截 500（不让一句错误顶满任务表那一列），号从尾巴上摘下来另发一格。
+    """
+
+    def _body(self, rid: str, pad: int) -> str:
+        """一份网关原文：``pad`` 那么长的 message，号在最后（故意让它越过 500 字）。"""
+        return ('{"error":{"message":"' + "x" * pad +
+                f'","type":"invalid_request_error","code":"rate_limited"}},'
+                f'"request_id":"{rid}"}}')
+
+    async def test_a_long_gateway_body_still_yields_the_id(self) -> None:
+        rid = "082ce63d-fe1b-9499-9e3b-29fa764b561a"
+        err = ec.classify_exc(_http_status(429, self._body(rid, 600)))
+        self.assertEqual(err.code, ec.PROVIDER_ERROR)
+        self.assertIn("HTTP 429", err.detail)
+        self.assertLess(len(err.detail), 700, "句子本身不该跟着原文无限长")
+        text, got = ec.request_id_of(err.detail)
+        self.assertEqual(got, rid, "截断把号切没了 —— 对方就没法去网关侧查这一次")
+        self.assertNotIn("request_id=", text, "号已经另发一格，句子里不该再留第二份")
+
+    async def test_the_three_exits_all_carry_it_as_a_field(self) -> None:
+        """直调回执、按 event_id 查询、出站回调：同一件事只有一份写法。"""
+        rid = "aaaa1111-bbbb-cccc-dddd-222233334444"
+        self.script_vl(_http_status(429, self._body(rid, 600)))
+        body = self.body_of(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/rid.jpg", "event_id": "ev-rid-1",
+            "config": {"focus_events": ["人员出现"]}}))
+        self.assertFalse(body["ok"], body)
+        self.assertEqual(body.get("request_id"), rid, "直调回执没带号")
+        self.assertNotIn("request_id=", str(body["error"]))
+        self.assertNotIn(rid, str(body["error"]),
+                         "号在 error 里还留了一份 —— 两处同一个值，改哪一处都不算数")
+
+        got = await self.client.get("/api/ai/recognize/ev-rid-1")
+        self.assertEqual(got.json().get("request_id"), rid, "查询口没带号")
+
+        row = await task_repo.get_by_biz_key("alarm_recognize", "ev-rid-1")
+        payload = callback.build_payload(row)
+        self.assertEqual(payload.get("request_id"), rid, "回调体没带号")
+        self.assertNotIn("request_id=", str(payload["error"]))
+
+    async def test_a_failure_without_a_gateway_id_adds_no_key(self) -> None:
+        """连接失败/超时根本没有网关号：那一格干脆不给，而不是回一个 null 让对方分支。"""
+        self.script_vl(httpx.ConnectError("name resolution failed"))
+        body = self.body_of(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/rid2.jpg", "event_id": "ev-rid-2"}))
+        self.assertFalse(body["ok"], body)
+        self.assertNotIn("request_id", body, f"没有号却多了一格：{body}")
+
+    async def test_switching_backup_keeps_the_primary_id(self) -> None:
+        """换备用档不能把主档那次的原文吞掉：出去的仍是主档的错、主档的号。
+
+        宏视 11-30 那条和「我方自动换档」本来就是冲突的：主档 429 之后换档重打，调用方
+        拿到的是备用档的结果或备用档的错，主档那个 request_id 就此消失、查无可查。
+        现在备用档也失败时抛的是**主档的异常**，句尾只补一句备用档也没打通。
+        """
+        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-backup-vl"})
+        primary_rid = "11112222-3333-4444-5555-666677778888"
+        backup_rid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        vl = self.script_vl(_http_status(429, self._body(primary_rid, 300)),
+                           _http_status(503, self._body(backup_rid, 300)))
+        body = self.body_of(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/rid3.jpg", "event_id": "ev-rid-3"}))
+        self.assertEqual(vl.n, 2, "备用档该打还是打了")
+        self.assertFalse(body["ok"], body)
+        self.assertEqual(body.get("request_id"), primary_rid,
+                         f"出去的是备用档那次的号（{body.get('request_id')}），主档那一次查不到了")
+        self.assertIn("备用档 qwen-backup-vl 同样没打通", str(body["error"]))
+        self.assertNotIn(backup_rid, str(body["error"]), "备用档的号不该混进这一句")
+
+
+class AlternativesOutwardTest(_AlarmBase):
+    """「做不到」那 1~3 个近似说法现在是**可点的一份**（宏视 11-30 确认的接口变更）。
+
+    以前这句只活在 ``reply`` 里：``…可改为有人进入商铺/门店时提醒。最接近、而且能设上的
+    有这几个：「人员出现」「行人经过」（差在连续行为要跟踪这一层）。`` —— APP 要渲染成按钮
+    就得去切一句中文。现在 ``data.alternatives = {note, options, options_display}``。
+
+    盯四件事：**选项与句子里出现的逐字相同**（同一份事实只有一处造，点下去回传的就是它）；
+    **没有出路就不给这一格**（不给一份空选项让对方渲染出一排没内容的按钮）；
+    **失败那一步的正文真落库**（三个出口都读得到，不靠 trace 那条异步刷新的路）；
+    **外语屏这句跟着翻、选项不翻**（选项是取值）。
+    """
+
+    _WAY = {"supported": False, "understood": True,
+            "unsupported_reason": "「徘徊」这类连续行为要跟踪，单帧判不出来。",
+            "nearest": ["人员出现", "行人经过"], "gap": "连续行为要跟踪"}
+
+    async def _ask(self, message: str, sid: str, **over) -> dict:
+        self.script_chat(_intent_json(**self._WAY))
+        return self.body_of(await self.client.post(
+            "/api/ai/intent", json={"message": message, "session_id": sid, **over}))
+
+    async def test_the_options_are_the_same_words_as_the_sentence(self) -> None:
+        body = await self._ask("有人在店门口徘徊超过5分钟提醒我", "sess-alt-1")
+        self.assertEqual(body["code"], ec.NOT_SUPPORTED)
+        alt = body["data"]["alternatives"]
+        self.assertEqual(alt["options"], ["人员出现", "行人经过"])
+        self.assertIn("「人员出现」", body["data"]["reply"],
+                      "句子里出现的和选项给的不是同一份")
+        self.assertIn("差在连续行为要跟踪这一层", alt["note"])
+        self.assertIn(alt["note"], body["data"]["reply"],
+                      "note 与句子里那半句不是同一份 —— 界面读哪一处都会对不上")
+
+    async def test_no_way_out_gives_no_field(self) -> None:
+        """nearest 写成整句话 = 形状闸挡下：这一格整个不给，而不是给一份空选项。"""
+        self.script_chat(_intent_json(
+            supported=False, understood=True, unsupported_reason="这句要的是轨迹跟踪",
+            nearest="把徘徊超过五分钟这种连续行为改成有人出现就提醒", gap=""))
+        body = self.body_of(await self.client.post("/api/ai/intent", json={
+            "message": "有人徘徊超过五分钟提醒我", "session_id": "sess-alt-2"}))
+        self.assertEqual(body["code"], ec.NOT_SUPPORTED)
+        self.assertNotIn("alternatives", body["data"],
+                         f"没出路却带了这一格：{body['data'].get('alternatives')}")
+
+    async def test_the_failed_step_record_survives_to_the_query_exit(self) -> None:
+        """失败那一步现在落一行正文：按 task_id 查也能拿到同一份选项。
+
+        这一条同时钉住引擎那处改动 —— 以前失败步骤只有 ``{name}__error`` 一行，正文只活在
+        trace 里，而 trace 是异步刷的，``FlowFailure`` 当场抛出时最后那条常常没落库。
+        """
+        body = await self._ask("有人在店门口徘徊超过5分钟提醒我", "sess-alt-3")
+        self.assertEqual(body["code"], ec.NOT_SUPPORTED)
+        row = await task_repo.get_by_biz_key("alarm_config", "intent:sess-alt-3")
+        self.assertIsNotNone(row, "配置流程那条任务行没找到，这一条测线等于没跑")
+        self.assertEqual(row.status, task_db.FAILED)
+        step = await task_repo.step_full(row.task_id, "understand")
+        self.assertEqual(((step or {}).get("data") or {}).get("alternatives", {})
+                         .get("options"), ["人员出现", "行人经过"],
+                         "失败那一步的正文没落库，查询口与回调就读不到这一格")
+        names = [s.get("step") for s in await task_repo.step_summaries(row.task_id)]
+        self.assertIn("understand", names,
+                      f"步骤表里只有 {names}：失败那一步只剩 __error 那一行，正文没落库")
+
+    async def test_an_english_screen_uses_the_proofed_sentence_not_a_rewrite(self) -> None:
+        """英文那一句是校对过的常量（和追问句 ``ASK_*_EN`` 同一套路数），不为此多打一次模型。
+
+        小语种（泰/阿/俄…）仍由出口那一次本地化整屏一起翻，``note`` 已接进那几格里。
+        """
+        chat = self.script_chat(_intent_json(**self._WAY))
+        body = self.body_of(await self.client.post("/api/ai/intent", json={
+            "message": "someone loitering at the door for five minutes",
+            "session_id": "sess-alt-en", "lang": "en"}))
+        alt = body["data"]["alternatives"]
+        self.assertEqual(alt["options"], ["人员出现", "行人经过"], "选项是取值，不许翻")
+        self.assertIn("closest settings we can actually apply", alt["note"])
+        self.assertIn('"人员出现"', alt["note"], "这一版英文句里念的还是那两个候选的写法，客户点的就是它")
+        self.assertNotIn("最接近", alt["note"], "英文屏夹一句中文 = 同一屏两种语言")
+        self.assertEqual(chat.n, 1, "英文这一句不该多打一次本地化调用")
+
+
+class EventLayerSplitTest(_AlarmBase):
+    """标准标签与模型自拟标签从字段上分开（宏视 11-30 那条）。
+
+    判据归模型（它自己标的 ``event_layers``），代码只校验那个键真在 ``detected_events`` 里 ——
+    不拿设置中心那份可编辑的常见清单做集合减法，理由写在 :func:`alarm_core.split_event_layers`。
+    钉四件事：**两份加起来逐字等于** ``detected_events``（顺序也照它）；**模型没标时两格都不出**
+    （免得「没标」被读成「一个规范层都没有」）；**编出来的事件不进任何一份**；
+    **值写近义不算**（``"标准"`` 落细节层，这一格只分摆、不参与判定，所以不报错也不重试）。
+    """
+
+    async def _run(self, events, layers):
+        self.script_vl(_perception_json(
+            detected_events=events,
+            **({"event_layers": layers} if layers is not None else {})))
+        body = self.body_of(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/layer.jpg",
+            "event_id": "ev-layer-" + str(abs(hash((str(events), str(layers)))) % 99999),
+            "config": {"focus_events": ["人员出现"]}}))
+        return body["data"]
+
+    async def test_the_two_lists_rebuild_detected_events(self) -> None:
+        events = ["人员出现", "车辆出现", "人员骑行", "电动车停放"]
+        data = await self._run(events, {"人员出现": "规范", "车辆出现": "规范",
+                                        "人员骑行": "自拟", "电动车停放": "自拟"})
+        self.assertEqual(data["standard_events"], ["人员出现", "车辆出现"])
+        self.assertEqual(data["custom_events"], ["人员骑行", "电动车停放"])
+        self.assertEqual(data["standard_events"] + data["custom_events"],
+                         data["detected_events"], "分开摆之后合起来不等于原列表 = 两份事实")
+
+    async def test_no_marks_gives_neither_field(self) -> None:
+        data = await self._run(["人员出现", "有人跌倒"], None)
+        self.assertNotIn("standard_events", data)
+        self.assertNotIn("custom_events", data)
+        self.assertEqual(data["detected_events"], ["人员出现", "有人跌倒"])
+
+    async def test_invented_events_and_loose_values_do_not_leak(self) -> None:
+        data = await self._run(["人员出现", "有人跌倒"],
+                               {"人员出现": "规范", "有人跌倒": "标准", "画面很安静": "规范"})
+        self.assertEqual(data["standard_events"], ["人员出现"],
+                         "值只认「规范」，编出来的键不进任何一份")
+        self.assertEqual(data["custom_events"], ["有人跌倒"])
+
+    async def test_a_partial_mark_keeps_order_within_each_layer(self) -> None:
+        data = await self._run(["车辆出现", "人员出现", "货物倒塌"],
+                               {"人员出现": "规范"})
+        self.assertEqual(data["standard_events"], ["人员出现"])
+        self.assertEqual(data["custom_events"], ["车辆出现", "货物倒塌"],
+                         "没标的按细节层收，但顺序仍照 detected_events")
+
+
+class RuleRegionBindingTest(_AlarmBase):
+    """一条规则可以只挂在某几块检测区域上（宏视在问题记录里提的「多个区域」）。
+
+    语义必须说死：``{"label": "人员出现", "regions": ["店门口"]}`` = 这一条**只在店门口那块里
+    算命中**；人员出现在别处就不该推。三态与 ``time_in_range`` 同源，其中
+    **``unknown`` 不压命中** —— 「我们没能把它对应到某个目标上」不是「它不在那块里」，
+    压掉就是一条该推的没推，出事后谁也查不出来。
+    """
+
+    _P = {"scene": "商铺/门店", "has_valuable_target": True,
+          "detected_events": ["人员出现", "车辆出现"],
+          "targets": [{"label": "行人", "base": "人", "base_code": "Person",
+                       "bbox": [0.02, 0.28, 0.10, 0.43], "confidence": 0.9},
+                      {"label": "电动车", "base": "车", "base_code": "Vehicle",
+                       "bbox": [0.60, 0.80, 0.90, 0.98], "confidence": 0.9}],
+          "summary": "一人一车", "rationale": ""}
+    _REGIONS = [{"name": "店门口", "bbox": [0.0, 0.2, 0.5, 0.6]},
+                {"name": "路边", "bbox": [0.4, 0.7, 1.0, 1.0]}]
+
+    def _perception(self, attr):
+        p = json.loads(json.dumps(self._P))
+        if attr is not None:
+            p["event_targets"] = attr
+        return p
+
+    def _cfg(self, rules):
+        return {"focus_events": rules, "mute_events": [], "regions": self._REGIONS}
+
+    def test_the_two_writings_both_work_and_are_not_mixed_up(self) -> None:
+        """老写法（字符串）是全局规则，绝不能被当成对象拆坏。
+
+        ``list[str | RuleEvent]`` 那种写法实测会把 ``"人员出现"`` 塞成
+        ``label="人员出现", regions=["人","员","出","现"]`` —— 一句正常规则当场变成
+        一条永远不响的。这一条钉的就是那个坑。
+        """
+        scope = core.rule_regions(["人员出现", {"label": "车辆出现", "regions": ["路边"]}])
+        self.assertEqual(scope, {"人员出现": [], "车辆出现": ["路边"]})
+        labels = core.rule_labels(["人员出现", {"label": "车辆出现", "regions": ["路边"]}])
+        self.assertEqual(labels, ["人员出现", "车辆出现"],
+                         "拿 dedupe_labels 直接吃对象会把规则整批洗没")
+
+    def test_a_rule_bound_to_the_block_where_it_was_seen_still_hits(self) -> None:
+        r = core.match(self._perception({"人员出现": [0], "车辆出现": [1]}),
+                       self._cfg([{"label": "人员出现", "regions": ["店门口"]},
+                                  {"label": "车辆出现", "regions": ["路边"]}]),
+                       "2026-11-30T12:00:00+08:00")
+        self.assertEqual(r["focus_hit"], ["人员出现", "车辆出现"])
+        self.assertTrue(r["suggest_alarm"])
+        self.assertEqual(r["region_check"]["rule_regions"]["focus"],
+                         {"人员出现": "inside", "车辆出现": "inside"})
+
+    def test_the_same_event_in_another_block_is_not_counted(self) -> None:
+        """人员其实出现在路边：绑了「店门口」的那条不计中，另一条照计。"""
+        r = core.match(self._perception({"人员出现": [1], "车辆出现": [1]}),
+                       self._cfg([{"label": "人员出现", "regions": ["店门口"]},
+                                  {"label": "车辆出现", "regions": ["路边"]}]),
+                       "2026-11-30T12:00:00+08:00")
+        self.assertEqual(r["focus_hit"], ["车辆出现"])
+        self.assertEqual(r["region_check"]["rule_regions"]["focus"]["人员出现"], "outside")
+        self.assertIn("落在它设定的检测区域之外", r["business_reason"],
+                      "不计中了却不说是为什么，客户只会以为「配了却不响」")
+
+    def test_unattributed_events_are_never_suppressed(self) -> None:
+        """模型没给支撑目标 = 判不了：命中原样留着，状态写 unknown，绝不压掉。"""
+        r = core.match(self._perception(None),
+                       self._cfg([{"label": "人员出现", "regions": ["店门口"]}]),
+                       "2026-11-30T12:00:00+08:00")
+        self.assertEqual(r["focus_hit"], ["人员出现"], "判不了被当成不在区域内 = 漏推一条")
+        self.assertEqual(r["region_check"]["rule_regions"]["focus"], {"人员出现": "unknown"})
+
+    def test_events_by_block_rebuilds_the_per_target_membership(self) -> None:
+        r = core.match(self._perception({"人员出现": [0], "车辆出现": [1]}),
+                       self._cfg(["人员出现", "车辆出现"]), "2026-11-30T12:00:00+08:00")
+        by_block = r["region_check"]["events_by_block"]
+        self.assertEqual(by_block, {"店门口": ["人员出现"], "路边": ["车辆出现"]})
+        # 同一份事实只有一处造：分块账目必须能从逐目标的块名那一格原样推回来
+        again: dict[str, list[str]] = {n["name"]: [] for n in self._REGIONS}
+        for i, word in enumerate(("人员出现", "车辆出现")):
+            for name in r["targets"][i]["in_region_names"]:
+                if word not in again[name]:
+                    again[name].append(word)
+        self.assertEqual(by_block, again, "分块账目与逐目标的块名不是同一份事实")
+
+    async def test_a_plain_string_rule_is_unchanged_end_to_end(self) -> None:
+        """老报文（字符串规则 + 区域）：新增的几格之外，判定与归因句逐字不变。"""
+        self.script_vl(_perception_json(detected_events=["人员出现"],
+                                        targets=[{"label": "行人", "bbox": [0.1, 0.3, 0.2, 0.4],
+                                                  "confidence": 0.9}],
+                                        event_targets={"人员出现": [0]}))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/legacy.jpg", "event_id": "ev-rule-legacy",
+            "config": {"focus_events": ["人员出现"], "regions": self._REGIONS}}))
+        self.assertEqual(data["focus_hit"], ["人员出现"])
+        self.assertEqual(data["region_check"]["rule_regions"], {"focus": {}, "mute": {}},
+                         "没配归属时这一格该是空账，不该凭空长出状态")
+        # 对象写法但不绑块 = 与字符串写法同一份结论（包括归因句逐字相同）
+        self.script_vl(_perception_json(detected_events=["人员出现"],
+                                        targets=[{"label": "行人", "bbox": [0.1, 0.3, 0.2, 0.4],
+                                                  "confidence": 0.9}],
+                                        event_targets={"人员出现": [0]}))
+        obj = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/legacy2.jpg", "event_id": "ev-rule-legacy-obj",
+            "config": {"focus_events": [{"label": "人员出现"}], "regions": self._REGIONS}}))
+        self.assertEqual(obj["focus_hit"], data["focus_hit"])
+        self.assertEqual(obj["business_reason"], data["business_reason"],
+                         "写成对象却没绑区域，与写成字符串必须是同一句话")
+
+    async def test_a_rule_naming_a_block_that_was_never_drawn_is_refused(self) -> None:
+        """块名打错一个字就是一条永远不响的规则：入参当场拒，不等识别跑完才说。"""
+        resp = await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/typo.jpg", "event_id": "ev-rule-typo",
+            "config": {"focus_events": [{"label": "人员出现", "regions": ["门口"]}],
+                       "regions": self._REGIONS}})
+        self.assertEqual(resp.status_code, 400, resp.text[:200])
+        self.assertIn("门口", resp.text, "拒的原因没把那个错名字说出来")
 
 
 if __name__ == "__main__":

@@ -287,10 +287,10 @@ class RecognizeLangTest(unittest.TestCase):
 
         got = core._perceive_system()
         # 与 alarm_prompts_test 冻结的 perceive.system 同一枚指纹
-        # （11-27 给每个目标加一格基础类别 base → 4a1168779dfe 换 392d0ce977f4；
-        #  11-26 那版是把规范层那句过期理由换成「写法不漂」，再往前 6b23d076d23b 是
+        # （11-30 加一格 event_layers（每个事件标「规范」/「自拟」）→ 392d0ce977f4 换
+        #  53d355707df2；11-27 那版是给每个目标加基础类别 base；再往前 4a1168779dfe 是
         #  「不许输出我方内部记法」那一条）
-        self.assertEqual(hashlib.sha1(got.encode("utf-8")).hexdigest()[:12], "392d0ce977f4")
+        self.assertEqual(hashlib.sha1(got.encode("utf-8")).hexdigest()[:12], "53d355707df2")
         self.assertNotIn("补充：summary", got)
 
     def test_perceive_suffix_keeps_labels_chinese(self) -> None:

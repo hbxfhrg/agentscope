@@ -258,12 +258,12 @@ _OK_REGIONS = json.dumps({"regions": [
 
 class TestRegionRecognition(_RegionBase):
     async def test_regions_are_cleaned_before_they_reach_the_page(self) -> None:
-        """脏输出从接口上就得是干净的：0~1000 归一化、越界与同名剔除、条数截到上限。"""
+        """脏输出从接口上就得是干净的：越界（写成大数）与同名剔除、条数截到上限。"""
         self.vl.replies = [json.dumps({"regions": [
             {"name": "店门口", "bbox": [0.1, 0.1, 0.5, 0.4]},
-            {"name": "人行通道", "bbox": [1, 240, 350, 420]},
+            {"name": "人行通道", "bbox": [0.1, 0.24, 0.35, 0.42]},
             {"name": "框反了", "bbox": [0.9, 0.1, 0.2, 0.5]},
-            {"name": "超出 1000", "bbox": [0, 0, 3000, 3000]},
+            {"name": "越界大数", "bbox": [0, 0, 3000, 3000]},
             {"name": "店门口", "bbox": [0.6, 0.6, 0.8, 0.9]},
             {"name": "", "bbox": [0.1, 0.6, 0.3, 0.9]},
             {"name": "没框"},
@@ -276,9 +276,9 @@ class TestRegionRecognition(_RegionBase):
         self.assertEqual(names[:2], ["店门口", "人行通道"], got)
         self.assertEqual(len(got), self.core.REGION_LIMIT, got)
         self.assertNotIn("框反了", names)
-        self.assertNotIn("超出 1000", names)
+        self.assertNotIn("越界大数", names)
         self.assertNotIn("没名字", names)
-        self.assertEqual(got[1]["bbox"], [0.001, 0.24, 0.35, 0.42], got[1])
+        self.assertEqual(got[1]["bbox"], [0.1, 0.24, 0.35, 0.42], got[1])
 
     async def test_the_image_goes_inline_as_base64(self) -> None:
         """上传件没有公网地址：送出去的必须是 data: 内联，而不是 127.0.0.1 那条取件地址。"""

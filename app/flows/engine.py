@@ -540,6 +540,14 @@ class Flow:
                     # 引擎不认识里面的键名，只搬运 —— 今天全工程只有值守那几步用它记账。
                     if sr.data:
                         item["failed_data"] = sr.data
+                        # 失败那一步的正文也落一行。以前只有 ``{name}__error`` 那一行，
+                        # 正文只活在 trace 里、而 trace 是异步刷的（``on_progress`` 入队、
+                        # 独立协程定时写），失败当场抛出去时最后那一条常常没落库。
+                        # 于是「这句做不到」那一步给模型的近似说法、烧掉的 token 账，
+                        # 三个出口（同步回执 / 查询 / 回调）一个都读不到 —— 宏视 11-30
+                        # 要的可点选项就缺这一手。写的是这一步自己那个键名，与
+                        # ``mark_failed`` 那条 ``{name}__error`` 是两个键，互不覆盖。
+                        await store.put(fid, name, sr.to_dict())
                     trace.append(item)
                     _emit(name, "done")
                     # 步骤自己返回的失败 = 业务结论，不值得队列重跑；抛出来的异常

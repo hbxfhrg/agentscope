@@ -10,7 +10,7 @@
 ``model_tier`` 是宏视自己点的档（三个词换成设置中心三档对照表里的模型名）；不传就吃
 「视觉理解模型」那一格钉死的档。程序不给三档分配角色，也不按档位改任何判定。
 
-``image_width`` / ``image_height`` 是宏视带过来的抓图像素尺寸，AI 侧不下载图片、也不
+``image_width`` / ``image_height`` 是**我方从图头量到**的像素尺寸（11-30 起不再是入参，
 参与任何判断，只在三个出口原样回显（非正数按没传处理）：前端要把 0~1 的 ``bbox`` 换算
 成像素框时拿它当尺子。
 
@@ -59,15 +59,6 @@ def _tz() -> str | None:
     from common import settings
 
     return settings.get_str("ALARM_TIMEZONE").strip() or None
-
-
-def _dim(v) -> int | None:
-    """抓图尺寸：非正数按没传处理（回 null），识别照跑。
-
-    这两格是纯回显 —— 我们不解码图片，尺寸只是给前端把 0~1 的 ``bbox`` 换算成像素框
-    当尺子用。为一个不参与判断的展示值报错或丢事件，代价和收益完全不成比例。
-    """
-    return v if isinstance(v, int) and v > 0 else None
 
 
 def _tier(v) -> str | None:
@@ -130,8 +121,6 @@ async def receive_alarm(ctx: dict) -> StepResult:
         # lang 必须在这一步往下带：match_rules 读的是这一步的输出，不是请求体 ——
         # 11-19 公网复验时接口二的 display 一直没出现，就是漏在这一格。
         "lang": core.lang_of(payload.get("lang")),
-        "image_width": _dim(payload.get("image_width")),
-        "image_height": _dim(payload.get("image_height")),
         "model_tier": tier,
         "frame_layout": payload.get("frame_layout"),
         "config": payload.get("config") or dict(_DEMO_CONFIG),
@@ -204,18 +193,21 @@ async def check_time_window(ctx: dict) -> StepResult:
       requires=["perceive_image", "check_time_window"])
 async def match_rules(ctx: dict) -> StepResult:
     a, p = ctx["receive_alarm"], ctx["perceive_image"]
+    measured = p.get("measured_size") or []
     lang = core.lang_of(a.get("lang"))
     cfg = a["config"] or {}
     data = core.match(p, cfg, a.get("captured_at"), tz=_tz(), lang=lang)
     data["event_id"] = a.get("event_id")
     data["device_id"] = a.get("device_id")
-    data["image_width"] = a.get("image_width")
-    data["image_height"] = a.get("image_height")
-    # 像素框：宏视 11-27 那条明确「要原坐标」（如 640×720 图上的 120,160），而判定用的
-    # 归一值他们还得自己乘一次宽高。这一格是**出口派生**：只在请求带了合法规格时给，
+    # 这两格从入参挪到了出口：尺寸是我方从图头量到的（``measured_size`` 同一份事实），
+    # 不再让对方补两个我们既不核对、也用不上的数。留着这两个键名是为了已在读它们的前端
+    # 一行代码都不用改；量不到时回 null（替身演示那条），识别照跑、不报错。
+    W, H = (measured[0], measured[1]) if len(measured) == 2 else (None, None)
+    data["image_width"], data["image_height"] = W, H
+    # 像素框：宏视 11-27 那条明确「要原坐标」（如 640×720 图上的 120,160），判定用的
+    # 归一值他们还得自己乘一次宽高。这一格是**出口派生**：量到尺寸才给，
     # 判定、区域归属、命中一律仍按 0~1 的 ``bbox`` 算（与 ``cross_day`` 同一做法 ——
     # 派生值不落库、不参与算，免得同一件事出现两份说法）。
-    W, H = a.get("image_width"), a.get("image_height")
     if W and H:
         for one in data.get("targets") or []:
             box = one.get("bbox")

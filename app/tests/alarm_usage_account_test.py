@@ -263,14 +263,14 @@ class RegionsUsageTest(_AlarmBase):
         self.assertEqual((u["prompt"], u["completion"], u["calls"]), (3000, 600, 2), u)
 
     async def test_backup_tier_bills_both_calls(self) -> None:
-        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-vl-backup"})
+        await settings.set_many({"ALARM_VL_FALLBACK_MODEL": "qwen-backup-vl"})
         vl = self.script_vl_billing(_http_status(429, "Requests are throttled"),
                                     _regions_json())
         body = await self._regions()
         self.assertTrue(body["ok"], body)
         self.assertEqual(vl.n, 2)
         # 这一路的调用点不传主档（走设置中心那一档），所以替身收到的是 None
-        self.assertEqual(vl.calls, [None, "qwen-vl-backup"])
+        self.assertEqual(vl.calls, [None, "qwen-backup-vl"])
         self.assertEqual(body["data"]["usage"]["calls"], 2)
 
     async def test_three_bad_answers_bill_all_three_on_the_failure(self) -> None:

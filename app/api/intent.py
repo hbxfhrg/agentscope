@@ -163,6 +163,30 @@ def _note(result: dict) -> dict:
     return {}
 
 
+def _alternatives(ctx: dict, lang: str) -> dict | None:
+    """「这句做不到」时可点的那 1~3 个近似说法（宏视 11-30 确认的接口变更）。
+
+    取的是失败那一步自己落的正文（``understand`` / ``clarify_scope`` 的 ``alternatives``），
+    不是从 ``reply`` 那句中文里切出来的 —— 同一份事实只有一处造。没这一步的正文
+    （老任务、或失败在别处）就整格不给，不给一份空选项让对方渲染出一排没内容的按钮。
+
+    ``options_display`` 与 ``clarify.options_display`` 同一条规矩：带 ``lang`` 且非中文才给，
+    点选回传的仍是 ``options`` 里那份规范写法。
+    """
+    for step in ("clarify_scope", "understand"):
+        blk = (ctx.get(step) or {})
+        # ctx 里那一步已经被 step_view.unwrap 剥到正文那层；两种形状都认，免得哪天换了
+        # 读法这一格就静默变空（「没有就不给」的写法最容易把 bug 藏成「今天就这样」）。
+        alt = blk.get("alternatives") if isinstance(blk, dict) else None
+        if not isinstance(alt, dict) and isinstance(blk, dict):
+            alt = (blk.get("data") or {}).get("alternatives")
+        if isinstance(alt, dict) and alt.get("options"):
+            return {"note": str(alt.get("note") or ""),
+                    "options": [str(x) for x in alt["options"]],
+                    "options_display": _options_display(alt["options"], lang)}
+    return None
+
+
 async def _ok(data: dict, lang: str = "") -> dict:
     """接口一的对外收口：整屏本地化 → 去内部记法 → 套信封。四个出口都从这里走。
 
@@ -313,6 +337,10 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
         # 「调用坏没坏」由 ``code`` 说，不再靠 ``ok`` 猜；``error`` 留 null 是因为它是
         # 排障用的句子，这里给人看的那句在 ``data.reply``。
         code, reply = ec.split(_strip_engine_prefix(str(e)))
+        # 失败带出来的那几步正文（FlowFailed.ctx）：近似说法就在 understand 那一步的
+        # 失败信封里，不在 ``reply`` 那句话里 —— 让对方切中文句子等于把我们的一句文案
+        # 变成他们的解析负担。
+        alts = _alternatives(getattr(e, "ctx", None) or {}, lang)
         env = await _ok({
             "session_id": sid, "status": "unsupported",
             "reply": reply,
@@ -322,6 +350,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
             "clarify": None, "confirm_text": None,
             "lang": lang or "cn",
             "elapsed_ms": int((time.time() - start) * 1000),
+            **({"alternatives": alts} if alts else {}),
         }, lang)
         # 摘不出码 = 有条步骤忘了按码表归类（配置流程四条 fail 今天都带码）。兜给
         # PROVIDER_ERROR 而不是留 null：宏视那边「看服务状态、恢复后重推」的动作对这类

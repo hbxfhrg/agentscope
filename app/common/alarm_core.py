@@ -460,6 +460,11 @@ REASON_TEXTS = {
         "zh": "；区域内外：框内 {n_in} 个、框外 {n_out} 个",
         "en": "; inside the marked areas: {n_in}, outside: {n_out}",
     },
+    "rule_region_outside": {
+        "zh": "；有关注项的目标都落在它设定的检测区域之外，已按该条规则不计入",
+        "en": "; a watch rule's targets fell outside the areas it is bound to, so it is "
+             "not counted",
+    },
 }
 
 
@@ -740,6 +745,11 @@ def _screen_lines(payload: dict) -> dict[str, Any]:
         out["question"] = str(cl["question"])
     if cl.get("options"):
         out["options"] = [str(x) for x in cl["options"]]
+    # 「做不到」那一屏的可点选项带的那句解释（差在哪一层）：它是程序拼的，不是模型写的，
+    # 所以跟 note / 追问句一样要跟着本屏走（11-30 加 alternatives 那一格时一并接上）。
+    alt = payload.get("alternatives") or {}
+    if alt.get("note"):
+        out["alt_note"] = str(alt["note"])
     # ``display`` 是把 config 的规范值配一份显示名，客户界面拿它渲染 —— 整屏都翻了、
     # 这一格还留着中文，就是同一屏两种语言（11-25 首次实测就漏在这一格）。
     seen: list[str] = []
@@ -896,6 +906,14 @@ def _apply_lines(out: dict, got: dict, lines: dict, code: str,
             else:
                 # 回传值（options）一个字不动，只换显示名
                 cl["options_display"] = [str(v) for v in vals]
+    if lines.get("alt_note"):
+        alts = dict(out.get("alternatives") or {})
+        why = _line_ok(got.get("alt_note"), code, want, lines["alt_note"])
+        if why:
+            dropped.append(f"alt_note:{why}")
+        else:
+            alts["note"] = got["alt_note"]
+            out["alternatives"] = alts
     if lines.get("names"):
         vals = got.get("names_display")
         n = len(lines["names"])
@@ -2172,7 +2190,7 @@ def region_is_the_users_own_words(region, text, boxes=None) -> bool:
     return bool(t) and re.sub(r"\s+", "", raw) in t
 
 
-def _nearest_way_out(ext: dict) -> tuple[list[str], str]:
+def _nearest_way_out(ext: dict, lang: str = "") -> tuple[list[str], str]:
     """把模型给的出路两格洗成一句可直接发给客户的话；形状不对就当没给（回空）。
 
     两道闸都只看形状，语义归模型 —— 与 11-24 那次「命中交给模型判、代码校验依据」同一口径：
@@ -2202,6 +2220,17 @@ def _nearest_way_out(ext: dict) -> tuple[list[str], str]:
     gap = str(ext.get("gap") or "").strip()
     if len(gap) > GAP_MAX_CHARS:
         gap = ""
+    # 英文那两式是**校对过的常量**，不是本地化那一次调用翻出来的 —— 与追问句那三格
+    # ``ASK_*_EN`` 同一个理由：这一屏中英流量都不该多打一次模型，而没经母语者校对的
+    # 小语种句子由我方机翻后当成对客文案发出去，才是真没法接。小语种仍走中文式，
+    # 由出口那一次本地化整屏一起翻（11-25 那套两道闸）。
+    en = base_lang(lang_of(lang)) == "en"
+    if en:
+        tail = f" (the gap is {gap})" if gap else ""
+        if len(labels) == 1:
+            return labels, f"The closest setting we can actually apply is \"{labels[0]}\"{tail}."
+        return labels, ("The closest settings we can actually apply are "
+                        + ", ".join(f'"{x}"' for x in labels) + f"{tail}.")
     tail = f"（差在{gap}这一层）" if gap else ""
     if len(labels) == 1:
         return labels, f"最接近、而且能设上的是「{labels[0]}」{tail}。"
@@ -2209,7 +2238,29 @@ def _nearest_way_out(ext: dict) -> tuple[list[str], str]:
     return labels, f"最接近、而且能设上的有这几个：{quoted}{tail}。"
 
 
-def unsupported_text(ext: dict) -> str:
+def alternatives_block(ext: dict, lang: str = "") -> dict | None:
+    """「这句做不到」时那 1~3 个能设上的近似说法，从给人念的那一句里拆成**可点的一份**。
+
+    宏视 11-30 确认的接口变更：近似说法与「差在哪一层」以前只活在 ``reply`` 那句话里
+    （``最接近、而且能设上的有这几个：「人员出现」「行人经过」（差在连续行为要跟踪这一层）。``），
+    他们要能直接渲染成选项，就得有一格结构化的一份，而不是让 APP 去切中文句子。
+
+    三条口径：
+
+    * ``options`` 就是 :func:`_nearest_way_out` 洗过的那几条（≤12 字、≤3 条、全角折半角），
+      **与句子里出现的逐字相同** —— 同一份事实只有一处造，界面点下去回传的也是这个值；
+    * 没有出路可给（模型没填、或全被形状闸挡下）就回 ``None``，出口按「没有就不给」处理，
+      不给一份 ``{"options": []}`` 让对方以为「有这一格、值是空」；
+    * ``note`` 是那句独立成句的话（不含模型自己写的理由）：理由已经在 ``reply`` 里了，
+      这一格只带「改成什么算行 + 差在哪一层」，界面上想只挂选项、不挂解释，读 ``options`` 就够。
+    """
+    labels, way = _nearest_way_out(ext, lang)
+    if not labels:
+        return None
+    return {"note": way, "options": labels}
+
+
+def unsupported_text(ext: dict, lang: str = "") -> str:
     """「这句不支持」要回的那句话：模型给的理由优先，模型没给就把判不了的那几类念出来。
 
     兜底那句以前是光秃秃的「当前暂不支持该需求」，用户听完只知道不行、不知道改成什么算行。
@@ -2221,11 +2272,11 @@ def unsupported_text(ext: dict) -> str:
     用户的说法是开放集合，还要乘 24 种语言，表维护不动，而且这正是宏视否过的老路。
     """
     reason = str(ext.get("unsupported_reason") or "").strip()
-    labels, _way = _nearest_way_out(ext)
+    labels, _way = _nearest_way_out(ext, lang)
     # 模型自己在理由里往往已经写过其中一个近似说法（第 1 条任务就要求它给近似），
     # 重复挂一遍就成了「…建议改为有人出现就提醒我。最接近的是「人员出现」」这种绕口令。
     rest = [x for x in labels if x not in reason] if reason else labels
-    way_out = _nearest_way_out(dict(ext, nearest=rest))[1] if rest else ""
+    way_out = _nearest_way_out(dict(ext, nearest=rest), lang)[1] if rest else ""
     if reason:
         return reason if not way_out else reason + way_out
     if labels:
@@ -2280,8 +2331,8 @@ async def extract_events_only(text: str, *, lang: str = "",
         return empty
     if not isinstance(d, dict):
         return empty
-    return {"focus_events": dedupe_labels(d.get("focus_events")),
-            "mute_events": dedupe_labels(d.get("mute_events"))}
+    return {"focus_events": rule_labels(d.get("focus_events")),
+            "mute_events": rule_labels(d.get("mute_events"))}
 
 
 async def extract_time(text: str, *, model: str | None = None,
@@ -2315,26 +2366,24 @@ async def extract_time(text: str, *, model: str | None = None,
 # 图片感知（报警抓图 → 场景/事件/归一化目标坐标）
 # ---------------------------------------------------------------------------
 def bbox_to_unit(bbox) -> list[float] | None:
-    """一个框 → 0~1 归一化的 ``[x1, y1, x2, y2]``；形状或取值不对回 ``None``。
+    """一个框 → ``[x1, y1, x2, y2]``，**只认 0~1 归一化**；形状或取值不对回 ``None``。
 
-    感知里的目标框和配置页里的候选区域框吃同一把尺子：模型给 0~1 小数照收，给 Qwen-VL
-    原生的 0~1000 相对坐标除以 1000，其余（负数、x1≥x2、超出 1000、不是四个数）一律丢弃。
-    两处各写一份的话，「区域框」这条新链很容易只认 0~1，撞上原生坐标就整批被剔空。
+    全工程只有这一把尺子：入参（``config.regions[].bbox``）、模型给的目标框、对外发出去的
+    每一格，都是 0~1、左上角为原点、按整张图（多路画面拼接后的那一张）算。以前这里还收
+    一种 0~1000 的相对坐标并就地除 1000，那是照着一档早已下架的模型写的（模型名不再出现在这里）—— 实测最近 200 条
+    任务里 13 块区域、324 个目标，**没有一个数越过 1**，那条分支一次都没生效过；留着它反而
+    会把「模型越界写错」悄悄读成另一个意思（0.35 和 350 谁是谁说不清）。现在越界就是越界，
+    入参侧报错、输出侧丢框，不猜。
 
-    留 6 位小数（11-27 从 4 位改过来）：宏视按 ``round(x × W / 1000)`` 换像素，4 位精度
-    每格最多差 0.00005，摊到 3000 宽的图上是 0.15 像素 —— 一像素以内本来就不该重画，
-    但没必要让对方对着我们的数字再补一位。
+    换像素是 ``round(x × W)``（W 取这条报警的 ``image_width``，高同理），没有第三种尺度。
+    留 6 位小数：4 位时每格最多差 0.00005，摊到 3000 宽是 0.15 像素 —— 一像素以内本来不该
+    重画，但没必要让对方对着我们的数字再补一位。
     """
     if not (isinstance(bbox, list) and len(bbox) == 4
-            and all(isinstance(v, (int, float)) and v >= 0 for v in bbox)
+            and all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in bbox)
             and bbox[0] < bbox[2] and bbox[1] < bbox[3]):
         return None
-    vals = [float(v) for v in bbox]
-    if any(v > 1 for v in vals):
-        if not all(v <= 1000 for v in vals):
-            return None
-        vals = [v / 1000 for v in vals]
-    return [round(v, 6) for v in vals]
+    return [round(float(v), 6) for v in bbox]
 
 
 #: 一次感知最多收多少条命中判定（关注 + 勿扰两边各 20 项，再加余量；超出的按模型输出顺序丢）。
@@ -2384,8 +2433,7 @@ def _clean_targets_attr(raw, allowed: set[str], n_targets: int,
       这一格的用途是把框交回给念着那个名字的人，改写一次就对不上他下游的键。
 
     两种脏数据必须当场剔掉，不能留：键是编出来的（那会凭空多出一条没报告过的结论、或者
-    一个客户没要的框）、下标越界（``validate_perception`` 会把 0~1000 那种相对坐标也当成数，
-    越界一个就指到别的目标上）。剔掉的方向是**判不了**，不是「没有」——
+    一个客户没要的框）、下标越界（越界一个就指到别的目标上，那比少答一条危险得多）。剔掉的方向是**判不了**，不是「没有」——
     和 ``time_in_range`` 的三态同一条规矩。
     """
     if not isinstance(raw, dict):
@@ -2403,8 +2451,33 @@ def _clean_targets_attr(raw, allowed: set[str], n_targets: int,
     return out
 
 
+def split_event_layers(detected: list[str], raw: Any) -> tuple[list[str], list[str]]:
+    """按模型标的层把 ``detected_events`` 拆成 ``(规范层, 细节层)`` 两份，顺序照原样。
+
+    判据归模型、代码只校验依据 —— 和 ``base``、``rule_hits.basis``、``event_targets`` 同一条
+    口径。**为什么不拿** ``supported_events()`` **那 7 个词自己比**：
+
+    * 那份清单在设置中心可编辑（它本来就是「写法示例」，11-23 起不再当值域），拿它切出来的
+      两份列表就成了对方要依赖的契约 —— 客户改一格配置，对外的字段含义跟着漂；
+    * 非中文会话里细节层是用那门语言写的（``person carrying a package``），而规范层四个词
+      仍是中文原词，字符串比对会把「模型认为自己是规范层」的那种写法判成细节层。
+
+    三条闸：键必须逐字在 ``detected_events`` 里（编出来的事件不进任何一份）；值只认「规范」
+    （其余一律落细节层，包括 ``\"标准\"`` 这种近义写法）；**模型没标的按细节层收** ——
+    这一格只是把两层分开摆给对方看，标错、漏标都不该影响任何判定，所以这里不报错、不重试。
+    """
+    marks = raw if isinstance(raw, dict) else {}
+    canonical, detail = [], []
+    for word in detected:
+        if str(marks.get(word) or "").strip() == "规范":
+            canonical.append(word)
+        else:
+            detail.append(word)
+    return canonical, detail
+
+
 def validate_perception(d, *, watch: list[str] | None = None) -> dict:
-    """校验并清洗感知输出（含 0~1000 相对坐标自动归一化）。
+    """校验并清洗感知输出（坐标只认 0~1，越界的框就地丢弃）。
 
     模型真实输出和「模拟页」提交的替身都走这一把尺子。11-23 起**事件标签不再比清单**：
     画面里认出什么就回什么，所以 ``detected_events`` 只做写法归一、去重和形状剔除；
@@ -2423,6 +2496,16 @@ def validate_perception(d, *, watch: list[str] | None = None) -> dict:
                             f"detected_events 必须是数组，现在是 {type(ev).__name__}")
     kept = dedupe_labels(ev)
     d["detected_events"] = kept
+    # 模型给两层标的这一格：洗过之后留「事件 → 层」那份（只留 detected_events 里真有的、
+    # 值只认「规范」，其余落「自拟」）。出口那两份列表从这一格现算，不在这里预先拆好，
+    # 免得同一件事在感知和匹配两处各拆一遍、日后漂开。
+    layers = {w: ("规范" if str((d.get("event_layers") or {}).get(w) or "").strip() == "规范"
+                  else "自拟") for w in kept
+              if isinstance(d.get("event_layers"), dict)}
+    if layers:
+        d["event_layers"] = layers
+    else:
+        d.pop("event_layers", None)
     # 命中判定那一格：模型给就收，不给也当正常（替身路径、没配规则的请求都不会给）。
     # 这里只洗形状，**依据校验也在这里做**：basis 必须逐字出现在清洗后的 detected_events 里，
     # 对不上就把这条命中退回 false。放在清洗这一步而不是比对那一步，是因为回灌重试拿到的是
@@ -2450,8 +2533,6 @@ def validate_perception(d, *, watch: list[str] | None = None) -> dict:
         if vals is None:
             continue
         conf = t.get("confidence", 0.5)
-        if isinstance(conf, (int, float)) and conf > 1:
-            conf = conf / 1000 if conf <= 1000 else 0.5
         base_cn, base_code = target_base_of(t.get("base"), t.get("label", ""))
         targets.append({"label": str(t.get("label", "")),
                         "base": base_cn, "base_code": base_code,
@@ -2506,8 +2587,8 @@ def _rule_hits_note(rules: dict | None) -> str:
     和入参闸门同一把尺子，不出现「闸门放过、提示词里又消失」那种两套判据。
     """
     cfg = rules or {}
-    focus = dedupe_labels(cfg.get("focus_events") or [])
-    mute = dedupe_labels(cfg.get("mute_events") or [])
+    focus = rule_labels(cfg.get("focus_events") or [])
+    mute = rule_labels(cfg.get("mute_events") or [])
     if not focus and not mute:
         return ""
     return ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "rule_hits_note",
@@ -2582,6 +2663,11 @@ async def perceive(image_url: str, region: str | None = None,
     # 下载失败保持 frame_bytes 给的 IMAGE_UNAVAILABLE，不套 classify_exc —— 那会把取图问题
     # 报成「模型调用失败」，宏视按码分支就去查模型侧了。
     image_url = await inline_image(image_url)
+    # 尺寸在**内联之后**量：那时手里才是真字节（假地址、替身那两路量不出东西，回 None，
+    # 出口也就不凭空多这一格）。量到就随感知正文带出去，出口那一格由 match 搬运。
+    from common import uploads as _uploads
+
+    measured_size = _uploads.measure_data_url(image_url)
     usage: dict = usage_out if usage_out is not None else {}
     last: ec.AlarmError | None = None
     for _ in range(3):
@@ -2605,6 +2691,10 @@ async def perceive(image_url: str, region: str | None = None,
             else:
                 p["model"] = used or default_vl_model()
                 p["usage"] = usage
+                if measured_size:
+                    # 我方从图头量到的真实尺寸：出口据此派生 pixel_bbox，调用方不声明
+                    # image_width/height 也能给。量不到（假地址、替身）就不带这一格。
+                    p["measured_size"] = [int(measured_size[0]), int(measured_size[1])]
                 return p
         hint = ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "retry",
                        detail=last.detail)
@@ -2795,8 +2885,7 @@ def is_abstract_mute(mute_events: list) -> bool:
 def regions_of(cfg: dict) -> list[dict]:
     """配置里的区域几何：``[{"name", "bbox"}]``；没配就是空表。
 
-    框用 :func:`bbox_to_unit` 过一遍，所以模型原生那套 0~1000 相对坐标和 0~1 小数在这里是
-    同一把尺子。**形状不对要报错，不能默默丢掉**：丢掉之后所有目标的 ``in_region`` 都会是
+    框用 :func:`bbox_to_unit` 过一遍，所以它和模型给的目标框是同一把尺子（0~1）。**形状不对要报错，不能默默丢掉**：丢掉之后所有目标的 ``in_region`` 都会是
     false，宏视拿到的是「没有一个目标在区域内」——那不是「这次没配区域」，是一条假结论。
     和 ``frame_layout`` 那条「静默按整图跑」是同一个道理。
     """
@@ -2807,7 +2896,7 @@ def regions_of(cfg: dict) -> list[dict]:
             raise ec.AlarmError(
                 ec.FIELD_MISSING,
                 f"入参不符合约定：regions[{i}].bbox 要的是 [x1, y1, x2, y2] 四个数、"
-                f"x1<x2 且 y1<y2（0~1 归一化或 0~1000 相对坐标都收），"
+                f"x1<x2 且 y1<y2、每个数都在 0~1（按整张图归一化），"
                 f"实为 {(item or {}).get('bbox')!r}")
         name = str((item or {}).get("name") or "").strip() or f"区域{i + 1}"
         out.append({"name": name, "bbox": box})
@@ -2929,6 +3018,91 @@ def _hit_rules(cfg_words: list[str], detected: list[str],
     return hit, basis
 
 
+def rule_labels(raw_rules: Any) -> list[str]:
+    """规则列表 → 事件写法那份（对象写法取 ``label``），顺序与去重照 ``dedupe_labels``。
+
+    两种形状在入参里都合法（清洗后是 ``str`` 或 ``{label, regions}``），但**判定、归因句、
+    给模型的那份规则**用的都只是写法本身，所以每一处都先过这里，免得哪一处忘了拆对象、
+    规则就静默消失（``dedupe_labels`` 拿到 dict 会全判空 —— 那就是「配了却不响」的另一种）。
+    """
+    words = []
+    for item in raw_rules or []:
+        words.append(item.get("label") if isinstance(item, dict) else item)
+    return dedupe_labels(words)
+
+
+def rule_regions(raw_rules: Any) -> dict[str, list[str]]:
+    """把规则列表里「这一条只挂在某几块检测区域上」那份归属抽出来。
+
+    两种写法都收，这是刻意的（宏视只管调用，形状由我们定，但要让老写法继续有效）：
+
+    * ``["人员出现", "车辆出现"]`` —— 纯字符串 = 全局规则，整张图都算；
+    * ``[{"label": "人员出现", "regions": ["店门口"]}]`` —— 对象写法，``regions`` 是
+      ``config.regions`` 里的**块名**，逐字比（块名是客户自己在界面上起的，改名等于改规则）。
+
+    只按 ``norm_label`` 归一写法，不碰值域：清单外的事件本来就是合法关注项（11-23 的口径）。
+    块名里出现的空串、非文本直接丢；一条规则写了多次，后一份覆盖前一份。
+    """
+    out: dict[str, list[str]] = {}
+    for item in raw_rules or []:
+        if isinstance(item, dict):
+            word = norm_label(item.get("label"))
+            regs = [str(r or "").strip() for r in (item.get("regions") or [])
+                    if str(r or "").strip()]
+        else:
+            word = norm_label(item)
+            regs = []
+        if word:
+            out[word] = regs
+    return out
+
+
+def _event_blocks(word: str, attributed: dict, targets: list[dict]) -> list[str] | None:
+    """这一条事件落在哪几块：``None`` = 判不了（模型没给支撑目标，或给的下标全不合法）。"""
+    idx = (attributed or {}).get(word)
+    if not isinstance(idx, list) or not idx:
+        return None
+    good = [i for i in idx if isinstance(i, int) and not isinstance(i, bool)
+            and i < len(targets)]
+    if not good:
+        return None
+    hit: list[str] = []
+    for i in good:
+        for n in targets[i].get("in_region_names") or []:
+            if n not in hit:
+                hit.append(n)
+    return hit
+
+
+def _restrict_hits_by_regions(hit: list[str], scope: dict[str, list[str]],
+                              attributed: dict, targets: list[dict]
+                              ) -> tuple[list[str], dict[str, str]]:
+    """按规则的区域归属收一遍命中，并给出每条规则的三态。
+
+    三态与 ``time_in_range`` 同源：``inside`` 有支撑目标落在指定块里、``outside`` 有支撑
+    目标但全不在指定块里、``unknown`` 是我们没能把这条事件对应到某个目标上。
+    **只有 ``outside`` 会把命中摘掉**；``unknown`` 原样留着 —— 宁可多推一条让人看一眼，
+    不能少推一条出事后查不出原因。没配归属的规则不参与这一刀，行为与今天逐字一致。
+    """
+    status: dict[str, str] = {}
+    kept: list[str] = []
+    for word in hit:
+        regs = scope.get(word) or []
+        if not regs:
+            kept.append(word)
+            continue
+        blocks = _event_blocks(word, attributed, targets)
+        if blocks is None:
+            status[word] = "unknown"
+            kept.append(word)
+        elif any(b in regs for b in blocks):
+            status[word] = "inside"
+            kept.append(word)
+        else:
+            status[word] = "outside"
+    return kept, status
+
+
 def match(perception: dict, config: dict, captured_at: str | None = None,
           *, tz: str | None = None, lang: str = "") -> dict:
     """感知结果 + 用户配置 → 命中/时间窗/告警建议。
@@ -2951,9 +3125,15 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     # 「人员出现 」与「人员出现」是同一个标签，不是两个。
     raw_focus = cfg.get("focus_events") or []
     raw_mute = cfg.get("mute_events") or []
-    focus_cfg = dedupe_labels(raw_focus)
-    mute_cfg = dedupe_labels(raw_mute)
+    focus_cfg = rule_labels(raw_focus)
+    mute_cfg = rule_labels(raw_mute)
+    # 规则的区域归属（对象写法才有；纯字符串那份是空的，整条链路行为与今天一致）。
+    focus_scope = rule_regions(raw_focus)
+    mute_scope = rule_regions(raw_mute)
     detected = dedupe_labels(perception.get("detected_events") or [])
+    # 目标条目在这里拷一份：区域归属那一刀（算建议之前）与下面区域账目用的是同一份列表，
+    # 拷早了也不会被后面 ``one["in_region"]`` 那两格污染 —— 那两格只在带 regions 时才加。
+    targets = [dict(x) for x in (perception.get("targets") or [])]
     # 命中按**模型给的判定**收，模型没答的那条退回字符串比对 —— 退回的方向是「不丢原来
     # 能中的」：字符串比对在今天本来就是唯一判据，模型漏答一条规则时不能反而把原来会中的
     # 判成不中。收进 focus_hit 的是用户自己写的那条（不是规范词），他配的是什么就看到什么，
@@ -3012,13 +3192,26 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     # 复制一份 targets 而不是原地改 perception —— 替身路径、回灌重试和测线都拿同一个 dict
     # 比过，往里塞键会让「这次跑看到了什么」和「这次配了哪些区域」两件事混在一起。
     regions = regions_of(cfg)
-    targets = [dict(t) for t in (perception.get("targets") or [])]
     region_check = None
+    # 几何先算：每个目标落在哪几块是后面两件事共同的依据（归属那一刀、区域那三格账目）。
+    # 复制一份 targets 而不是原地改 perception —— 替身路径、回灌重试和测线都拿同一个 dict
+    # 比过，往里塞键会让「这次跑看到了什么」和「这次配了哪些区域」两件事混在一起。
     if regions:
         for one in targets:
             hit = in_regions(one.get("bbox"), regions)
             one["in_region"] = bool(hit)
             one["in_region_names"] = hit
+
+    # 规则的区域归属（宏视在问题记录里提的「多个区域」）：**必须在算建议之前**收这一刀，
+    # 否则归因句先写完才发现「这条命中其实落在它绑定的块外面」，屏上就是一句自相矛盾的话。
+    # 没带 regions 的请求这里 scope 全空、一次都不进，行为与今天逐字一致。
+    attributed = perception.get("event_targets") or {}
+    focus_hit, focus_region_status = _restrict_hits_by_regions(
+        focus_hit, focus_scope, attributed, targets)
+    mute_hit, mute_region_status = _restrict_hits_by_regions(
+        mute_hit, mute_scope, attributed, targets)
+    region_check = None
+    if regions:
         # 事件级标识不上（11-25 实测：要它就得让模型把每条事件对应到目标下标，
         # 输出从 600 token 涨到 1800~4900，三目那种拼接图是 5 倍；而模型自己判断「哪个事件
         # 落在归一化框里」三次全答空 —— 它没法把坐标对应到画面）。几何由代码算这件事不变，
@@ -3036,7 +3229,6 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
         # 三个去向：有任一下标在区域内 → events_in_region；有下标但全在区域外 →
         # events_outside_region；模型没给这个键（或给的下标全不合法）→ 两个列表都不出现，
         # 也就是「判不了」。**判不了不等于不在区域内**，这条与 time_in_range 的三态同源。
-        attributed = perception.get("event_targets") or {}
         ev_in, ev_out = [], []
         for word, idx in attributed.items():
             if word not in detected:
@@ -3048,6 +3240,24 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
         region_check["events_in"], region_check["events_out"] = ev_in, ev_out
         region_check["events_unknown"] = [e for e in detected if e not in ev_in
                                           and e not in ev_out]
+        # 分块账目（11-30）：同一条数据现算，只是以前没拼出来 —— 「这条事件在不在框里」
+        # 是一句，「这条事件落在哪几块」是另一句，客户配了多块就要后一句。
+        by_block: dict[str, list[str]] = {n: [] for n in names}
+        for word, idx in attributed.items():
+            if word not in detected:
+                continue
+            for i in idx:
+                if i >= len(targets):
+                    continue
+                for n in targets[i].get("in_region_names") or []:
+                    if word not in by_block.setdefault(n, []):
+                        by_block[n].append(word)
+        region_check["events_by_block"] = by_block
+        # 归属的账目在这一格里给全（判定本身已经在算建议之前收过一刀了）。
+        region_check["rule_regions"] = {"focus": focus_region_status,
+                                        "mute": mute_region_status}
+        if any(s == "outside" for s in focus_region_status.values()):
+            reason += reason_text("rule_region_outside", lang)
         if region_check["all_outside"]:
             reason += reason_text("region_all_outside", lang, n=n_out,
                                   names=lsep.join(names)
@@ -3087,12 +3297,24 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
         out["events_in_region"] = region_check["events_in"]
         out["events_outside_region"] = region_check["events_out"]
         out["region_check"] = region_check
+    # 两层标签分开摆（宏视 11-30 那条「把标准标签和大模型识别的标签分开，我们从字段上区分」）：
+    # 判据归模型、代码只校验依据，**不拿设置中心那份常见清单自己比**，理由见
+    # :func:`split_event_layers`。**只在模型真给了层标时出这两格** —— 没给就不出，
+    # 免得「模型没标」被对方读成「一个规范层事件都没有」。
+    if perception.get("event_layers"):
+        std, detail = split_event_layers(detected, perception["event_layers"])
+        out["standard_events"], out["custom_events"] = std, detail
     # 点名要坐标那一格（config.watch_objects）：按**客户自己念的那个说法**回框，坐标从
     # targets 现取 —— 不在这里重算几何，也不新增第二种坐标口径。名单里没匹配上的说法整条
     # 不出现：那是「画面里没有」，不是「有一个空框」，对方照着空框画就是凭空多一个目标。
     # 只在请求带了这一格时出现，没点的老调用方读到的字段集合与今天完全一致。
     watch_names = [str(w or "").strip() for w in ((cfg or {}).get("watch_objects") or [])
                    if str(w or "").strip()]
+    # 我方从图头量到的尺寸：感知那一步落在正文里，出口搬到这一格。
+    # 「没有就不给」—— 替身路径、量不出尺寸的怪图都不硬塞一个 null 让对方分支。
+    measured_size = perception.get("measured_size") or []
+    if len(measured_size) == 2:
+        out["measured_size"] = [int(measured_size[0]), int(measured_size[1])]
     if watch_names:
         attr = perception.get("watch_targets") or {}
         picked = [{"name": w,
@@ -3133,3 +3355,4 @@ def preview_body(flow_type: str, node: str, sample: str = "") -> tuple[str, str]
         # 这一结点没有脚手架：用户的回答原样发过去，所以样例就是用户消息本身。
         return (ap.body(flow_type, node, "system"), sample or SAMPLE_TIME_ANSWER)
     raise KeyError(f"{flow_type}/{node}")
+

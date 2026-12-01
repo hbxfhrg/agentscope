@@ -385,6 +385,11 @@ async def with_fallback(call, *, model: str | None,
     备用档留空、与主档同名、或失败不属于换档能治的（:func:`worth_fallback`），原样把
     异常抛出去，让上层按七类码归类。
 
+    **主档那一次的原文不能被换档吞掉**（宏视 11-30 那条：出错报文要原样返回，他们拿
+    ``request_id`` 去网关侧查这次调用）：备用档也打不通时，出去的是**主档那次的异常**，
+    句尾补一句「备用档也没打通（哪个模型）」。以前这里把备用档的异常直接抛出去，主档那次
+    的 HTTP 状态与 ``request_id`` 就此消失 —— 调用方看到的是另一个模型的错，查无可查。
+
     11-28 加了一层**冷却**：主档刚被打通过一次「换档能治」的失败，接下来一段时间直接走
     备用档，不再每一条都先去撞一次已知不通的门（识别链路一条报警 6~9 秒，撞一次主档要
     多等好几秒，而客户那份测试维度里写的正是「恢复后按策略切回、避免频繁切换」）。冷却
@@ -393,13 +398,28 @@ async def with_fallback(call, *, model: str | None,
     """
     if backup and backup != model and cooling(model):
         return await call(model=backup), backup
+    primary_exc: Exception | None = None
     try:
         return await call(model=model), model
     except Exception as exc:
         if not backup or backup == model or not worth_fallback(exc):
             raise
+        # ``except`` 块一结束 Python 就把 ``exc`` 这个局部名删掉（拿它会 UnboundLocalError），
+        # 所以主档那个异常对象要在块内先存一份 —— 换档之后要抛的正是它，不是备用档那次的错。
+        primary_exc = exc
         _mark_cooling(model)
-    return await call(model=backup), backup
+    try:
+        return await call(model=backup), backup
+    except Exception as backup_exc:
+        # 备用档也失败：出去的是**主档那次的异常**（它的状态码与 request_id 才是调用方要
+        # 查的那个）。备用档那一句挂在异常上带下去，由 classify_exc 拼在号之前 —— 两个
+        # 异常都不丢，主档的原文也不动。
+        assert primary_exc is not None
+        try:
+            primary_exc._fallback_note = f"（备用档 {backup} 同样没打通：{type(backup_exc).__name__}）"
+        except Exception:  # noqa: BLE001 - 挂不上也要把主档的错抛出去
+            pass
+        raise primary_exc from backup_exc
 
 
 async def model_json(

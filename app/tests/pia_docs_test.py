@@ -322,7 +322,7 @@ class ImageTest(_NoOcrCase):
         async def fake(system, user, image_url, model=None, temperature=0.1,
                        usage_out=None):
             seen["url"] = image_url
-            llm_client.add_usage(usage_out, {"model": "qwen-vl-max",
+            llm_client.add_usage(usage_out, {"model": "qwen3.8-flash",
                                              "usage": {"total_tokens": 700}})
             return '{"blocks":[{"where":"标题区","text":"个人信息授权书"}]}'
 
@@ -332,7 +332,7 @@ class ImageTest(_NoOcrCase):
         self.assertTrue(seen["url"].startswith("data:image/png;base64,"),
                         "本地上传的截图没有 URL，只能走 base64 数据串")
         self.assertEqual(doc["segments"][0]["text"], "个人信息授权书")
-        self.assertEqual(doc["via"], "qwen-vl-max")
+        self.assertEqual(doc["via"], "qwen3.8-flash")
         self.assertEqual(used["total"], 700, "转写一张图的钱要记在调用方那本账上")
         self.assertIn("本机 OCR 失败", "；".join(doc["warnings"]))
 

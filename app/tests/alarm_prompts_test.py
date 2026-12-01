@@ -121,8 +121,12 @@ class PromptBaselineTest(_Clean):
         # 11-27 按宏视要求给每个目标加一格**基础类别** ``base``（八值：人/车/宠/包裹/车牌/
         # 火焰/烟雾/无，label 不改写）→ 1458 字变 1766 字、schema 262 变 308。这一格是
         # 下游按类别决定画不画框的开关，值域必须锁死，所以它是八个枚举而不是自由写法。
-        "perceive.system": ("392d0ce977f4", 1766),
-        "perceive.schema": ("3ca273f79b93", 308),
+        # 11-30 再加一格 ``event_layers``（把 detected_events 里每个事件标「规范」或「自拟」）：
+        # 宏视要「标准标签和大模型识别的标签从字段上分开」，判据交给模型、代码只校验那个键真在
+        # detected_events 里 —— 不拿设置中心那份可编辑的常见清单自己比，那种比法会把我方一格
+        # 配置变成对方的契约依赖。→ 1766 字变 1990 字、schema 308 变 365。
+        "perceive.system": ("53d355707df2", 1990),
+        "perceive.schema": ("c1957ab05958", 365),
         "perceive.user.0": ("79d984b147a2", 10),
         "perceive.user.1": ("df62649d11e1", 36),
         "perceive.user.2": ("88526d637996", 107),

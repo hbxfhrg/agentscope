@@ -34,11 +34,16 @@ class FlowFailed(RuntimeError):
     带上行上的用量：三遍回灌都没答上来的那一条，钱是三遍真花出去的，同步回执只回一句
     「解析不出来」的话，宏视对账就对不上这一条为什么有消耗。仍然是 RuntimeError 的子类，
     老调用方那句 ``except RuntimeError`` 的行为不变。
+
+    也带上已经跑完的那几步的正文（``ctx``）：「这句做不到」那一屏要给可点的近似说法，
+    而那一步是**带着失败出去**的 —— 只回一句错误文本的话，结构化那份没人读得到
+    （11-30 宏视确认的那次接口变更）。没传就是空 dict，读侧按「没有就不给」处理。
     """
 
-    def __init__(self, error: str, usage: dict) -> None:
+    def __init__(self, error: str, usage: dict, ctx: dict | None = None) -> None:
         super().__init__(error)
         self.usage = usage
+        self.ctx = ctx or {}
 
 
 async def run_flow(
@@ -102,10 +107,11 @@ async def _to_ctx_dict(row: Any, key: str) -> dict:
     # 大正文在主表里只是引用，老调用方读的是 ctx["步骤名"]["字段"]，这里换回全文
     result = await result_refs.expand(row.result or {}, row.task_id)
     out: dict[str, Any] = dict(result.get("steps") or {})
-    if not out and row.status == task_db.AWAITING:
-        # 挂起时主表的 result 还没写（只有 finish_succeeded 才落），已完成步骤只存在
-        # 步骤表里。不补这一刀，/api/ai/intent 在 clarify / pending_confirm 两态读到
-        # 的就是空 ctx，回给调用方的永远是「一份空配置 + 你希望设置为：全天。」。
+    if not out and row.status in (task_db.AWAITING, task_db.FAILED):
+        # 主表那格 ``result`` 只有 ``finish_succeeded`` 才写 —— 挂起和失败两种终态都只有
+        # 步骤表里有正文。不补这一刀，``/api/ai/intent`` 在 clarify / pending_confirm 两态
+        # 读到的就是空 ctx（回给调用方永远是「一份空配置 + 你希望设置为：全天」），而失败
+        # 那一态读不到 ctx 就没有「这句做不到」那 1~3 个可点的近似说法（11-30 那一格）。
         out = await _suspended_steps(row.task_id)
     out["_fid"] = row.task_id
     out["_biz_key"] = key
@@ -133,5 +139,5 @@ async def _to_ctx_dict(row: Any, key: str) -> dict:
             out["_suspend_reason"] = ""
             out["_suspend_options"] = None
     elif row.status == task_db.FAILED:
-        raise FlowFailed(row.error or "流程执行失败", out["_usage"])
+        raise FlowFailed(row.error or "流程执行失败", out["_usage"], out)
     return out

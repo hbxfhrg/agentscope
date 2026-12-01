@@ -120,7 +120,7 @@ class ThinkingSwitchTest(unittest.TestCase):
             self.assertTrue(ll.accepts_thinking_switch(name), name)
 
     def test_legacy_models_do_not_accept_the_switch(self):
-        for name in ("qwen-max", "qwen-plus", "qwen-turbo", "qwen-vl-max", "", None):
+        for name in ("qwen-max", "qwen-plus", "qwen-turbo", "qwen-audio-turbo", "", None):
             self.assertFalse(ll.accepts_thinking_switch(name), name)
 
     def test_two_digit_numbers_are_left_to_the_registry(self):

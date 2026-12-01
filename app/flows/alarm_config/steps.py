@@ -18,7 +18,7 @@ from flows.alarm_config import prompt_parts as pp
 _FALLBACK_TR = {"start": "00:00", "end": "23:59"}
 
 
-def _dead_end(usage: dict, ext: dict) -> dict:
+def _dead_end(usage: dict, ext: dict, lang: str = "") -> dict:
     """「这句做不到」那一步的正文：账 + 模型给的两格出路**原样**（清洗前）。
 
     回包只带拼好的那句人话，事后查「为什么这条没给出路」会什么都看不到：分不清是模型
@@ -29,7 +29,9 @@ def _dead_end(usage: dict, ext: dict) -> dict:
     if isinstance(raw, list):
         raw = "、".join(str(x) for x in raw)
     return {**billed(usage), "nearest": str(raw or ""),
-            "gap": str(ext.get("gap") or "")}
+            "gap": str(ext.get("gap") or ""),
+            # 同一份出路的**结构化那份**（洗过形状、可直接当候选），出口那一格就从这里取。
+            "alternatives": core.alternatives_block(ext, lang)}
 
 
 def _stop_asking(ctx: dict):
@@ -93,8 +95,8 @@ async def understand(ctx: dict) -> StepResult:
         # 走的就是这条出口，不带上账就成了「越多人问不支持，越说不清烧了多少」。
         # 带 NOT_SUPPORTED 码：宏视那句「按异常状态做业务兜底」要的是能判值的码，
         # 而模型给的业务文案是会为了让人看懂而改的句子，不能当分支条件。
-        return StepResult.fail(f"{ec.NOT_SUPPORTED}: {core.unsupported_text(ext)}",
-                               valuetype="json", data=_dead_end(usage, ext))
+        return StepResult.fail(f"{ec.NOT_SUPPORTED}: {core.unsupported_text(ext, lang)}",
+                               valuetype="json", data=_dead_end(usage, ext, lang))
     if base["focus_events"] or base["mute_events"]:
         # 草稿里已经有事件 = 这是接着说的一句。整份意图正文那一趟倾向把草稿那份清单原样
         # 抄回来（11-26 实测 6 轮只并上 3 轮），所以再拿一份只问「这句新提到哪些事件」的
@@ -166,10 +168,10 @@ async def clarify_scope(ctx: dict) -> StepResult:
                                    "answer": answer, "note": "",
                                    "usage": {"calls": 0}}, valuetype="json")
     question = core.ask_question(kind, core.lang_of(ctx.get("lang")), draft)
+    lang = core.lang_of(ctx.get("lang"))
     try:
         ext = await core.extract_intent(answer, draft=draft, pending=question,
-                                        usage_out=usage,
-                                        lang=core.lang_of(ctx.get("lang")),
+                                        usage_out=usage, lang=lang,
                                         **pp.llm_args("understand"))
     except ec.AlarmError as e:
         return StepResult.fail(e.as_text(), valuetype="json", data=billed(usage))
@@ -177,8 +179,8 @@ async def clarify_scope(ctx: dict) -> StepResult:
         return StepResult.fail(ec.classify_exc(e).as_text(),
                                valuetype="json", data=billed(usage))
     if not ext.get("understood") or not ext.get("supported"):
-        return StepResult.fail(f"{ec.NOT_SUPPORTED}: {core.unsupported_text(ext)}",
-                               valuetype="json", data=_dead_end(usage, ext))
+        return StepResult.fail(f"{ec.NOT_SUPPORTED}: {core.unsupported_text(ext, lang)}",
+                               valuetype="json", data=_dead_end(usage, ext, lang))
     if ext.get("region") and not core.region_is_the_users_own_words(
             ext["region"], answer, draft.get("regions")):
         ext = {**ext, "region": None}

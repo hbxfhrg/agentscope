@@ -41,6 +41,12 @@ FLOW_META = {
             "events_in_region", "events_outside_region", "region_check",
             # 同理，只在请求带了 config.watch_objects 时出现：按客户自己写的说法回目标框。
             "watch_targets",
+            # 同理，只在模型给了「这个事件属于哪一层」的标注时出现（11-30 宏视那条
+            # 「标准标签与模型自拟标签要从字段上分开」）：两份加起来就是 detected_events。
+            "standard_events", "custom_events",
+            # 同理，只在真打了模型、我方从图头量到尺寸时出现：[宽, 高]。
+            # 11-30 起 ``image_width`` / ``image_height`` 就是这一格的两个数拆开摆（不再是入参）。
+            "measured_size",
             "summary", "rationale", "business_reason",
             "time_in_range", "suggest_alarm",
             "image_width", "image_height",

@@ -856,7 +856,7 @@ def layer_e2e(rep: Report) -> bool:
                      .get("data") or {}).get("runtime_chain") or []
         rep.check("alarm_recognize：回落链走视觉档，不落文本的默认大模型",
                   rec_chain == ["本节点", "公共段", "设置中心 DASHSCOPE_VL_MODEL",
-                               ".env DASHSCOPE_VL_MODEL", "代码兜底 qwen-vl-max"],
+                               ".env DASHSCOPE_VL_MODEL", "代码兜底 qwen3.8-flash"],
                   rec_chain)
         probe_type, probe_node = "text_qc", "extract"
         pv0 = c.get(f"/api/flow/config/prompt/preview?type={probe_type}"

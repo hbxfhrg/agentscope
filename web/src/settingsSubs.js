@@ -14,6 +14,11 @@ export const SETTINGS_SUBS = [
     hint: "每一项现在吃的是 DB 覆盖、环境变量还是代码默认；热生效的改完就生效，冷项要重启",
   },
   {
+    key: "tenantcfg",
+    label: "租户参数",
+    hint: "一家一格：模型档位与钥匙、回调地址与验签、判据与事件清单。没填的跟平台那一份，填了只影响这一家",
+  },
+  {
     key: "models",
     label: "大模型",
     hint: "登记有哪些模型可选、每个认不认思考开关；档位框的候选和「谁正在用」都从这一屏来",
@@ -57,8 +62,17 @@ export function configGroupView(groups, wanted) {
   return { keys, active: keys.includes(wanted) ? wanted : keys[0] || "" };
 }
 
-/** 分组的深链：第一组不写进 URL，链接才短，也和编排台那一屏同一套写法。 */
-export function buildConfigHash(group, firstKey) {
-  if (!group || group === firstKey) return "#/settings/config";
-  return `#/settings/config?group=${encodeURIComponent(group)}`;
+/**
+ * 分组的深链：第一组不写进 URL，链接才短，也和编排台那一屏同一套写法。
+ * @param keep `{base, tenant}`：base = 这一屏的 hash（默认「配置项」那屏），
+ *             tenant = 「租户参数」那一屏要一起带住的号 —— 不带的话，切一下分组
+ *             地址栏就变成「平台那一份」，人还以为这一家被改过了。
+ */
+export function buildConfigHash(group, firstKey, keep) {
+  const base = (keep && keep.base) || "#/settings/config";
+  const q = new URLSearchParams();
+  if (keep && keep.tenant) q.set("tenant", keep.tenant);
+  if (group && group !== firstKey) q.set("group", group);
+  const s = q.toString();
+  return s ? `${base}?${s}` : base;
 }

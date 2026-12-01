@@ -1725,12 +1725,154 @@ class TenantFeatureTest(IsolatedAsyncioTestCase):
         admin = await self._login("feat.admin", self.SUPER)
         try:
             d = (await admin.get("/api/admin/tenants")).json()["data"]
-            self.assertEqual([f["key"] for f in d["feature_defs"]], ["sim"])
+            self.assertEqual([f["key"] for f in d["feature_defs"]], ["sim", "tenantcfg"])
             self.assertIn("label", d["feature_defs"][0])
             hit = next(i for i in d["items"] if i["tenant_id"] == self.a["tenant_id"])
             self.assertEqual(hit["capabilities"], "")
         finally:
             await admin.aclose()
+
+    async def test_self_settings_need_the_bit(self) -> None:
+        """没勾「租户参数」这一位：self 那两口 403，话说清「找我方开」，与 sim 同一判据。"""
+        ops = await self._login(self.a["username"], "ops-pass-1")
+        try:
+            r = await ops.get("/api/admin/tenant/self/settings")
+            self.assertEqual(r.status_code, 403, r.text[:160])
+            self.assertIn("租户参数", r.json()["detail"])
+            r = await ops.put("/api/admin/tenant/self/settings", json={"values": {
+                "CALLBACK_URL_DEFAULT": "https://api.hongshi.test/cb"}})
+            self.assertEqual(r.status_code, 403, "读拦了写也要拦，否则界面只缺一半")
+        finally:
+            await ops.aclose()
+
+    async def test_self_settings_read_and_write_the_logged_in_tenant(self) -> None:
+        """勾了位：号来自会话、写的落在这家、别家不动，而按号那一口照旧只认超管。"""
+        admin, res = await self._open(self.a["tenant_id"], "tenantcfg")
+        try:
+            self.assertTrue(res.get("ok"), res)
+            tenants.invalidate()
+            await admin.aclose()
+            ops = await self._login(self.a["username"], "ops-pass-1")
+            try:
+                r = (await ops.get("/api/admin/tenant/self/settings")).json()
+                self.assertTrue(r.get("ok"), r)
+                self.assertEqual(r["data"]["tenant_id"], self.a["tenant_id"],
+                                 "这一口的号只能由会话给，调用方说不出别人的号")
+                self.assertEqual(len(r["data"]["items"]), len(settings.tenant_keys()),
+                                 "名单外的格子不该出现在这一屏上")
+                w = (await ops.put("/api/admin/tenant/self/settings", json={"values": {
+                    "CALLBACK_URL_DEFAULT": "https://api.hongshi.test/cb"}})).json()
+                self.assertTrue(w.get("ok"), w)
+                await settings.load(force=True)
+                val, src = settings.scoped_value("CALLBACK_URL_DEFAULT",
+                                                 self.a["tenant_id"])
+                self.assertEqual((val, src), ("https://api.hongshi.test/cb", "tenant"))
+                other_val, other_src = settings.scoped_value("CALLBACK_URL_DEFAULT",
+                                                              self.b["tenant_id"])
+                self.assertIsNone(other_val)
+                self.assertEqual(other_src, "default",
+                                 "甲家自己改的一格不该变成乙家的来源（tenant/db/env 都不该出现）")
+                # 按号那一口是超管的：租户会话就算勾了位也进不去（跨家读写的那道门）
+                self.assertEqual((await ops.get(
+                    f"/api/admin/tenants/{self.b['tenant_id']}/settings")).status_code, 403)
+            finally:
+                await ops.aclose()
+        finally:
+            await admin.aclose()
+
+    async def test_self_models_feed_the_tenant_dropdown(self) -> None:
+        """租户屏那几格模型框的候选：没位 403，有位回一份不带台账说法的清单。
+
+        12-01 走查查出来的：ModelSelect 打的是超管只读口 ``/api/flow/config/models``
+        （挂 ``reject_tenant_admin``），租户会话拿到 403，于是「模型调用」那一组 7 格里
+        5 格底下摊着一句「清单没读到：Request failed with status code 403」。
+        """
+        ops = await self._login(self.a["username"], "ops-pass-1")
+        try:
+            self.assertEqual(
+                (await ops.get("/api/admin/tenant/self/models")).status_code, 403,
+                "候选口和功能位同一道门：没勾位连下拉的候选都不给")
+        finally:
+            await ops.aclose()
+
+        admin, res = await self._open(self.a["tenant_id"], "tenantcfg")
+        self.assertTrue(res.get("ok"), res)
+        await admin.aclose()
+        tenants.invalidate()
+        from common import models
+
+        ops = await self._login(self.a["username"], "ops-pass-1")
+        try:
+            r = await ops.get("/api/admin/tenant/self/models")
+            self.assertEqual(r.status_code, 200, r.text[:160])
+            items = r.json()["data"]["items"]
+            self.assertTrue(items, "一行都没登记的新环境也要有候选（平台在跑的名字算进去）")
+            self.assertEqual([x["name"] for x in items],
+                             [x["name"] for x in await models.choices()],
+                             "行与序跟超管那一份一致，只是说法收成候选")
+            for x in items:
+                self.assertTrue(x["registered"],
+                                "「还没登记」是台账说法，对租户只剩噪音（那一屏他们看不见）")
+                self.assertTrue(set(x) <= {"name", "label", "purpose_label",
+                                           "thinking_label", "status", "registered"},
+                                f"多给了我方台账字段：{sorted(x)}")
+        finally:
+            await ops.aclose()
+
+    async def test_superadmin_has_no_self_tenant(self) -> None:
+        """超管手里没有「自己那一家」：self 口 403，并指回按号那一口。"""
+        admin = await self._login("feat.admin", self.SUPER)
+        try:
+            r = await admin.get("/api/admin/tenant/self/settings")
+            self.assertEqual(r.status_code, 403, r.text[:160])
+            self.assertIn("超管", r.json()["detail"])
+        finally:
+            await admin.aclose()
+
+    async def test_machine_keys_cannot_reach_the_admin_self_endpoint(self) -> None:
+        """``qk-`` 钥匙不看功能位，但 ``/api/admin`` 前缀照旧拦：这一口不能变成机器改配置。"""
+        other = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
+                                  base_url="http://svc", timeout=20)
+        try:
+            r = await other.get("/api/admin/tenant/self/settings",
+                                headers={"X-API-Key": self.b["key"]})
+            self.assertEqual(r.status_code, 403, r.text[:160])
+        finally:
+            await other.aclose()
+
+    async def test_login_and_session_report_the_name_and_the_entry(self) -> None:
+        """菜单画哪一格、那一屏说「你在改哪家」，全靠回参里这两格。"""
+        admin, res = await self._open(self.a["tenant_id"], "tenantcfg")
+        self.assertTrue(res.get("ok"), res)
+        await admin.aclose()
+        tenants.invalidate()
+        c = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
+                              base_url="http://svc", headers={"X-API-Key": API_KEY},
+                              timeout=20)
+        try:
+            r = (await c.post("/api/admin/login", json={
+                "username": self.a["username"], "passcode": "ops-pass-1"})).json()
+            self.assertTrue(r.get("ok"), r)
+            self.assertEqual(r["data"]["tenant_name"], "甲科技",
+                             "少了这一格，租户那一屏只能显示一个 tn_xxx")
+            self.assertIn("#/settings/tenantcfg",
+                          [f["entry"] for f in r["data"]["features"]])
+            s = (await c.get("/api/admin/session")).json()["data"]
+            self.assertEqual(s["tenant_name"], "甲科技")
+            self.assertIn("#/settings/tenantcfg", [f["entry"] for f in s["features"]])
+        finally:
+            await c.aclose()
+
+    async def test_self_paths_are_owned_by_the_tenantcfg_bit(self) -> None:
+        """注册表要真盖住那两口（与 sim 五条路径同一判据），漏了就是菜单画了而门没开。"""
+        from common import tenant_features
+
+        self.assertEqual(tenant_features.path_key("/api/admin/tenant/self/settings"),
+                         "tenantcfg")
+        self.assertEqual(tenant_features.path_key("/api/admin/tenant/self/models"),
+                         "tenantcfg")
+        self.assertEqual(tenant_features.path_key("/api/admin/tenants/tn_1/settings"), "",
+                         "按号那一口归超管（require_superadmin），不归功能位")
 
     async def _task_id_of(self, tenant_id: str) -> str:
         """取这一家的一条任务 ID，用来试「按 ID 硬读别家」。"""

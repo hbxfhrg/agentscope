@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from . import _gate as gate
-from ._auth import reject_tenant_admin, require_superadmin
+from ._auth import reject_tenant_admin, require_feature, require_superadmin, tenant_of
 from common import admin_accounts, admin_sessions, code_stamp, models, retention, runtime, settings, task_db, task_repo, tenant_features, tenants
 from common.result import fail_envelope, ok_envelope
 
@@ -267,30 +267,39 @@ async def login(request: Request, response: Response, body: LoginBody) -> dict:
         username=acct["username"], account_id=acct["account_id"])
     if err:
         return fail_envelope(err)
+    # 菜单在登录那一下就要画对。只挂在 /api/admin/session 上的话，
+    # 登进来那一屏还得刷新一次才看得到被开放的那一格。
+    grant = await _session_grant({"role": acct["role"],
+                                  "tenant_id": acct["tenant_id"]})
     issued.update({"role": acct["role"], "tenant_id": acct["tenant_id"],
-                   "username": acct["username"],
-                   # 菜单在登录那一下就要画对。只挂在 /api/admin/session 上的话，
-                   # 登进来那一屏还得刷新一次才看得到被开放的那一格。
-                   "features": await _session_features({"role": acct["role"],
-                                                        "tenant_id": acct["tenant_id"]})})
+                   "username": acct["username"], **grant})
     # ``token`` 是这一次登录的凭证本身：浏览器用不到它（cookie 已经带上），
     # 但 curl / 探针 / 脚本没有 cookie 罐，靠它继续走 ``X-Admin-Token``。
     return ok_envelope(issued, valuetype="json")
 
 
-async def _session_features(rec: dict) -> list[dict]:
-    """这次登录能进哪几格控制台。
+async def _session_grant(rec: dict | None) -> dict:
+    """这次登录能进哪几格菜单，以及改的是哪一家。
 
-    超管全给 —— 那些界面本来就是我们的；租户只给这家勾上的位。前端照这份画菜单，
-    服务端 ``require_feature`` 读的是同一份注册表，所以不会出现「条上画了、点进去 403」。
+    ``features``：超管全给 —— 那些界面本来就是我们的；租户只给这家勾上的位。前端照这份画
+    菜单，服务端 ``require_feature`` 读的是同一份注册表，所以不会出现「条上画了、点进去 403」。
+
+    ``tenant_name`` 是给「租户参数」那一屏的：自服务那一口不查租户清单（那是超管那一口，
+    租户会话进去就是 403），所以「你现在改的是哪家」只能由会话自己报出来，否则页面上
+    只剩一个 ``hongshi`` 这种号。
     """
     from common import tenant_features
 
+    if not rec:
+        return {"features": [], "tenant_name": ""}
     if (rec.get("role") or "admin") == "admin":
-        return [dict(v, key=k, enabled=True) for k, v in tenant_features.FEATURES.items()]
+        return {"features": [dict(v, key=k, enabled=True)
+                             for k, v in tenant_features.FEATURES.items()],
+                "tenant_name": ""}
     row = await tenants.get(rec.get("tenant_id") or "")
-    return [f for f in tenant_features.views((row or {}).get("capabilities", ""))
-            if f["enabled"]]
+    return {"features": [f for f in tenant_features.views((row or {}).get("capabilities", ""))
+                         if f["enabled"]],
+            "tenant_name": (row or {}).get("name", "")}
 
 
 @router.get("/api/admin/session")
@@ -307,15 +316,17 @@ async def session_info(request: Request) -> dict:
     # flow_settings 那一格换成了「有没有一个能登进来的超管账号」。答案对匿名调用照样
     # 藏着（渗透报告第 10 条），因为「还没设 = 可以直接去引导一个」这件事本身是情报。
     admin_ready = bool(await admin_accounts.list_admins())
+    # 这一家能进哪几格控制台。菜单照它画，收权在 require_feature —— 两处读同一份，
+    # 不会出现「条上画了、点进去 403」或者反过来。没登进来时两个键都给空值，
+    # 前端不必为「匿名」写另一条判据。
+    grant = await _session_grant(rec)
     return ok_envelope({
         "passcode_set": admin_ready if identified else None,
         "logged_in": rec is not None,
         "role": (rec or {}).get("role", ""),
         "tenant_id": (rec or {}).get("tenant_id", ""),
         "username": (rec or {}).get("username", ""),
-        # 这一家能进哪几格控制台。菜单照它画，收权在 require_feature —— 两处读同一份，
-        # 不会出现「条上画了、点进去 403」或者反过来。
-        "features": await _session_features(rec) if rec else [],
+        **grant,
         "ref": (rec or {}).get("ref", ""),
         "expires_at": _utc_iso((rec or {}).get("expires_at")),
     }, valuetype="json")
@@ -526,17 +537,15 @@ async def reset_settings(body: ResetBody) -> dict:
 # ---------------------------------------------------------------------------
 # 租户参数：同一份 SPEC，多一层「这一家」
 # ---------------------------------------------------------------------------
-@router.get("/api/admin/tenants/{tenant_id}/settings",
-            dependencies=[Depends(require_superadmin)])
-async def list_tenant_settings(tenant_id: str) -> dict:
+async def _tenant_settings_view(tenant_id: str) -> dict:
     """这一家能设的那几格：现在生效的值、是从这家来的还是跟平台的、平台那份是多少。
 
     只列 ``settings.TENANT_KEYS`` 那 24 格 —— 执行/存储/保留那几组是全进程共用的，
     摆在这一家的页面上等于骗人：改了只影响别人家的排队。
-    密钥项照平台侧口径只回掩码，明文写不进这里也读不出去。
+    密钥项照平台侧口径只回掩码，明文写不进这里也读不出去；``platform_value`` 走的是同一个
+    ``_entry``，所以「撤掉这一格会落到多少」对密钥类同样只有掩码 —— 租户侧看得见形状，
+    看不见我方那把钥匙。
     """
-    if await tenants.get(tenant_id) is None:
-        return fail_envelope(f"没有这家租户：{tenant_id}")
     await settings.load()
     llm_models = _llm_setting_keys()
     items = [{**it, "is_model": it["key"] in llm_models}
@@ -557,20 +566,16 @@ async def list_tenant_settings(tenant_id: str) -> dict:
     }, valuetype="json")
 
 
-@router.put("/api/admin/tenants/{tenant_id}/settings",
-            dependencies=[Depends(require_superadmin)])
-async def update_tenant_settings(tenant_id: str, body: SettingsBody) -> dict:
+async def _tenant_settings_save(tenant_id: str, values: dict) -> dict:
     """批量改这一家的覆盖。判据吃同一份 SPEC：形态、范围、只读键全一样。
 
     留空 = 撤掉这一格、回落到平台值（与设置中心「恢复默认」同一语义），所以这里只有
     一个写口，不再另发一个 reset。名单外的键整批拒（不是 silently 丢掉）—— 半写状态
     最难查：客户看到 5 格里 4 格变了、1 格没变，界面却不报错。
     """
-    if await tenants.get(tenant_id) is None:
-        return fail_envelope(f"没有这家租户：{tenant_id}")
     try:
         written = await settings.set_many_tenant(
-            tenant_id, {k: ("" if v is None else str(v)) for k, v in body.values.items()})
+            tenant_id, {k: ("" if v is None else str(v)) for k, v in values.items()})
     except settings.SpecError as e:
         return fail_envelope(str(e))
     cold = [k for k in written if not settings.SPEC[k]["hot"]]
@@ -579,6 +584,84 @@ async def update_tenant_settings(tenant_id: str, body: SettingsBody) -> dict:
         "needs_restart": cold,
         "note": ("这些项要重启进程才生效：" + "、".join(cold)) if cold else "全部热生效",
     }, valuetype="json")
+
+
+def _self_tenant_id(request: Request) -> str:
+    """会话里那一家。说不出自己属于哪一家的人，不许用 self 这一口。
+
+    ``require_feature`` 只管「租户会话有没有勾上这一位」，超管会话和机器钥匙是直接放行的，
+    所以这里补掉另外两种人：超管没有「自己那一家」，该用按号那一口；``qk-`` 机器钥匙早在
+    ``_deny_internal`` 就被 ``/api/admin`` 前缀挡在外面，这里再认一次来源，不靠那一条兜底。
+    """
+    if getattr(request.state, "tenant_source", "") != "session":
+        raise HTTPException(
+            status_code=403,
+            detail="这一口改的是「登录进来的那一家」；超管请按号用 "
+                   "/api/admin/tenants/{tenant_id}/settings，机器钥匙不进后台口")
+    tid = (tenant_of(request) or {}).get("tenant_id") or ""
+    if not tid:
+        raise HTTPException(status_code=403,
+                            detail="这个登录账号没有归属的租户，改不了任何一家的参数")
+    return tid
+
+
+@router.get("/api/admin/tenants/{tenant_id}/settings",
+            dependencies=[Depends(require_superadmin)])
+async def list_tenant_settings(tenant_id: str) -> dict:
+    """按号点某一家（超管那一屏：下拉选谁就配谁，一家一份）。"""
+    if await tenants.get(tenant_id) is None:
+        return fail_envelope(f"没有这家租户：{tenant_id}")
+    return await _tenant_settings_view(tenant_id)
+
+
+@router.put("/api/admin/tenants/{tenant_id}/settings",
+            dependencies=[Depends(require_superadmin)])
+async def update_tenant_settings(tenant_id: str, body: SettingsBody) -> dict:
+    if await tenants.get(tenant_id) is None:
+        return fail_envelope(f"没有这家租户：{tenant_id}")
+    return await _tenant_settings_save(tenant_id, body.values)
+
+
+@router.get("/api/admin/tenant/self/settings",
+            dependencies=[Depends(require_feature("tenantcfg"))])
+async def my_tenant_settings(request: Request) -> dict:
+    """租户账号读自己那一家的参数 —— 与上面两口同一份判据、同一份回参形状。
+
+    为什么不把按号那两口的超管门放宽成「或这一家自己」：这一口的号**来自会话**，
+    调用方说不出别人的号，也就点不到别人的格子。按号那一版要多证明一句「这个号就是你」，
+    漏掉那一句就是跨家读写 —— 11-22 那条跨家读的教训还在这儿摆着。
+    """
+    return await _tenant_settings_view(_self_tenant_id(request))
+
+
+@router.put("/api/admin/tenant/self/settings",
+            dependencies=[Depends(require_feature("tenantcfg"))])
+async def update_my_tenant_settings(request: Request, body: SettingsBody) -> dict:
+    """租户自己保存：名单还是那 24 格，判据还是那份 SPEC，只是号由会话定。"""
+    return await _tenant_settings_save(_self_tenant_id(request), body.values)
+
+
+@router.get("/api/admin/tenant/self/models",
+            dependencies=[Depends(require_feature("tenantcfg"))])
+async def my_tenant_models(request: Request) -> dict:
+    """租户那一屏的模型候选：行还是那些行，但「登记没登记」这一列对他们没有意义。
+
+    为什么不复用 ``/api/flow/config/models``：那条挂 ``reject_tenant_admin``，租户会话打它是
+    403，界面就把「清单没读到：Request failed with status code 403」摊在每一格模型框底下
+    （12-01 走查实测，一个组 7 格里 5 格中招）。而台账里那两种行对超管是两句话 ——
+    「还没登记，去『设置 → 大模型』补一行」——租户看不见那一屏，说给他只是噪音，
+    所以这里统一当成候选。在用未登记的名字也留着：新环境一行都没登记时，
+    候选至少要包含平台现在真在跑的那几个名字，否则这一屏的下拉里只剩「自己填」。
+    停用的行同样留着（带 status）：某家正吃着一个停用档时剔掉它，框会显示成留空。
+    """
+    _self_tenant_id(request)  # 同一道门：必须是「登进来的那一家」，超管与机器钥匙不进
+    from common import models
+
+    items = [{**{k: r.get(k) for k in
+                 ("name", "label", "purpose_label", "thinking_label", "status")},
+              "registered": True}   # 共用件按这一格决定要不要写「未登记」，这里恒为真
+             for r in await models.choices()]
+    return ok_envelope({"items": items}, valuetype="json")
 
 
 # ---------------------------------------------------------------------------

@@ -35,6 +35,16 @@ FEATURES: dict[str, dict[str, Any]] = {
         "entry": "#/sim",
         "paths": ("/api/ai/sim", "/api/ai/intent", "/api/ai/recognize", "/api/upload"),
     },
+    "tenantcfg": {
+        "label": "租户参数",
+        "hint": ("这一家自己能改的那 24 格：模型档位与模型侧钥匙、回调地址与验签密钥、"
+                 "判据阈值与事件清单。只影响这一家，没填的跟平台那一份；"
+                 "改错了也只会把自己那一家改坏，碰不到别家"),
+        # 二级入口：勾了这一位，「设置」那一格里只多出「租户参数」这一屏，
+        # 配置项 / 大模型 / 租户与密钥 / 登录账号 / 配置自检那四屏照旧不画、点进去也不渲染。
+        "entry": "#/settings/tenantcfg",
+        "paths": ("/api/admin/tenant/self",),
+    },
 }
 
 

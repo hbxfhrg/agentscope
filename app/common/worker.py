@@ -26,6 +26,7 @@ Redis/内存总线只用来「催一下」，丢消息最多晚一个轮询周�
 import asyncio
 import os
 import socket
+import sys
 import uuid
 from typing import Any
 
@@ -42,7 +43,35 @@ def _log(msg: str) -> None:
     都在这条径上。库里那份有 :func:`common.task_repo.finish_failed` 把关，stdout 这一份
     只有这里：这是执行期唯一会把原文直接吐到控制台的地方。
     """
-    print(sanitize.text(msg), flush=True)
+def _log(msg: str) -> None:
+    """执行期唯一把原文吐到控制台的地方，所以它自己**绝不能抛**。
+
+    实测到的失败形态：步骤正文里带一个 ``∉``（钟点闸门那句「钟点与 config 不一致 …」），
+    Windows 上 stdout 的默认编码是 GBK，``print`` 当场 ``UnicodeEncodeError`` —— 而这个
+    print 在 ``_run_one`` 的异常处理路径上，它一抛就把任务整个卡在 ``pending``：既没写失败、
+    也没写成功，接口那边等到 ``wait_secs`` 超时拿一句「未在 90s 内完成」走人。一条日志的
+    编码问题值一条任务。
+
+    两道：先把这条流的编码定成 UTF-8 并配 ``backslashreplace``（``[worker]`` 前缀和中文照
+    原样出，``∉`` 变成 ``\\u2209`` 而不是整行没），万一流被换成不支持 reconfigure 的对象
+    （测线重定向 stdout）再退一层把 print 包起来。
+    """
+    out = sys.stdout
+    if getattr(out, "_zhiliu_utf8", False) is not True:
+        try:
+            out.reconfigure(encoding="utf-8", errors="backslashreplace")
+            out._zhiliu_utf8 = True
+        except Exception:  # noqa: BLE001 - 换不动就退回逐条兜底，别把 worker 搭进去
+            pass
+    try:
+        print(sanitize.text(msg), flush=True)
+    except Exception:  # noqa: BLE001 - 日志失败永远不许影响任务判定
+        try:
+            out.write("[worker] (log dropped: stdout refused this line)\n")
+        except Exception:  # noqa: BLE001
+            pass
+
+
 
 
 def _int_env(name: str, default: int) -> int:

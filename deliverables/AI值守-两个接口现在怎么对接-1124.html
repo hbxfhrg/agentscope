@@ -110,6 +110,7 @@ curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
     <tr><td><code>config</code></td><td>这一轮的结构化规则，<b>6 格</b>：<code>scene</code>、<code>focus_events</code>、<code>mute_events</code>、<code>mute_abstract</code>、<code>time_range</code>、<code>region</code>。<b>注意与接口二的 <code>config</code> 不同</b>：这边多一个 <code>scene</code>、少一个 <code>regions</code>（几何框由你们在告警请求里带，配置接口不产出）。</td></tr>
     <tr><td><code>confirm_text</code></td><td>待确认时的复述句。前端只负责原样显示，别自己拼「重点关注：」这类文案，否则以后加事件类型要两端一起改。</td></tr>
     <tr><td><code>clarify</code></td><td><code>{question, options, options_display}</code>。缺什么反问什么；<code>options</code> 是可点选项，<b>点选回传的就是这些中文字本身</b>，<code>options_display</code> 只给人看。</td></tr>
+    <tr><td><code>alternatives</code></td><td><code>{note, options, options_display}</code>。<b>本版新增，只在 <code>status=unsupported</code> 且我方真给得出近似说法时出现</b>（按你们 11-30 那条：近似说法与「差在哪一层」以前只在 <code>reply</code> 那句话里，现在拆成可点的一份）。<code>options</code> 是 1~3 个能直接设上的事件写法，<b>与 <code>reply</code> 句子里出现的逐字相同</b>，点下去带同一个 <code>session_id</code> 再调一次当这句回答就行；<code>note</code> 是单独成句的那半句解释（含差在哪一层），界面想只挂按钮不挂说明就读 <code>options</code>。<b>给不出近似说法时这一格整个不出现</b> —— 不给一份空选项让你们渲染出一排没内容的按钮。<code>options_display</code> 与追问那份同一条规矩：带 <code>lang</code> 且非中文才给，回传值仍是 <code>options</code> 那份。</td></tr>
     <tr><td><code>note</code><br><span class="legend">本版新增</span></td><td>我方替用户补的话。<b>只在真补了的时候出现，没有就整个键不给</b>。目前两种来源：用户只说时间代称（见下）、时间段抽不出来兜了全天。</td></tr>
     <tr><td><code>display</code></td><td>带 <code>lang</code> 且非中文时出现：这一份 config 里<b>用到了的</b>那几个值的显示名，只贴用到的，不给整张字典。</td></tr>
     <tr><td><code>session_id</code> / <code>task_id</code> / <code>elapsed_ms</code> / <code>lang</code></td><td>会话与任务标识、本轮耗时、实际生效语种（不认识的码回中文，生效值看这一格）。</td></tr>
@@ -123,7 +124,7 @@ curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
     <tr><td><code>clarify</code></td><td>信息不齐，缺什么反问什么</td><td>显示 <code>clarify.question</code>，<code>options</code> 画成可点项；用户回答后带同一个 <code>session_id</code> 再调一次。<b>一轮封顶</b>：答完还落不到事件上就回 <code>NEED_MORE_INFO</code>，不会连环追问。</td></tr>
     <tr><td><code>pending_confirm</code></td><td>规则齐了，复述一遍</td><td>显示 <code>confirm_text</code> +「确认 / 改一下」两个按钮。<b>挂在确认屏时再发一句既不是确认也不是驳回的话 = 改规则</b>：我们带着刚才那份草稿重跑一轮，回的还是 <code>pending_confirm</code>，<b>不会回 <code>saved</code></b>；改不动的那句回 <code>unsupported</code>，<code>config</code> 里还是刚才待确认那一份，不会被抹平。</td></tr>
     <tr><td><code>saved</code></td><td>用户确认了</td><td>规则出好了。<b>我们这边不落库</b>，存不存、怎么存由你们定。</td></tr>
-    <tr><td><code>unsupported</code></td><td>这句做不到，或这次调用出事了</td><td>读顶层 <code>code</code>：<code>NOT_SUPPORTED</code> = 这句超出能力边界；<code>NEED_MORE_INFO</code> = 该把问题问回用户；其余是系统类，按码兜底。</td></tr>
+    <tr><td><code>unsupported</code></td><td>这句做不到，或这次调用出事了</td><td>读顶层 <code>code</code>：<code>NOT_SUPPORTED</code> = 这句超出能力边界；<code>NEED_MORE_INFO</code> = 该把问题问回用户；其余是系统类，按码兜底。<code>NOT_SUPPORTED</code> 这一屏再看一眼有没有 <code>alternatives</code>：有就把那 1~3 个说法画成可点项（点了当这句的回答，带同一个 <code>session_id</code> 再调一次），没有就照旧只念 <code>reply</code>。</td></tr>
     <tr><td><code>running</code></td><td>超过 <code>wait_secs</code> 还在跑</td><td>拿 <code>task_id</code> 轮询，任务不会丢。</td></tr>
   </tbody>
 </table>
@@ -183,7 +184,6 @@ curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
     <tr><td><code>event_id</code></td><td>string</td><td>可空</td><td>强烈建议给：幂等键 + 查询凭据。HTTP 超时重推同一个 <code>event_id</code> 不会二次计费。</td></tr>
     <tr><td><code>device_id</code></td><td>string</td><td>可空</td><td>设备号，原样回显。</td></tr>
     <tr><td><code>captured_at</code></td><td>string</td><td>可空</td><td><b>拍摄时间，含时区</b>（如 <code>2025-06-06T12:12:55+08:00</code>）。时段窗判定全靠这一格；不给就是 <code>time_in_range:null</code>（判不了，不当成"在窗内"也不当成"窗外"）。</td></tr>
-    <tr><td><code>image_width</code><br><code>image_height</code></td><td>int</td><td>可空</td><td>抓图像素尺寸，<b>原样回显</b>，我们不解码也不校验。你们前端把 0~1 的 <code>bbox</code> 换成像素框时拿它当尺子。</td></tr>
     <tr><td><code>model_tier</code></td><td>string</td><td>可空</td><td><code>high</code> / <code>mid</code> / <code>low</code>，换成设置中心三档对照表里的型号；不传 = 用「视觉理解模型」那一格钉死的档。我们不按档位改任何判定口径。</td></tr>
     <tr><td><code>lang</code></td><td>string</td><td>可空</td><td>这一帧给人看的文字（<code>summary</code>、<code>rationale</code>）用哪种语言。事件标签、场景名、坐标、<code>code</code> 永远是中文规范值/数字；带这一格时结果里多一格 <code>display</code>。</td></tr>
     <tr><td><code>config</code></td><td>object</td><td>可空</td><td>用户规则，<b>6 格</b>，见下表。不带就用内置演示配置。</td></tr>
@@ -197,17 +197,17 @@ curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
 <table>
   <thead><tr><th>字段</th><th>类型</th><th>空值</th><th>口径</th></tr></thead>
   <tbody>
-    <tr><td><code>focus_events</code></td><td>string[]</td><td>空数组</td><td>重点关注事件。<b>不再限清单</b>：画面里认得出什么就能关注什么，「火焰出现」「叉车进场」「货物倒塌」都是合法写法。写法闸门：汉字每条 ≤12 个字、其他文字每条 ≤6 个词（"person walking" 合法，整句话不合法）；一条规则 ≤20 项；空项、非文本、超长句会 400（拦在扣费之前）。首尾空白、全角、重复项我们顺手补正合并，不算错。</td></tr>
-    <tr><td><code>mute_events</code></td><td>string[]</td><td>空数组</td><td>勿扰事件，同上。允许和 <code>focus_events</code> 重合——重合时两边命中都回给你，<code>business_reason</code> 会把冲突说明白。</td></tr>
+    <tr><td><code>focus_events</code></td><td>(string | object)[]</td><td>空数组</td><td>重点关注事件。<b>不再限清单</b>：画面里认得出什么就能关注什么，「火焰出现」「叉车进场」「货物倒塌」都是合法写法。写法闸门：汉字每条 ≤12 个字、其他文字每条 ≤6 个词（"person walking" 合法，整句话不合法）；一条规则 ≤20 项；空项、非文本、超长句会 400（拦在扣费之前）。首尾空白、全角、重复项我们顺手补正合并，不算错。<b>本版新增对象写法</b>：<code>{"label": "人员出现", "regions": ["店门口"]}</code> = <b>这一条只在你们圈的那几块里算命中</b> —— 人员出现在别处，这条不计中，<code>region_check.rule_regions</code> 里会写清是哪一条、为什么。<code>regions</code> 用的是 <code>config.regions</code> 里的块名、逐字比；写了没圈过的名字在 400 就拒（不拦的话就是一条永远不响的规则，而报文每一格都合法）。<b>纯字符串那种照旧有效 = 全局规则，判定与归因句逐字不变</b>；写成对象但不带 <code>regions</code>，与写成字符串也是同一份结论。</td></tr>
+    <tr><td><code>mute_events</code></td><td>(string | object)[]</td><td>空数组</td><td>勿扰事件，同上。允许和 <code>focus_events</code> 重合——重合时两边命中都回给你，<code>business_reason</code> 会把冲突说明白。对象写法同样支持绑定检测区域（<code>{"label": "宠物出现", "regions": ["院子"]}</code> = 宠物在院子里才勿扰，在别处不压提醒）。</td></tr>
     <tr><td><code>mute_abstract</code></td><td>bool</td><td>false</td><td>环境类干扰勿扰：画面无有效目标时不告警，<b>不压掉真实目标</b>（真有人在镜头里，勾了这一项也照样提醒）。</td></tr>
     <tr><td><code>time_range</code></td><td>{start,end}</td><td>null</td><td>检测时段。<b>两位小时、两位分钟都要写满</b>（<code>8:00</code> 我们会补成 <code>08:00</code> 再用；<code>25:00</code>、<code>9:5</code> 这种补不出唯一值的 400）。<b>start &gt; end 表示跨天</b>。你们回传里那格 <code>cross_day</code> 是派生值，不看、不采信。</td></tr>
     <tr><td><code>region</code></td><td>string</td><td>null</td><td>一句话的区域提示（≤200 字），原样附加给模型「优先关注该区域，但不局限于该区域」。<b>不过滤任何东西</b>。</td></tr>
-    <tr><td><code>regions</code></td><td>{name,bbox}[]</td><td>null</td><td>区域的几何框，最多 8 块。<code>bbox=[x1,y1,x2,y2]</code>，<b>按报警图片整张算</b>（多路画面拼接后的那一张）、0~1 归一化、左上角为原点，与 <code>targets[].bbox</code> 同一把尺子，也收 0~1000 的相对坐标。<b>只用来算目标落在哪块区域，不参与任何过滤</b>；不传则结果里不多那两格，老调用方形状零变化。坏框（x1≥x2、负数、超出 1000、高宽为 0）在 400 就拒并指出是第几块。</td></tr>
+    <tr><td><code>regions</code></td><td>{name,bbox}[]</td><td>null</td><td>区域的几何框，最多 8 块。<code>bbox=[x1,y1,x2,y2]</code>，<b>按报警图片整张算</b>（多路画面拼接后的那一张）、0~1 归一化、左上角为原点，与 <code>targets[].bbox</code> 同一把尺子，只收这一种尺度；写成 0~1000 那种大数在 400 就拒。<b>只用来算目标落在哪块区域，不参与任何过滤</b>；不传则结果里不多那两格，老调用方形状零变化。坏框（x1≥x2、负数、超出 1000、高宽为 0）在 400 就拒并指出是第几块。</td></tr>
     <tr><td><code>watch_objects</code></td><td>string[]</td><td>空数组</td><td><b>11-28 新增</b>：点名要坐标的对象，如 <code>["电动车", "穿红衣服的人"]</code>。写了哪几样，结果里就按<b>你们写的这个说法</b>原样把对应的目标框还给你（<code>watch_targets</code>，见回包那一节）。<b>它不改变 <code>detected_events</code>、也不做任何过滤</b>——只是把这一帧已经认出来的目标按名字再归一次。形状闸门与事件标签同一把尺子：汉字每条 ≤12 字、其他文字每条 ≤6 词、一次最多 20 样；超了 400 当场拒，不静默丢掉最后几条——「没出现」在你们那边等于「画面里没有」，悄悄截断会把「没问过」读成「没认出来」。不传 = 结果里不多这一格。</td></tr>
   </tbody>
 </table>
 
-<h3>回包：业务字段 18 格（不带 <code>lang</code> 时出现 17 格）；带了 <code>config.regions</code> 再多 3 格，带了 <code>config.watch_objects</code> 再多 1 格</h3>
+<h3>回包：业务字段 18 格（不带 <code>lang</code> 时出现 17 格）；带了 <code>config.regions</code> 再多 3 格，带了 <code>config.watch_objects</code> 再多 1 格；模型给出层标时再多 2 格</h3>
 <p class="cap">同步回执的 <code>data</code>、查询口的 <code>data.result</code>、回调体的 <code>result</code>，<b>是同一份字段、同一份算法</b>。除 <code>display</code>（只在带 <code>lang</code> 时给）之外都在。</p>
 <table>
   <thead><tr><th>字段</th><th>类型</th><th>口径</th></tr></thead>
@@ -216,16 +216,18 @@ curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
     <tr><td><code>scene</code></td><td>string</td><td>模型判定的场景；不在那 10 个值域内时统一归为「其他」，不会回一个你们没见过的场景名。</td></tr>
     <tr><td><code>has_valuable_target</code></td><td>bool</td><td>这一帧有没有值得看的主体。起雾、反光、纯环境、空场景、无法辨识一律 false。</td></tr>
     <tr><td><code>detected_events</code></td><td>string[]</td><td><b>这一帧看到的事件，认出什么回什么，不再削成固定几类。</b>写法两层：能落到规范词的（人员出现 / 车辆出现 / 宠物出现 / 包裹出现）逐字照抄给上，在此之上再给具体写法（行人路过、三轮车停靠、路边停车……）。同一件事的写法在不同帧可能不同。<b>11-24 起这一格不再是规则比对的尺子</b>——命中由模型按语义判（见下面那段），所以「锚规范词还是锚细节词」<b>不再决定命不命中</b>；仍然建议规范词只为了两件事：这份清单可读、跨帧统计稳定。</td></tr>
+    <tr><td><code>standard_events</code> / <code>custom_events</code></td><td>string[]</td><td><b>本版新增，只在模型给出「这个事件属于哪一层」的标注时出现。</b>把上面那份混着的列表按层分开摆：前者是规范层那几个词，后者是模型自拟的具体写法。<b>两份加起来逐字等于 <code>detected_events</code>、顺序也照它</b>，所以你们拿哪一份当尺子都对得上。<b>分层是模型自己标的，不是我们拿一份清单比出来的</b> —— 那份常见清单在我方设置中心可编辑，用它切出来的两份列表会把一格配置变成你们的依赖。模型没标的时候这两格都不出现（不是给两份空列表，那会被读成「一个规范层事件都没有」）。这一格只分摆，<b>不参与命中判定、也不影响 <code>suggest_alarm</code></b>。</td></tr>
     <tr><td><code>focus_hit</code> / <code>mute_hit</code></td><td>string[]</td><td><b>你们设的那几条里，这一帧成立的是哪几条</b>——回的是<b>你们自己写的原话</b>，不是我们归一后的规范说法。11-24 起这一格<b>不再拿字符串比写法</b>：你们写「人员经过」、画面报「人员出现」，也算命中（依据写在 <code>business_reason</code> 里）。允许同时非空（我们不替你们排优先级）。</td></tr>
     <tr><td><code>targets</code></td><td>object[]</td><td>每个目标：<code>label</code> 是什么（我们看到的写法，如「行人」「停放的电动车」）、<b><code>base</code> 属于哪一类基础物体（11-28 新增，值域固定八个：<code>人</code> / <code>车</code> / <code>宠</code> / <code>包裹</code> / <code>车牌</code> / <code>火焰</code> / <code>烟雾</code> / <code>无</code>）</b>、<code>base_code</code> 是同一件事的英文码（<code>Person</code> / <code>Vehicle</code> / <code>Pet</code> / <code>Package</code> / <code>License</code> / <code>Fire</code> / <code>Smoke</code> / <code>None</code>）、<code>bbox</code> 在哪（整图 0~1，<b>6 位小数</b>）、<code>confidence</code> 多大把握；多给了 <code>regions</code> 时再加 2 格 —— <code>in_region</code> 是否落在某块区域内、<code>in_region_names</code> 命中了哪几块（按配置顺序）。<b>后两格只在带 <code>regions</code> 时出现</b>；判据是目标框中心点是否落在区域内，只报事实、不过滤。<code>label</code> 与 <code>base</code> 各管各的：<code>label</code> 是给人看的写法，<code>base</code> 是你们按类别决定画不画框的开关 —— 认不出类别的落 <code>无</code>，我们不替它挑一个相近的。</td></tr>
     <tr><td><code>events_in_region</code> / <code>events_outside_region</code></td><td>string[]</td><td><b>11-25 新增，只在请求带了 <code>config.regions</code> 时出现。</b>这两格把 <code>detected_events</code> 分成两侧：<b>这条事件发生在你们框的区域内</b> / <b>这条事件的目标全在区域外</b>。<b>两个列表都不出现的那条 = 判不了</b>（这一帧我们没能把它对应到某个目标上），<u>不是</u>「在区域外」——把判不了说成区域外，你们那边就会拿没依据的结论去压推送。这条三态与 <code>time_in_range</code> 同源。</td></tr>
-    <tr><td><code>region_check</code></td><td>object</td><td>同一件事的账目版，给做统计和排障用：<code>blocks</code>（配了几块）、<code>names</code>（区域名，按配置顺序）、<code>targets_in</code> / <code>targets_out</code>（框内外各几个目标）、<code>all_outside</code>（本帧是否一个都不在框里）、<code>events_in</code> / <code>events_out</code> / <code>events_unknown</code>（上面那两侧 + 判不了的那几条）。<b>判据是目标框中心点落在不在区域内，不是重叠比例</b>——你们自己算的时候按重叠会得到不同结果。</td></tr>
+    <tr><td><code>region_check</code></td><td>object</td><td>同一件事的账目版，给做统计和排障用：<code>blocks</code>（配了几块）、<code>names</code>（区域名，按配置顺序）、<code>targets_in</code> / <code>targets_out</code>（框内外各几个目标）、<code>all_outside</code>（本帧是否一个都不在框里）、<code>events_in</code> / <code>events_out</code> / <code>events_unknown</code>（上面那两侧 + 判不了的那几条）。<b>判据是目标框中心点落在不在区域内，不是重叠比例</b>——你们自己算的时候按重叠会得到不同结果。<b>本版多两格</b>（数据本来就现成，只是以前没拼出来）：<code>events_by_block</code> = <code>{块名: [落在这一块里的事件]}</code>，把「这条事件在不在框里」升级到「这条事件落在<b>哪一块</b>」；<code>rule_regions</code> = <code>{focus: {规则: inside|outside|unknown}, mute: …}</code>，只列出绑了检测区域的那些规则 —— <code>inside</code> 有支撑目标落在绑定的块里；<code>outside</code> 有支撑目标但全不在，<b>这条命中已被我方摘掉</b>，归因句会说明为什么；<code>unknown</code> 是我们没能把这条事件对应到某个目标上，<b>命中照留、不压</b> ——「说不清」不等于「不在那块里」，压掉就是一条该推的没推。</td></tr>
     <tr><td><code>watch_targets</code></td><td>object[]</td><td><b>11-28 新增，只在请求带了 <code>config.watch_objects</code> 且这一帧真认出来时出现。</b>每个元素是 <code>{name, targets[]}</code>：<code>name</code> <b>逐字是你们写进去的那个说法</b>（不改写、不翻译，你们下游可以直接拿它当键），<code>targets</code> 是这一帧里属于它的目标，每条带 <code>label</code> / <code>base</code> / <code>base_code</code> / <code>bbox</code> / <code>confidence</code>，<b>框与 <code>targets[]</code> 是同一个框</b>（同一处坐标，不会出现两个版本）。<b>你们点了但这一帧没认出来的说法，那一整条不出现</b> —— 不是回一个空框：照着空框画就会画出一个画面里不存在的目标。一个说法对应多个目标就都列出来（如「电动车」点了两辆就回两条）。</td></tr>
     <tr><td><code>summary</code> / <code>rationale</code></td><td>string</td><td>一句话描述 + 判断依据（看到了什么线索）。<code>summary</code> 缺失会直接判失败（<code>FIELD_MISSING</code>），不会用空串糊过去。</td></tr>
     <tr><td><code>business_reason</code></td><td>string</td><td>命中归因的一句话，会把「命中关注」「同时命中勿扰」「不在时段内」都写清楚；<b>拿不准时还会追加「（疑似：这一帧最确定的目标置信度 0.29，低于 0.50；夜里红外、远处小目标、被遮挡时常见）」</b>；<b>带了区域时还会追加一句区域内外</b>——一个都不在框里时写「本帧 N 个目标都在你框的区域外（店门口）」，框内外都有时只报数「区域内外：框内 1 个、框外 4 个」。<b>给人看的，不要拿去解析</b>；机器判读用 <code>suggest_alarm</code> / <code>focus_hit</code> / <code>time_in_range</code> / <code>events_in_region</code>。</td></tr>
     <tr><td><code>time_in_range</code></td><td>bool / null</td><td><b>三态</b>：在窗内 true、不在 false、<b>判不了 null</b>（没给 <code>captured_at</code>、没配时段、格式认不出、只有日期没时刻）。</td></tr>
     <tr><td><code>suggest_alarm</code></td><td>bool</td><td>我们的建议位，<b>不是最终结论</b>。只有三种情况建议不提醒：画面没有有价值目标、在时段外且没命中关注、一个关注事件都没命中。</td></tr>
-    <tr><td><code>image_width</code> / <code>image_height</code></td><td>int / null</td><td>原样回显请求里的值。</td></tr>
+    <tr><td><code>image_width</code> / <code>image_height</code></td><td>int / null</td><td><b>本版起这两格是我方从图头量到的真实像素尺寸，不再是入参</b>（图是我方下载/读盘的，尺寸本来就是我们手里的事实；实测你们最近 200 条告警里只有 6 条声明过这两个数，撤掉入参后那 194 条也能拿到像素框）。键名与位置都没动，已在读它们的前端一行代码都不用改；量不到时为 <code>null</code>（那种情况下 <code>pixel_bbox</code> 也不给）。<code>measured_size</code> 是同一份尺寸的数组写法。</td></tr>
+    <tr><td><code>measured_size</code></td><td>[int, int]</td><td><b>本版新增，只在我方从图头量到尺寸时出现</b>：<code>[宽, 高]</code>，真实像素尺寸。图是我们下载的，这一格不需要你们声明任何东西；量不到（地址取不到图、格式读不出头）就不给这一格，也不拿 <code>null</code> 占位。</td></tr>
     <tr><td><code>model</code></td><td>string</td><td>这一帧<b>实际</b>送去识别的型号（换过备用档时记的是备用档）。</td></tr>
     <tr><td><code>display</code></td><td>object</td><td>只在带 <code>lang</code> 且非中文时出现：这一帧用到了的那几个值的显示名。表外的新标签原样回中文，不做机翻充数。</td></tr>
   </tbody>
@@ -301,8 +303,19 @@ curl -sS http://8.136.226.220:8000/api/ai/recognize/hs-ev-0001 \
 
 HTTP 400
 {"ok":false,"valuetype":"json","data":null,
- "error":"入参不符合约定：字段 config.regions.0.bbox 不合约定（regions[].bbox 要的是 [x1, y1, x2, y2] 四个数、x1&lt;x2 且 y1&lt;y2（0~1 归一化或 0~1000 相对坐标都收），实为 [0.5, 0.5, 0.2, 0.9]）",
+ "error":"入参不符合约定：字段 config.regions.0.bbox 不合约定（regions[].bbox 要的是 [x1, y1, x2, y2] 四个数、x1&lt;x2 且 y1&lt;y2每个数都在 0~1（按整张图归一化，左上角为原点），实为 [0.5, 0.5, 0.2, 0.9]）",
  "code":"FIELD_MISSING"}</pre>
+
+<p class="cap">模型网关那一路的失败多一格 <code>request_id</code>（本版新增，按你们 11-30 那条）：原文照发，号另走一格。</p>
+<pre>POST /api/ai/recognize  {"image_url":"…","event_id":"doc-ev-4","model_tier":"high"}
+
+{"ok":false,"valuetype":"json","data":{"usage":{"tokens_prompt":0,"tokens_completion":0,
+  "tokens_cached":0,"llm_calls":1}},"error":"模型网关返回 HTTP 404: {\"error\":{\"message\":
+  \"The model `qwen4-max` does not exist or you do not have access to it.\",\"type\":
+  \"invalid_request_error\",\"param\":null,\"code\":\"model_not_found\"},\"request_id\":
+  \"f88575bb-5b35-92d2-909a-cfdb29655a25\"}","code":"PROVIDER_ERROR",
+ "request_id":"f88575bb-5b35-92d2-909a-cfdb29655a25"}</pre>
+<p class="legend">三条规矩：<b>一、这一格只在网关真回了号的时候出现</b> —— 连接失败、超时那两类根本没有号，我们不给一个 <code>null</code> 让你们去分支一个不存在的查询。<b>二、号只在 <code>request_id</code> 这一格给一次</b>，<code>error</code> 里那份是网关原文本来的样子，不是我们另抄的。<b>三、三个出口同一份号</b>：同步回执、按 <code>event_id</code> 查询、出站回调，读法一样。<b>换了备用档也不吞号</b>：主档打不通、备用档也没打通时，出去的是<b>主档那一次的原文和那一次的号</b>，句尾只补一句「备用档同样没打通」—— 你们要查的那次调用始终查得到。</p>
 
 <h2><span class="no">4</span>任务口：这四条给你们用</h2>
 <p>上面两个接口每次回包都带 <code>task_id</code>，这一组就是拿它做后续动作的：<b>不带 <code>event_id</code> 时，唯一的查法是按 <code>task_id</code></b>；回调没配好的那段时间，靠这里轮询到终态；月底对账按这一组数条数与 token。</p>
@@ -319,7 +332,7 @@ HTTP 400
 <div class="callout">
 <b>三条明确不在契约里，用你们那把 <code>qk-</code> 钥匙打会回 403：</b><code>/api/ai/tasks/{id}/steps</code>、<code>/api/ai/tasks/{id}/events</code>（含 <code>/stream</code>）、<code>/api/ai/runtime</code>。理由是它们回的是<b>我方流程的内部信息</b>：步骤名（<code>understand</code>、<code>perceive_image</code> 这类）、逐步事件、以及 worker 的主机名与并发计数。写进文档就成了契约，以后我方改一个节点名、挪一台机器，都变成把兼容打破。<b>要成品请用 <code>/result</code></b> —— 那一份和回调体里的 <code>result</code> 是同一个算法出的，两边不会漂。<br>
 同一份任务档案在两侧看到的格数也不同：超管那一侧还看得到 <code>input</code>（你们发来的正文回显）、按步骤名组织的 <code>result</code>、<code>trace</code>、<code>payload_keys</code>，你们这一侧不给 —— 这不是遮数据，那五格没有一格是业务结论。</div>
-<p class="legend">信封这一条对任务口同样成立：四条口的成功回包都是五键、<code>code</code> 是 <code>SUCCESS</code>（本版起补齐，此前那一份没有 <code>code</code>）。<b>查不存在或不属于你们那条任务的号，回 404 + <code>{"detail":"任务不存在: …"}</code></b>，那是框架那份、没有 <code>code</code>，按 §1 那句判据走「非 2xx 拿不到 code 就按 detail 兜底」。</p>
+<p class="legend">信封这一条对任务口同样成立：四条口的成功回包都是五键、<code>code</code> 是 <code>SUCCESS</code>（本版起补齐，此前那一份没有 <code>code</code>）。失败时按上面那条多一格可选的 <code>request_id</code>（网关回了号才给）。<b>查不存在或不属于你们那条任务的号，回 404 + <code>{"detail":"任务不存在: …"}</code></b>，那是框架那份、没有 <code>code</code>，按 §1 那句判据走「非 2xx 拿不到 code 就按 detail 兜底」。</p>
 
 <h2><span class="no">5</span>返回码（两个接口共用一张表）</h2>
 <table>
@@ -340,7 +353,11 @@ HTTP 400
 
 <h2><span class="no">6</span>相对上一版，对外的变化就这些</h2>
 <ul>
-  <li><b>目标坐标升到类别级，并支持点名</b>（11-28 起，按你们那条「要基础标签和基础标签的坐标、且把基础标签与自定义标签分开」）：① <code>targets[]</code> 每个目标多两格 <code>base</code> / <code>base_code</code>，值域固定八个（人/车/宠/包裹/车牌/火焰/烟雾/无），<code>label</code> 照旧是自由写法不被改写 —— 你们按类别决定画不画框，不用再回来比字符串；② 入参加 <code>config.watch_objects</code>（点名列），结果多 <code>watch_targets</code>，<b>按你们写进去的那个说法原样</b>把对应的框归好还回来，点了但这一帧没认出来的说法整条不出现（不是回空框）；③ <code>bbox</code> 小数位从 4 位放到 6 位，配合你们 <code>round(x × W / 1000)</code> 的换算（我们出口是 0~1，先乘 1000 再套你们的式子即得像素）。<b>你们不传 <code>watch_objects</code> 时结果里不多任何一格</b>，老调用方键集与今天一致；坐标口径、事件值域、是否推送的判据都没动。</li>
+  <li><b>目标坐标升到类别级，并支持点名</b>（11-28 起，按你们那条「要基础标签和基础标签的坐标、且把基础标签与自定义标签分开」）：① <code>targets[]</code> 每个目标多两格 <code>base</code> / <code>base_code</code>，值域固定八个（人/车/宠/包裹/车牌/火焰/烟雾/无），<code>label</code> 照旧是自由写法不被改写 —— 你们按类别决定画不画框，不用再回来比字符串；② 入参加 <code>config.watch_objects</code>（点名列），结果多 <code>watch_targets</code>，<b>按你们写进去的那个说法原样</b>把对应的框归好还回来，点了但这一帧没认出来的说法整条不出现（不是回空框）；③ <code>bbox</code> 小数位从 4 位放到 6 位，换像素就是 <code>round(x × W)</code>；<code>pixel_bbox</code> 那一格已经是整数像素，直接画就行；<b>它的尺寸来自我方从图头量到的 <code>measured_size</code>，你们不需要为画框传任何东西 —— <code>image_width/height</code> 已从入参撤掉，改成出参里我们量到的那两个数</b>。<b>你们不传 <code>watch_objects</code> 时结果里不多任何一格</b>，老调用方键集与今天一致；坐标口径、事件值域、是否推送的判据都没动。</li>
+  <li><b>一条规则可以只挂在某几块检测区域上</b>（按你们在问题记录里提的「多个区域」）：<code>focus_events</code> / <code>mute_events</code> 除字符串外也收对象写法 <code>{"label": "人员出现", "regions": ["店门口"]}</code>，语义说死 = <b>这一条只在绑定的那几块里算命中</b>；<code>region_check</code> 多两格（<code>events_by_block</code> 分块事件、<code>rule_regions</code> 每条绑定规则的 inside/outside/unknown）。<b>老写法一行代码都不用改</b>：纯字符串仍是全局规则，判定与归因句逐字不变；对象写法里点了没圈过的块名在 400 就拒。另外把「每条事件都要标出支撑目标」写进了识别要求，以前只有规范层那几个词标、细节层不标，导致你们配了多块区域时一半事件落在「判不了」。</li>
+  <li><b>标准标签与模型自拟标签从字段上分开了</b>（按你们 11-30 那条）：识别结果新增 <code>standard_events</code> / <code>custom_events</code> 两份列表，<b>合起来逐字等于 <code>detected_events</code>、顺序也照它</b>；分层由模型自己标，不是我们拿一份可编辑的清单比出来的。模型没标时这两格都不出现；这一格只分摆，不参与命中判定。<code>detected_events</code> 本身一个字没改。</li>
+  <li><b>「这句做不到」的近似说法现在是可点选项</b>（按你们 11-30 那条，接口新增一格）：<code>status=unsupported</code> 时多一个 <code>data.alternatives = {note, options, options_display}</code>，<code>options</code> 是那 1~3 个能直接设上的事件写法、<b>与 <code>reply</code> 句子里出现的逐字相同</b>，点下去带同一个 <code>session_id</code> 再调一次即可；<code>note</code> 是「最接近、而且能设上的有这几个…（差在…这一层）」那句独立成句的话。<b>给不出近似说法时这一格整个不出现</b>；<code>reply</code> 那句话本身一个字没改，老调用方不受影响。英文屏这一句用的是校对过的常量，不为此多打一次模型；其余语种跟着整屏本地化一起翻。</li>
+  <li><b>失败的报文多一格 <code>request_id</code></b>（按你们 11-30 那条）：模型网关那一路的失败，除了原有的 <code>code</code> 与 <code>error</code>，另给一格网关请求号，你们可以直接拿它去百炼侧查这次调用。<code>error</code> 里那份原文照发、不裁不改写；号只在 <code>request_id</code> 这一格给一次。网关没回号的失败（连接不通、响应超时）不给这一格。三个出口（同步回执 / 按 <code>event_id</code> 查询 / 出站回调）同一份号；我方换备用档重打时出去的仍是主档那一次的原文与号。</li>
   <li>事件标签<b>不再是封闭清单</b>，入参不再因"不在清单里"被拒或被削；只校验写法（汉字 ≤12 个字 / 其他文字 ≤6 个词 / ≤20 项）。</li>
   <li><b>区域说法对不上时，问的是你们圈好的那几块</b>（11-26 起）：客户圈过块再说一句对不上任何一块的位置，追问句会列出<b>他自己圈的那几块</b>让他点一下，不再念一份场景位置词清单说「没找到」；没圈过块时才回到那份清单。你们的调用不用变，<code>clarify.question</code> 与 <code>clarify.options</code> 的形状和条数一致。</li>
   <li><b>场景不再作为必要提示</b>（11-26 起）：用户没说场景时不再追问那一句，配置直接往下走；<code>scene</code> 这一格照旧由模型按画面填、照旧回传，你们不用改调用。界面上「检测范围/值守区域」这类说法统一成<b>检测区域</b>，确认复述同一步改。</li>

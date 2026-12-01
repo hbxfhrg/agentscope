@@ -273,7 +273,7 @@ type IntentData struct {
 // ---- 接口二：POST /api/ai/recognize ----
 
 // RegionBox 是一块值守区域的几何框。bbox = [x1,y1,x2,y2]，按报警图片整张算
-// （多路画面拼接后的那一张）、0~1 归一化、左上角为原点；也收 0~1000 的相对坐标。
+// （多路画面拼接后的那一张）、0~1 归一化、左上角为原点；只收这一种尺度。
 // 最多 8 块，name 最长 32 字。这一格只用来算目标落在哪块区域，不参与任何过滤。
 type RegionBox struct {
 	Name string    `json:"name,omitempty"`
@@ -298,8 +298,6 @@ type RecognizeRequest struct {
 	EventID     string       `json:"event_id,omitempty"`     // 强烈建议给：幂等键 + 查询凭据
 	DeviceID    string       `json:"device_id,omitempty"`
 	CapturedAt  string       `json:"captured_at,omitempty"`  // 含时区，如 2025-06-06T12:12:55+08:00
-	ImageWidth  *int         `json:"image_width,omitempty"`  // 原样回显，前端换算像素框用
-	ImageHeight *int         `json:"image_height,omitempty"`
 	ModelTier   string       `json:"model_tier,omitempty"`   // high / mid / low
 	Lang        string       `json:"lang,omitempty"`
 	Config      *AlertConfig `json:"config,omitempty"`
@@ -312,8 +310,11 @@ type RecognizeRequest struct {
 }
 
 type Target struct {
-	Label         string    `json:"label"`
-	BBox          []float64 `json:"bbox"`
+	Label         string    `json:"label"`           // 模型看到的写法，自由文本
+	Base          string    `json:"base"`            // 基础类别（中文）：人/车/宠/包裹/车牌/火焰/烟雾/无
+	BaseCode      string    `json:"base_code"`       // 同一件事的英文码：Person/Vehicle/Pet/Package/License/Fire/Smoke/None
+	BBox          []float64 `json:"bbox"`            // 0~1 归一化，左上角为原点，按整张图算
+	PixelBBox     []int     `json:"pixel_bbox,omitempty"` // 整数像素框，尺寸取我方从图头量到的 measured_size；量不到且你们也没声明时这一格不给
 	Confidence    float64   `json:"confidence"`
 	InRegion      *bool     `json:"in_region,omitempty"`       // 只在带 regions 时出现
 	InRegionNames *[]string `json:"in_region_names,omitempty"` // 命中的区域名，按配置顺序
@@ -336,8 +337,9 @@ type Result struct {
 	BusinessReason    string    `json:"business_reason"` // 给人看的，别拿去解析
 	TimeInRange       *bool     `json:"time_in_range"`   // 三态：true / false / null=判不了
 	SuggestAlarm      bool      `json:"suggest_alarm"`   // 建议位，不是最终结论
-	ImageWidth        *int      `json:"image_width"`
-	ImageHeight       *int      `json:"image_height"`
+	ImageWidth        *int      `json:"image_width"`   // 我方从图头量到的像素宽（不再是入参）
+	ImageHeight       *int      `json:"image_height"`  // 同上；量不到时为 null
+	MeasuredSize      []int     `json:"measured_size,omitempty"` // 我方量到的真实 [宽, 高]；量不到时不给
 	Model             string    `json:"model"`
 	Display           *map[string]any `json:"display,omitempty"` // 带 lang 且非中文时才有
 	// 下面三格只在请求带了 config.regions 时出现；没带的老形状一格不变。
@@ -548,7 +550,7 @@ func ShouldPush(r *Result) bool {
 <p class="cap">真报文（同一条：640×720 双目样张、带一块「店门口」区域框；耗时 12.4 秒）：</p>
 <pre>POST /api/ai/recognize
 {"image_url":"https://…/1.jpg","event_id":"doc-ev-1","device_id":"94036568",
- "captured_at":"2025-06-06T12:12:55+08:00","image_width":640,"image_height":720,
+ "captured_at":"2025-06-06T12:12:55+08:00",
  "config":{"focus_events":["人员出现","火焰出现"],"mute_events":["宠物出现"],
            "time_range":{"start":"22:00","end":"08:00"},
            "regions":[{"name":"店门口","bbox":[0.0,0.2,0.5,0.6]}]}}

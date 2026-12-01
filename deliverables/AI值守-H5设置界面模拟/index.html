@@ -303,7 +303,8 @@
             <input type="time" id="tEnd" value="08:00" aria-label="结束时间">
           </div>
           <div class="crossday" id="crossHint" hidden></div>
-          <p class="hint">开始晚于结束表示跨天（如 22:00 至次日 08:00）。</p>
+          <!-- 这句跟着时间框一起藏：留着就成了「全天开着、下面还在讲起止时间」 -->
+          <p class="hint" id="timeHint">开始晚于结束表示跨天（如 22:00 至次日 08:00）。</p>
         </section>
 
         <section class="card">
@@ -1106,6 +1107,7 @@ $("swAbstract").addEventListener("click", () => { S.abstract = !S.abstract; rend
 function renderTime() {
   $("swAllDay").setAttribute("aria-checked", String(S.allDay));
   $("timeRow").hidden = S.allDay;
+  $("timeHint").hidden = S.allDay;
   $("tStart").value = S.tStart; $("tEnd").value = S.tEnd;
   const hint = $("crossHint");
   if (!S.allDay && S.tStart && S.tEnd) {

@@ -135,7 +135,7 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
   </div>
   <div class="callout">
     <b>怎么读这份稿。</b>所有 JSON 都是 2026-11-18 在本机用真实接口跑出来的原文。第 2 节（接口二）这一版<b>没有再替模型调用打桩</b>：图是本地一张 81KB 的双目样张以内联方式送进网关，所以 <code>usage</code> 那四格、<code>model</code> 那一格、<code>elapsed_ms</code> 都是网关的真实回执；第 1 节（接口一）的对话报文仍是打桩链，那一份的毫秒数不作数。
-    其中 <code>image_url</code>、<code>event_id</code>、<code>device_id</code>、<code>callback_url</code>、<code>task_id</code>、<code>image_width</code> / <code>image_height</code>（1920×1080 是我们编的）、签名时间戳是演示值，其余的键名、键序、取值都是接口现在真实的输出。
+    其中 <code>image_url</code>、<code>event_id</code>、<code>device_id</code>、<code>callback_url</code>、<code>task_id</code>、<code>image_width</code> / <code>image_height</code>（1920×1080，是<b>我方量到的尺寸位</b>，演示里按那张图给的数）、签名时间戳是演示值，其余的键名、键序、取值都是接口现在真实的输出。
     稿子里贴的就是接口<b>现在</b>的输出形状，不存在「先按旧版接、以后再改」。除第 3 节那 5 件定下来之后可能新增的字段，接口形状不再变。
     <br><b>这一版比上一版只多两处，都是为你们按条对账加的：</b>结果里回显一帧实际跑的模型型号（<code>result.model</code>），回包里带一组 token 用量（<code>usage</code> 四格）。业务字段的判定口径、值域、命中规则一个都没动，你们已有的解析代码不会因为这一版报错。
   </div>
@@ -453,7 +453,7 @@ HTTP 200
       <tr><td><code>mute_abstract</code></td><td>bool</td><td>false</td><td>用户说「起雾、反光、有人就不提醒」这类不带事件名的勿扰意图时置 true</td></tr>
       <tr><td><code>time_range</code></td><td>{start,end,cross_day}</td><td>null</td><td>「HH:MM」两个时刻，<b>小时和分钟都要两位</b>；<b>start &gt; end 表示跨天</b>（<code>cross_day:true</code> 就是这个）。<b>你们推报警时只填 start / end</b>；<code>cross_day</code> 是我们在配置返回里补的展示格，随 start / end 现算，回传了也一律不看、不参与判定。全天不限制时整格为 null。写法上请一律补零（<code>8:00</code> 我们会补成 <code>08:00</code> 再用）：这一对钟点是按字符串比的，少一个 0 不是难看而是<b>判反</b>——<code>22:00~8:00</code> 会被读成不跨天、凌晨算窗外（夜窗少一半），<code>8:00~18:00</code> 会被读成跨天、凌晨和深夜都算窗内。<code>25:00</code>、<code>9:5</code> 这种补不出唯一值的，登记前直接 400</td></tr>
       <tr><td><code>region</code></td><td>string</td><td>null</td><td>一句话的区域描述，<b>最长 200 字</b>（和接口一那句需求的量级一致；超了回 400。这一句是原样附加给视觉模型的提示，太长就是在烧一次调用的钱）。我们在配置口落草稿时就按这一个上限截齐，<b>所以接口一交出的规则一定能进接口二</b>。识别时这句作为提示附加给模型（原话是「优先关注该区域，但不局限于该区域」）。<b>它不过滤任何东西</b>；几何框在下面 <code>regions</code> 那一格，两者可以同时给</td></tr>
-      <tr><td><code>regions</code></td><td>{name,bbox}[]</td><td>null</td><td>区域的<b>几何框</b>，最多 8 块。<code>bbox = [x1,y1,x2,y2]</code>，<b>按报警图片整张算</b>（双目、三目这类多路画面拼接后的那一张）、0~1 归一化、左上角为原点，与我们返回的 <code>targets[].bbox</code> 同一把尺子，也收 0~1000 的相对坐标。<b>这一格只用来算「目标落在哪块区域里」，不参与任何过滤</b>：区域外的目标照样进 <code>detected_events</code>、照样可能命中关注事件，是否推送由你们判断。不传时结果里不出现 <code>in_region</code>，你们现有调用方读到的字段集合零变化；<code>bbox</code> 不合约定（例如 x1 ≥ x2、负数、超出 1000、高或宽为 0）在<b>登记之前</b>就回 400 + <code>FIELD_MISSING</code> 并指出是哪一块，不静默忽略——静默忽略会让所有目标都回「不在区域内」，那是一条错误结论；而这一格以前只查「是不是四个数」，坏框要等图看完才被拒，那笔视觉调用的钱已经花掉了。8 块这个上限与「区域识别」接口切候选区域用的是同一个数，一处定义</td></tr>
+      <tr><td><code>regions</code></td><td>{name,bbox}[]</td><td>null</td><td>区域的<b>几何框</b>，最多 8 块。<code>bbox = [x1,y1,x2,y2]</code>，<b>按报警图片整张算</b>（双目、三目这类多路画面拼接后的那一张）、0~1 归一化、左上角为原点，与我们返回的 <code>targets[].bbox</code> 同一把尺子，只收这一种尺度，写成大数会在登记前 400。<b>这一格只用来算「目标落在哪块区域里」，不参与任何过滤</b>：区域外的目标照样进 <code>detected_events</code>、照样可能命中关注事件，是否推送由你们判断。不传时结果里不出现 <code>in_region</code>，你们现有调用方读到的字段集合零变化；<code>bbox</code> 不合约定（例如 x1 ≥ x2、负数、超出 1000、高或宽为 0）在<b>登记之前</b>就回 400 + <code>FIELD_MISSING</code> 并指出是哪一块，不静默忽略——静默忽略会让所有目标都回「不在区域内」，那是一条错误结论；而这一格以前只查「是不是四个数」，坏框要等图看完才被拒，那笔视觉调用的钱已经花掉了。8 块这个上限与「区域识别」接口切候选区域用的是同一个数，一处定义</td></tr>
     </tbody>
   </table>
   <div class="callout ok">
@@ -530,8 +530,7 @@ HTTP 200
       <tr><td><code>captured_at</code></td><td>string</td><td>否</td><td>拍摄时间，ISO 8601。带不带时区偏移决定时间段判断准不准，是第 3 节第 4 条</td></tr>
       <tr><td><code>model_tier</code></td><td>string</td><td>否</td><td>这一帧用哪一档：<code>high</code> / <code>mid</code> / <code>low</code>，对照表在 11-16 那份《识别接口档位追加说明》里。<b>不传 = 用我们给这条链路钉死的那一档</b>（现在就是低档），大小写和首尾空格我们都收（<code>" HIGH "</code> 算 <code>high</code>），但拼错的词（<code>ultra</code>）当场拒、不会静默按默认档跑。实际跑了哪一档由结果里的 <code>model</code> 那一格回显，不靠你们自己记</td></tr><tr><td><code>lang</code></td><td>string</td><td>否</td><td><b>11-19 起新增的一格</b>：结果里 <code>summary</code> 和 <code>rationale</code> 这两句给人看的话用哪种语言，取值范围与接口一同一份清单。<b>不传 = 中文</b>（这一格没有「看那句话的文字」这条兜底），不认的值按「这次没带」。<b>其余一格都不受影响</b>：<code>code</code>、事件标签、坐标、<code>time_range</code>、<code>usage</code> 都是机器读的值，不跟着语言变。接口二<b>不回显</b> <code>lang</code>：一次调用一次结果，语言就是你们自己传的那格，而回显要同时改回调体和查询口两处契约。<b>服务端没有任何默认语言配置</b>（设置中心和租户表里都没有这一格）：要非中文，每次请求都得带 <code>lang</code>。唯一的例外是<b>同一会话的第二轮</b>——你们只回一句答案、不带 <code>lang</code> 时，我们沿用它第一轮那门语言；换个 <code>session_id</code> 就不继承了。</td></tr>
       <tr><td><code>frame_layout</code></td><td>object</td><td>否</td><td><b>11-23 起这一格不再参与处理。</b>口径改成「整张拼接图按一张图算一次」，双目、三目、四目都不拆：一条报警 = 一次视觉调用 = 一张图。这一格我们照收、原样存进任务行（排障时要看你方传了什么），但不再据此切图，也不再因为 rows×cols 超上限而拒单 —— 既然不做事，拒它就是「传了不做事还挨一顿」。历史值留在下面用量那一节做对照，你们预算按<b>条数</b>算就行，不用再乘片数</td></tr>
-      <tr><td><code>image_width</code><br><code>image_height</code></td><td>int</td><td>否（建议必给）</td><td>这一帧抓图的像素宽高。<b>你们传过来，我们原样回显到结果里，不做换算、不读图校验</b>——抓图是你们产生的，尺寸你们比我们准。没传或传成非正数时结果里这两格回 <code>null</code>，识别照跑；传的不是数字属于入参类型错，走校验失败那条路</td></tr>
-      <tr><td><code>config</code></td><td>object</td><td>否（但要命中就得给）</td><td>这台设备的那份规则，结构和接口一产出的 <code>config</code> 完全一致。不给就只回画面事实，<code>focus_hit</code> / <code>mute_hit</code> 是空数组</td></tr>
+            <tr><td><code>config</code></td><td>object</td><td>否（但要命中就得给）</td><td>这台设备的那份规则，结构和接口一产出的 <code>config</code> 完全一致。不给就只回画面事实，<code>focus_hit</code> / <code>mute_hit</code> 是空数组</td></tr>
       <tr><td><code>callback_url</code></td><td>string</td><td>否</td><td>给了就转异步：立刻回「已受理」，结果 POST 推到这个地址（完整上限 512 字符）</td></tr>
       <tr><td><code>wait_secs</code></td><td>number</td><td>否</td><td>0~300，默认 90。<b>0 = 不等，立刻回受理回执</b>；超时不是错误，回 <code>status:"running"</code> + <code>task_id</code></td></tr>
     </tbody>
@@ -580,8 +579,6 @@ HTTP 200
   "event_id": "ev-2026-11-16-0001",
   "device_id": "80210000001320000001",
   "captured_at": "2026-11-16T14:32:05+08:00",
-  "image_width": 1920,
-  "image_height": 1080,
   "config": {
     "focus_events": ["人员出现", "包裹出现"],
     "mute_events": ["车辆出现"],
@@ -649,18 +646,20 @@ HTTP 200
     </div>
     <p class="legend">这是实跑的幂等结果：去重是永久的、不分终态。第二次调用没打模型，所以账没涨、耗时从 5,945 毫秒掉到 15 毫秒——<b>这一格 <code>usage</code> 因此也可以当「这条到底重跑过没有」的读数用</b>。你们要重跑同一张图，得换 <code>event_id</code>（第 3 节第 3 条问的是要不要给一个「强制重跑」开关）。</p>
     <div class="codebox">
-      <pre># 不传 image_width / image_height：这两格回 null，业务字段照旧给全，这里只截那两格
+      <pre># 正常情况：这两格是<b>我方从图头量到的真实尺寸</b>（11-30 起不再是入参，不用你们传）
 {
-  "image_width": null,
-  "image_height": null
+  "image_width": 640,
+  "image_height": 720,
+  "measured_size": [640, 720]
 }</pre></div>
     <div class="codebox">
-      <pre># 传 image_width=0, image_height=-400：非正数按没传处理，回包和上面一模一样
+      <pre># 量不到尺寸时（极少数：地址取不到图、格式读不出文件头）：键恒在、值为 null，
+# pixel_bbox 这一格不给，业务字段照旧给全，识别与判定不受影响
 {
   "image_width": null,
   "image_height": null
 }</pre></div>
-    <p class="legend">这两格是纯回显，不参与判断也不做换算，所以我们没为它加任何校验分支：非正数按没传处理，回包照样是完整的识别结果。</p>
+    <p class="legend">这两格是量出来的展示值，不参与判断也不参与命中，所以我们没为它加任何校验分支：读不出尺寸就回 null，回包照样是完整的识别结果。</p>
   </div>
 
   <div class="pane">
@@ -672,8 +671,6 @@ HTTP 200
   "event_id": "ev-2026-11-16-0002",
   "device_id": "80210000001320000001",
   "captured_at": "2026-11-16T14:32:05+08:00",
-  "image_width": 1920,
-  "image_height": 1080,
   "config": {
     "focus_events": ["人员出现", "包裹出现"],
     "mute_events": ["车辆出现"],
@@ -1066,7 +1063,7 @@ HTTP 200
   <div class="callout">
     <b>坐标为什么用比例、不用像素。</b>三条原因，都影响你们前端的写法：
     ① 同一帧在你们侧的尺寸不一定——原图和下发的子码流可能是两种分辨率，像素框换尺寸就整体偏移画歪；比例值乘上当前显示宽/高永远是对的。
-    ② 模型原生给的也不是像素：Qwen-VL 输出的是 0~1000 的相对坐标，我们统一收到 0~1 并保留 4 位小数，所以你们看到的出口只有一种单位，不需要判断「这串数是像素还是比例」。
+    ② 出口那一串也不是像素：全工程只有 0~1 这一种尺度（入参、模型给的框、发出去的框都是它），保留 6 位小数，所以你们看到的出口只有一种单位，不需要判断「这串数是像素还是比例」；要像素就 <code>round(x × image_width)</code>，或者直接读 <code>pixel_bbox</code> 那一格。
     ③ 配置页那条 <code>POST /api/ai/regions</code> 给出的候选区域框用的也是这把尺子，用户框的「门口」和识别到的目标框才能叠在同一层直接比。
     <br>另外提醒一处容易看混的地方：<code>confidence</code> 也有一条同样的除以 1000 的兼容分支（模型偶尔按千分制给，900 就是 0.9；超出 1000 的异常值我们回落成 0.5）。
     两处规则长得一样，但一个是把位置换算成比例、一个是把把握度换算成概率，互不相干。

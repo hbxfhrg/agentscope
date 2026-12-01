@@ -466,13 +466,20 @@ function ConfigPane({ catalog, config, setConfig, saved, receipt }) {
           <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 4 }}>
             {(config.regions || []).map((r, i) => {
               const b = r.bbox || [0, 0, 0, 0];
-              const w = Math.round(Math.max(0, b[2] - b[0]) * 100);
-              const h = Math.round(Math.max(0, b[3] - b[1]) * 100);
+              // 报坐标，不报「宽×高」：一块框的大小本身没意义，人要看的是它在图上的哪儿。
+              // 像素那一版就是「归一值 × 整图宽高」（W/H 取这条报警回显的
+              // image_width/height），和接口回的目标框是同一把尺子。
+              const W = catalog?.sample_images?.[0]?.width || 0;
+              const H = catalog?.sample_images?.[0]?.height || 0;
+              const px = (v, total) => Math.round(v * total);
+              const box = W && H
+                ? `像素框 (${px(b[0], W)},${px(b[1], H)}) → (${px(b[2], W)},${px(b[3], H)})`
+                : `归一化坐标 [${b.map((x) => Math.round(x * 100)).join(", ")}]（百分数 × 整图宽高）`;
               return (
                 <div key={`${r.name}-${i}`} style={{ display: "flex", gap: 6, alignItems: "center" }}>
                   <Chip text={r.name || `区域${i + 1}`} on tone={C.blue}
                     onClick={() => setConfig({ ...config, regions: (config.regions || []).filter((_, j) => j !== i) })} />
-                  <span style={sub}>{`${w}×${h}% · 点一下去掉`}</span>
+                  <span style={sub}>{`${box} · 点名字去掉`}</span>
                 </div>
               );
             })}

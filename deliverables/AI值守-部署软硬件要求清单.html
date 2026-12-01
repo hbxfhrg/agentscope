@@ -186,7 +186,7 @@ PIA 那四条能力不在本项目里，差异全部收在第 8 节。</p>
     <tr><td>低（不传时的钉死档）</td><td><code>model_tier: "low"</code> 或不传</td><td><code>qwen3.8-flash</code></td><td>5,945 ~ 7,890 ms，token 867 / 356~413，缓存命中 768</td></tr>
   </tbody>
 </table>
-<p class="legend">老的 <code>qwen-vl-max</code> 已被网关回 404（下架），<b>不要再按它申请配额</b>；
+<p class="legend">老的那一档视觉型号已被网关回 404（下架），<b>不要再按它申请配额</b>；
 已交付那份《服务器配置与大模型用量预估》第 1 页写的还是它，那一格待改。
 三个型号同时是代码默认值，所以 <code>.env</code> 里注释掉它们不等于「没配档」。
 <span class="src">app/common/node_runtime.py:55-60 · .env.example 的 TIER_*_MODEL 三行</span></p>

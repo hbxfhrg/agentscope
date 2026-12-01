@@ -376,17 +376,20 @@ check("继续跟随只对还在动的任务；取消对一切没落定的状态�
 // —— AI 值守「推这条报警」带出去的配置 ——
 // 这一段钉的是一条真出过的洞：勾选框写 config.mute_abstract，推送时手写的 config 只列
 // 四个键，那条勾从来没离开过页面。键集少一个就是静默丢掉用户的一项设置。
-check("推送带出去的配置：六个键一个不少，环境类干扰那一条真在里面", () => {
+check("推送带出去的配置：七个键一个不少，环境类干扰那一条真在里面", () => {
   const p = alarmConfigPayload({
     scene: "园区", focus_events: ["人员进入"], mute_events: ["宠物出现"],
     mute_abstract: true, time_range: { start: "22:00", end: "08:00" }, region: "东门",
     regions: [{ name: "门口", bbox: [0, 0, 0.5, 0.5] }],
+    watch_objects: ["电动车"],
   });
   assert.deepEqual(Object.keys(p).sort(),
                    ["focus_events", "mute_abstract", "mute_events", "region", "regions",
-                    "time_range"]);
+                    "time_range", "watch_objects"]);
   assert.deepEqual(p.regions, [{ name: "门口", bbox: [0, 0, 0.5, 0.5] }],
                    "几何区域原样带出去：后端拿它算 targets[].in_region");
+  assert.deepEqual(p.watch_objects, ["电动车"],
+                   "点名要坐标的那一格也要带出去，否则后端永远收不到");
   assert.equal(p.mute_abstract, true);
   assert.equal("scene" in p, false, "scene 只影响替身剧本，识别接口没有这一格");
 });
@@ -395,7 +398,7 @@ check("没勾 / 没配过的格子给得出确定值，不带 undefined 出去",
   const p = alarmConfigPayload({});
   assert.deepEqual(p, {
     focus_events: [], mute_events: [], mute_abstract: false,
-    time_range: null, region: null, regions: null,
+    time_range: null, region: null, regions: null, watch_objects: null,
   });
   assert.equal(alarmConfigPayload(undefined).mute_abstract, false);
 });

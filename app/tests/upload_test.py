@@ -297,7 +297,10 @@ class TestRegionRecognition(_RegionBase):
         （空 = 打了模型但网关没回 usage，跟「没打模型」的 ``{"calls": 0}`` 分得开）。
         """
         env = (await self._regions(await self._upload())).json()
-        self.assertEqual(sorted(env["data"]), ["elapsed_ms", "regions", "usage"], env["data"])
+        # 尺寸那两格 11-30 起跟着回来：像素框要有个可对账的出处，前端不必再自己量
+        self.assertEqual(sorted(env["data"]),
+                         ["elapsed_ms", "image_height", "image_width", "regions", "usage"],
+                         env["data"])
         self.assertGreaterEqual(env["data"]["elapsed_ms"], 0)
 
     async def test_empty_regions_is_a_success_not_an_error(self) -> None:
@@ -341,6 +344,53 @@ class TestRegionRecognition(_RegionBase):
         self.assertEqual(env["code"], "AI_PARSE_FAILED")
         self.assertEqual(self.vl.n, 3, self.vl.n)
         self.assertIn("上次输出不符合约定 Schema", self.vl.calls[-1]["user"])
+
+
+class RegionPixelBoxTest(_RegionBase):
+    """候选区域也要还原像素坐标（11-30）。
+
+    识别接口的目标框已经给 ``pixel_bbox`` 了，这一口还给的是纯 0~1、把换算推给前端 ——
+    两个口一套给一套不给，前端就得记住哪边乘哪边不乘。尺寸是**我方量到的**（图就在
+    我方盘上），不等调用方声明。
+    """
+
+    @staticmethod
+    def _png(w: int, h: int) -> bytes:
+        import io
+
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (w, h)).save(buf, "PNG")
+        return buf.getvalue()
+
+    async def _got(self, w: int = 640, h: int = 720):
+        fid = await self._upload(self._png(w, h))
+        env = (await self._regions(fid)).json()
+        self.assertTrue(env["ok"], env)
+        return env["data"]
+
+    async def test_pixel_box_uses_the_size_we_measured_ourselves(self) -> None:
+        d = await self._got()
+        self.assertEqual((d.get("image_width"), d.get("image_height")), (640, 720))
+        first = d["regions"][0]
+        self.assertEqual(first["bbox"], [0.36, 0.05, 0.76, 0.23],
+                         "归一值照给：判定与比对用它，像素框只是同一件事的另一种写法")
+        self.assertEqual(first["pixel_bbox"], [230, 36, 486, 166])
+
+    async def test_a_model_reply_in_big_numbers_is_dropped_not_guessed(self) -> None:
+        """模型写成 0~1000 的大数区域：这一路是**剔掉**，不是折回 0~1。
+
+        与目标框那条不同（``bbox_to_unit`` 会把大数折回），区域清洗走的是"越界即弃"。
+        这条差异先按现状钉住，要不要统一另说——两边都还原成像素以后，前端少一处要记的规矩。
+        """
+        d = await self._got()
+        self.assertEqual([x["name"] for x in d["regions"]], ["店门口"])
+        self.assertEqual(d["regions"][0]["pixel_bbox"], [230, 36, 486, 166])
+
+    async def test_a_different_size_gives_different_pixels(self) -> None:
+        """换一张别的尺寸，像素框跟着变——量的是真图，不是写死的 640×720。"""
+        d = await self._got(800, 600)
+        self.assertEqual(d["regions"][0]["pixel_bbox"], [288, 30, 608, 138])
 
 
 if __name__ == "__main__":

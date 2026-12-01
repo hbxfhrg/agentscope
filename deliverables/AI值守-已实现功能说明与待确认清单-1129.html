@@ -154,7 +154,7 @@
 <p class="how">识别结果里每个目标带：归一化框（0~1 小数，六位精度）、类别名、置信度、
 基础类别（<code>base</code> 中文 + <code>base_code</code> 八值码表之一）、是否在客户圈选区域内及块名。
 客户点名要某类对象的坐标时，回 <code>watch_targets</code>，名单外的条目会被剔除而不是返回空数组。
-像素换算规则：像素值 = 归一化值 × 图像宽或高；图像尺寸由<b>我方从图头量取</b>（11-30 起不再是入参，贵方无需带），量到时结果里同时给 <code>image_width</code> / <code>image_height</code> 与 <code>measured_size</code>。请求带了合法规格（正整数）时，每个目标<b>另给一格整数像素框</b> <code>pixel_bbox</code>（四角一起，按贵方带的宽或高现算），前端不必再自己乘一遍；没带或规格不合法时这一格<b>整个不出现</b>，老调用方读到的字段集合不变。判定、区域归属与命中仍只看 0~1 的 <code>bbox</code> —— 这一格是出口派生的显示值，与 <code>cross_day</code> 同一做法，不落库、不参与算。</p>
+像素换算规则：像素值 = 归一化值 × 图像宽或高；图像尺寸由<b>我方从图头量取</b>（11-30 起不再是入参，贵方无需带），量到时结果里同时给 <code>image_width</code> / <code>image_height</code> 与 <code>measured_size</code>。候选区域接口（<code>/api/ai/regions</code>）同样给 <code>pixel_bbox</code>，尺寸由我方从图头量到并随结果回显 <code>image_width/image_height</code>；每个目标<b>另给一格整数像素框</b> <code>pixel_bbox</code>（四角一起，按贵方带的宽或高现算），前端不必再自己乘一遍；没带或规格不合法时这一格<b>整个不出现</b>，老调用方读到的字段集合不变。判定、区域归属与命中仍只看 0~1 的 <code>bbox</code> —— 这一格是出口派生的显示值，与 <code>cross_day</code> 同一做法，不落库、不参与算。</p>
 </div>
 
 <div class="card">

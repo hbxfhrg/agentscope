@@ -34,10 +34,13 @@ class RegionsRequest(BaseModel):
 
 @router.post("/api/ai/regions", dependencies=[Depends(require_identified)])
 async def ai_regions(req: RegionsRequest) -> dict:
-    """一张上传的抓图 → 候选区域清单（``name`` + 0~1 归一化 ``bbox``）。
+    """一张上传的抓图 → 候选区域清单（``name`` + 0~1 归一化 ``bbox`` + 像素 ``pixel_bbox``）。
 
-    坐标单位和识别接口的目标框同一把尺子（``common.alarm_core.bbox_to_unit``），
-    换成画面百分比是前端的事：这样区域结果和报警识别结果放在一起才可比。
+    坐标口径与识别接口的目标框**同一把尺子**：归一值 0~1（``common.alarm_core.bbox_to_unit``）
+    留着做判定与比对，像素框由我方按**自己量到的图片真实尺寸**现算（图是上传到我方盘上的，
+    尺寸本来就是我们手里的事实）。11-30 之前这一口只给归一值、把换算推给前端，而识别接口
+    已经给 ``pixel_bbox`` 了 —— 两个口一套给、一套不给，前端就得记住哪边乘哪边不乘。
+    量不出尺寸（文件坏、非图）时这一格和 ``image_width/height`` 都不凭空给。
     """
     start = time.time()
     usage: dict = {}          # 上面两个出口在打模型之前，那两次的回参里就没有 usage
@@ -55,8 +58,17 @@ async def ai_regions(req: RegionsRequest) -> dict:
             usage_out=usage)
     except ec.AlarmError as e:
         return ec.fail_envelope(e.as_text(), "json", billed(usage))
-    return ec.ok_envelope(core.scrub_outward({
-        "regions": r["regions"],
-        "usage": usage,
-        "elapsed_ms": int((time.time() - start) * 1000),
-    }), valuetype="json")
+    regions = r["regions"]
+    size = uploads.measure_data_url(src)
+    if size:
+        W, H = int(size[0]), int(size[1])
+        for one in regions:
+            box = one.get("bbox") if isinstance(one, dict) else None
+            if isinstance(box, list) and len(box) == 4:
+                one["pixel_bbox"] = [round(box[0] * W), round(box[1] * H),
+                                     round(box[2] * W), round(box[3] * H)]
+    out = {"regions": regions, "usage": usage,
+           "elapsed_ms": int((time.time() - start) * 1000)}
+    if size:
+        out["image_width"], out["image_height"] = int(size[0]), int(size[1])
+    return ec.ok_envelope(core.scrub_outward(out), valuetype="json")

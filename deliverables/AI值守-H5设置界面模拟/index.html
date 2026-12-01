@@ -263,6 +263,10 @@
   .divider{height:1px; background:var(--line); margin:12px 0;}
   .empty{font-size:12.5px; color:var(--ink2); background:var(--slate-soft); border-radius:10px; padding:9px 10px;}
   .footnote{font-size:11px; color:var(--ink3); margin-top:10px; line-height:1.7;}
+  /* 接口补的那一句（``data.note``：代称按默认值取了钟点、两块同名只认第一块…）。
+     以前这一格只在管理台和接口回包里有，H5 这一屏从不显示 —— 我方替客户做了一件事却不在这屏说，
+     客户看到的就是「我说的和它配的不一样，但没人解释」。 */
+  .mnote{font-size:11px; color:var(--ink3); margin-top:6px; line-height:1.6;}
   .spin{display:inline-block; width:12px; height:12px; border:2px solid var(--teal-soft); border-top-color:var(--teal); border-radius:50%; animation:sp .8s linear infinite; vertical-align:-2px; margin-right:6px;}
   @keyframes sp{to{transform:rotate(360deg)}}
 </style>
@@ -1348,7 +1352,8 @@ function renderChat() {
       const stName = {pending_confirm:"待确认", clarify:"需补充", unsupported:"不支持", saved:"已保存", running:"仍在处理"}[st] || st;
       let html = '<div class="who">AI 值守' + (m.src ? " · " + esc(m.src) : "") + "</div><div class=\"bubble\">"
         + '<span class="st ' + esc(st) + '">' + esc(stName) + "</span>"
-        + "<div>" + esc(m.reply || "") + "</div>";
+        + "<div>" + esc(m.reply || "") + "</div>"
+        + (m.note ? '<div class="mnote">' + esc(m.note) + "</div>" : "");
       const cfg = m.config;
       /* 值本身是规范层的中文原词（回传要逐字比对的键），给人看的是接口贴上去的显示名：
          有 display 就用 display，按下标对齐；没有就回规范值，这一屏不自己翻译。 */
@@ -1563,7 +1568,7 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
     lightHit(d.config);
     renderShot();
     const m = {role: "ai", src: "真实接口", status: d.status, reply: d.reply, config: d.config || cfgHint,
-      clarify: d.clarify, confirm_text: d.confirm_text, task_id: d.task_id,
+      note: d.note || "", clarify: d.clarify, confirm_text: d.confirm_text, task_id: d.task_id,
       lang: d.lang, display: d.display || null,
       // 返回码在顶层信封那一格（原来在 data.code）；成功码不标出来，界面只在非 SUCCESS 上多一行
       code: res.body.code && res.body.code !== "SUCCESS" ? res.body.code : null};

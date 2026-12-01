@@ -76,7 +76,11 @@ function dirtyCount(draft, items) {
   return items.filter((it) => draft[it.key] !== undefined && draft[it.key] !== "").length;
 }
 
-export default function SettingsConfig() {
+export default function SettingsConfig({ tenant = "" }) {
+  // 同一套格子摆两处：不带 tenant 是平台那一份，带 tenant 是「这一家盖掉的那几层」。
+  // 分两个文件写会立刻漂 —— 平台侧加一种来源（比如这次的 tenant）时，
+  // 页面只会红一半，而「看不出来这格跟谁走」正是这一屏要避免的那件事。
+  const scoped = !!tenant;
   const [groups, setGroups] = useState({});
   const [meta, setMeta] = useState({ pending_restart: [], dialect: "" });
   const [draft, setDraft] = useState({});
@@ -88,7 +92,7 @@ export default function SettingsConfig() {
   );
 
   const reload = useCallback(async () => {
-    const r = await api.adminSettings();
+    const r = scoped ? await api.adminTenantSettings(tenant) : await api.adminSettings();
     if (!r.ok) {
       setMsg({ tone: "err", text: r.error || "读取设置失败" });
       return;
@@ -96,7 +100,7 @@ export default function SettingsConfig() {
     setGroups(r.data.by_group || {});
     setMeta(r.data);
     setDraft({});
-  }, []);
+  }, [scoped, tenant]);
 
   useEffect(() => {
     reload();
@@ -109,7 +113,8 @@ export default function SettingsConfig() {
 
   function pickGroup(key) {
     setGroup(key);
-    const next = buildConfigHash(key, gv.keys[0]);
+    const next = buildConfigHash(key, gv.keys[0],
+      { base: scoped ? "#/settings/tenantcfg" : "#/settings/config", tenant: scoped ? tenant : "" });
     if (window.location.hash !== next) window.history.replaceState(null, "", next);
   }
 
@@ -117,9 +122,9 @@ export default function SettingsConfig() {
     if (!dirty.length) return;
     setBusy(true);
     try {
-      const r = await api.adminSaveSettings(
-        Object.fromEntries(dirty.map((k) => [k, draft[k]])),
-      );
+      const values = Object.fromEntries(dirty.map((k) => [k, draft[k]]));
+      const r = scoped ? await api.adminSaveTenantSettings(tenant, values)
+        : await api.adminSaveSettings(values);
       if (!r.ok) {
         setMsg({ tone: "err", text: r.error || "保存失败" });
       } else {
@@ -136,8 +141,18 @@ export default function SettingsConfig() {
   }
 
   async function resetOne(key) {
-    await api.adminResetSettings([key]);
-    setMsg({ tone: "ok", text: `${key} 已恢复默认（删掉 DB 覆盖）` });
+    // 租户那一屏不另发一个 reset 口：写空串就是撤掉这一家的覆盖，与平台侧删行同一语义
+    const r = scoped ? await api.adminSaveTenantSettings(tenant, { [key]: "" })
+      : await api.adminResetSettings([key]);
+    if (!r.ok) {
+      setMsg({ tone: "err", text: r.error || "没撤掉" });
+      return;
+    }
+    setMsg({
+      tone: "ok",
+      text: scoped ? `${key} 已撤掉这一家的覆盖，跟回平台那一份`
+        : `${key} 已恢复默认（删掉 DB 覆盖）`,
+    });
     await reload();
   }
 
@@ -168,7 +183,12 @@ export default function SettingsConfig() {
         </Btn>
         <Btn onClick={reload}>重新读取</Btn>
         <span style={{ fontSize: 12, color: C.mute }}>
-          优先级：DB 覆盖 &gt; 环境变量 &gt; 代码默认；留空 = 不改。方言：{meta.dialect}
+          {scoped
+            ? <>这一家的值 &gt; 平台那一份（DB 覆盖 &gt; 环境变量 &gt; 代码默认）；这一屏只摆{` `}
+              {gv.keys.reduce((n, g) => n + (groups[g] || []).length, 0)} 格这一家改得动的，
+              其余那些是这台机器怎么跑的，改了会影响别家</>
+            : <>优先级：DB 覆盖 &gt; 环境变量 &gt; 代码默认；留空 = 不改。</>}
+          {`方言：${meta.dialect}`}
         </span>
       </div>
 
@@ -252,9 +272,11 @@ export default function SettingsConfig() {
                           value={draft[it.key]}
                           onChange={(v) => setDraft((d) => ({ ...d, [it.key]: v }))}
                         />
-                        {it.source === "db" && (
-                          <Btn onClick={() => resetOne(it.key)} title="删掉 DB 覆盖，回到 env/默认">
-                            恢复默认
+                        {it.source === (scoped ? "tenant" : "db") && (
+                          <Btn onClick={() => resetOne(it.key)}
+                            title={scoped ? "撤掉这一家的覆盖，跟回平台那一份"
+                              : "删掉 DB 覆盖，回到 env/默认"}>
+                            {scoped ? "跟平台" : "恢复默认"}
                           </Btn>
                         )}
                       </div>
@@ -267,10 +289,19 @@ export default function SettingsConfig() {
                 </td>
                 <td style={{ padding: "6px" }}>
                   <Badge
-                    color={it.source === "db" ? C.blue : it.source === "env" ? C.amber : C.mute}
+                    color={it.source === "tenant" ? C.green
+                      : it.source === "db" ? C.blue : it.source === "env" ? C.amber : C.mute}
                   >
-                    {it.source === "db" ? "DB 覆盖" : it.source === "env" ? "环境变量" : "默认"}
+                    {it.source === "tenant" ? "这一家"
+                      : it.source === "db" ? "DB 覆盖"
+                        : it.source === "env" ? "环境变量" : "默认"}
                   </Badge>
+                  {/* 盖过的那格要看得见「撤掉会落到哪儿」，否则客户不敢点「跟平台」 */}
+                  {scoped && it.source === "tenant" && (
+                    <div style={{ fontSize: 11, color: C.mute, marginTop: 2 }}>
+                      平台 {it.platform_value === "" ? "—" : String(it.platform_value)}
+                    </div>
+                  )}
                 </td>
                 <td style={{ padding: "6px" }}>
                   <Badge color={it.hot ? C.green : C.red}>

@@ -1,6 +1,7 @@
 import SettingsCheck from "./SettingsCheck.jsx";
 import SettingsConfig from "./SettingsConfig.jsx";
 import SettingsPasscode from "./SettingsPasscode.jsx";
+import TenantConfig from "./TenantConfig.jsx";
 import ModelsPanel from "../ModelsPanel.jsx";
 import TenantsPanel from "../TenantsPanel.jsx";
 import { C } from "../ui.jsx";
@@ -14,6 +15,7 @@ export default function SettingsPage({ sub }) {
   return (
     <div style={{ padding: 16, overflow: "auto", height: "100%", background: C.bg }}>
       {key === "config" && <SettingsConfig />}
+      {key === "tenantcfg" && <TenantConfig />}
       {key === "models" && <ModelsPanel />}
       {key === "tenants" && <TenantsPanel />}
       {key === "passcode" && <SettingsPasscode />}

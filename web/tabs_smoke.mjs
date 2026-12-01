@@ -216,8 +216,9 @@ check("写出去的子页地址读回来是同一对值", () => {
   assert.deepEqual([n.top, n.sub], ["#/settings", "check"]);
 });
 
-check("清单五格齐、key 不重复，每格都有名字和一句话", () => {
-  assert.deepEqual(SETTINGS_SUBS.map((s) => s.key), ["config", "models", "tenants", "passcode", "check"]);
+check("清单六格齐、key 不重复，每格都有名字和一句话", () => {
+  assert.deepEqual(SETTINGS_SUBS.map((s) => s.key),
+    ["config", "tenantcfg", "models", "tenants", "passcode", "check"]);
   assert.equal(new Set(SETTINGS_SUBS.map((s) => s.key)).size, SETTINGS_SUBS.length);
   assert.ok(SETTINGS_SUBS.every((s) => s.label && s.hint), "有一格没写名字或提示");
 });
@@ -246,6 +247,19 @@ check("配置分组：清单和顺序都跟着后端走，前端不写死组名"
 check("分组深链：第一组不进 URL，中文组名编码后能读回来", () => {
   assert.equal(buildConfigHash("存储", "存储"), "#/settings/config");
   assert.equal(parseNav(buildConfigHash("回调", "存储")).params.group, "回调");
+});
+
+// 租户参数屏用同一个函数写地址：切组时如果只带 group，?tenant= 就丢了，
+// 页面会掉回「第一家」—— 人刚在这一家改到一半，翻个组回来编辑的是别家。
+check("租户屏切组不丢这一家：base 换成 tenantcfg 且 ?tenant= 跟着走", () => {
+  const hashed = parseNav(buildConfigHash("回调", "存储",
+    { base: "#/settings/tenantcfg", tenant: "tn_8f2a" }));
+  assert.equal(hashed.top, "#/settings");
+  assert.equal(hashed.sub, "tenantcfg");
+  assert.equal(hashed.params.tenant, "tn_8f2a");
+  assert.equal(hashed.params.group, "回调");
+  // 平台屏（不带 keep）地址与老写法逐字相同
+  assert.equal(buildConfigHash("存储", "存储", {}), "#/settings/config");
 });
 
 // —— 模型档位那一格（modelOptions.js）——

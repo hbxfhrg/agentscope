@@ -634,6 +634,21 @@ export default function TenantsPanel() {
               <IssuedBox issued={issued} onHide={() => setIssued(null)} />
             )}
 
+            {/* 参数维护不在这一层里重复一遍：那一屏和平台「配置项」共用同一套格子与判据。
+                这里只给一条过去的路，租户号带在地址上，回来还是这一家。 */}
+            <div style={{ fontSize: 13, marginBottom: 12 }}>
+              <a
+                href={`#/settings/tenantcfg?tenant=${encodeURIComponent(r.tenant_id)}`
+                  + `&who=${encodeURIComponent(r.name || "")}`}
+                style={{ color: C.blue }}
+              >
+                打开这一家的参数页
+              </a>
+              <span style={{ color: C.mute }}>
+                （模型档位与钥匙、回调地址与验签、判据与事件清单；改这儿只影响「{r.name}」）
+              </span>
+            </div>
+
             <Sec title="名称与备注">
               <div style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
                 <Field label="名称（列表上认的就是这一格，重名会被拒）">

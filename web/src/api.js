@@ -363,6 +363,23 @@ export async function adminResetSettings(keys) {
   return data;
 }
 
+// 租户参数：与上面三口同一份 SPEC，只是多一段「哪一家」。号段编码进路径，
+// 免得一个带 / 或空格的租户号把请求打到别的口上去。
+export async function adminTenantSettings(tenantId) {
+  const { data } = await client.get(
+    `/api/admin/tenants/${encodeURIComponent(tenantId)}/settings`,
+  );
+  return data;
+}
+
+export async function adminSaveTenantSettings(tenantId, values) {
+  const { data } = await client.put(
+    `/api/admin/tenants/${encodeURIComponent(tenantId)}/settings`,
+    { values },
+  );
+  return data;
+}
+
 export async function adminOverview() {
   const { data } = await client.get("/api/admin/overview");
   return data;

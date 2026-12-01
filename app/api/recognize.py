@@ -277,7 +277,8 @@ class AlarmConfig(BaseModel):
         default=None, max_length=core.REGION_LIMIT,
         description="值守区域的几何范围。**这一格只用来告诉我方每个目标落在哪块区域里，"
                     "不做任何过滤**：区域外的目标照样进 detected_events、照样可能命中关注事件，"
-                    "是否推送由你们判断（11-23 双方确认的口径）。不传 = 结果里不多这一格，"
+                    "是否推送由你们判断（11-23 双方确认的口径）。块名是按块筛规则的键，"
+                    "**两块同名只认第一块**（配置接口会另补一句提醒）。不传 = 结果里不多这一格，"
                     "老调用方形状零变化。")
     watch_objects: list[str] = Field(
         default_factory=list,

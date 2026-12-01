@@ -187,6 +187,10 @@
   }
   .ren-input:focus{border-color:var(--teal);}
   .ren-input.bad{border-color:#dc2626; background:#fef2f2;}
+  /* 改名撞了别块的现名时要出声：块名是按块筛规则的键，两块同名服务端只认第一块，
+     这一屏要是还让他存下去，客户看到的就是「我圈的框少了一块」。整行换行放这一句。 */
+  .rchip.editing{flex-wrap:wrap;}
+  .ren-tip{flex-basis:100%; font-size:10.5px; color:#b91c1c; line-height:1.3;}
   .ren-ok,.ren-no{border:none; background:transparent; cursor:pointer; font-size:12px; padding:0 3px; line-height:1;}
   .ren-ok{color:#0f766e;} .ren-no{color:var(--ink3);}
   /* 底栏 */
@@ -727,14 +731,22 @@ function renderRegionChips() {
     wrap.appendChild(b);
   });
 }
-/* 自定义区域改名：把 chip 就地换成输入框，确认写回 r.name（trim、非空），取消还原。
+/* 自定义区域改名：把 chip 就地换成输入框，确认写回 r.name（trim、非空、不撞别块现名），取消还原。
    预设区域不给这个入口。写回后 renderShot 让框标签 / chips / 保存摘要 / 复述同源更新。 */
+function regionNameClash(r, name) {
+  /* 和服务端 :func:`common.alarm_core.validate_regions` 同一把尺子：块名是按块筛规则的键，
+     两块同名只认第一块。让他存下去，下一屏看到的就是「我圈的框少了一块」而没人解释。 */
+  const hit = (S.regions || []).find(x => x !== r && String(x.name || "").trim() === name);
+  return hit ? String(hit.name || "").trim() : "";
+}
 function regionEditor(r) {
   const wrap = document.createElement("span");
   wrap.className = "chip small rchip editing";
   const inp = document.createElement("input");
   inp.type = "text"; inp.className = "ren-input"; inp.maxLength = 20;
   inp.value = r.name; inp.setAttribute("aria-label", "区域名称");
+  const tip = document.createElement("span");
+  tip.className = "ren-tip";
   const ok = document.createElement("button");
   ok.className = "ren-ok"; ok.type = "button"; ok.title = "确认"; ok.textContent = "✓";
   const no = document.createElement("button");
@@ -742,6 +754,10 @@ function regionEditor(r) {
   const commit = () => {
     const v = inp.value.trim();
     if (!v) { inp.classList.add("bad"); inp.value = ""; inp.placeholder = "名称不能为空"; inp.focus(); return; }
+    const clash = regionNameClash(r, v);
+    if (clash) {   // 撞名：字留着让他改，只把这一句说出来（抹掉输入等于替他做了选择）
+      inp.classList.add("bad"); tip.textContent = "已有这块叫「" + clash + "」，两块同名只会认第一块"; inp.focus(); return;
+    }
     r.name = v; S.renaming = null; renderShot();
   };
   const cancel = () => { S.renaming = null; renderShot(); };
@@ -751,8 +767,8 @@ function regionEditor(r) {
     if (e.key === "Enter") { e.preventDefault(); commit(); }
     else if (e.key === "Escape") { e.preventDefault(); cancel(); }
   });
-  inp.addEventListener("input", () => inp.classList.remove("bad"));
-  wrap.append(inp, ok, no);
+  inp.addEventListener("input", () => { inp.classList.remove("bad"); tip.textContent = ""; });
+  wrap.append(inp, ok, no, tip);
   requestAnimationFrame(() => { inp.focus(); inp.select(); });
   return wrap;
 }
@@ -1081,7 +1097,8 @@ $("btnRegionNone").addEventListener("click", () => { S.regions.forEach(r => r.on
       const rc = drag.rect;
       if (drag.moved && rc && rc.w > 3 && rc.h > 3) {
         snapshot();
-        S.customSeq += 1;
+        // 自动名也要避开已有块名（客户可能把哪一块改成了「自定义区域3」）：同名只认第一块
+        do { S.customSeq += 1; } while (S.regions.some(x => x.name === "自定义区域" + S.customSeq));
         S.regions.push({id: "c" + S.customSeq, name: "自定义区域" + S.customSeq,
           x: +rc.x.toFixed(1), y: +rc.y.toFixed(1), w: +rc.w.toFixed(1), h: +rc.h.toFixed(1),
           on: true, custom: true});

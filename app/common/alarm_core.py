@@ -2943,6 +2943,40 @@ def validate_regions(d) -> list[dict]:
     return out[:REGION_LIMIT]
 
 
+def duplicate_region_names(items: Any) -> list[str]:
+    """客户画的那几块里，**名字被两块以上共用**的那些（按第一次撞名的顺序）。
+
+    去重发生在 :func:`validate_regions`：块名是按块筛规则的键（:func:`rule_regions` 逐字比），
+    两块同名就等于一块，第二块进不了草稿。以前这件事没人说 —— 界面上画了两块、回包只剩一块，
+    客户读到的是「我圈的框没了」。这里只负责数出来，那句要念的话在 :func:`dup_block_note`。
+    """
+    seen: set[str] = set()
+    out: list[str] = []
+    for it in (items or []):
+        name = str(it.get("name") or "").strip() if isinstance(it, dict) else ""
+        if not name:
+            continue
+        if name in seen and name not in out:
+            out.append(name)
+        seen.add(name)
+    return out
+
+
+def dup_block_note(names: list[str], lang: str = "") -> str:
+    """重名那一块要补的一句；没有重名回空串，回包形状一个字不变。
+
+    说的是**点下去会发生什么**（只认第一块）加**怎么改**（给多出来那块换名），
+    不讲去重实现在哪个函数里 —— 客户要的是这一屏能照着动作的那半句。
+    """
+    if not names:
+        return ""
+    shown = "、".join(str(n) for n in names[:3])
+    if base_lang(lang_of(lang)) == "en":
+        return (f" Note: the area name {shown} is used by more than one box, and only the first"
+                " box is kept — rename the extra one to handle them separately.")
+    return f"（注意：{shown} 这个名字有不止一块在用，保存时只认第一块 —— 要分开管就给多出来那块换个名）"
+
+
 async def suggest_regions(image_src: str, *,
                           model: str | None = None,
                           enable_thinking: bool | None = None,

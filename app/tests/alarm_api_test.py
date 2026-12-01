@@ -3422,6 +3422,41 @@ class CurrentConfigTest(_AlarmBase):
         # 正文里那一格（已确认草稿配置）也不该出现块名
         self.assertNotIn("机动车道", core._intent_system(draft, None))
 
+    async def test_two_blocks_sharing_one_name_are_said_out_loud(self) -> None:
+        """两块同名只会认第一块 —— 少掉那一块得当场说，不能让客户自己发现。
+
+        块名是按块筛规则的键（``rule_regions`` 逐字比），所以 :func:`validate_regions`
+        按名去重。客户在画面上画了两块、回包只剩一块，界面上看不出原因，读到的就是
+        「我圈的框没了」。这一条钉的是**出声**：判据不改、也不拒收（公网现在就在发这种报文，
+        把 200 改成 400 属于契约变更，不是补一句话）。
+        """
+        self.script_chat(_intent_json(focus_events=["人员出现"]))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人出现就提醒我", "session_id": "cur-dup1",
+            "current": {"regions": [{"name": "门口", "bbox": [0.0, 0.2, 0.4, 0.6]},
+                                    {"name": "门口", "bbox": [0.5, 0.2, 0.9, 0.6]}]}}))
+        self.assertEqual([r["name"] for r in data["config"]["regions"]], ["门口"],
+                         "仍然只认第一块，去重这条口径不动")
+        self.assertIn("门口", data["note"])
+        self.assertIn("只认第一块", data["note"])
+
+    async def test_three_blocks_sharing_one_name_are_listed_once(self) -> None:
+        """三块挤在同一个名字上，也只点那一个名字，不念三遍。"""
+        self.script_chat(_intent_json(focus_events=["人员出现"]))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人出现就提醒我", "session_id": "cur-dup2",
+            "current": {"regions": [{"name": "店前", "bbox": [0.0, 0.7, 0.3, 0.95]}] * 3}}))
+        self.assertEqual(len(data["config"]["regions"]), 1)
+        self.assertEqual(data["note"].count("店前"), 1, data["note"])
+
+    async def test_distinct_block_names_add_no_note(self) -> None:
+        """名字各不相同时整格不给：这一句只在水火里出现，老形状逐字节不变。"""
+        self.script_chat(_intent_json(focus_events=["人员出现"]))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人出现就提醒我", "session_id": "cur-dup3",
+            "current": {"regions": self.BOXES}}))
+        self.assertNotIn("note", data)
+
 
 # ===========================================================================
 # 整屏按 lang（11-25）—— 从请求打到响应

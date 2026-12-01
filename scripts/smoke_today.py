@@ -188,14 +188,19 @@ def main() -> int:
                                               "session_id": f"smoke-{run}-lang"}, key)
         d = b.get("data") or {}
         txt = str(d.get("confirm_text") or "") + str(d.get("reply") or "")
+        fe = (d.get("config") or {}).get("focus_events") or []
+        # 「落库值仍是中文原词」钉的是**值的文字系统**，不是模型挑了哪一个锚点：同一句
+        # 「打烊后有人进店提醒我」12-01 在旧版本机连打三次，写法给了两种（人员进入 1 次、
+        # 人员出现 2 次）—— 那正是 11-25 把命中判定交给模型按语义判之后应有的样子。
+        # 原来这里写死 ``== ["人员进入"]``，于是一条正常的回包读成红。
         check("九 泰语那一屏是泰文、钟点没漂、落库值仍是中文原词",
               st == 200 and d.get("status") == "pending_confirm"
               and any("฀" <= ch <= "๿" for ch in txt)
               and not any("一" <= ch <= "鿿" for ch in txt)
               and "22:00" in txt
-              and (d.get("config") or {}).get("focus_events") == ["人员进入"]
+              and len(fe) == 1 and fe[0] in ("人员进入", "人员出现")
               and int(d.get("elapsed_ms") or 0) > 0,
-              f"{st} {d.get('status')} elapsed={d.get('elapsed_ms')} 句={txt[:34]}")
+              f"{st} {d.get('status')} elapsed={d.get('elapsed_ms')} 落库={fe} 句={txt[:34]}")
 
     # 八、占位符出不了口（替身，不打模型、不花钱）
     # 11-25 在宏视 ECS 上撞见四条真回包，建议句里写着 [[住址#1]] —— 那是我方 PIA 那条链的

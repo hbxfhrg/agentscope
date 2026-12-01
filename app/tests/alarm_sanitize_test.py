@@ -429,7 +429,7 @@ class _HookClient:
     def __init__(self, resp: _HookResp):
         self.resp, self.sent = resp, []
 
-    async def post(self, url, *, content=None, headers=None):
+    async def post(self, url, *, content=None, headers=None, timeout=None):
         self.sent.append((url, content, headers))
         return self.resp
 

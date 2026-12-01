@@ -243,6 +243,10 @@ class FlowWorkerPool:
         # 引用，并行子步与后台步骤写的都是同一本。收尾那几条 UPDATE 读它落列。
         # 每遍执行一本新的：重投的每一遍真花了钱，列是按遍累加的（见 task_repo）。
         usage = llm_client.open_task_usage()
+        # 这一家的参数覆盖格（模型档位、钥匙、回调超时……）跟着任务走：读侧没有 tenant_id
+        # 可传 —— 那些读取点在十几处，漏一处就用平台的值记了本家的账。绑在执行协程的上下文里，
+        # 和上面那本总账同一节奏；每个任务一个协程，互不串。
+        settings.open_tenant_scope(task.tenant_id)
         # 心跳协程发现「租约丢了 / 用户取消 / 正在停机」时要能立刻打断执行协程：
         # 模型调用可能几十秒，只靠步骤边界协作退出等于没退出。
         state: dict[str, Any] = {"reason": None}

@@ -270,7 +270,9 @@ class MainWiringTests(unittest.TestCase):
         self.assertTrue(all(o.get("collate") == "utf8mb4_general_ci" for o in opts))
 
     def test_storage_object_follows_the_switch(self) -> None:
-        saved = {k: os.environ.get(k) for k in _ENV_KEYS}
+        # API_KEY 也要原样还：这一格不在 _ENV_KEYS 里，不还的话同进程后面每一套
+        # 都变成「已配钥匙」，那些靠「没配钥匙 = 开发模式放行」的匿名用例会整屏 401。
+        saved = {k: os.environ.get(k) for k in _ENV_KEYS + ("API_KEY",)}
         saved_pythonpath = list(sys.path)
         with tempfile.TemporaryDirectory() as tmp:
             for key in _ENV_KEYS:

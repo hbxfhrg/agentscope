@@ -1,6 +1,6 @@
 -- AI 服务后端 数据结构（任务库）
--- 由 scripts/schema_ddl.py --full 从 app/common/task_db.py 的映射类现算，生成于 2026-11-22 12:36
--- 共 18 张表，只建表、不删表、不带数据。
+-- 由 scripts/schema_ddl.py --full 从 app/common/task_db.py 的映射类现算，生成于 2026-12-01 14:51
+-- 共 19 张表，只建表、不删表、不带数据。
 -- 全新库按顺序整份执行即可；库里已有同名表时本脚本的语句会报「表已存在」，补列/补索引请用 python scripts/schema_ddl.py（不带 --full，它只列库里缺的那几句）。
 
 CREATE TABLE flow_admin_sessions (
@@ -212,6 +212,16 @@ CREATE TABLE flow_tenant_keys (
 	UNIQUE (key_hash)
 )CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='租户API Key表（一家多把）' COLLATE utf8mb4_general_ci;
 CREATE INDEX ix_tenant_keys_tenant ON flow_tenant_keys (tenant_id, status);
+
+CREATE TABLE flow_tenant_settings (
+	tenant_id VARCHAR(32) NOT NULL COMMENT '租户ID', 
+	cfg_key VARCHAR(64) NOT NULL COMMENT '配置键', 
+	cfg_value TEXT NOT NULL COMMENT '覆盖值', 
+	updated_by VARCHAR(64) COMMENT '修改人', 
+	updated_at DATETIME NOT NULL COMMENT '修改时间', 
+	PRIMARY KEY (tenant_id, cfg_key)
+)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='租户级配置覆盖表' COLLATE utf8mb4_general_ci;
+CREATE INDEX ix_tenant_settings_tenant ON flow_tenant_settings (tenant_id);
 
 CREATE TABLE flow_tenants (
 	tenant_id VARCHAR(32) NOT NULL COMMENT '租户ID', 

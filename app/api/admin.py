@@ -468,15 +468,21 @@ async def set_passcode(
 # ---------------------------------------------------------------------------
 # 设置中心
 # ---------------------------------------------------------------------------
+def _llm_setting_keys() -> set[str]:
+    """哪些格的值是「一个模型名」：前端据此摆模型下拉，而不是抄一条键名规则。
+
+    ASR 那两档不标：它们打的是另一个端点、能力由 asr.PROVIDERS 声明，混进这份候选
+    只会让人选出一个文本模型名去转写录音。
+    """
+    return set(models.model_setting_keys()) - {
+        k for k, spec in settings.SPEC.items() if spec.get("group") == "ASR"}
+
+
 @router.get("/api/admin/settings", dependencies=[Depends(reject_tenant_admin)])
 async def list_settings() -> dict:
     """所有配置项：当前生效值、来源（db/env/default）、是否热生效。密钥只给掩码。"""
     await settings.load()
-    # 「这一格的值是模型名」由后端判，前端不再抄一遍 `键名以 MODEL 结尾` 那条规则。
-    # ASR 那两档不标：它们打的是另一个端点、能力由 asr.PROVIDERS 声明，混进这份候选
-    # 只会让人选出一个文本模型名去转写录音。
-    llm_models = set(models.model_setting_keys()) - {
-        k for k, spec in settings.SPEC.items() if spec.get("group") == "ASR"}
+    llm_models = _llm_setting_keys()
     items = [{**it, "is_model": it["key"] in llm_models} for it in settings.list_all()]
     groups: dict[str, list] = {}
     for it in items:
@@ -515,6 +521,64 @@ async def reset_settings(body: ResetBody) -> dict:
     """删掉 DB 覆盖，让配置项回落到 env / 代码默认值。"""
     n = await settings.reset(body.keys)
     return ok_envelope({"reset": n, "keys": body.keys}, valuetype="json")
+
+
+# ---------------------------------------------------------------------------
+# 租户参数：同一份 SPEC，多一层「这一家」
+# ---------------------------------------------------------------------------
+@router.get("/api/admin/tenants/{tenant_id}/settings",
+            dependencies=[Depends(require_superadmin)])
+async def list_tenant_settings(tenant_id: str) -> dict:
+    """这一家能设的那几格：现在生效的值、是从这家来的还是跟平台的、平台那份是多少。
+
+    只列 ``settings.TENANT_KEYS`` 那 24 格 —— 执行/存储/保留那几组是全进程共用的，
+    摆在这一家的页面上等于骗人：改了只影响别人家的排队。
+    密钥项照平台侧口径只回掩码，明文写不进这里也读不出去。
+    """
+    if await tenants.get(tenant_id) is None:
+        return fail_envelope(f"没有这家租户：{tenant_id}")
+    await settings.load()
+    llm_models = _llm_setting_keys()
+    items = [{**it, "is_model": it["key"] in llm_models}
+             for it in settings.list_scoped(tenant_id)]
+    groups: dict[str, list] = {}
+    for it in items:
+        groups.setdefault(it["group"], []).append(it)
+    return ok_envelope({
+        "tenant_id": tenant_id,
+        "items": items,
+        "groups": list(groups.keys()),
+        "by_group": groups,
+        "overridden": [it["key"] for it in items if it["overridden"]],
+        # 这一家改过、但平台侧那格没重启就还不生效的：与平台页同一口径提示
+        "pending_restart": [it["key"] for it in items
+                            if it["source"] == "tenant" and not it["hot"]],
+        "dialect": task_db.dialect_name(),
+    }, valuetype="json")
+
+
+@router.put("/api/admin/tenants/{tenant_id}/settings",
+            dependencies=[Depends(require_superadmin)])
+async def update_tenant_settings(tenant_id: str, body: SettingsBody) -> dict:
+    """批量改这一家的覆盖。判据吃同一份 SPEC：形态、范围、只读键全一样。
+
+    留空 = 撤掉这一格、回落到平台值（与设置中心「恢复默认」同一语义），所以这里只有
+    一个写口，不再另发一个 reset。名单外的键整批拒（不是 silently 丢掉）—— 半写状态
+    最难查：客户看到 5 格里 4 格变了、1 格没变，界面却不报错。
+    """
+    if await tenants.get(tenant_id) is None:
+        return fail_envelope(f"没有这家租户：{tenant_id}")
+    try:
+        written = await settings.set_many_tenant(
+            tenant_id, {k: ("" if v is None else str(v)) for k, v in body.values.items()})
+    except settings.SpecError as e:
+        return fail_envelope(str(e))
+    cold = [k for k in written if not settings.SPEC[k]["hot"]]
+    return ok_envelope({
+        "written": written,
+        "needs_restart": cold,
+        "note": ("这些项要重启进程才生效：" + "、".join(cold)) if cold else "全部热生效",
+    }, valuetype="json")
 
 
 # ---------------------------------------------------------------------------

@@ -564,7 +564,7 @@ class ModelJsonTest(IsolatedAsyncioTestCase):
 
     async def test_a_failed_call_degrades_with_a_readable_reason(self):
         """没有 DASHSCOPE_API_KEY 时 chat_completion 抛的就是这个：流程不必再探测环境变量。"""
-        out = await self._with(RuntimeError("DASHSCOPE_API_KEY 未设置（启动服务前请 set/export 该环境变量）"))
+        out = await self._with(RuntimeError(ll.missing_key_msg()))
         self.assertFalse(out["ok"])
         self.assertIn("DASHSCOPE_API_KEY", out["error"])
 

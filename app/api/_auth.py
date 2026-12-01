@@ -74,6 +74,21 @@ def _expected_key() -> str | None:
     return settings.get_secret("API_KEY") or None
 
 
+def _pin_tenant(request: Request, rec: dict, source: str) -> None:
+    """把「这一家」同时钉到 ``request.state`` 和设置中心的作用域上。
+
+    后半句是这次加的：区域识别、提示词解析这些口在**请求里**直接打模型，读的是
+    ``settings.get_secret/get_str`` —— 它们没有 tenant_id 参数可传（调用点在十几处）。
+    不绑就有两种错法：拿平台的钥匙花了本家的钱，或本家改了档位而这一路仍吃平台值。
+    worker 那一侧同一个动作在 ``_run_task`` 里做（任务行的 ``tenant_id``）。
+    """
+    from common import settings
+
+    request.state.tenant = rec
+    request.state.tenant_source = source
+    settings.open_tenant_scope(rec.get("tenant_id"))
+
+
 async def verify_api_key(
     request: Request,
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
@@ -93,8 +108,7 @@ async def verify_api_key(
     rec = await tenants.resolve(provided) if provided else None
     if rec is not None:
         _deny_internal(request, rec)
-        request.state.tenant = rec
-        request.state.tenant_source = "key"
+        _pin_tenant(request, rec, "key")
         return
 
     request.state.tenant = None
@@ -136,8 +150,7 @@ async def verify_api_key(
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="这个登录账号所属的租户已停用或查不到，先不放开（找对接人确认状态）。")
-            request.state.tenant = rec
-            request.state.tenant_source = "session"
+            _pin_tenant(request, rec, "session")
         return
     if not expected:  # 未配置 -> 开发模式放行
         return

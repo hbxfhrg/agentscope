@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import hmac
 import os
@@ -104,8 +105,9 @@ SPEC: dict[str, dict[str, Any]] = {
     # --- 回调：outbox 投递 -----------------------------------------------
     "CALLBACK_TIMEOUT": {
         "label": "回调请求超时", "group": "回调", "kind": "int", "default": 10,
-        "min": 1, "max": 120, "unit": "秒", "hot": False,
-        "desc": "第三方接口挂在这里的时长上限，超时按失败退避重投。",
+        "min": 1, "max": 120, "unit": "秒", "hot": True,
+        "desc": "第三方接口挂在这里的时长上限，超时按失败退避重投。每次投递现读，"
+                "所以按家设一格就行，不必重启投递器。",
     },
     "CALLBACK_POLL_INTERVAL": {
         "label": "回调投递轮询间隔", "group": "回调", "kind": "float", "default": 2.0,
@@ -126,6 +128,16 @@ SPEC: dict[str, dict[str, Any]] = {
         "label": "回调退避表", "group": "回调", "kind": "ints",
         "default": "60,300,900,3600,21600", "hot": True,
         "desc": "回调失败的退避秒数表。第三方恢复通常比任务本身慢，所以这里比任务退避长。",
+    },
+    "CALLBACK_URL_DEFAULT": {
+        "label": "默认回调地址", "group": "回调", "kind": "text", "default": "",
+        "hot": True, "pattern": r"^https?://\S{4,255}$",
+        "pattern_hint": "要写成 http(s):// 开头的完整地址，比如 https://api.example.com/alarm/cb",
+        "desc": "调用方这次**没带** callback_url 时投到这儿；带了照旧用它自己那个。留空 = "
+                "今天的做法：不传就不投，结果只能调用方自己来查。它只顶「不带地址、且 "
+                "wait_secs=0（这次就不同步等）」那批调用 —— 同步已经拿到结果的那次再投一遍，"
+                "等于同一份正文发两遍（一条 0.19 MB），所以不这么干。地址要公网可达，"
+                "签名吃同组的「回调验签密钥」。",
     },
     # --- 保留：多久删一次（第二刀的保留窗口） -----------------------------
     "FLOW_EVENT_RETENTION_SECS": {
@@ -448,7 +460,10 @@ SPEC: dict[str, dict[str, Any]] = {
     "ALARM_VL_THINKING": {
         "label": "值守视觉调用开思考", "group": "AI值守", "kind": "bool", "default": False,
         "hot": True,
-        "desc": "报警抓图那一次调用要不要把 enable_thinking 发给模型。默认关，而且必须"
+        "desc": "报警抓图那一次调用要不要把 enable_thinking 发给模型；「候选区域」那一次"
+                "（``/api/ai/regions``）12-01 起也吃这一格——那一口以前压根不传这个键，"
+                "等于按模型默认开思考，同一张样张实测 21~61 秒，显式关之后 4.2~6.2 秒。"
+                "默认关，而且必须"
                 "由程序明确说关：三档（qwen4-max / qwen3.7-plus / qwen3.8-flash）**默认是开"
                 "思考的**，实测同一句任务不传这个参数时它先想 17~28 个 token 才答题；原来"
                 "钉死的那一档默认不开，所以以前「不发这个键」和「关」是同一件事，换到三档"
@@ -506,6 +521,34 @@ SPEC: dict[str, dict[str, Any]] = {
 # 顺手能从设置接口落库。
 WRITABLE = set(SPEC) - {"FLOW_STORE_BACKEND", "FLOW_DB_URL"}
 
+#: 第一批「可以按家设」的格子（12-01）。判据只有一条：这一格改的是**这一家**的
+#: 行为（花多少钱、认哪些事件、结果投到哪儿），还是这台机器怎么跑。
+#: 所以执行/存储/保留/轮询那几组不进 —— 它们是全进程共用的，按家设会出现
+#: 「A 家把并发调到 1，B 家跟着排队」；入口密钥（API_KEY）也不进，机器调用各家
+#: 已经有 ``qk-`` 那一条路。ASR 与标签提取那两组留着第二批：它们是另一条产品线，
+#: 今天没有租户在自己的页面上调它们。
+#: 页面渲染、写入白名单、测试断言都从这里来，不再另列一份。
+TENANT_KEYS: tuple[str, ...] = (
+    # 模型：钥匙 + 档位 + 超时
+    "DASHSCOPE_API_KEY", "DASHSCOPE_MODEL", "DASHSCOPE_VL_MODEL",
+    "TIER_HIGH_MODEL", "TIER_MID_MODEL", "TIER_LOW_MODEL", "LLM_TIMEOUT_SECS",
+    # 回调：投哪儿、怎么签、失败怎么退
+    "CALLBACK_URL_DEFAULT", "CALLBACK_SIGN_SECRET", "CALLBACK_TIMEOUT",
+    "CALLBACK_MAX_ATTEMPTS", "CALLBACK_RETRY_BACKOFF",
+    # 值守链路的模型备档与图片上限
+    "ALARM_FALLBACK_MODEL", "ALARM_VL_FALLBACK_MODEL", "ALARM_VL_THINKING",
+    "ALARM_MAX_FRAME_PIXELS",
+    # 判据：多密算聚集、多虚算可疑、对话多少轮、时段按哪个钟
+    "ALARM_CROWD_MIN", "ALARM_SUSPECT_CONFIDENCE", "ALARM_TURNS_MAX", "ALARM_TIMEZONE",
+    # 清单：这一家认哪些场景/事件、哪些明确不做、标签怎么说
+    "ALARM_SCENES", "ALARM_EVENTS", "ALARM_UNSUPPORTED", "ALARM_LABEL_I18N",
+)
+
+
+def tenant_keys() -> frozenset[str]:
+    """这一家能设的那几格（与 WRITABLE 取交，防止名单里留着一条已经删掉的键）。"""
+    return frozenset(TENANT_KEYS) & frozenset(WRITABLE)
+
 
 class SpecError(ValueError):
     """配置项校验不通过。"""
@@ -515,8 +558,47 @@ class SpecError(ValueError):
 # 进程内缓存
 # ---------------------------------------------------------------------------
 _vals: dict[str, str] = {}        # DB 里的覆盖值（已转字符串）
+_tvals: dict[str, dict[str, str]] = {}   # 租户覆盖：{tenant_id: {cfg_key: 值}}
 _loaded_at = 0.0
 _TTL = 5.0                        # 其他进程最迟 5 秒内看到新值
+
+#: 当前这一趟取值该按哪家算。由入口绑好（接口鉴权那一头、worker 认领任务那一头），
+#: 读侧自己现读 —— 与 ``llm_client._task_usage`` 同一只桶的道理：吃配置的调用点在几十处
+#: （感知、提示词、清单、回调投递），把 tenant_id 一路传下去要么改一遍签名，
+#: 要么每处记得传，漏一处就是「这家明明配了却走了平台默认」。
+_tenant_scope: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "settings_tenant_scope", default=None)
+
+
+def open_tenant_scope(tenant_id: str | None) -> contextvars.Token:
+    """把「现在算哪家」绑上，返回 token 给 ``reset_tenant_scope``。"""
+    return _tenant_scope.set((tenant_id or "").strip() or None)
+
+
+def reset_tenant_scope(token: contextvars.Token) -> None:
+    try:
+        _tenant_scope.reset(token)
+    except ValueError:       # 跨任务 reset（asyncio.create_task 复制过上下文）不当错误
+        pass
+
+
+def tenant_scope() -> str | None:
+    """当前绑上的那家；没绑给 ``None``（= 只看平台级）。"""
+    return _tenant_scope.get()
+
+
+def scoped_value(key: str, tenant_id: str | None = None) -> tuple[str | None, str]:
+    """这一格现在对**哪家**生效 + 来源（tenant / db / env / default）。
+
+    ``tenant_id`` 不传就吃当前作用域；传 ``""`` 是明确说「别看租户覆盖」，
+    设置中心那一面列平台值时走这条。
+    """
+    scope = tenant_id if tenant_id is not None else tenant_scope()
+    if scope:
+        v = _tvals.get(scope, {}).get(key)
+        if v is not None and v != "":
+            return v, "tenant"
+    return raw_value(key)
 
 
 def _env(name: str) -> str | None:
@@ -595,26 +677,27 @@ def raw_value(key: str) -> tuple[str | None, str]:
     return None, "default"
 
 
-def get_str(key: str, default: str = "") -> str:
+def get_str(key: str, tenant_id: str | None = None, default: str = "") -> str:
+    # tenant_id 在六 getter 里统一坐第二位：写反了会把一家之 id 当成默认值吃掉，当场查不出。
     spec = SPEC.get(key, {})
-    raw, src = raw_value(key)
+    raw, src = scoped_value(key, tenant_id)
     if raw is not None:
         return raw
     d = spec.get("default", default)
     return default if d is None else str(d)
 
 
-def get_bool(key: str) -> bool:
+def get_bool(key: str, tenant_id: str | None = None) -> bool:
     spec = SPEC[key]
-    raw, _ = raw_value(key)
+    raw, _ = scoped_value(key, tenant_id)
     if raw is None:
         return bool(spec.get("default", False))
     return raw.strip().lower() in ("1", "true", "yes", "y", "on")
 
 
-def get_int(key: str) -> int:
+def get_int(key: str, tenant_id: str | None = None) -> int:
     spec = SPEC[key]
-    raw, _ = raw_value(key)
+    raw, _ = scoped_value(key, tenant_id)
     if raw is None:
         return int(spec.get("default", 0))
     try:
@@ -623,9 +706,9 @@ def get_int(key: str) -> int:
         return int(spec.get("default", 0))
 
 
-def get_float(key: str) -> float:
+def get_float(key: str, tenant_id: str | None = None) -> float:
     spec = SPEC[key]
-    raw, _ = raw_value(key)
+    raw, _ = scoped_value(key, tenant_id)
     if raw is None:
         return float(spec.get("default", 0))
     try:
@@ -634,9 +717,9 @@ def get_float(key: str) -> float:
         return float(spec.get("default", 0))
 
 
-def get_ints(key: str) -> tuple[int, ...]:
+def get_ints(key: str, tenant_id: str | None = None) -> tuple[int, ...]:
     """退避表：逗号分隔。非法值回落默认，不抛 —— 热路径上不能因为它挂掉。"""
-    raw, _ = raw_value(key)
+    raw, _ = scoped_value(key, tenant_id)
     raw = raw or str(SPEC[key].get("default", ""))
     try:
         vals = tuple(int(p) for p in raw.split(",") if p.strip() != "")
@@ -645,32 +728,53 @@ def get_ints(key: str) -> tuple[int, ...]:
     return vals or tuple(int(p) for p in str(SPEC[key]["default"]).split(","))
 
 
-def get_secret(key: str) -> str:
-    """密钥类：DB > env，取不到返回空串（调用方按「未配置」处理）。"""
-    raw, _ = raw_value(key)
+def get_secret(key: str, tenant_id: str | None = None) -> str:
+    """密钥类：这家 > DB > env，取不到返回空串（调用方按「未配置」处理）。"""
+    raw, _ = scoped_value(key, tenant_id)
     return raw or ""
+
+
+def secret_source(key: str) -> str:
+    """这把钥匙是从哪一层取到的（tenant / db / env / default=没配）。
+
+    报错句要用它：「你们家那一格设过但被打回」和「平台压根没配」是两条排查路，
+    合成一句「未设置（请 set/export 环境变量）」会让人在客户自己的部署里找环境变量。
+    """
+    return scoped_value(key)[1]
 
 
 # ---------------------------------------------------------------------------
 # 与 DB 的往来
 # ---------------------------------------------------------------------------
 async def load(force: bool = False) -> dict[str, str]:
-    """把 flow_settings 读进进程缓存。TTL 内重复调用直接返回旧值。"""
-    global _vals, _loaded_at
+    """把 flow_settings（和这家的覆盖）读进进程缓存。TTL 内重复调用直接返回旧值。"""
+    global _vals, _tvals, _loaded_at
     if not force and time.monotonic() - _loaded_at < _TTL:
         return _vals
+    from sqlalchemy import text
+
     from common import task_db
 
     try:
         async with task_db.session() as s:
-            from sqlalchemy import text
-
             rows = (await s.execute(
                 text("SELECT cfg_key, cfg_value FROM flow_settings"))).all()
     except Exception:
         # 表还没建（老库、或单测用的内存库）：只认 env，不能让读侧炸
         return _vals
     _vals = {k: v for k, v in rows}
+    # 租户那张分开兜：老库上它还不存在，这时「有覆盖」这件事整体不成立，
+    # 但平台级那一层必须照常更新 —— 不能因为一张新表把设置中心拖回 5 秒前的旧值。
+    try:
+        async with task_db.session() as s:
+            trows = (await s.execute(text(
+                "SELECT tenant_id, cfg_key, cfg_value FROM flow_tenant_settings"))).all()
+        scoped: dict[str, dict[str, str]] = {}
+        for tid, key, value in trows:
+            scoped.setdefault(tid, {})[key] = value
+        _tvals = scoped
+    except Exception:
+        _tvals = {}
     _loaded_at = time.monotonic()
     return _vals
 
@@ -764,6 +868,117 @@ def current_overrides() -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
+# 与 DB 的往来（租户级覆盖）
+# ---------------------------------------------------------------------------
+async def set_many_tenant(tenant_id: str, vals: dict[str, str],
+                          updated_by: str = "admin") -> dict[str, str]:
+    """一家的覆盖批量落库。校验吃的是**同一份 SPEC** —— 平台不许写的键这家也不许写，
+    范围、形态、模型名那条正则全都一样，不设第二套判据。
+
+    留空 = 撤掉这一格（等于删行），下一次取值回落到平台那一份；与设置中心
+    「恢复默认」同一语义，页面上不摆两个按钮。
+    """
+    from sqlalchemy import text
+
+    from common import task_db
+
+    tid = (tenant_id or "").strip()
+    if not tid:
+        raise SpecError("缺租户号：一家的覆盖得落到某一家头上")
+    # 名单之外的键在这儿就拒：光靠「页面不显示」拦不住直接打接口的调用，而写进去也没人读
+    # —— 读侧吃的是作用域，作用域只在这一家提交/执行时绑上，进程级那几格绑了反而出怪事。
+    allowed = tenant_keys()
+    for key in vals or {}:
+        if key not in allowed:
+            spec = SPEC.get(key)
+            raise SpecError(
+                f"「{spec['label'] if spec else key}」不按租户设"
+                + ("：它是这台机器怎么跑的，不是这一家的行为" if spec else "：配置里没有这一项"))
+    clean = {key: validate(key, "" if raw is None else str(raw))
+             for key, raw in (vals or {}).items()}
+    if not clean:
+        return {}
+
+    async with task_db.session() as s:
+        for key, value in clean.items():
+            if value == "":
+                await s.execute(text(
+                    "DELETE FROM flow_tenant_settings WHERE tenant_id=:t AND cfg_key=:k"),
+                    {"t": tid, "k": key})
+                continue
+            await _upsert_tenant(s, tid, key, value, updated_by)
+        await s.commit()
+
+    bucket = _tvals.setdefault(tid, {})
+    for key, value in clean.items():
+        if value == "":
+            bucket.pop(key, None)
+        else:
+            bucket[key] = value
+    if not bucket:
+        _tvals.pop(tid, None)
+    invalidate()
+    return clean
+
+
+async def reset_tenant(tenant_id: str, keys: list[str]) -> int:
+    """撤掉这一家的这几格覆盖，让它们回落到平台值（不是撤掉平台值本身）。"""
+    from sqlalchemy import text
+
+    from common import task_db
+
+    tid = (tenant_id or "").strip()
+    if not tid or not keys:
+        return 0
+    n = 0
+    async with task_db.session() as s:
+        for key in keys:
+            r = await s.execute(text(
+                "DELETE FROM flow_tenant_settings WHERE tenant_id=:t AND cfg_key=:k"),
+                {"t": tid, "k": key})
+            n += r.rowcount or 0
+        await s.commit()
+    bucket = _tvals.get(tid)
+    if bucket:
+        for key in keys:
+            bucket.pop(key, None)
+        if not bucket:
+            _tvals.pop(tid, None)
+    invalidate()
+    return n
+
+
+async def _upsert_tenant(s, tenant_id: str, key: str, value: str,
+                         updated_by: str) -> None:
+    """一行租户覆盖的幂等写。方言分支照抄 ``_upsert``（两家共用一份写法）。"""
+    from sqlalchemy.dialects import mysql, sqlite
+
+    from common import task_db
+
+    dialect = task_db.dialect_name()
+    if dialect == "mysql":
+        stmt = mysql.insert(task_db.FlowTenantSettingRow).values(
+            tenant_id=tenant_id, cfg_key=key, cfg_value=value, updated_by=updated_by)
+        stmt = stmt.on_duplicate_key_update(
+            cfg_value=stmt.inserted.cfg_value, updated_by=stmt.inserted.updated_by)
+    elif dialect == "sqlite":
+        stmt = sqlite.insert(task_db.FlowTenantSettingRow).values(
+            tenant_id=tenant_id, cfg_key=key, cfg_value=value, updated_by=updated_by)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["tenant_id", "cfg_key"],
+            set_={"cfg_value": stmt.excluded.cfg_value,
+                  "updated_by": stmt.excluded.updated_by})
+    else:
+        raise SpecError(f"不支持的数据库方言: {dialect}")
+    await s.execute(stmt)
+
+
+def current_tenant_overrides(tenant_id: str) -> dict[str, str]:
+    """缓存里这一家的覆盖（密钥项在 list_scoped 里会被掩掉）。"""
+    return dict(_tvals.get((tenant_id or "").strip(), {}))
+
+
+# ---------------------------------------------------------------------------
 # 给页面看的清单
 # ---------------------------------------------------------------------------
 def _mask(raw: str) -> str:
@@ -774,44 +989,68 @@ def _mask(raw: str) -> str:
     return f"{raw[:3]}{'*' * 6}{raw[-2:]}"
 
 
+def _entry(key: str, spec: dict, raw: str | None, src: str) -> dict:
+    """一格的展示形态：当前生效值 + 来源 + 默认值 + 是否热生效。密钥只给掩码。"""
+    kind = spec["kind"]
+    if kind == "secret":
+        cur = _mask(raw or "")
+        dft = _mask(str(spec.get("default", "") or ""))
+        editable = True
+    else:
+        cur = raw if raw is not None else str(spec.get("default", ""))
+        dft = str(spec.get("default", ""))
+        editable = key in WRITABLE
+    cur_typed = dft_typed = None
+    if kind != "secret":
+        try:
+            cur_typed = _coerce(spec, cur) if cur != "" else None
+            dft_typed = spec.get("default")
+        except (SpecError, ValueError):
+            cur_typed = cur
+    return {
+        "key": key,
+        "label": spec["label"],
+        "group": spec["group"],
+        "kind": kind,
+        "unit": spec.get("unit", ""),
+        "value": cur_typed if cur_typed is not None else cur,
+        "default": dft_typed if dft_typed is not None else dft,
+        "source": src,
+        "hot": bool(spec.get("hot")),
+        "min": spec.get("min"),
+        "max": spec.get("max"),
+        "desc": spec.get("desc", ""),
+        "editable": editable,
+        "masked": kind == "secret",
+        "has_value": bool(raw),
+    }
+
+
 def list_all() -> list[dict]:
-    """每一项：当前生效值 + 来源 + 默认值 + 是否热生效。密钥只给掩码。"""
+    """平台级那一份清单（来源只会是 db / env / default，不看任何一家的覆盖）。"""
+    return [_entry(key, spec, *raw_value(key)) for key, spec in SPEC.items()]
+
+
+def list_scoped(tenant_id: str) -> list[dict]:
+    """某一家的清单：**只列这一家能设的那几格**（``TENANT_KEYS``）。
+
+    ``overridden`` 给页面打「这家自己配过」那个徽标用；``platform_value`` 是撤掉覆盖之后
+    会落到的值 —— 客户问「这一格不填是多少」时要能当场答，不用他去猜平台那一份。
+    """
+    tid = (tenant_id or "").strip()
+    allowed = tenant_keys()
     out = []
     for key, spec in SPEC.items():
-        raw, src = raw_value(key)
-        kind = spec["kind"]
-        if kind == "secret":
-            cur = _mask(raw or "")
-            dft = _mask(str(spec.get("default", "") or ""))
-            editable = True
-        else:
-            cur = raw if raw is not None else str(spec.get("default", ""))
-            dft = str(spec.get("default", ""))
-            editable = key in WRITABLE
-        cur_typed = dft_typed = None
-        if kind != "secret":
-            try:
-                cur_typed = _coerce(spec, cur) if cur != "" else None
-                dft_typed = spec.get("default")
-            except (SpecError, ValueError):
-                cur_typed = cur
-        out.append({
-            "key": key,
-            "label": spec["label"],
-            "group": spec["group"],
-            "kind": kind,
-            "unit": spec.get("unit", ""),
-            "value": cur_typed if cur_typed is not None else cur,
-            "default": dft_typed if dft_typed is not None else dft,
-            "source": src,
-            "hot": bool(spec.get("hot")),
-            "min": spec.get("min"),
-            "max": spec.get("max"),
-            "desc": spec.get("desc", ""),
-            "editable": editable,
-            "masked": kind == "secret",
-            "has_value": bool(raw),
-        })
+        if key not in allowed:
+            continue
+        raw, src = scoped_value(key, tid)
+        e = _entry(key, spec, raw, src)
+        e["overridden"] = src == "tenant"
+        prow, psrc = raw_value(key)
+        pe = _entry(key, spec, prow, psrc)
+        e["platform_value"] = pe["value"]
+        e["platform_source"] = psrc
+        out.append(e)
     return out
 
 

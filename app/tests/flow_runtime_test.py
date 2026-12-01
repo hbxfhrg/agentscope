@@ -187,10 +187,11 @@ class FakeClient:
         self.calls: list[dict] = []
         self._used = 0
 
-    async def post(self, url, content=None, headers=None):
+    async def post(self, url, content=None, headers=None, timeout=None):
         self._used += 1
         code = self.codes[min(self._used - 1, len(self.codes) - 1)]
-        self.calls.append({"url": url, "body": content, "headers": dict(headers or {})})
+        self.calls.append({"url": url, "body": content, "headers": dict(headers or {}),
+                           "timeout": timeout})
         return FakeResponse(code, "server error" if code >= 400 else "ok")
 
     async def aclose(self) -> None:
@@ -778,8 +779,60 @@ class FlowRuntimeTest(IsolatedAsyncioTestCase):
         ).hexdigest()
         self.assertEqual(call["headers"]["X-Task-Signature"], expected)
         self.assertEqual(call["headers"]["X-Task-Id"], row.task_id)
+        # 对客稿 §7.3 列了这一行头，代码就得真发出去
+        self.assertEqual(call["headers"]["User-Agent"], callback_mod.USER_AGENT)
 
         self.assertEqual(await self.dispatcher.tick(), 0, "已送达的不再投一次")
+
+    async def test_poll_interval_follows_the_settings_center(self) -> None:
+        """页面上「回调投递轮询间隔」那一格要对投递器有效。
+
+        上一版这里读的是 ``os.getenv``：设置中心里写了值、进程也重启过，投递器还是按
+        环境变量那份跑 —— 那一格等于没接上。显式传参（单测/特殊部署）仍然优先。
+        """
+        from common import settings
+
+        await settings.set_many({"CALLBACK_POLL_INTERVAL": "7"})
+        try:
+            self.assertEqual(callback_mod.CallbackDispatcher().interval, 7.0)
+            self.assertEqual(callback_mod.CallbackDispatcher(interval=1.5).interval, 1.5)
+        finally:
+            await settings.set_many({"CALLBACK_POLL_INTERVAL": ""})
+        self.assertEqual(callback_mod.CallbackDispatcher().interval,
+                         float(settings.SPEC["CALLBACK_POLL_INTERVAL"]["default"]))
+
+    async def test_callback_reads_follow_the_task_tenant(self) -> None:
+        """投递器每处理一行，先绑上「这一家」，再去读验签密钥与超时。
+
+        「租户参数」那一页给宏视摆了「回调验签密钥」和「回调超时」两格，可投递器那条路
+        上没人绑作用域：页面上写了这一家的密钥，实际签名用的还是平台那把 —— 对方照我们
+        发过去的密钥验签，第一条就对不上，而且现场只会看到「验签失败」看不到取错层。
+        超时那一格更隐蔽：投递器的 client 是起进程时建的，吃的是当时那份平台值。
+        """
+        from common import settings
+
+        tid = "tn_cb_read"
+        self.addCleanup(settings._tvals.clear)
+        await settings.set_many_tenant(tid, {
+            "CALLBACK_SIGN_SECRET": "tn-secret-9x", "CALLBACK_TIMEOUT": "37",
+        })
+        self.fake.codes = [200]
+        row, _ = await task_repo.submit(
+            "demo_linear", input={"text": "cb-tenant"},
+            callback_url="https://example.invalid/hook", tenant_id=tid,
+        )
+        await self.wait_for(lambda: _is_terminal(row.task_id), what="终态")
+        self.assertEqual(await self.dispatcher.tick(), 1)
+
+        call = self.fake.calls[0]
+        body = call["body"].decode("utf-8")
+        ts = call["headers"]["X-Task-Timestamp"]
+        expected = hmac_mod.new(
+            b"tn-secret-9x", f"{ts}.{body}".encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        self.assertEqual(call["headers"]["X-Task-Signature"], expected,
+                         "密钥取了 setUp 那把平台的：这一家自己配的那格没被读到")
+        self.assertEqual(call["timeout"], 37, "「回调超时」那一格对投递器无效")
 
     async def test_the_self_test_vector_we_shipped_is_ours(self) -> None:
         """对客那份《回调验签密钥与方法》里的自测向量，必须是我们自己算法的产物。

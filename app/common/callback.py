@@ -46,6 +46,9 @@ from common import error_codes, outward, sanitize, task_repo
 
 _warned_no_secret = False
 
+#: 出站投递的身份标识，与对客稿 §7.3 那一份请求头逐字一致。
+USER_AGENT = "zhiliu-callback/1.0"
+
 
 def _int_env(name: str, default: int) -> int:
     from common import settings
@@ -54,6 +57,17 @@ def _int_env(name: str, default: int) -> int:
         return settings.get_int(name)
     try:
         return int(os.getenv(name, "") or default)
+    except ValueError:
+        return default
+
+
+def _float_setting(name: str, default: float) -> float:
+    from common import settings
+
+    if name in settings.SPEC:
+        return settings.get_float(name)
+    try:
+        return float(os.getenv(name, "") or default)
     except ValueError:
         return default
 
@@ -153,12 +167,18 @@ async def deliver(task, *, client: httpx.AsyncClient | None = None) -> tuple[boo
         _warned_no_secret = True
     headers["X-Task-Id"] = task.task_id
     headers["X-Task-Status"] = task.status or ""
+    # 对客那份《回调验签密钥与方法》里列了这个头，代码没发就是文档多写了一格。
+    # 显式覆盖：httpx 默认发的是 python-httpx/x.y，对方按前缀过滤会把我们的投递当脚本扫掉。
+    headers["User-Agent"] = USER_AGENT
 
     own_client = client is None
+    # 这一格按**每次投递**现读，且显式带进 post：投递器那个共用 client 是起进程时建的，
+    # 那时吃的是平台值、也没绑任何一家 —— 只建 client 时传 timeout，页面上这一格永远无效。
     timeout = _int_env("CALLBACK_TIMEOUT", 10)
     try:
         cli = client or httpx.AsyncClient(timeout=timeout)
-        resp = await cli.post(task.callback_url, content=body.encode("utf-8"), headers=headers)
+        resp = await cli.post(task.callback_url, content=body.encode("utf-8"),
+                              headers=headers, timeout=timeout)
         code = resp.status_code
         ok = 200 <= code < 300
         # 对方回的那 200 字要遮再过手：宏视接收端的报错常常把收到的 body 原样吐回来，
@@ -184,8 +204,10 @@ class CallbackDispatcher:
         batch: int | None = None,
         max_attempts: int | None = None,
     ) -> None:
-        self.interval = interval if interval is not None else float(
-            os.getenv("CALLBACK_POLL_INTERVAL") or 2.0
+        # 走设置中心而不是 os.getenv：页面上这一格写了值，投递器重启就该吃它，
+        # 否则「配置项」里那一格对投递器无效。hot=False —— 只在起进程时定一次。
+        self.interval = interval if interval is not None else _float_setting(
+            "CALLBACK_POLL_INTERVAL", 2.0
         )
         self.batch = batch or _int_env("CALLBACK_BATCH", 20)
         # 显式传参（单测/特殊部署）就固定；否则每轮现读，页面上改完不用重启投递器
@@ -226,27 +248,36 @@ class CallbackDispatcher:
 
     async def tick(self) -> int:
         """跑一轮投递，返回处理条数。单独拆出来便于测试直接驱动。"""
+        from common import settings
+
         due = await task_repo.load_callback_due(self.batch)
         for task in due:
-            ok, code, err = await deliver(task, client=self._client)
-            attempts = int(task.callback_attempts or 0) + 1
-            delay = callback_backoff()[min(attempts, len(callback_backoff())) - 1]
-            await task_repo.mark_callback_sent(
-                task.task_id,
-                ok=ok,
-                code=code,
-                error=err,
-                attempts=attempts,
-                max_attempts=self.max_attempts,
-                next_delay=delay,
-            )
-            if ok:
-                self.delivered += 1
-            elif attempts >= self.max_attempts:
-                self.failed += 1
-                print(
-                    f"[callback] 任务 {task.task_id} 回调 {attempts} 次仍失败，"
-                    f"已标记 failed（任务状态不受影响）: {err}",
-                    flush=True,
+            # 投的是哪一家，就先把自己算成哪一家：签名密钥、超时、退避表、重试上限这四格
+            # 全在下面的调用里现读作用域，不在这儿绑就等于「租户参数页摆了格子、投递器不吃」。
+            # 密钥那格吃错最贵 —— 对方拿我们发过去的那把验签，第一条就对不上。
+            token = settings.open_tenant_scope(getattr(task, "tenant_id", None))
+            try:
+                ok, code, err = await deliver(task, client=self._client)
+                attempts = int(task.callback_attempts or 0) + 1
+                delay = callback_backoff()[min(attempts, len(callback_backoff())) - 1]
+                await task_repo.mark_callback_sent(
+                    task.task_id,
+                    ok=ok,
+                    code=code,
+                    error=err,
+                    attempts=attempts,
+                    max_attempts=self.max_attempts,
+                    next_delay=delay,
                 )
+                if ok:
+                    self.delivered += 1
+                elif attempts >= self.max_attempts:
+                    self.failed += 1
+                    print(
+                        f"[callback] 任务 {task.task_id} 回调 {attempts} 次仍失败，"
+                        f"已标记 failed（任务状态不受影响）: {err}",
+                        flush=True,
+                    )
+            finally:
+                settings.reset_tenant_scope(token)
         return len(due)

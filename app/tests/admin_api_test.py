@@ -534,6 +534,73 @@ class AdminApiTest(IsolatedAsyncioTestCase):
         self.assertNotIn("FLOW_DB_URL", [i["key"] for i in data["items"]
                                         if i["editable"]])
 
+    async def test_tenant_settings_lists_only_that_tenants_batch(self) -> None:
+        """这一家的页面只摆「这一家改得动」的那几格，且没配过时与平台逐字同值。"""
+        info, _ = await tenants.create("宏视科技")
+        tid = info["tenant_id"]
+        token = await self.bootstrapped()
+
+        resp = await self.api("GET", f"/api/admin/tenants/{tid}/settings", token=token)
+        self.assertEqual(resp.status_code, 200, resp.text)
+        data = resp.json()["data"]
+        keys = [i["key"] for i in data["items"]]
+        self.assertEqual(len(keys), len(settings.tenant_keys()))
+        self.assertIn("TIER_HIGH_MODEL", keys)
+        self.assertNotIn("FLOW_WORKER_CONCURRENCY", keys)   # 进程级的那几格不许出现在这儿
+        self.assertEqual(data["overridden"], [])
+
+        platform = {i["key"]: i for i in (await self.api(
+            "GET", "/api/admin/settings", token=token)).json()["data"]["items"]}
+        for it in data["items"]:
+            self.assertEqual(it["value"], platform[it["key"]]["value"], it["key"])
+            self.assertEqual(it["platform_value"], platform[it["key"]]["value"], it["key"])
+
+    async def test_tenant_settings_write_revoke_and_reject(self) -> None:
+        """写一格立刻生效、留空撤掉、名单外整批拒、没有这家拒、没 token 拒。"""
+        info, _ = await tenants.create("第二家")
+        tid = info["tenant_id"]
+        url = f"/api/admin/tenants/{tid}/settings"
+        token = await self.bootstrapped()
+
+        r = await self.api("PUT", url, token=token, json_body={"values": {
+            "TIER_HIGH_MODEL": "qwen-tenant-high", "ALARM_CROWD_MIN": "5"}})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["data"]["written"],
+                         {"TIER_HIGH_MODEL": "qwen-tenant-high", "ALARM_CROWD_MIN": "5"})
+        self.assertEqual(settings.get_str("TIER_HIGH_MODEL", tid), "qwen-tenant-high")
+
+        data = (await self.api("GET", url, token=token)).json()["data"]
+        self.assertEqual(sorted(data["overridden"]),
+                         ["ALARM_CROWD_MIN", "TIER_HIGH_MODEL"])
+        # 平台那一份不能被这一家改动：只有这家看到的是新值
+        self.assertEqual(settings.get_str("TIER_HIGH_MODEL", ""),
+                         settings.SPEC["TIER_HIGH_MODEL"]["default"])
+        # 密钥类只回掩码：这一格的真值不许从后台读口出去
+        secret = next(i for i in data["items"] if i["key"] == "DASHSCOPE_API_KEY")
+        self.assertTrue(secret["masked"])
+
+        r = await self.api("PUT", url, token=token,
+                           json_body={"values": {"TIER_HIGH_MODEL": ""}})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(settings.get_str("TIER_HIGH_MODEL", tid),
+                         settings.SPEC["TIER_HIGH_MODEL"]["default"])
+        self.assertNotIn("TIER_HIGH_MODEL",
+                         (await self.api("GET", url, token=token)).json()["data"]["overridden"])
+
+        for bad, why in (({"FLOW_WORKER_CONCURRENCY": "1"}, "不按租户设"),
+                         ({"TIER_HIGH_MODEL": "最高档那个"}, "不像合法取值"),
+                         ({"ALARM_CROWD_MIN": "99"}, "应在")):
+            r = await self.api("PUT", url, token=token, json_body={"values": bad})
+            self.assertEqual(r.json()["ok"], False, f"{bad} 竟然收了")
+            self.assertIn(why, r.json()["error"], f"{bad} 的拒绝理由不对")
+        self.assertEqual(
+            (await self.api("PUT", "/api/admin/tenants/tn_none/settings", token=token,
+                            json_body={"values": {"TIER_HIGH_MODEL": "qwen-x"}})
+             ).json()["ok"], False, "没有这家也收了")
+        self.assertEqual((await self.client.request("PUT", url,
+                                                    json={"values": {}})).status_code,
+                         401, "不带后台会话也能写这一家的参数")
+
     async def test_task_search_and_pagination(self) -> None:
         for i in range(3):
             await task_repo.submit("badge_qc", biz_key=f"demo-{i}", priority=100 + i)

@@ -50,6 +50,10 @@ class TenantApiTest(IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.tmpdir = tempfile.mkdtemp(prefix="tenant_api_test_")
         db_path = os.path.join(self.tmpdir, "t.db").replace("\\", "/")
+        # 同 admin_api_test 那条口径：这把临时钥匙和指向临时库的连接串必须原样还，
+        # 否则后面那套靠「没配钥匙 = 放行」的匿名用例整屏 401。
+        self._env_keys = ("FLOW_DB_URL", "API_KEY", "FLOW_RUNTIME")
+        self._saved_env = {k: os.environ.get(k) for k in self._env_keys}
         os.environ["FLOW_DB_URL"] = f"sqlite+aiosqlite:///{db_path}"
         os.environ["API_KEY"] = API_KEY
         os.environ["FLOW_RUNTIME"] = "off"
@@ -67,7 +71,11 @@ class TenantApiTest(IsolatedAsyncioTestCase):
         self.b = await self._tenant("乙科技")
 
     async def asyncTearDown(self) -> None:
-        os.environ.pop("FLOW_RUNTIME", None)
+        for key, saved in self._saved_env.items():
+            if saved is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = saved
         await self.client.aclose()
         await task_db.dispose_db()
         settings.invalidate()

@@ -23,7 +23,7 @@ from common import alarm_core as core
 from common import error_codes as ec
 from common import uploads
 from common.result import billed
-from common.settings import get_str
+from common.settings import get_bool, get_str
 
 router = APIRouter()
 
@@ -53,9 +53,12 @@ async def ai_regions(req: RegionsRequest) -> dict:
         return ec.fail_envelope(f"{ec.IMAGE_UNAVAILABLE}: uploads/ 里没有这个 file_id 的图片件"
                                 "（选完图后要先把图传进服务）")
     try:
+        # 这一格必须显式说：qwen3.x/qwen4.x 这一代**默认开思考**，不传这个键就等于开。
+        # 实测同一张 640×720 样张（4 张各一遍）：不传 21~61 秒、每张多想 1030~4003 个 token；
+        # 明确关 4.2~6.2 秒。识别流程那一次早就显式关了，这一口漏了，所以只有它慢。
         r = await core.suggest_regions(
             src, fallback=get_str("ALARM_VL_FALLBACK_MODEL").strip() or None,
-            usage_out=usage)
+            enable_thinking=get_bool("ALARM_VL_THINKING"), usage_out=usage)
     except ec.AlarmError as e:
         return ec.fail_envelope(e.as_text(), "json", billed(usage))
     regions = r["regions"]

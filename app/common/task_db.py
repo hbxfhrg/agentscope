@@ -363,6 +363,34 @@ class FlowSettingRow(Base):
     __table_args__ = ({"comment": "流程配置覆盖表"},)
 
 
+class FlowTenantSettingRow(Base):
+    """某一家的参数覆盖：一行 = 这家在某个配置键上盖掉的值。
+
+    为什么要有这张表：``flow_settings`` 只有一份，「三档模型名、回调密钥与退避、事件清单、
+    区域上限」这些今天只有一格 —— 两家想用不同的档就得改同一格，谁改谁生效。这一张把
+    「谁家的」带在主键上，读侧按 **这家 > 全局表 > 环境变量 > SPEC 默认** 回落；
+    没在这张表里登记过的家，取到的值与今天逐字节相同。
+
+    值仍然统一存字符串，类型与范围照旧由 ``common/settings.py`` 的 SPEC 校验 ——
+    加一项配置还是只改 SPEC，不动 DDL。密钥类存明文（运行时吃原文），读侧接口一律掩码回显。
+    """
+
+    __tablename__ = "flow_tenant_settings"
+
+    tenant_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment="租户ID")
+    cfg_key: Mapped[str] = mapped_column(String(64), primary_key=True, comment="配置键")
+    cfg_value: Mapped[str] = mapped_column(Text, nullable=False, comment="覆盖值")
+    updated_by: Mapped[str | None] = mapped_column(String(64), comment="修改人")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, comment="修改时间",
+    )
+
+    __table_args__ = (
+        Index("ix_tenant_settings_tenant", "tenant_id"),
+        {"comment": "租户级配置覆盖表"},
+    )
+
+
 class FlowAdminSessionRow(Base):
     """后台登录会话：一行 = 一个浏览器/一台机器。
 

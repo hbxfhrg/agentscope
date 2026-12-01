@@ -243,6 +243,25 @@ class RegionsUsageTest(_AlarmBase):
         u = body["data"]["usage"]
         self.assertEqual((u["prompt"], u["completion"], u["calls"]), (1000, 200, 1), u)
 
+    async def test_the_region_call_says_whether_to_think(self) -> None:
+        """候选区域那一次也得把「开不开思考」说清楚：不传这个键 = 按模型默认**开**。
+
+        识别流程那一次早就显式关了，这一口漏了接线，量出来是同一张 640×720 样张
+        21~61 秒（每张多想 1030~4003 个 token）对显式关的 4.2~6.2 秒。断言吃同一个键：
+        页面上把那一格翻开，这一路跟着翻，别再留「界面有格子、这条路上没人读」。
+        """
+        vl = self.script_vl_billing(_regions_json())
+        await self._regions()
+        self.assertEqual(vl.thinkings, [False])
+
+        await settings.set_many({"ALARM_VL_THINKING": "true"})
+        try:
+            vl2 = self.script_vl_billing(_regions_json())
+            await self._regions()
+            self.assertEqual(vl2.thinkings, [True])
+        finally:
+            await settings.set_many({"ALARM_VL_THINKING": ""})
+
     async def test_internal_placeholder_never_reaches_the_region_list(self) -> None:
         """区域名和识别那路的建议句同源（都是模型写的短语），所以同一道出口清洗也盖这里。
 

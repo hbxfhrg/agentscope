@@ -52,6 +52,22 @@ def get_api_key() -> str | None:
     return settings.get_secret("DASHSCOPE_API_KEY") or None
 
 
+def missing_key_msg() -> str:
+    """没配上钥匙时怎么说：把「哪一层没配」写进句子。
+
+    原来那一句只喊「启动服务前请 set/export 该环境变量」，可这一格从 11-16 起就能在设置
+    中心里改，交付出去的部署更是按租户各存一把 —— 客户照那句话去翻自己的环境变量，永远
+    找不到该改的地方。现在带租户上下文就说这一家那一格 + 平台那一格，不带就只说平台。
+    """
+    tid = settings.tenant_scope()
+    if tid:
+        return (f"模型钥匙没配上：租户 {tid} 自己的那一格是空的，平台级也没配。"
+                "要么在这一家的「租户参数」里填一把，要么由平台在设置中心 / 环境变量里配 "
+                "DASHSCOPE_API_KEY。")
+    return ("模型钥匙没配上：设置中心里的 DASHSCOPE_API_KEY 是空的，启动环境变量也没配。"
+            "在本机交付时通常在「设置中心」那一页填。")
+
+
 def default_model() -> str:
     """不带模型名的文本调用用哪一档：**设置中心 > ``DASHSCOPE_MODEL`` > qwen-max**。
 
@@ -241,9 +257,7 @@ async def chat_completion(
     """
     api_key = get_api_key()
     if not api_key:
-        raise RuntimeError(
-            "DASHSCOPE_API_KEY 未设置（启动服务前请 set/export 该环境变量）"
-        )
+        raise RuntimeError(missing_key_msg())
     model = model or default_model()
     payload = {
         "model": model,
@@ -559,9 +573,7 @@ async def vl_completion(
     """
     api_key = get_api_key()
     if not api_key:
-        raise RuntimeError(
-            "DASHSCOPE_API_KEY 未设置（启动服务前请 set/export 该环境变量）"
-        )
+        raise RuntimeError(missing_key_msg())
     model = model or default_vl_model()
     payload = {
         "model": model,

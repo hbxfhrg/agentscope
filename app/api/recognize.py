@@ -521,13 +521,18 @@ async def ai_recognize(request: Request, req: RecognizeRequest) -> dict:
     ctx = {"text": json.dumps(payload, ensure_ascii=False)}
 
     # 显式异步：给了回调地址（或 wait_secs=0）就只登记，不在本请求里等
-    if req.callback_url or req.wait_secs <= 0:
+    # 这一家填过「默认回调地址」时只补**本来就不同步等**的那次调用：同步已经拿到结果的
+    # 再投一遍等于同一份正文发两遍（一条 0.19 MB），而漏带地址要治的是这个，不是那个。
+    cb_url = (req.callback_url or "").strip() or (
+        (settings.get_str("CALLBACK_URL_DEFAULT", who).strip()
+         if req.wait_secs <= 0 else "") or None)
+    if cb_url or req.wait_secs <= 0:
         # session_id 这一列留给「一轮对话」（配置链路靠它查上一轮挂起的任务），告警不填：
         # 以前这里塞的是设备号，一个列名两个意思，对账时按 session_id 捞会同时捞出对话轮次
         # 和设备。设备号在 input 里、也在结果的 device_id 那一格，两处都查得到。
         row, _ = await task_repo.submit(
             _RECOGNIZE_FLOW, input=ctx, biz_key=key, dedupe_key=dedupe,
-            callback_url=req.callback_url, tenant_id=who,
+            callback_url=cb_url, tenant_id=who,
         )
         return await _receipt(row)
 

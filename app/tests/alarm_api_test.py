@@ -155,10 +155,13 @@ class _BillingVl:
         self.replies = list(replies) or [_perception_json()]
         self.prompt, self.completion = prompt, completion
         self.calls: list = []
+        # 有些口要断言「这次有没有把开不开思考说清楚」，光记 model 分不出来
+        self.thinkings: list = []
 
     async def __call__(self, system, user, image_url, *, model=None,
                        enable_thinking=None, usage_out=None):  # noqa: ARG001
         self.calls.append(model)
+        self.thinkings.append(enable_thinking)
         n = len(self.calls)
         llm_client.add_usage(usage_out, {
             "model": model or "stub-vl",
@@ -227,6 +230,12 @@ class _AlarmBase(IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.tmpdir = tempfile.mkdtemp(prefix="alarm_api_test_")
         db_path = os.path.join(self.tmpdir, "alarm.db").replace("\\", "/")
+        # 写了几个就还几个：不还的话，同进程后面每一套都带着这把临时钥匙和一个指向已删
+        # 库的 FLOW_DB_URL —— 靠「没配钥匙 = 开发模式放行」的用例会整屏 401（各跑各绿、
+        # 拼一起红，红的看着像鉴权坏了）。判据见 admin_api_test.asyncTearDown 那段。
+        self._env_keys = ("FLOW_DB_URL", "API_KEY", "FLOW_WORKER_CONCURRENCY",
+                          "FLOW_POLL_INTERVAL", "FLOW_PROGRESS_FLUSH", "FLOW_RUNTIME")
+        self._saved_env = {k: os.environ.get(k) for k in self._env_keys}
         os.environ["FLOW_DB_URL"] = f"sqlite+aiosqlite:///{db_path}"
         os.environ["API_KEY"] = API_KEY
         os.environ["FLOW_WORKER_CONCURRENCY"] = "2"
@@ -257,6 +266,11 @@ class _AlarmBase(IsolatedAsyncioTestCase):
             p.stop()
         await self.client.aclose()
         await runtime.stop_runtime(drain_secs=2)
+        for key, saved in self._saved_env.items():
+            if saved is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = saved
 
     # ------------------------------------------------------------------ 替模型
     def script_chat(self, *replies) -> _Scripted:
@@ -2877,6 +2891,47 @@ class QueueSignalTest(_AlarmBase):
         self.assertIsNone(body["error"])
         # 忙不忙看 throttle 三格；code 这一格只说「这次返回算哪类」，成功就是 SUCCESS
         self.assertEqual(body["code"], ec.SUCCESS)
+
+    async def test_default_callback_url_only_covers_async_calls(self) -> None:
+        """「默认回调地址」那一格只顶本来就不同步等的调用。
+
+        三条都要钉住，少一条就是对外行为变了而没人知道：① 没带地址的异步调用投到这儿；
+        ② 自己带了地址的照旧用它自己那个（我们不该替调用方改投递目标）；③ 同步那次
+        不补 —— 结果已经在响应里了，再投一遍等于同一份正文发两遍（一条 0.19 MB）。
+        留空那条（④）是今天的行为：不投，只能调用方自己来查。
+        """
+        await settings.set_many({"CALLBACK_URL_DEFAULT": "http://127.0.0.1:9099/hook"})
+        try:
+            self.script_vl(_perception_json())
+            r = self.data(await self.client.post("/api/ai/recognize", json={
+                "image_url": "http://img/cb-a.jpg", "event_id": "ev-cb-default",
+                "wait_secs": 0, "config": {"focus_events": ["人员进入"]}}))
+            row = await self.wait_status(r["task_id"], *list(task_db.TERMINAL))
+            self.assertEqual(row.callback_url, "http://127.0.0.1:9099/hook",
+                             "不带地址的异步调用该顶到默认那一格")
+
+            r2 = self.data(await self.client.post("/api/ai/recognize", json={
+                "image_url": "http://img/cb-b.jpg", "event_id": "ev-cb-own", "wait_secs": 0,
+                "callback_url": "http://127.0.0.1:9098/hook",
+                "config": {"focus_events": ["人员进入"]}}))
+            row2 = await self.wait_status(r2["task_id"], *list(task_db.TERMINAL))
+            self.assertEqual(row2.callback_url, "http://127.0.0.1:9098/hook",
+                             "调用方自己带了地址，默认那一格不许盖掉它")
+
+            data = self.data(await self.client.post("/api/ai/recognize", json={
+                "image_url": "http://img/cb-c.jpg", "event_id": "ev-cb-sync",
+                "config": {"focus_events": ["人员进入"]}}))
+            self.assertIsNot(data.get("async"), True,
+                             "同步已经拿到结果，配了默认地址也不该转成异步再投一遍")
+            self.assertIn("detected_events", data)
+        finally:
+            await settings.set_many({"CALLBACK_URL_DEFAULT": ""})
+
+        r3 = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/cb-d.jpg", "event_id": "ev-cb-none",
+            "wait_secs": 0, "config": {"focus_events": ["人员进入"]}}))
+        row3 = await self.wait_status(r3["task_id"], *list(task_db.TERMINAL))
+        self.assertIsNone(row3.callback_url, "留空 = 那一格不存在，与今天逐字一致")
 
 
 # ===========================================================================

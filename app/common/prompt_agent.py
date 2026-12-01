@@ -500,7 +500,7 @@ def _build_model(name: str, secs: float, bucket: dict[str, Any]) -> Any:
 
     api_key = llm_client.get_api_key()
     if not api_key:
-        raise PromptAgentError("DASHSCOPE_API_KEY 未设置（启动服务前请 set/export 该环境变量）")
+        raise PromptAgentError(llm_client.missing_key_msg())
     base = llm_client.DASHSCOPE_BASE_URL.removesuffix("/chat/completions")
     extra = {"enable_thinking": False} if llm_client.accepts_thinking_switch(name) else None
     # 关思考是这一层的判断：同一个 prompt 实测关 12 秒 / 开 92~137 秒，而「查清单 → 逐格

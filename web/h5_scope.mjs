@@ -118,6 +118,19 @@ check("hidden 属性真能隐藏（有一条 CSS 压住带 display 的规则）"
   assert.match(js, /\$\("timeHint"\)\.hidden = S\.allDay/, "那句跨天说明没跟着时间框一起收");
 });
 
+// —— ⑧ 删除/改名的热区不许缩回 chip 本体里 ——
+check("✎ 与 × 各自是一块够大的热区，删除还进撤销历史", () => {
+  const css = [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join("\n");
+  const rule = css.match(/\.rchip \.x\{[^}]*\}/);
+  assert.ok(rule, "找不到 .rchip .x 这条规则");
+  assert.match(rule[0], /min-height\s*:\s*24px/, "× 的热区高度缩回去了：chip 本体 24px，14px 的字面点偏 5px 就落到 chip 上 = 勾选/取消，客户读成「删不掉」");
+  assert.match(rule[0], /min-width\s*:\s*20px/, "× 的宽度热区缩回去了");
+  const fn = js.match(/function renderRegionChips\([\s\S]*?\n\}/);
+  assert.ok(fn, "找不到 renderRegionChips");
+  assert.match(fn[0], /closest\("\[data-ren\],\[data-del\]"\)/, "点的是哪个动作要用 closest 认，光看 e.target 会漏掉撑开后的热区");
+  assert.match(fn[0], /S\.hist\.push\(JSON\.parse\(JSON\.stringify\(S\.regions\)\)\)/, "删掉一块要进撤销历史（那是模型看了 7 秒才认出来的）");
+});
+
 const bad = cases.filter((c) => !c.ok);
 for (const c of cases) console.log(`${c.ok ? "OK  " : "FAIL"} ${c.name}${c.detail ? " —— " + c.detail : ""}`);
 console.log(`H5 那份交付物的声明断言：${cases.length} 项 / 红 ${bad.length}`);

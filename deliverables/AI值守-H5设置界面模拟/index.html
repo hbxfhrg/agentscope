@@ -169,7 +169,16 @@
   .crossday{margin-top:7px; font-size:11.5px; color:var(--amber); background:var(--amber-soft); border-radius:8px; padding:5px 9px;}
   /* 区域 chips */
   .rchip{display:inline-flex; align-items:center; gap:6px;}
-  .rchip .x{border:none; background:transparent; color:inherit; cursor:pointer; font-size:12px; padding:0 2px;}
+  /* ✎ 与 × 是 chip 上唯一两个「点下去会改名 / 会少一块」的动作。原来热区只有 11×14 px，
+     而 chip 本体 94.8×24 —— 上下差 5 px、左右差 40 多 px，点偏一点就落到 chip 自己身上，
+     那一格的行为是勾选/取消勾选：客户连着点几下「删不掉」，看到的却是这块一会儿亮一会儿不亮。
+     现在两个动作各占 20×24（挨着但不重叠），视觉尺寸靠负 margin 抵回去。 */
+  .rchip .x{
+    border:none; background:transparent; color:inherit; cursor:pointer; font-size:12px;
+    display:inline-flex; align-items:center; justify-content:center;
+    min-width:20px; min-height:24px; margin:-3px -3px; padding:0 3px;
+    touch-action:manipulation; -webkit-tap-highlight-color:transparent;
+  }
   /* 自定义区域改名：chip 就地换成输入框 + 确认/取消，只认这两个按钮（或回车/ESC） */
   .rchip.editing{background:var(--card); border-color:var(--teal); cursor:default; gap:4px; padding:2px 6px;}
   .ren-input{
@@ -518,7 +527,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-01 R27";
+const BUILD = "2026-12-01 R28";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -702,8 +711,13 @@ function renderRegionChips() {
         + ' <span class="x" data-del="' + r.id + '" title="删除">×</span>'
       : "");
     b.addEventListener("click", e => {
-      if (e.target.dataset.ren) { S.renaming = r.id; renderShot(); return; }
-      if (e.target.dataset.del) {
+      /* 认「点的是哪个动作」要往上找一层：落在 ✎/× 的字面上时 target 是这个 span，
+         挨着字的那一两像素是 chip 的文本节点，closest 才兜得住撑开后的整块热区。 */
+      const t = e.target.closest("[data-ren],[data-del]");
+      if (t && t.dataset.ren) { S.renaming = r.id; renderShot(); return; }
+      if (t && t.dataset.del) {
+        // 删掉的可能是大模型看了 7 秒才认出来的一块，给一条回得去的路（与拖动同一份历史）
+        S.hist.push(JSON.parse(JSON.stringify(S.regions)));
         S.regions = S.regions.filter(x => x.id !== r.id);
         if (S.renaming === r.id) S.renaming = null;
         renderShot(); return;

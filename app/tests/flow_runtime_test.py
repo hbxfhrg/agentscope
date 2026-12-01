@@ -781,6 +781,50 @@ class FlowRuntimeTest(IsolatedAsyncioTestCase):
 
         self.assertEqual(await self.dispatcher.tick(), 0, "已送达的不再投一次")
 
+    async def test_the_self_test_vector_we_shipped_is_ours(self) -> None:
+        """对客那份《回调验签密钥与方法》里的自测向量，必须是我们自己算法的产物。
+
+        那组数（时间戳 1764489600 + 那段报文 → ``39ba422e…1a77e7``）是客户照着实现、
+        照着自检的基准。它一旦和我们发的对不上，客户那边就是「按你们的文档做出来却验不过」
+        —— 这种问题最难查，因为两边都以为是自己错。改密钥或改拼接方式，这条会当场红。
+        """
+        doc_key = "cb-3o1tp626rbhan6q35q9bzkop6nt9"
+        doc_body = ('{"task_id":"selftest-0001","status":"succeeded","result":{"scene":'
+                    '"商铺/门店","detected_events":["人员出现"],"suggest_alarm":true},'
+                    '"error":null,"code":"SUCCESS"}')
+        self.assertEqual(callback_mod.sign(doc_key, "1764489600", doc_body),
+                         "39ba422e711310ca5c87be5b52d32c3995e7fe05452a6945e3b0667faa1a77e7")
+
+    async def test_a_receiver_style_verifier_accepts_what_we_send(self) -> None:
+        """用「接收方视角」的实现验我们自己发出去的一次投递：签得过、改一个字节就验不过。
+
+        我方只有签名那一半，验收是对方做的 —— 所以这里照文档写一份独立实现（hex 解码 +
+        定长比较 + 用收到的原始字节），拿真投递的报文过一遍。只断言「我们自己的 sign 等于
+        我们自己算的」是套套逻辑，抓不出拼接顺序或编码错掉这类问题。
+        """
+        self.fake.codes = [200]
+        row, _ = await task_repo.submit(
+            "demo_linear", input={"text": "cbv"},
+            callback_url="https://example.invalid/hook",
+        )
+        await self.wait_for(lambda: _is_terminal(row.task_id), what="终态")
+        self.assertEqual(await self.dispatcher.tick(), 1)
+
+        call = self.fake.calls[0]
+        raw = call["body"]                      # 原始字节，不是 loads 再 dumps 的那份
+        ts = call["headers"]["X-Task-Timestamp"]
+        sig = call["headers"]["X-Task-Signature"]
+
+        def receiver_verify(timestamp: str, signature: str, body: bytes) -> bool:
+            mac = hmac_mod.new(b"test-secret",
+                               timestamp.encode("utf-8") + b"." + body, hashlib.sha256)
+            return hmac_mod.compare_digest(bytes.fromhex(signature), mac.digest())
+
+        self.assertTrue(receiver_verify(ts, sig, raw), "接收方按文档验不过我们自己发的签名")
+        self.assertFalse(receiver_verify(ts, sig, raw + b" "),
+                         "多一个空格也判过 —— 那是拿重新序列化后的串在算")
+        self.assertFalse(receiver_verify(str(int(ts) + 1), sig, raw))
+
     async def test_callback_failure_does_not_rollback_task(self) -> None:
         """回调次数用尽只把回调置 failed，任务状态与业务结果保持不动。"""
         self.fake.codes = [500]

@@ -1,0 +1,1957 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 值守 · 接口文档（2026-12-01 版）</title>
+<style>
+  :root{--ink:#12181c;--ink3:#5c6b73;--line:#dfe5e3;--teal:#0f766e;--teal-soft:#e6f4f2;
+        --amber:#b45309;--amber-soft:#fdf3e3;--card:#f7faf9;--bad:#b02a37;--bad-soft:#fdf0f1;}
+  *{box-sizing:border-box}
+  body{margin:0;padding:26px 18px 60px;font:15px/1.72 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);background:#fff}
+  .wrap{max-width:1040px;margin:0 auto}
+  h1{font-size:22px;margin:0 0 4px}
+  h2{font-size:17.5px;margin:32px 0 8px;padding-bottom:6px;border-bottom:2px solid var(--line)}
+  h2 .no{display:inline-block;width:26px;color:var(--teal);font-weight:700}
+  h3{font-size:15px;margin:20px 0 6px}
+  h4{font-size:14px;margin:14px 0 4px;color:var(--ink3)}
+  p{margin:6px 0}
+  .sub{color:var(--ink3);font-size:13px;margin:0 0 16px}
+  table{border-collapse:collapse;width:100%;font-size:13.3px;margin:8px 0}
+  th,td{border:1px solid var(--line);padding:6px 9px;text-align:left;vertical-align:top}
+  th{background:var(--card);font-weight:700}
+  td b{color:var(--teal)}
+  td .k{font-family:ui-monospace,Consolas,monospace;font-size:12.4px}
+  pre{background:#0f1720;color:#dfe9e6;border-radius:8px;padding:11px 13px;font-size:12.3px;overflow:auto;line-height:1.6;margin:8px 0}
+  pre.json{background:#f4f7f6;color:#1a2226;border:1px solid var(--line)}
+  code{font-family:ui-monospace,Consolas,monospace}
+  p code,li code,td code{background:#eef2f1;padding:0 3px;border-radius:3px;font-size:12.6px}
+  .cap{color:var(--ink3);font-size:12.6px;margin:4px 0 2px}
+  .callout{border-left:4px solid var(--teal);background:var(--teal-soft);border-radius:0 8px 8px 0;padding:9px 13px;margin:10px 0;font-size:13.6px}
+  .callout.warn{border-left-color:var(--amber);background:var(--amber-soft)}
+  .callout.bad{border-left-color:var(--bad);background:var(--bad-soft)}
+  ul{margin:5px 0;padding-left:22px}li{margin:3px 0}
+  ol{margin:5px 0;padding-left:22px}
+  .legend{color:var(--ink3);font-size:12.5px}
+  .toc{border:1px solid var(--line);border-radius:8px;padding:10px 14px;background:var(--card);font-size:13.4px;column-count:2;column-gap:26px}
+  .toc a{color:var(--ink);text-decoration:none}
+  .toc div{margin:2px 0;break-inside:avoid}
+</style>
+</head>
+<body><div class="wrap">
+
+<h1>AI 值守 · 接口文档</h1>
+<p class="sub">2026-12-01 版，代码口径 <code>e87904e4dc5e</code>（本机与宏视测试 ECS 都是这一枚，H5 标记 <code>2026-12-01 R24</code>）。本版整合同此前四份材料，并改掉两处口径：回包不再附排障编号，坐标只保留 <code>0~1</code> 一种尺度。<b>本文所有报文都是从测试 ECS 现打的原文</b>，未手写、未改键名。</p>
+
+<div class="toc">
+  <div><a href="#s0">0 一共这些口（19+1）</a></div>
+  <div><a href="#s1">1 共同约定</a></div>
+  <div><a href="#s2">2 接口一 · 设置对话</a></div>
+  <div><a href="#s3">3 接口一的报错</a></div>
+  <div><a href="#s4">4 接口二 · 报警识别</a></div>
+  <div><a href="#s5">5 接口二的出参详解</a></div>
+  <div><a href="#s6">6 其余 16 个口（查询/账/页面侧）</a></div>
+  <div><a href="#s7">7 回调与验签</a></div>
+  <div><a href="#s8">8 错误码全表</a></div>
+  <div><a href="#s9">9 字段字典</a></div>
+  <div><a href="#s10">10 限制与量</a></div>
+  <div><a href="#s11">11 联调自测清单</a></div>
+  <div><a href="#s12">12 Go 代码</a></div>
+  <div><a href="#s13">13 本版改动与待你们确认</a></div>
+</div>
+
+<h2 id="s0"><span class="no">0</span>一共这些口（先看这张表）</h2>
+<p>本项目（AI 值守）用得上的口一共 <b>19 个 HTTP 口</b>（18 个带钥匙 + 探活不带）+ <b>1 个我们主动投给你们的回调</b>。逐条都是今天用 <code>qk-eb83e5a5</code> 在 <code>8.136.226.220:8000</code> 现打的，状态码与能不能通都按实测写。这台上的其它流程入口与后台面和本项目无关，本文不列（§0.6 只说它们打不开）。</p>
+<div class="callout"><b>要写的代码只有两处</b>：A 组那两个 POST（<code>/api/ai/intent</code>、<code>/api/ai/recognize</code>），加一个接收回调的 HTTP 服务。B / C 两组是出问题、对账时才用的查询口，可以先不接。D 组是我们那页设置界面自己调的，<b>你们不用实现</b>——列出来是给你们对页面上每一下点对应哪个口。</div>
+<h3>0.1 A 组 · 必接（2 个）</h3>
+<table>
+  <thead><tr><th style="width:210px">方法与路径</th><th>干什么</th><th style="width:64px">花钱</th><th style="width:52px">章节</th></tr></thead>
+  <tbody>
+    <tr><td><code>POST /api/ai/intent</code></td><td>用户说的一句话 → 一条结构化规则（含该反问的地方）</td><td>是</td><td>§2</td></tr>
+    <tr><td><code>POST /api/ai/recognize</code></td><td>一帧抓图 → 一条识别与判定结果</td><td>是</td><td>§4</td></tr>
+  </tbody>
+</table>
+<h3>0.2 B 组 · 结果与任务查询（6 个，不花钱）</h3>
+<table>
+  <thead><tr><th style="width:250px">方法与路径</th><th>干什么</th><th style="width:120px">参数</th><th style="width:52px">章节</th></tr></thead>
+  <tbody>
+    <tr><td><code>GET /api/ai/recognize/{event_id}</code></td><td><b>按你们的 event_id 取整份结果</b>（回调没到就用它）</td><td>路径</td><td>§6.1</td></tr>
+    <tr><td><code>GET /api/ai/tasks/{task_id}</code></td><td>任务档案：状态、时间、<code>usage</code>、回调结果</td><td>路径</td><td>§6.2</td></tr>
+    <tr><td><code>GET /api/ai/tasks</code></td><td>你们家的任务列表（分页 + 按状态/流程筛 + 各状态计数）</td><td><code>type</code> <code>status</code> <code>limit</code> <code>offset</code></td><td>§6.5</td></tr>
+    <tr><td><code>GET /api/ai/tasks/{task_id}/result</code></td><td>只要成品结果，形状与回调体里的 <code>result</code> 同一份算法</td><td>路径</td><td>§6.6</td></tr>
+    <tr><td><code>POST /api/ai/tasks/{task_id}/cancel</code></td><td>撤一条还没跑完的任务（已终态就原样回它的状态）</td><td>路径</td><td>§6.7</td></tr>
+    <tr><td><code>GET /api/ai/queue</code></td><td>现在挤不挤：待跑 / 在跑 / 是否拥塞 / 并发槽位</td><td>无</td><td>§6.3</td></tr>
+  </tbody>
+</table>
+<h3>0.3 C 组 · 你们自己的账与身份（5 个，不花钱）</h3>
+<table>
+  <thead><tr><th style="width:250px">方法与路径</th><th>干什么</th><th style="width:120px">参数</th><th style="width:52px">章节</th></tr></thead>
+  <tbody>
+    <tr><td><code>GET /api/ai/recommend</code></td><td>按场景给一份现成规则起点</td><td><code>?scene=</code></td><td>§6.4</td></tr>
+    <tr><td><code>GET /api/tenant/me</code></td><td>这把钥匙是谁家的 + 全部时间的账（条数、成功率、token、调用次数）</td><td>无</td><td>§6.8</td></tr>
+    <tr><td><code>GET /api/tenant/usage</code></td><td>同一份账，按日期段查</td><td><code>created_from</code> <code>created_to</code></td><td>§6.9</td></tr>
+    <tr><td><code>GET /api/tenant/tasks</code></td><td>你们家的任务列表（精简版，带 <code>flow_name</code> 中文名）</td><td><code>type</code> <code>status</code> <code>created_from</code> <code>created_to</code> <code>limit</code> <code>offset</code></td><td>§6.10</td></tr>
+    <tr><td><code>GET /api/tenant/tasks/{task_id}</code></td><td>一条任务的结论 + <code>result</code>（没有步骤正文）</td><td>路径</td><td>§6.11</td></tr>
+  </tbody>
+</table>
+<h3>0.4 D 组 · 设置页（<code>/h5</code>）自己在调的（5 个）</h3>
+<p>你们把那一屏嵌进 APP 时，这些请求是从客户浏览器里直接发到我方的，你们服务端不参与。<b>要自己画设置页才需要照做</b>，否则只用知道它们存在。</p>
+<table>
+  <thead><tr><th style="width:250px">方法与路径</th><th>干什么</th><th style="width:64px">花钱</th><th style="width:52px">章节</th></tr></thead>
+  <tbody>
+    <tr><td><code>GET /api/ai/sim/scripts</code></td><td>页面开屏拿值域：场景清单、事件清单、区域上限、图片尺寸闸、默认样张</td><td>否</td><td>§6.12</td></tr>
+    <tr><td><code>GET /api/ai/sim/times</code></td><td>按时间段算出「时段内 / 时段外」两个可点的时间戳</td><td>否</td><td>§6.13</td></tr>
+    <tr><td><code>POST /api/upload</code></td><td>客户上传本地图片（multipart，字段名 <code>file</code>）→ <code>file_id</code></td><td>否</td><td>§6.14</td></tr>
+    <tr><td><code>GET /api/upload/{file_id}</code></td><td>把上传件取回来显示（回图片字节，不是 JSON）</td><td>否</td><td>§6.15</td></tr>
+    <tr><td><code>POST /api/ai/regions</code></td><td>让模型看这张上传图给候选检测区域（名称 + 0~1 框）</td><td><b>是</b></td><td>§6.16</td></tr>
+  </tbody>
+</table>
+<h3>0.5 E 组 · 探活与我们投给你们的回调（2 个）</h3>
+<table>
+  <thead><tr><th style="width:250px">地址</th><th>干什么</th><th style="width:52px">章节</th></tr></thead>
+  <tbody>
+    <tr><td><code>GET /healthz</code></td><td>就绪探针，<b>不需要钥匙</b>，实测 <code>{"status":"ok"}</code></td><td>§1</td></tr>
+    <tr><td><code>POST {你们的 callback_url}</code></td><td>任务到终态时把整份结果投到你们给的地址，带 HMAC 签名头</td><td>§7</td></tr>
+  </tbody>
+</table>
+<h3>0.6 这几类路径你们那把钥匙打不开</h3>
+<table>
+  <thead><tr><th style="width:250px">路径</th><th style="width:96px">实测</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td><code>/api/ai/tasks/{id}/steps</code>、<code>/steps/{名}</code>、<code>/events</code>、<code>/api/ai/runtime</code></td><td>HTTP 403</td><td>我方排障用的步骤正文与事件流，不在对接契约里。<b>要读自己家的任务用 §6.2 / §6.5 / §6.6 那三个</b>（403 那句原文就是这么指的）。</td></tr>
+    <tr><td><code>/api/admin/*</code>、<code>/api/flow/*</code>、<code>/api/demo</code></td><td>HTTP 403</td><td>我方后台面，只认后台登录态；租户密钥一律拒。与本项目无关，你们不用碰。</td></tr>
+    <tr><td><code>/docs</code>、<code>/openapi.json</code>、<code>/redoc</code>、<code>/api/health</code>、<code>/api/whoami</code></td><td>HTTP 404</td><td>入口面白名单只放 <code>/api/ai/*</code>、<code>/api/tenant/*</code>、<code>/api/upload*</code>、<code>/h5</code>、<code>/healthz</code>，其余当没有。这台<b>没有机器可读契约</b>可拿。</td></tr>
+  </tbody>
+</table>
+<h3>0.7 五条恒定约定</h3>
+<ul>
+  <li><b>信封</b>：进了业务层的回包恒是 <code>ok</code> / <code>valuetype</code> / <code>data</code> / <code>error</code> / <code>code</code> 五键，判据只看 <code>code</code>。401 / 403 / 404 / 405 是框架那份 <code>{"detail":…}</code>，<b>没有 <code>code</code> 键</b>（§1）。</li>
+  <li><b>鉴权</b>：除 <code>/healthz</code> 外全部要请求头 <code>X-API-Key</code>；<code>/api/upload*</code> 与 <code>/api/ai/regions</code> 也认这把钥匙。</li>
+  <li><b>花钱</b>：<code>/api/ai/intent</code>、<code>/api/ai/recognize</code>、<code>/api/ai/regions</code> 三个口打模型，其余全部只读、不产生调用。</li>
+  <li><b>坐标</b>：全文只有一把尺子 <code>0~1</code>；要像素用出参自带的 <code>pixel_bbox</code> 或 <code>image_width</code> / <code>image_height</code>。</li>
+  <li><b>幂等</b>：只有 <code>event_id</code> 是幂等键，同值只命中第一次那条（§1、§4.6）。</li>
+  <li><b>事件标签不是封闭清单</b>：画面认出什么就发什么，你们想关注什么就写什么，我们只校验写法（汉字每条 ≤12 字、其他文字每条 ≤6 词；一条规则 ≤20 项，§3.2）。</li>
+  <li><b>拼接图（双目 / 三目 / 四目）整张按一张算一次</b>，不拆片：一条报警 = 一次视觉调用（§5.8）。</li>
+</ul>
+<pre class="json">{
+  "ok": true, "valuetype": "json", "error": null, "code": "SUCCESS",
+  "data": { …本接口自己的字段… }
+}</pre>
+
+<h2 id="s1"><span class="no">1</span>共同约定</h2>
+<table>
+  <thead><tr><th style="width:120px">项</th><th>约定</th></tr></thead>
+  <tbody>
+    <tr><td>服务地址</td><td>自测环境 <code>http://8.136.226.220:8000</code>，跑的就是本文对应的构建。<b>这一台是明文 HTTP</b>：钥匙、告警正文、回调体都明文过公网，所以只用来联调形状与链路，<b>不要把生产钥匙拿到这台打</b>。生产域名 + HTTPS 待定，定了以后本文只改这一行。</td></tr>
+    <tr><td>探活</td><td><code>GET /healthz</code> 回 <code>{"status":"ok"}</code>，不需要钥匙。除本文列的 <code>/api/ai/*</code>、<code>/api/tenant/*</code>、<code>/api/upload*</code>、<code>/h5</code>、<code>/healthz</code> 之外的路径一律 404（含 <code>/docs</code>、<code>/openapi.json</code>），所以别指望从这台拿机器可读契约。</td></tr>
+    <tr><td>鉴权</td><td>请求头 <code>X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484</code>。这把是<b>这份文档专用的示例钥匙</b>（挂在「宏视科技」名下，前缀 <code>qk-eb83e5a5</code>），与你们已有的 <code>qk-5e503e42</code> 互不影响，随时能单独吊销这一把；库里只存哈希，明文丢了不找回，直接再发一把。这把钥匙只通本文列的这些口，其余一律 403（§0.6）。没带或带错 → 401，见下一行。</td></tr>
+    <tr><td>信封</td><td><b>进了业务层的回包</b>都是五个键：<code>ok</code> / <code>valuetype</code> / <code>data</code> / <code>error</code> / <code>code</code>。<code>code</code> 恒有值，成功是 <code>SUCCESS</code>；判据一句：<code>code</code> 是 <code>SUCCESS</code> 就按 <code>data.status</code> / <code>data</code> 走，不是就按码兜底。<b><code>error</code> 只在 <code>ok:false</code> 那几条里有值</b>（接口一的业务结论是 <code>ok:true</code> + 非 <code>SUCCESS</code> 的码 + <code>error:null</code>，给人看的那句在 <code>data.reply</code>，见 §2.3）。<b>没进业务层的那几种不是这个形状</b>：没带钥匙或钥匙不对（401）、没权限（403）、方法不对（405）、路径不存在（404）由框架直接答 <code>{"detail":"Invalid or missing API key."}</code>，<b>没有 <code>code</code> 这个键</b>。所以先看 HTTP 码，2xx 才按 <code>code</code> 分支；非 2xx 且拿不到 <code>code</code> 时按 <code>detail</code> 处理。</td></tr>
+    <tr><td>入参写错</td><td>HTTP 400 + <code>code:"FIELD_MISSING"</code>。<b>这一版没有一个 422</b>：必填缺失、类型/形状不对、入参超长、区域块名不在清单里、坐标越界、钟点写法不对——全部落在这一码，<code>error</code> 里点明哪一格、怎么不合约定、当前值多少（原文见 §3.1）。<b>全部拦在登记之前，一次模型都不打</b>。<b>必填格给空串也算没填</b>：<code>message</code>、<code>image_url</code> 传 <code>""</code>、<code>"   "</code>（半角空格）、<code>"　 "</code>（全角空格）都是同一种错——先去掉首尾空白再判。<span class="legend">已知待改：这一段原因句目前恒是中文，<code>lang=en</code> 也不例外（业务句按语言、入参错误句不按，§3.1）。</span></td></tr>
+    <tr><td>幂等</td><td><code>event_id</code> 是幂等键：<b>同值只会命中第一次那一条任务，不会重跑、不会二次计费</b>——实测重推一条已完成的 <b>0.1 秒</b>返回第一次那份结果，重推一条<b>已失败</b>的同样 0.1 秒返回第一次那句失败原因。<b>所以「重推」不等于「重算」</b>：要真的重新识别这一帧（换档位、改了规则或换了图再看一次），请<b>换一个新 <code>event_id</code></b>（如加 <code>:r2</code> 后缀，实测 5.8 秒真的重跑一次）。幂等跟着任务行走，终态任务保留 30 天（§10.2）。<b>不填</b> <code>event_id</code> 则每次都是新事件，重推会重复跑、重复计费。<b>一个已知边界</b>：首次异步、重推时槽位空了走同步，会回已完成的正身而不回回执形状，你们两条解析路都要能接（见 §13）。</td></tr>
+    <tr><td>时延量级</td><td>接口二一条 <b>7~13 秒</b>（本文样例 9.7 秒，低档、单张图）；接口一句均 <b>3~11 秒</b>（本文样例首句 10.6 秒、续句 5.8 秒、确认保存 &lt;1 秒）。这是模型本身的耗时，与拆不拆片无关。按档位的分位见 §4.6。</td></tr>
+    <tr><td>用量出参</td><td><code>data.usage</code> 四个数（本文样例 输入 4,472 / 输出 482 / 命中缓存 0 / 1 次调用），<b>失败时也带</b>（已烧的 token 记真账），只有「还没开跑」的两类出口不带：入参校验就被拒、登记前排队已满被拒。</td></tr>
+    <tr><td>坐标系</td><td>全文只有一种：<code>0~1</code> 归一值，<code>[x1, y1, x2, y2]</code> 左上角 + 右下角。入参越界当场 400，不做「看量级换算」；要像素自己乘宽高，或用出参自带的 <code>pixel_bbox</code>。</td></tr>
+    <tr><td>兜底编号</td><td>成功与常规失败都不带额外字段，回包恒是五键。三种情况例外：大模型主副档都没打通、你们等待超时、供应商网关自己答了 5xx——这时<b>回包会在五键之外多一个顶层 <code>request_id</code> 键</b>（回调那份同样多这一格），给的是供应商侧那个号，方便拿它去查这次调用。<b>它不是契约字段、不需要解析</b>，你们的结构体按「多余键忽略」处理即可；报障时把这个号连同 <code>event_id</code> / <code>session_id</code> 与时间一起发给我们。</td></tr>
+    <tr><td>字符与长度</td><td>统一 UTF-8 JSON；标签最长 12 字 / 6 词，块名最长 12 字，区域名最长 32 字，区域说明最长 200 字，用户一句话 1~200 字。</td></tr>
+  </tbody>
+</table>
+<h2 id="s2"><span class="no">2</span>接口一 · 设置对话</h2>
+<p>一条地址：<code>POST /api/ai/intent</code>。把用户说的一句话变成一条结构化规则，该问的地方抛反问句和候选。这个口<b>不写业务库</b>，保存由你们收口（§2.9）。</p>
+
+<h3>2.1 入参</h3>
+<pre class="json">{
+  "message": "路边停车区有车出现就通知我",   // 必填，1~200 字
+  "session_id": "doc-1201-a",               // 同一段对话不变
+  "current": { …整份规则… },                // 上次回给你的 config 原样带回，见 §2.2
+  "action": "confirm",                      // 可选：confirm 落库 / reset 重新开始
+  "wait_secs": 60,                          // 可选：这轮同步等多久，1~120，默认 60
+  "lang": "cn"                              // 可选，默认 cn，见 §2.8
+}</pre>
+<table>
+  <thead><tr><th style="width:120px">字段</th><th style="width:56px">必填</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td><span class="k">message</span></td><td>是</td><td>用户这句话。1~200 字（去掉首尾空白后算），空串与纯空白都算没填 → 400。</td></tr>
+    <tr><td><span class="k">session_id</span></td><td>建议</td><td>同一段对话保持不变。不传则每次都是全新会话，前一句攒的条件接不上。回包里的 <code>session_id</code> 请以此为准继续带（新会话时是我们生成的）。挂起 3 天没等到回答即过期。</td></tr>
+    <tr><td><span class="k">current</span></td><td>建议</td><td>已保存的配置 + 界面上已画但没说过的检测区域，<b>整格回传</b>，见 §2.2。</td></tr>
+    <tr><td><span class="k">action</span></td><td>否</td><td><code>confirm</code>=把当前这条落库（§2.9）；<code>reset</code>=清空重来，<b>已保存的配置不动</b>；不传=正常对话。<b>带了 <code>action</code> 也要带 <code>message</code></b>：这一格是必填，实测只发 <code>{"session_id":…, "action":"confirm"}</code> 回 HTTP 400 + <code>FIELD_MISSING</code>（「缺少必要字段 message」）。客户点「可以」那一下，<code>message</code> 填「确认」即可（我们同时认 <code>action</code> 和这句话）。</td></tr>
+    <tr><td><span class="k">wait_secs</span></td><td>否</td><td>这一轮最多同步等多久（1~120，默认 60）。超时不报失败：回 <code>status=running</code> + <code>task_id</code>，任务在后台跑完，到终态走回调（§7）。</td></tr>
+    <tr><td><span class="k">lang</span></td><td>否</td><td>见 §2.8，默认 <code>cn</code>；整屏跟随，最长 8 字符。</td></tr>
+  </tbody>
+</table>
+
+<h3>2.2 <code>current</code>：请整格回传</h3>
+<p>每一轮回包都带一份 <code>data.config</code>。你们发下一句时，<b>把这份 config 整格原样放进 <code>current</code></b>，不要只挑几个字段，也不要自己改形状。我们只读 <code>current</code> 这一格判断已攒到哪一步，<b>不回头翻这个会话以前说过什么</b>。</p>
+<ul>
+  <li><b>界面画好的检测区域一定要带上</b>：在 H5 上画的框、你们给客户起的块名，只要没被用户在对话里说过，我们不知道它存在。带上来才能听懂「就这块」「店门口那一片」指的是哪一框，也才能按块设规则（§2.6）。这一格还会进识别结果，<b>是接口二取图那一次确定「框的是哪几块」的唯一途径</b>。</li>
+  <li><b>整格回传，不挑字段</b>：<code>null</code> 和空列表照常带（那表示「客户明确没提」，与我们没算出来是两件事）；<code>focus_events</code> 里每条是对象（<code>label</code> + <code>regions</code>，§2.6）时，<code>regions</code> 里的块名必须对得上 <code>regions</code> 清单里真有的名字，对不上当场 400（§3.1）。</li>
+</ul>
+<div class="callout">你们不用做合并逻辑：回包里的 <code>config</code> 已经是合并完的最新状态，原样带回来即可。</div>
+
+<h3>2.3 回包怎么分支</h3>
+<p><b>这个口的结论全在 <code>code</code> 和 <code>data.status</code> 两格里，HTTP 码只有 200 和 400 两种</b>（未鉴权另有 401，见 §1）。「做不到」「没听清」这类业务结论是<b>正常答完</b>：HTTP 200、<code>ok:true</code>、<code>error:null</code>，由 <code>code</code> 说清是哪一类。所以判据一句：<code>code</code> 是 <code>SUCCESS</code> 就按 <code>data.status</code> 走对话，不是就按码兜底、这一轮没有规则。</p>
+<table>
+  <thead><tr><th style="width:190px">HTTP / <span class="k">code</span></th><th style="width:150px"><span class="k">data.status</span></th><th>含义 / 你们做什么</th></tr></thead>
+  <tbody>
+    <tr><td>200 <code>SUCCESS</code></td><td><code>clarify</code></td><td>信息不全、有歧义，要问客户。<b>把 <code>reply</code> 原样显示，<code>clarify.options</code> 渲染成点选</b>（外语屏另有 <code>options_display</code> 给显示，§2.8），客户的回答当下一句的 <code>message</code>。客户<b>不答这一问、改说别的</b>也行：那一问不算数，本句按新话理解（§2.7）。</td></tr>
+    <tr><td>200 <code>SUCCESS</code></td><td><code>pending_confirm</code></td><td>攒齐了，<code>confirm_text</code> 是「你希望设置为：……」那一句。<b>客户点「可以」再发一句</b>，或带 <code>action:"confirm"</code> 落库（§2.9）。</td></tr>
+    <tr><td>200 <code>SUCCESS</code></td><td><code>saved</code></td><td>本服务已记录该设备的规则配置并输出保存结果，回包含设备标识、生效时段与关注/忽略事件清单；请据此下发/刷新设备侧布防配置，并记录本次配置变更。这一格要当<b>落库信号</b>用（§2.9）。</td></tr>
+    <tr><td>200 <code>SUCCESS</code></td><td><code>running</code></td><td>等待超时（<code>wait_secs</code> 到点），任务还在跑。这一轮没有结果，<b>别重发同一句</b>；拿 <code>task_id</code> 等回调（§7），或按 §6.1 那个口查任务状态。</td></tr>
+    <tr><td>200 <code>NOT_SUPPORTED</code></td><td><code>unsupported</code></td><td>这句话我们做不到（连续行为类），<code>reply</code> 是给客户看的解释；带 <code>alternatives.options</code> 时把候选渲染成按钮让客户挑（§2.7）。</td></tr>
+    <tr><td>200 <code>NEED_MORE_INFO</code></td><td><code>unsupported</code></td><td>追问一轮之后仍然没落上任何事件，<code>reply</code> 是引导话术。这一条<b>不是故障，别按失败告警</b>；把这句显示出来、引导客户再说一句即可。</td></tr>
+    <tr><td>200 <code>MODEL_CALL_FAILED</code> / <code>MODEL_TIMEOUT</code> / <code>PROVIDER_ERROR</code></td><td><code>unsupported</code></td><td>大模型这次没打通。<code>reply</code> 已是给人看的兜底话术；<b>可重推</b>（同 <code>session_id</code>），或按 §8 的兜底建议走。</td></tr>
+    <tr><td>400 <code>FIELD_MISSING</code></td><td>—</td><td>入参形状不对，一次模型都不打；原因在 <code>error</code>，改完再发（§3.1）。</td></tr>
+  </tbody>
+</table>
+<div class="callout warn"><b>与 11-24 那版的差别（要改代码分支）</b>：入参错误以前按框架默认走 422、不支持按 404/409，现在<b>统一成 HTTP 200 + <code>code</code>（业务结论）或 HTTP 400 + <code>FIELD_MISSING</code>（入参错误）</b>；这个口<b>不会再出现 404 / 409 / 422 / 5xx</b>。如果你们已经写了按 HTTP 码分支的代码，改成按 <code>code</code> 分支（§8 那张表）。</div>
+
+<h3>2.4 各状态的原文</h3>
+<p class="legend">下面四段是同一段对话（<code>session_id=doc-1201-a</code>，<code>current</code> 里先带了三块已画好的检测区域），逐字取自测试 ECS 的回包。</p>
+<h4>① 还要问一句（<code>clarify</code>）</h4>
+<pre class="json">{
+ "ok": true, "valuetype": "json", "error": null, "code": "SUCCESS",
+ "data": {
+  "session_id": "doc-1201-a", "task_id": "87da21fc9d0e482e8a24d04db7f77941",
+  "elapsed_ms": 10591, "status": "clarify", "lang": "cn",
+  "reply": "是否需要设置特定时间段？可点选下方选项，或直接输入回答",
+  "config": {
+   "scene": "未提及",
+   "focus_events": [{"label": "车辆出现", "regions": ["路边停车区"]}],
+   "mute_events": [], "mute_abstract": false, "time_range": null,
+   "region": "路边停车区",
+   "regions": [
+    {"name": "路边停车区", "bbox": [0.0, 0.2, 0.5, 0.6]},
+    {"name": "电动车停放区", "bbox": [0.4, 0.7, 1.0, 1.0]},
+    {"name": "店铺门口", "bbox": [0.05, 0.05, 0.4, 0.3]}
+   ]
+  },
+  "clarify": {"question": "是否需要设置特定时间段？可点选下方选项，或直接输入回答",
+              "options": ["全天（每天24小时）", "晚上10点到早上8点"], "options_display": []},
+  "confirm_text": null
+ }
+}</pre>
+<p class="legend">这一屏只有 <code>focus_events</code> 是新的（客户说了第一句），其余是 <code>current</code> 的回填，所以只绑到「路边停车区」这一块；区域清单原样带回，下一句才认得「电动车停放区」。客户答完，两块并进同一条规则，见 ②。</p>
+<h4>② 可以确认了（<code>pending_confirm</code>）</h4>
+<pre class="json">{
+ "ok": true, "valuetype": "json", "error": null, "code": "SUCCESS",
+ "data": {
+  "session_id": "doc-1201-a", "task_id": "87da21fc9d0e482e8a24d04db7f77941",
+  "elapsed_ms": 5751, "status": "pending_confirm", "lang": "cn",
+  "note": "未能识别时间段，已默认全天",
+  "reply": "你希望设置为：00:00~23:59，重点关注：车辆出现，检测区域：路边停车区、电动车停放区。",
+  "config": {
+   "scene": "未提及",
+   "focus_events": [{"label": "车辆出现", "regions": ["路边停车区", "电动车停放区"]}],
+   "mute_events": [], "mute_abstract": false,
+   "time_range": {"start": "00:00", "end": "23:59", "cross_day": false},
+   "region": "路边停车区、电动车停放区",
+   "regions": [ …同上三块，原样带回… ]
+  },
+  "clarify": null,
+  "confirm_text": "你希望设置为：00:00~23:59，重点关注：车辆出现，检测区域：路边停车区、电动车停放区。"
+ }
+}</pre>
+<p class="legend">这一句把第二个区域并进了同一条关注事件（客户说的是一件叠加的事）。客户回「可以」或直接发 <code>action:"confirm"</code> 才落库。带 <code>note</code> 时请一并显示给客户（这里是客户那句「有车也要通知我」没带时间，我们按全天兜）。</p>
+<h4>③ 已落库（<code>saved</code>）</h4>
+<pre class="json">{
+ "ok": true, "valuetype": "json", "error": null, "code": "SUCCESS",
+ "data": {
+  "session_id": "doc-1201-a", "task_id": "87da21fc9d0e482e8a24d04db7f77941",
+  "elapsed_ms": 614, "status": "saved", "lang": "cn",
+  "note": "未能识别时间段，已默认全天",
+  "reply": "已保存你的告警配置。",
+  "config": { …与 ② 同一份规则… }, "clarify": null,
+  "confirm_text": "你希望设置为：00:00~23:59，重点关注：车辆出现，检测区域：路边停车区、电动车停放区。"
+ }
+}</pre>
+<div class="callout warn"><b>确认屏会重跑一轮判定。</b>客户答「可以」之后不是直接落库：我们用攒好的配置重新走一遍理解，再把结果写进这一条。<b>如果这一轮出不了规则</b>（改口、说法对不上），回包不是 <code>saved</code>，而是一句给客户的话加一个非 <code>SUCCESS</code> 的 <code>code</code>——规则没存、会话也没断，你们把 <code>reply</code> 显示出来即可，别当接口失败去重试。</div>
+<h4>④ 做不到（HTTP 200 + <code>NOT_SUPPORTED</code>）</h4>
+<pre class="json">{
+ "ok": true, "valuetype": "json", "error": null, "code": "NOT_SUPPORTED",
+ "data": {
+  "session_id": "doc-1201-b", "elapsed_ms": 8770, "status": "unsupported", "lang": "cn",
+  "reply": "徘徊超过十分钟需要连续跟踪人员轨迹和时长，当前只能识别画面中出现的对象或事件；建议改为有人出现在画面中时提醒。最接近、而且能设上的有这几个：「人员出现」、「人员进入」（差在连续行为要跟踪这一层）。",
+  "config": {"scene": "未提及", "focus_events": [], "mute_events": [], "mute_abstract": false, "time_range": null, "region": null},
+  "clarify": null, "confirm_text": null,
+  "alternatives": {"note": "最接近、而且能设上的有这几个：「人员出现」、「人员进入」（差在连续行为要跟踪这一层）。",
+                   "options": ["人员出现", "人员进入"], "options_display": []}
+ }
+}</pre>
+<p class="legend">这条 <code>reply</code> 是给客户看的原文，<b>只说「这件事现在做不到」和「可以改成什么」，不带内部术语、不写接口编号</b>。客户点了候选里的某一项，你们把那一词拼成一句发回来（如「有人出现提醒我」）就是正常流程。<code>alternatives.options</code> 是「最接近、而且真能设上」的候选，<b>只从客户已经圈好的块里挑</b>。<code>code</code> 若是 <code>NEED_MORE_INFO</code>，<code>reply</code> 会是一句开放引导（如「还没听出你要盯哪一类事件。常见的是这些：人员进入、车辆出现……」并带 <code>clarify.options</code>）——这一条按引导显示即可。</p>
+
+<h3>2.5 回包里的 <code>config</code></h3>
+<table>
+  <thead><tr><th style="width:190px">格</th><th>是什么</th></tr></thead>
+  <tbody>
+    <tr><td><span class="k">focus_events</span> / <span class="k">mute_events</span></td><td>重点关注 / 忽略的事件。<b>每条可以是裸字符串，也可以是对象</b>，见 §2.6。入参两种形式都收（数组，或逗号分隔的字符串），<b>回包统一给列表</b>。</td></tr>
+    <tr><td><span class="k">time_range</span></td><td>生效时段（<code>start</code> / <code>end</code> / <code>cross_day</code>）。<b>只有一格</b>：一句话提到多个时段时取首个，其余按「一句配置一件事」丢掉，并把整句原文显示给客户；要多个时段请分几次配（§13）。</td></tr>
+    <tr><td><span class="k">region</span> / <span class="k">regions</span></td><td>检测区域。客户这句话说的区域名（<code>region</code>，多块以顿号连成一句），和画面上画好的<b>全部</b>候选区域清单（<code>regions</code>，含名字和框）。<b>只有用户说过/画过才有值</b>——不会因为画面里有个店面就自动填「店铺」，没提就是 <code>null</code>。接口二取图那一次也要带（§4.2），否则这一帧分不出框内框外。<b>块名是按块筛规则的键，两块同名只认第一块</b>，这种报文我们会在 <code>note</code> 里说一声（§9.1），不做拒收。</td></tr>
+    <tr><td><span class="k">watch_objects</span></td><td>客户点名要盯的对象（如「白色的狗」「穿红衣服的人」），字符串数组，最多 20 条、每条 ≤12 字 / 6 词。</td></tr>
+    <tr><td><span class="k">scene</span> / <span class="k">mute_abstract</span></td><td>场景（没提就是「未提及」，不影响识别）；「太笼统的先都别报」这个开关。</td></tr>
+    <tr><td><span class="k">regions</span> 里没写 <code>name</code></td><td>我们按数组顺序补成「区域1、区域2…」再回给你（§5.2）。块名要拿去对 <code>focus_events[].regions</code>，所以建议界面侧就把名字带上。</td></tr>
+  </tbody>
+</table>
+
+<h3>2.6 事件可以按检测区域分别设</h3>
+<p>一条规则只说「关注什么」时，作用于整张图；要<b>只在这几块里关注</b>，用对象形式点名块名。</p>
+<pre class="json">"focus_events": [
+  {"label": "人员出现", "regions": ["店门口"]},
+  {"label": "车辆出现", "regions": []}
+]</pre>
+<table>
+  <thead><tr><th style="width:230px">写法</th><th>含义</th></tr></thead>
+  <tbody>
+    <tr><td><code>"人员出现"</code></td><td>裸字符串 = 这条不分区域，整张图都算（与旧版逐字兼容）。</td></tr>
+    <tr><td><code>{"label":…,"regions":[块名]}</code></td><td><code>regions</code> 给了块名 → 只有目标落进这几块才算命中；<code>regions</code> 留空数组 = 同样不分区域。<b>块名必须是同一份 <code>config.regions</code> 里真有的名字</b>，对不上当场 400（§3.1）。</td></tr>
+  </tbody>
+</table>
+<p>用户一句话能不能落成这种绑定，取决于界面上有没有画好区域（逐条已实测）：</p>
+<table>
+  <thead><tr><th style="width:220px">界面上</th><th style="width:250px">一句话</th><th>落库形态</th></tr></thead>
+  <tbody>
+    <tr><td>已框 A、B 两区</td><td>「A 有人提醒，B 有狗提醒」</td><td>两条对象规则，各绑自己那块</td></tr>
+    <tr><td>已框 A、B 两区</td><td>「有人提醒」</td><td>一条裸字符串（不绑区域，整图都算）</td></tr>
+    <tr><td>一个区都没框</td><td>「门口有人提醒」</td><td>先反问画哪一块（§2.7）</td></tr>
+    <tr><td>已框 A、B 两区</td><td>「C 区有人提醒」</td><td>只问「C 区是哪一块」，给候选，不硬塞给 A</td></tr>
+    <tr><td>已框 A、B 两区</td><td>「这块有人提醒」</td><td>只问「这块是哪一块」，给候选，不默认第一块</td></tr>
+    <tr><td>已框 A、B、C 三区</td><td>「门口那块有人」且撞上「店门口」「大门口」两块</td><td>问「你说的是哪一块？」候选只有这两块，<b>不默认取第一块</b>；客户点一下即可</td></tr>
+  </tbody>
+</table>
+<p class="legend">这块绑到哪些区域，在接口二里逐目标可查（<code>targets[].in_region_names</code>、<code>region_check.events_by_block</code>、<code>rule_regions</code>，§5.3）。<b>要生效必须这次请求也带 <code>config.regions</code></b>，接口二不跨请求存区域。</p>
+
+<h3>2.7 客户说的话怎么落</h3>
+<ul>
+  <li><b>「就这块」</b>（已圈区域）→ 把客户圈的每一块都设为重点关注。</li>
+  <li><b>「有人经过不算」</b>（已圈区域）→ 客户说的「有人经过」和清单里的「人员出现」是同一件事，按语义对到<b>那个规范词</b>上忽略掉，并写明是哪一块。忽略词落库前按客户说法反查规范词，落下的永远是规范词本身。</li>
+  <li><b>「刚才那条取消」</b>→ 先复述一遍是哪条，等客户回「是」才改。</li>
+  <li><b>改好了、客户又说「不对」</b>→ 回到可编辑状态，已设的保留，不整份清空。</li>
+  <li><b>客户自己圈了区域，又说了一个对不上的名字</b>（圈了「门口」「车道」，却说「快递区」）→ 我们认得出那是另一个功能区，但画面上没这一框，<b>反问「你说的是哪一块？」时只给那两个真名字</b>，不会凭空造一个「快递区」让客户选。</li>
+  <li><b>「这句话指的就是刚才说的XX」</b>（指着回包问，不是要改设置）→ 只答不存。答案按<b>回包自己那一份规则</b>解释，不靠会话历史（续聊会走缓存、看不到历史，靠历史必错）；只引用回包里真有的区域名，对不上就不硬指；这一问不改设置、不落库，回包带一句「这一条规则没改动，设置里还是刚才那些」，原规则原样回给你。</li>
+  <li><b>客户一直不答、改说别的</b>（问了「门口还是里面」，客户却说「有人出现算异常」）→ 那一问不算数，本句按新话理解（事件照收、<b>区域留空</b>），下一屏再问一次区域，客户可以圈图给、也可以直接说块名。</li>
+  <li><b>客户乱回</b>（答非所问、只回一个「?」、说了半句）→ 回 <code>status=clarify</code>，<code>reply</code> 是把问题重述一遍的那句原文，<code>clarify.options</code> 是候选答案。你们照常显示、把客户回答原样再发一句即可，<b>不需要自己识别这是不是乱回</b>。</li>
+  <li><b>一句里说了好几件事</b> → 只处理第一件，回包 <code>note</code> 会说清只落了哪一件；要一次改多项请分几句说。</li>
+  <li><b>问的是不相干的事</b>（如「这图里有什么」）→ 同样回一句 clarify 把话题带回设置；<b>不会把这句当配置指令执行</b>，所以也不会误改规则。</li>
+</ul>
+
+<h3>2.8 外语屏</h3>
+<p>传 <code>lang</code>（如 <code>en</code>、<code>ja</code>、<code>ar</code>、<code>th</code>），<b>整屏都跟着这一门语言</b>：给客户看的话、反问句与候选、确认句、保存回执、做不到的解释。语言码用常见写法即可，最长 8 字符；写法不在我们认的表里时按 <code>cn</code> 出，不报错、也不会出半句中文半句英文，同时回包带一个 <code>note</code> 说明这一档没实测过。</p>
+<p>三种情况是设计好的中英混排，不是漏翻（已按你们 11-27 的批注逐条收口）：</p>
+<ul>
+  <li><b>候选按钮的存储值不变</b>：<code>clarify.options</code> 仍是规范值（如时段 <code>全天（每天24小时）</code>），显示用的译文在 <code>clarify.options_display</code>，<b>两栏一一对应</b>。<code>options_display</code> 为空数组 = 这一档语言的候选和存值一致（中文屏就是这个形状，见 §2.4 ①）。</li>
+  <li><b>你们存进去的自造名原样回显</b>：区域块名、客户自定义的事件标签是我们没见过的名字，按客户说法原样回显（英文屏里的「仓库门口」不会被翻成 <code>warehouse entrance</code>）。<b>要整屏干净，建议你们在 H5 上让客户按当前语言填块名。</b></li>
+  <li><b>客户那句原话不动</b>，确认句里用引号原样引（改了就不是他说的需求了）。</li>
+</ul>
+<p>外语屏要显示给客户的规范词（场景名、事件清单词）在回包多一个 <code>display</code> 分组（逐字段，<b>原字段仍是规范值，照常存和回传</b>）：</p>
+<pre class="json">// lang=en，客户说「店铺门口有人出现提醒我」，图上已圈三块（块名是中文自造名）
+"config": { …规范值原样，focus_events: [{"label": "人员出现", "regions": ["店铺门口"]}] … },
+"clarify": {"question": "Do you want a specific time window? Pick one of the options below, or answer in one sentence.",
+            "options": ["全天（每天24小时）", "晚上10点到早上8点"],
+            "options_display": ["All day (24 hours)", "10 PM to 8 AM"]},
+"display": {"scene": "Shop / Store", "focus_events": ["Person detected"]}</pre>
+<p class="legend">这是同一段对话的真回包：客户用英文说，事件仍落规范值「人员出现」并绑到中文块名那一块，反问句与候选显示值出英文。<code>display</code> 里只出这次有值的字段，所以「店铺门口」这个自造名不在 <code>display</code> 里——它原样在 <code>config</code> 里回显。整屏已实测：中、英、日、韩、俄、阿拉伯、法、西、德、葡（24 个客户场景 × 10 屏，按客户话术口径达标率 96.2%）。识别接口侧的语言口径见 §5.7。</p>
+
+<h3>2.9 保存由你们收口</h3>
+<ul>
+  <li>接口一只回结构，<b>不写业务库</b>；写库时机是收到 <code>status=saved</code>，<b>保存那一格的判据 = 状态 <code>saved</code></b>，不要按 <code>reply</code> 含「已保存」判。</li>
+  <li>客户要改已经存好的规则：直接说新话即可，我们读你们回传的 <code>current</code> 做增量（只改说到的那几项），<b>不用先调一个「清空」接口</b>。<code>action="reset"</code> 只清会话里已攒的待保存配置，<b>已保存的配置不动</b>，清完接着从当前这一句重新问。</li>
+  <li>一轮对话最多反问 <b>6 轮</b>；到上限就把已攒下的信息落成一条规则，<b>不会把会话弄丢</b>。</li>
+  <li>挂起 <b>3 天</b>没等到回话即过期，客户再说同一句是新会话。</li>
+  <li>保存后配置存在你们那边；接口二每次调用带这份规则（§4.2）。要按设备号查历史设置，走你们自己的存储。</li>
+</ul>
+
+<h3>2.10 接口一的错误码</h3>
+<table>
+  <thead><tr><th style="width:66px">HTTP</th><th style="width:150px"><span class="k">code</span></th><th>什么情况</th></tr></thead>
+  <tbody>
+    <tr><td>200</td><td><code>SUCCESS</code></td><td>常规对话（<code>clarify</code> / <code>pending_confirm</code> / <code>saved</code> / <code>running</code>），按 <code>data.status</code> 走。</td></tr>
+    <tr><td>200</td><td><code>NOT_SUPPORTED</code> / <code>NEED_MORE_INFO</code></td><td>这句做不到 / 追问一轮仍没落上事件。<b>不是故障</b>，按 §2.4 ④ 那段话术显示给客户。</td></tr>
+    <tr><td>200</td><td><code>MODEL_CALL_FAILED</code> / <code>MODEL_TIMEOUT</code> / <code>PROVIDER_ERROR</code></td><td>大模型这次没打通。<code>reply</code> 已是兜底话术；同 <code>session_id</code> 可重推。</td></tr>
+    <tr><td>400</td><td><code>FIELD_MISSING</code></td><td>入参不对（必填缺失、超 200 字、坐标越界、块名不在清单、区域超 8 块…）。一次模型都不打，改完再发（§3.1）。</td></tr>
+    <tr><td>401</td><td>—（非信封）</td><td>没带钥匙或钥匙不对，回 <code>{"detail":"Invalid or missing API key."}</code>。</td></tr>
+  </tbody>
+</table>
+
+<h2 id="s3"><span class="no">3</span>接口一的报错原文</h2>
+<h3>3.1 入参不对：HTTP 400 + <code>FIELD_MISSING</code></h3>
+<p>这一类<b>不进流程、一次模型都不打</b>，五条真原文（同一把钥匙、同一台机器）：</p>
+<pre class="json">// message 传空串
+{"ok": false, "valuetype": "json", "data": null,
+ "error": "入参不符合约定：字段 message 不能为空", "code": "FIELD_MISSING"}
+
+// message 超过 200 字（本次 242 字）
+{"ok": false, "valuetype": "json", "data": null,
+ "error": "入参不符合约定：字段 message 超过 200 字上限（本次 242 字）", "code": "FIELD_MISSING"}
+
+// current.focus_events 里的块名不在 current.regions 清单里
+{"ok": false, "valuetype": "json", "data": null,
+ "error": "入参不符合约定：字段 current 不合约定（config.focus_events[0].regions 里的「店门口」在 config.regions 里没有这块；要么用已圈的那几块的名字，要么把 regions 整格去掉（去掉就是全局规则））",
+ "code": "FIELD_MISSING"}
+
+// current.regions[].bbox 用了像素值，不是 0~1
+{"ok": false, "valuetype": "json", "data": null,
+ "error": "入参不符合约定：字段 current.regions.0.bbox 不合约定（regions[].bbox 要的是 [x1, y1, x2, y2] 四个数、x1&lt;x2 且 y1&lt;y2，每个数都在 0~1（按整张图归一化，左上角为原点），实为 [0.0, 0.0, 1400.0, 1000.0]）",
+ "code": "FIELD_MISSING"}
+
+// 接口二：档位写法不在三档里
+{"ok": false, "valuetype": "json", "data": null,
+ "error": "入参不符合约定：字段 model_tier 只能填 high / mid / low（本次 'top'）", "code": "FIELD_MISSING"}</pre>
+<div class="callout">每一句都点明<b>哪一格、要什么形状、实给了什么</b>，照着改就能过；不会出现只给一个字段名、要你们回去翻代码那种。<b>这条路上没有 422</b>：11-24 那版文档写的「HTTP 422 + <code>RULE_*</code> 码」已经收进这一格（原因文字保留，状态码与 <code>code</code> 变了）。</div>
+<div class="callout warn"><b>一处我们没做到位</b>：这一层的文案<b>不跟 <code>lang</code></b>——同一份入参加 <code>lang=en</code>，实测回的还是上面那句中文（而接口本身的成功屏是干净的英文）。这条列在 §13.3 由我们改，改完只影响这一层文案的语言，形状不动，你们不用改代码。</div>
+
+<h3>3.2 一个不报错的边界，请按文字处理</h3>
+<p>一条规则里的关注/忽略<b>事件条数超过 20</b> 时，实测<b>不当场拒</b>：回 200 正常进对话，落库的那一条只保留前 20 项，回包不带提示。你们界面上自己收口（我们这份 H5 那一排事件行由服务端下发的清单渲染、没有自由添写入口，天然到不了 20 条；若你们那一页允许客户自己写事件名，请在提交前按 20 条拦）。这一条也列在 §13.3 待我们改成「超出即报」或「截断并带 <code>note</code>」——<b>在那之前请按 20 条上限自己校验</b>。</p>
+<h2 id="s4"><span class="no">4</span>接口二 · 报警识别</h2>
+<p>一条地址：<code>POST /api/ai/recognize</code>。推一帧抓图 + 那份规则，拿回「看到了什么 / 命中哪条 / 建议不建议推」。</p>
+
+<h3>4.1 入参</h3>
+<pre class="json">{
+  "image_url": "https://…/xxx.jpeg",        // 必填：抓图地址（也可传 data:image/…;base64,…）
+  "event_id": "alarm-2026-12-01-0007",      // 强烈建议：幂等键，也是回查键
+  "device_id": "94036568",
+  "captured_at": "2026-12-01T09:00:00+08:00", // 拍摄时刻（带时区），用于判「在不在时段内」
+  "config": { …接口一存下来的那份规则… },   // 见 §4.2
+  "callback_url": "https://…/alarm-cb",     // 给了就走异步（见 §4.3）
+  "wait_secs": 90,                          // 0~300，默认 90；给了 callback_url 这一格忽略
+  "model_tier": "low",                      // 可选：high / mid / low，见 §4.6
+  "lang": "cn",                             // 可选，见 §5.7
+  "frame_layout": {"rows": 1, "cols": 1}    // 可选：今天起只回显、不切图（见 §5.8）
+}</pre>
+<table>
+  <thead><tr><th style="width:130px">字段</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td><span class="k">image_url</span></td><td><b>唯一必填</b>（空串、纯空白算没填 → 400）。单张 ≤8 MB。由<b>我方下载后转 base64 内联</b>送模型，所以内网端点（<code>oss-cn-xxx-internal</code>）也可用，前提是部署所在与 bucket 同地域。<b>有效期要够我们取图</b>：预签名 60 分钟够用。取不到就是 <code>IMAGE_UNAVAILABLE</code>（预签名过期、防盗链、跨地域内网不可达都算这一类），<b>不会报成模型调用失败，也不会静默重试</b>（§4.8）。</td></tr>
+    <tr><td><span class="k">event_id</span></td><td>幂等键 + 回查键，强烈建议填。<b>同值重推拿到的是同一条任务</b>：实测重推一条已完成的任务 <b>0.1 秒</b>返回第一次那份结果（<code>data.elapsed_ms=4</code>，用量仍是第一次那笔），<b>不再打一次模型、不再计费</b>。所以<b>「重推」不是「重算」</b>——要真的重新识别这一帧（换档位、改规则再看一次），请<b>换一个新 <code>event_id</code></b>（如加 <code>:r2</code> 后缀）。<b>不填</b>则每次都是新事件（我们生成内部键），重推会重复跑一次、重复计费，所以请按你们告警流水号填。幂等跟着任务行走：终态任务保留 30 天（§10.2），期内怎么重推都是那一条。</td></tr>
+    <tr><td><span class="k">device_id</span></td><td>设备号，只透传回显，不参与判定。</td></tr>
+    <tr><td><span class="k">captured_at</span></td><td>拍摄时刻，<b>带时区</b>，如 <code>2026-12-01T09:00:00+08:00</code> 或 <code>2026-12-01T01:00:00Z</code>。<b>只用来判「在不在值守时段内」</b>（§5.6），不参与识别，也不用来核对图片水印时间。</td></tr>
+    <tr><td><span class="k">config</span></td><td>这条报警适用的那份规则，<b>请整份带上</b>，见 §4.2。不带 = 用默认（全天、无关注/勿扰、无区域），此时 <code>time_in_range</code> 回 <code>null</code>（§5.6）。</td></tr>
+    <tr><td><span class="k">callback_url</span> / <span class="k">wait_secs</span></td><td>决定这次是同步还是异步，见 §4.3。</td></tr>
+    <tr><td><span class="k">model_tier</span></td><td>这一次用哪一档，由你们按自己的业务定：<code>high/mid/low</code> 各对应我们这一版钉好的一档模型（出参 <code>model</code> 回实际用的那一档模型名）；<b>不传 = 用我们默认的视觉档</b>。大小写和首尾空白我们抹平（<code>"HIGH"</code> 与 <code>"high"</code> 同义），真拼错（如 <code>top</code>）才 400（§3.1 第 5 条）。<b>三档谁跑实时链路我们不做判断，也不会按档位改任何判定口径。</b></td></tr>
+    <tr><td><span class="k">lang</span></td><td>见 §5.7，24 个语言码，默认中文。</td></tr>
+    <tr><td><span class="k">frame_layout</span></td><td><b>今天起不参与处理</b>（§5.8）：照收、原样存进任务行供排障，但不据此切图，也不再因 <code>rows×cols</code> 超上限而拒单。</td></tr>
+  </tbody>
+</table>
+
+<h3>4.2 那份规则（<code>config</code>）随每条推</h3>
+<p>接口一每轮回给你的那份 <code>config</code>，<b>存你们那边</b>；推报警时把<b>这台设备那份</b>放进 <code>config</code>。</p>
+<div class="callout">整份规则随每条推送，<b>你们不需要维护缓存</b>：改了立刻生效，你们重启扩容、我们换机器都不影响，每台设备一份、互不串。代价是一条请求 1 KB 上下（本文样例那份 844 字节，已是 20 条事件 + 8 块区域的上限形状）。</div>
+<p>各格什么含义见 §2.5，形状相同。<b>两处注意</b>：</p>
+<ul>
+  <li><b>整格不传 = 用默认</b>（全天、无关注、无勿扰、无区域）；<b>传了但不写某格</b>（如 <code>config</code> 只有 <code>focus_events</code>）时，缺的格也走同一份默认，不会沿用上一条报警的。所以请按设备把整份带上。</li>
+  <li><b>要「框内才算」这一层生效，必须带 <code>regions</code></b>（接口二不跨请求存区域）。带齐之后回包多出 <code>targets[].in_region</code> / <code>in_region_names</code>、<code>events_in_region</code> / <code>events_outside_region</code>、<code>region_check</code> 这一组；不带就没有这几格（§5.2、§5.3）。</li>
+</ul>
+
+<h3>4.3 同步、异步、超时转异步</h3>
+<p><b>给不给 <code>callback_url</code> 决定了这个请求会不会等结果</b>：给了就一定只登记、立即回执（此时 <code>wait_secs</code> 忽略）；不给才在这条连接里等，最长 <code>wait_secs</code> 秒。</p>
+<table>
+  <thead><tr><th style="width:250px">入参</th><th>回包</th></tr></thead>
+  <tbody>
+    <tr><td>带 <code>callback_url</code><br>或 <code>wait_secs: 0</code></td><td><b>HTTP 200</b> + 回执（<code>data.async=true</code>，含 <code>task_id</code> / <code>status</code> / <code>event_id</code> / <code>accepted_at</code> / <code>result_url</code> / 排队三格）。识别约 10 秒后，结果<b>推到 <code>callback_url</code></b>（§7），也可按 <code>event_id</code> 查（§6.1）。<b>这条路上没有同步结果，所以别在回执里找 <code>detected_events</code>。</b>回执本身不含 <code>usage</code>（还没开跑、账没发生），用量看终态那两条出口。</td></tr>
+    <tr><td>不带 <code>callback_url</code>、<code>wait_secs</code> &gt; 0</td><td>跑完就<b>直接回完整结果</b>（§5）。等不到（默认 90 秒）也回 HTTP 200，<code>data.async=true</code> + 一句 <code>message</code> 指向 <code>/api/ai/tasks/{task_id}</code>——任务仍在跑，<b>这一条不会走回调</b>（登记时没带回调地址），只能查。<b>别重推</b>（同 <code>event_id</code> 的重推命中同一任务，但也不会给你第二个结果）。</td></tr>
+  </tbody>
+</table>
+<p class="legend">超时那一格在 300 秒之内几乎碰不到（一条 8~13 秒）。两件事要记住：<b>带回调的推送不会有同步结果</b>；<b>同步等超时的那一条不会补发回调</b>。所以生产建议：要回调就每条都带 <code>callback_url</code>，同时留一条按 <code>event_id</code> 的补偿查询（§11 第 13 项）。</p>
+<h4>异步回执原文（带 <code>callback_url</code>，HTTP 200，实测 0.1 秒返回）</h4>
+<pre class="json">{"ok": true, "valuetype": "json", "error": null, "code": "SUCCESS",
+ "data": {"task_id": "002f1f3a95eb485c8ccb3db6cb171446", "status": "pending", "async": true,
+          "event_id": "doc-1201-rtcb", "accepted_at": "2026-12-01T04:14:03",
+          "result_url": "/api/ai/recognize/doc-1201-rtcb",
+          "queue_pending": 2, "queue_running": 0, "throttle": false}}</pre>
+<h4>同步等到超时的原文（不带 <code>callback_url</code>，本次把 <code>wait_secs</code> 压到 1 秒逼出来的）</h4>
+<pre class="json">{"ok": true, "valuetype": "json", "error": null, "code": "SUCCESS",
+ "data": {"task_id": "ccad209144a74e7195bf73f894bf7276", "status": "running", "async": true,
+          "message": "识别未在 1s 内完成，可轮询 /api/ai/tasks/ccad209144a74e7195bf73f894bf7276",
+          "queue_pending": 0, "queue_running": 1, "throttle": false}}</pre>
+<p class="legend"><b>这两份不是同一套键，都按 <code>data.async=true</code> 判「没结果」</b>：立即回执那一份 <b>9 格</b>（多 <code>event_id</code> / <code>accepted_at</code> / <code>result_url</code>，<code>status</code> 是 <code>pending</code>）；等超时那一份 <b>7 格</b>（多一句 <code>message</code>、<b>没有</b> <code>event_id</code> 与 <code>result_url</code>，<code>status</code> 是 <code>running</code>）。两份都<b>不带 <code>usage</code></b>。<code>message</code> 里那个链接指向任务行（§6.2，只有状态与用量、没有识别正身），<b>要结果仍按 <code>event_id</code> 走 §6.1</b>，所以请自己留住那次推送用的 <code>event_id</code>。</p>
+<p class="legend">HTTP 状态码是 <b>200</b>，不是 202——别按状态码判回执。<b>一个已知边界</b>：首次走异步、之后拿<b>同一个 <code>event_id</code></b> 再推一次且给了足额的 <code>wait_secs</code>，任务已终态时回的是<b>已完成的正身</b>（完整结果）而不是回执形状。你们两条解析路都要能接，别拿回执的键集去校验正身（§13）。</p>
+
+<h3>4.4 同步结果原文</h3>
+<p class="legend">一条 2048×1365 的真图（双拼：左店门口、右路边），<code>config</code> 里配了两条关注（一条绑「店门口」、一条全局）、一个盯查对象「狗」、全天时段，<code>wait_secs:120</code>。<b>逐字取自测试 ECS 回包</b>（耗时 9.7 秒）。</p>
+<pre class="json">{
+ "ok": true, "valuetype": "json", "error": null, "code": "SUCCESS",
+ "data": {
+  "event_id": "doc-1201-rec-1", "device_id": "94036568",
+  "captured_at": "2026-11-30T17:20:00+08:00",
+  "task_id": "ce5cc8d9f5484c8baeedfddc015da2d5",
+  "scene": "其他", "has_valuable_target": true,
+  "detected_events": ["人员出现", "宠物出现", "人宠互动"],
+  "focus_hit": ["宠物出现"], "mute_hit": [],
+  "targets": [
+   {"base": "人", "label": "长发女子", "base_code": "Person", "confidence": 0.99,
+    "bbox": [0.45, 0.38, 0.73, 0.79], "pixel_bbox": [922, 519, 1495, 1078],
+    "in_region": true, "in_region_names": ["路边"]},
+   {"base": "宠", "label": "金毛犬", "base_code": "Pet", "confidence": 0.99,
+    "bbox": [0.22, 0.42, 0.57, 0.88], "pixel_bbox": [451, 573, 1167, 1201],
+    "in_region": true, "in_region_names": ["店门口"]}
+  ],
+  "events_in_region": ["人员出现", "宠物出现", "人宠互动"],
+  "events_outside_region": [],
+  "region_check": {
+   "names": ["店门口", "路边"], "blocks": 2, "targets_in": 2, "targets_out": 0, "all_outside": false,
+   "events_in": ["人员出现", "宠物出现", "人宠互动"], "events_out": [], "events_unknown": [],
+   "events_by_block": {"路边": ["人员出现", "人宠互动"], "店门口": ["宠物出现", "人宠互动"]},
+   "rule_regions": {"focus": {"人员出现": "outside"}, "mute": {}}
+  },
+  "watch_targets": [
+   {"name": "狗", "targets": [{"base": "宠", "label": "金毛犬", "base_code": "Pet",
+                               "confidence": 0.99, "bbox": [0.22, 0.42, 0.57, 0.88]}]}
+  ],
+  "standard_events": ["人员出现", "宠物出现"],
+  "custom_events": ["人宠互动"],
+  "measured_size": [2048, 1365], "image_width": 2048, "image_height": 1365,
+  "summary": "画面显示一名女子在沙滩上与一只金毛犬进行握手互动。",
+  "rationale": "识别到一名坐在地上的女性和一只佩戴胸背带的金毛犬，两者正在进行肢体接触（握手），属于有效的人员与宠物目标。",
+  "business_reason": "命中重点关注事件：人员出现、宠物出现；有关注项的目标都落在它设定的检测区域之外，已按该条规则不计入；区域内外：框内 2 个、框外 0 个",
+  "time_in_range": true, "suggest_alarm": true,
+  "model": "qwen3.8-flash",
+  "usage": {"tokens_prompt": 4472, "tokens_completion": 482, "tokens_cached": 0, "llm_calls": 1},
+  "elapsed_ms": 9676, "queue_pending": 0, "queue_running": 0, "throttle": false
+ }
+}</pre>
+<p class="legend">这份样例正好把两件事演出来了：「人员出现」命中了关注，但那条规则绑的是「店门口」，而目标在「路边」，于是<b>不计入 <code>focus_hit</code></b>（<code>rule_regions.focus</code> 写 <code>outside</code>），最终 <code>focus_hit</code> 只有「宠物出现」，<code>business_reason</code> 也说了原因（§5.3）。</p>
+<h4>不带 <code>config</code> 时长什么样</h4>
+<p class="legend">同一张图、<code>config</code> 整格省略（HTTP 200、<code>code:SUCCESS</code>，耗时 6.7 秒）。差别都在这几处，你们解析时要能接「这几格不存在」：</p>
+<pre class="json">{"event_id": "doc-1201-nocfg", "captured_at": "2026-12-01T09:00:00+08:00",
+ "scene": "其他", "has_valuable_target": true,
+ "detected_events": ["人员出现", "宠物出现", "人宠互动"],
+ "focus_hit": [], "mute_hit": [],
+ "targets": [ {"base": "人", "label": "长发女子", "base_code": "Person", "confidence": 0.99,
+               "bbox": [0.45, 0.38, 0.73, 0.79], "pixel_bbox": [922, 519, 1495, 1078]} ],
+ "standard_events": ["人员出现", "宠物出现"], "custom_events": ["人宠互动"],
+ "measured_size": [2048, 1365], "image_width": 2048, "image_height": 1365,
+ "business_reason": "未配置关注事件，画面存在有效目标",
+ "time_in_range": null, "suggest_alarm": true, "model": "qwen3.8-flash"}
+// 没有 in_region / in_region_names，没有 events_in_region / events_outside_region，
+// 没有 region_check，没有 watch_targets，也没有 display —— 都是「没配就不出这一格」。</pre>
+
+<h3>4.5 耗时与量</h3>
+<p>同图同规则各 30 次，只换档（11-28 实测，P50 / P90，单位秒）：</p>
+<table>
+  <thead><tr><th style="width:150px">档位</th><th style="width:130px">模型名</th><th style="width:130px">P50 / P90</th><th>P95 以内</th></tr></thead>
+  <tbody>
+    <tr><td><code>low</code></td><td>qwen3.8-flash</td><td>8.1 / 9.8</td><td>15 秒</td></tr>
+    <tr><td><code>mid</code></td><td>qwen3.7-plus</td><td>11.9 / 13.2</td><td>20 秒</td></tr>
+    <tr><td><code>high</code></td><td>qwen4-max</td><td>7.4 / 8.6</td><td>15 秒</td></tr>
+  </tbody>
+</table>
+<p class="legend">三档里最慢的是 <code>mid</code>（这一轮实测），<code>high</code> 反而最快；档位之间是模型不同，不是快慢档。<b>耗时不按你们的并发量变</b>——排队走异步路，同步等待超时即转异步（不占连接、不丢结果）。模型名可能随供应商升级而换名，<b>请按 <code>model_tier</code> 选档，别按模型名写死</b>；出参 <code>model</code> 那格回的是实际出结果的模型名，可用来记账，别当分支条件。</p>
+
+<h3>4.6 出错时由你们判换档</h3>
+<p>我们<b>不做「失败几次之后自动换中/高档」</b>（这是 11-28 你们提的口径，接口按这个口径出错误）：</p>
+<ul>
+  <li>回包的 <code>code</code> 给到具体是哪一类错（<code>IMAGE_UNAVAILABLE</code> 是图、<code>MODEL_TIMEOUT</code> 是慢、<code>PROVIDER_ERROR</code> 是供应商侧、<code>AI_PARSE_FAILED</code> 是这一帧没读出来），<code>error</code> 是可读原因。</li>
+  <li>换不换、换到哪一档、换几次，由你们的调用侧决定。<b>但换档重算要换新 <code>event_id</code></b>：同值重推命中第一次那条（实测 0.1 秒返回原结果、<b>已失败的那条也一样只回原错</b>），带再多的 <code>model_tier</code> 也不会重跑。换一个新键（如加 <code>:r2</code>）才真的按新档跑一次，实测 5.8 秒（§4.1）。</li>
+</ul>
+
+<h3>4.7 图片从哪来</h3>
+<ul>
+  <li>你们给的是 OSS 预签名地址时：<b>公网端点和内网端点同一份签名都能用</b>，有效期 60 分钟够用。我方下载后转 base64 内联，所以<b>不需要对我们开桶</b>，只要那个 URL 在你们签名有效期内可 GET。</li>
+  <li>也收 <code>data:image/jpeg;base64,…</code>（自测用过，整包约 2 MB，链路能跑，不建议拿它推生产流量）。</li>
+  <li>拼接图（双目/三目/四目）<b>整张按一张算一次</b>（§5.8）。</li>
+</ul>
+
+<h3>4.8 失败出参原文</h3>
+<pre class="json">// 图地址取不到：HTTP 200，ok=false，用量格仍在（这一条一次调用都没打，所以四个 0）
+{"ok": false, "valuetype": "json", "code": "IMAGE_UNAVAILABLE",
+ "error": "我方下载抓图失败：预签名已过期，或该对象不允许匿名 GET",
+ "data": {"usage": {"tokens_prompt": 0, "tokens_completion": 0, "tokens_cached": 0, "llm_calls": 0}}}
+
+// 查询口按一个没推过的 event_id 查：HTTP 200，不是 404
+{"ok": false, "valuetype": "object", "data": null,
+ "error": "未找到 event_id 对应的任务: no-such-event-1201", "code": "NOT_FOUND"}
+
+// 入参少填：HTTP 400
+{"ok": false, "valuetype": "json", "data": null,
+ "error": "入参不符合约定：缺少必要字段 image_url", "code": "FIELD_MISSING"}</pre>
+<p class="legend">识别失败的三种出口都<b>带 <code>usage</code></b>（已烧的 token 记真账，回灌重试过的也算），只有「还没开跑」的两类不带：入参校验被拒、登记时排队已满。判包顺序仍是 HTTP → <code>code</code>：非 2xx 且拿不到 <code>code</code> 时按框架的 <code>{"detail":…}</code> 处理（§1）。</p>
+
+<h2 id="s5"><span class="no">5</span>接口二的出参详解</h2>
+<h3>5.1 三组字段</h3>
+<table>
+  <thead><tr><th style="width:120px">组</th><th>格</th><th>怎么用</th></tr></thead>
+  <tbody>
+    <tr><td>回显（照搬你们传的）</td><td><span class="k">event_id</span> <span class="k">device_id</span> <span class="k">captured_at</span></td><td>不做校验，传什么回什么；没传就不出这格。</td></tr>
+    <tr><td><b>事实</b>（看到了什么）</td><td><span class="k">detected_events</span> <span class="k">targets</span> <span class="k">has_valuable_target</span> <span class="k">scene</span> <span class="k">standard_events</span> <span class="k">custom_events</span> <span class="k">watch_targets</span></td><td>这组<b>不受任何规则/时段/区域过滤</b>。画面里有什么就发什么。<b>你们要按自己的规则筛，就读这一组</b>。</td></tr>
+    <tr><td>判定（我方规则集算出来的结论）</td><td><span class="k">focus_hit</span> <span class="k">mute_hit</span> <span class="k">in_region</span> <span class="k">events_in_region</span> <span class="k">events_outside_region</span> <span class="k">region_check</span> <span class="k">time_in_range</span> <span class="k">suggest_alarm</span></td><td>按本次请求带的 <code>config</code> 算。<b>只当参考</b>。</td></tr>
+    <tr><td>证据</td><td><span class="k">summary</span> <span class="k">rationale</span> <span class="k">business_reason</span> <span class="k">model</span> <span class="k">usage</span> <span class="k">elapsed_ms</span></td><td>复核、排障、记账用；<code>business_reason</code> 可直接当推送文案的「判定依据」。</td></tr>
+    <tr><td>排队三格</td><td><span class="k">queue_pending</span> <span class="k">queue_running</span> <span class="k">throttle</span></td><td>拥塞信号，不是失败（§10）。</td></tr>
+  </tbody>
+</table>
+<div class="callout">
+<b>推不推由你们的规则引擎判</b>（纪要第 12 项，已按这个口径实现）。<code>detected_events</code> 是<b>不带任何过滤的画面事实</b>，你们自己的关注/勿扰/区域/事件映射都求得出交集——<b>不要因为 <code>focus_hit</code> 或 <code>time_in_range</code> 为 false 就丢帧</b>。<br>
+<b>那 <code>focus_hit</code> / <code>time_in_range</code> 是不是就没用了？</b>不是，但请按我们的口径用：<b>这两格和 <code>region_check</code>、<code>events_in_region</code>、<code>events_outside_region</code>、<code>mute_hit</code> 一样，是「按你们这一次随请求带来的那份规则算出来的参考值」</b>——规则是照你们的口径配的，所以它通常和你们的引擎结论一致，可以直接拿去做归因展示。<b>要拿它当硬过滤条件（false 就丢帧）之前请想清楚一件事</b>：这几格的生效前提是<b>那一次调用把整份规则带齐了</b>。规则没带全（只传了事件、没传区域或时段），这几格算出来的就是默认值下的结论，拿它丢帧会丢错。所以口径定死一句：<b>这几格信不信，取决于请求带没带齐那份规则；带齐了可以放心用，没带齐请以 <code>detected_events</code> 为准、丢帧与否自己判。</b>我们不替你们兜这一点——兜了就等于把「带没带规则」这件事藏进接口里，将来谁改了默认值谁背锅。另外<b>你们下游那段「再拿 <code>focus_hit</code> 与 <code>detected_events</code> 求一次交集」的逻辑请去掉</b>：交集里出现的规范词可能是客户自己写的说法（§5.6 的语义命中），你们映射表比它一次就会比丢；按 <code>detected_events</code> 或 <code>focus_hit</code> 单独走都行，<b>不要两条都比</b>。
+</div>
+<div class="callout warn"><b>事件标签的写法会漂</b>（你们 11-23 问的就是这条）。同一台设备、同一张图、同一条规则，回包<b>可能</b>给「人员进入」也可能给「人员出现」：你们的规则写「人员进入」时，回包会被归一成「人员进入」，<b>规则没写、或写的是别的说法时，回的是模型认出来的那一种</b>，而「进入 / 出现 / 经过」这种近义说法它每次挑哪个不确定——所以「这条算不算命中」不能靠<b>字面</b>判（靠字面就会时灵时不灵）。<b>请按 <code>focus_hit</code> / <code>mute_hit</code> 判命中，别拿标签文本和你们的规则表做字符串相等。</b>想自己比，就按「类别」比（人/车/物）：<code>targets[].base_code</code> 是稳定枚举（§5.2）。</div>
+
+<h3>5.2 检测目标与坐标</h3>
+<table>
+  <thead><tr><th style="width:150px">字段</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td><span class="k">targets[].label</span></td><td>具体描述：「白色SUV」「长发女子」「黄色拉布拉多犬」。</td></tr>
+    <tr><td><span class="k">targets[].base</span> / <span class="k">base_code</span></td><td>基础类别：<code>人</code>/<code>宠</code>/<code>车</code>/<code>包裹</code>，稳定英文码 <code>Person</code>/<code>Pet</code>/<code>Vehicle</code>/<code>Package</code>。<b>要按类别画框、做统计，取这两个，别解析 <code>label</code> 文本</b>。</td></tr>
+    <tr><td><span class="k">targets[].bbox</span></td><td><b>0~1 归一化</b>，<code>[x1, y1, x2, y2]</code>，左上角原点。相对<b>送进来的那一张整图</b>（拼接图也是整张）。可能贴着画面分隔缝（我们按整张量框，不强行压回子画面内）。</td></tr>
+    <tr><td><span class="k">targets[].pixel_bbox</span></td><td><b>同一框的像素值</b>：我方下载后自己量了图的实际宽高，用那两个数乘出来的（本例 <code>[922, 519, 1495, 1078]</code>），<b>你们不用自己换算，也别拿图的原生尺寸再算一遍</b>（同一张图可能有缩放版本）。只在图真取到并量出尺寸时才有这一格；取不到尺寸时只有 <code>bbox</code>。</td></tr>
+    <tr><td><span class="k">image_width</span> / <span class="k">image_height</span></td><td>量的那两个数（<b>出参</b>，不是入参）。自己换算时用它俩：<code>round(x1 × image_width)</code>。本例 <code>measured_size = [2048, 1365]</code> 与这两个数是同一份。你们那边只需要按<b>显示分辨率</b>做一次等比映射即可（本文样例显示宽 920 → 系数 <code>920/2048</code>）。</td></tr>
+    <tr><td><span class="k">targets[].confidence</span></td><td>0~1。低于阈值时归因句会写「疑似」，<b>这一格的数值不变</b>。</td></tr>
+    <tr><td><span class="k">targets[].in_region</span> / <span class="k">in_region_names</span></td><td>目标中心点落在哪几块检测区域（布尔 + 块名数组）。<b>只有这次请求带了 <code>config.regions</code> 才出这两格</b>（§4.2、§5.3）。块名逐字取你们传的 <code>regions[].name</code>；不传名字时我们按顺序给「区域1、区域2」。</td></tr>
+  </tbody>
+</table>
+<p>换算就一行（Go）：</p>
+<pre>cx := (b[0]+b[2]) / 2 * float64(r.ImageWidth)   // b = bbox（0~1），r.ImageWidth = 出参那一格
+cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，或按显示分辨率等比映射</pre>
+<p class="legend"><b>入参不再有 <code>image_width</code> / <code>image_height</code></b>：这两格挪到了出参。这条是<b>契约变更</b>，不是新增字段——现在再传就是多传，我们直接忽略，不报错（近 200 条历史任务里只有 6 条传过，改动面很小）。<b>坐标尺度全文只有 0~1 一种</b>，越界不换算（入参越界当场 400，§3.1）。</p>
+
+<h3>5.3 区域与规则的账目</h3>
+<p>带 <code>regions</code> 时多出 <code>region_check</code>（<b>只是账目，判定本身在 <code>focus_hit</code> 那边已经收过一刀</b>）：</p>
+<table>
+  <thead><tr><th style="width:190px">格</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td><span class="k">names</span> / <span class="k">blocks</span></td><td>块名清单（逐字回显）与块数。</td></tr>
+    <tr><td><span class="k">targets_in</span> / <span class="k">targets_out</span> / <span class="k">all_outside</span></td><td>框内、框外各几个目标；<code>all_outside=true</code> 表示<b>一个目标都不在框里</b>。</td></tr>
+    <tr><td><span class="k">events_in</span> / <span class="k">events_out</span> / <span class="k">events_unknown</span></td><td>事件级的框内/框外，由「这条事件是哪些目标撑起来的」现算。<b>判不了不等于不在框里</b>：模型没给支撑目标的事件落 <code>events_unknown</code>。</td></tr>
+    <tr><td><span class="k">events_by_block</span></td><td><b>每条事件落在哪几块</b>：<code>{"路边": ["人员出现","人宠互动"], "店门口": ["宠物出现","人宠互动"]}</code>。要按块显示或按块分路，取这一格。</td></tr>
+    <tr><td><span class="k">rule_regions</span></td><td><b>规则绑定的账目</b>：<code>{"focus": {"人员出现": "outside"}, "mute": {}}</code>。值三种：<code>inside</code>（有目标落在它绑的那几块里）/ <code>outside</code>（这条命中的目标都在块外，<b>所以没计进 <code>focus_hit</code></b>）/ <code>unknown</code>（判不了）。<b>这一格只解释为什么没命中，不做过滤</b>，也不会因为 <code>outside</code> 就压掉别条的命中。</td></tr>
+  </tbody>
+</table>
+<p class="legend">裸字符串规则（没绑块）不参与这一层，整图都算。<code>region_check</code> 之外还有一组同源的框内/框外结论：<code>events_in_region</code> / <code>events_outside_region</code>（<b>只要配了区域就出</b>，只报事实、不做过滤）。</p>
+
+<h3>5.4 客户点名要盯的对象</h3>
+<p>入参 <code>config.watch_objects: ["白色的狗", "穿红衣服的人"]</code>（最多 20 样，超了当场 400 并写明本次几样、上限多少）。出参多一个 <code>watch_targets</code>——<b>按点名词分组</b>，每组下面是匹配上的目标：</p>
+<pre class="json">"watch_targets": [
+  {"name": "狗", "targets": [
+    {"base": "宠", "label": "金毛犬", "base_code": "Pet", "confidence": 0.99,
+     "bbox": [0.22, 0.42, 0.57, 0.88]}]}
+]</pre>
+<p class="legend">这一格只回答「有没有、在哪」，<b>不带事件判定</b>（狗在不在框里看 <code>in_region</code> 同一条目标的值，狗算不算「宠物出现」看 <code>detected_events</code>）。<code>name</code> 逐字回显客户写法（「狗」就是「狗」，不会归一成「宠物」）——<b>请当标签用，别拿去和你们的关键词表比</b>。点名词一条都没匹配上时这一格是空数组（不删格）；<code>watch_objects</code> 没填就不出这格。同一条目标会同时出现在 <code>targets</code> 与 <code>watch_targets</code> 里，<b>两处框的坐标完全相同</b>（同一份数据两种索引），<code>watch_targets</code> 里没有区域那两格。</p>
+
+<h3>5.5 事件标签分两层</h3>
+<p class="legend">对应你们「把基础标签和用户自定义标签分开」那条诉求。</p>
+<pre class="json">"detected_events": ["人员出现", "宠物出现", "沙滩静坐", "人宠互动"],
+"standard_events": ["人员出现", "宠物出现"],
+"custom_events":   ["沙滩静坐", "人宠互动"],
+"targets": [{"base": "人", "base_code": "Person", "label": "长发女子", "bbox": […], "pixel_bbox": […]}]</pre>
+<table>
+  <thead><tr><th style="width:170px">格</th><th>是什么</th></tr></thead>
+  <tbody>
+    <tr><td><span class="k">standard_events</span></td><td><b>规范层</b>：落在你们配置的那组说法里、或我方常见写法（人员出现 / 车辆出现 / 宠物出现 / 包裹出现这一类）。<b>要按事件类型做统计、匹配规则、映射码值，取这一格</b>。</td></tr>
+    <tr><td><span class="k">custom_events</span></td><td><b>细节层</b>：模型自己描述出来的行为/状态（沙滩静坐、人宠互动、车辆违停、快递堆积）。<b>原样保留</b>，不做清洗、不折算成规范词——你们要做细分类就直接用它。这一格也可以进关注规则：配「人宠互动」就能只报这个（已实现）。</td></tr>
+    <tr><td><span class="k">detected_events</span></td><td>两层合在一起那份，按客户说法发。<b>这一格文本会漂</b>（见上一节的警示）；两层拆开后，你们按 <code>standard_events</code> 匹配、按 <code>custom_events</code> 展示即可。规则文本本身也稳定：非中文会话里标签按那一门语言给写法（§5.7），尺子按文字分两支。</td></tr>
+    <tr><td><span class="k">targets[]</span></td><td>目标级的基础码与框：<code>base</code>（人/宠/车/包裹）、<code>base_code</code>（稳定枚举）、<code>label</code>（描述）、两层框。</td></tr>
+  </tbody>
+</table>
+<p class="legend"><b>三格的关系与缺格条件</b>：① <code>detected_events</code> = <code>standard_events</code> ∪ <code>custom_events</code>，<b>合起来与它完全一致</b>（实测，无截断、无折算）。② 这两格<b>只在模型当场做了分层标注时才出</b>；没分层时整格省略（不填空数组），那种情况只读 <code>detected_events</code> 即可，你们不会因为缺这两格误判「画面里没东西」。③ 空数组有两种读法，请按 <code>business_reason</code> 那一句分清：规则配了但一条都没命中（归因写「没匹配上」）；配置本身为空（归因写「未配置关注事件」，此时 <code>suggest_alarm</code> 仍可能为 true）。④ 「有目标但事件为空」（只有人没有事件）也是合法形状。</p>
+
+<h3>5.6 建议、时段与勿扰</h3>
+<p><code>suggest_alarm</code> 的判据（按代码分支列，只有四种情形会压成 <code>false</code>）：</p>
+<table>
+  <thead><tr><th style="width:300px">条件（按此顺序判）</th><th style="width:130px"><span class="k">suggest_alarm</span></th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td>没配关注事件，但有有效目标</td><td><b>true</b></td><td>没有关注规则时不按「没命中」压掉；归因句写「未配置关注事件，画面存在有效目标」。</td></tr>
+    <tr><td>画面没有有效目标（空场）</td><td><b>false</b></td><td>勾了 <code>mute_abstract</code> 时归因句不同（说的是「环境类勿扰生效」）。</td></tr>
+    <tr><td>命中关注事件</td><td><b>true</b></td><td><b>即使同时命中勿扰、或不在时段内，这一格仍是 true</b>：命中了关注就是事实，压不压由你们的规则引擎判。这种情况 <code>business_reason</code> 会写清，并追加一句「推不推由宏视规则引擎判」。</td></tr>
+    <tr><td>没命中关注，且不在时段内</td><td><b>false</b></td><td>归因句给的是时段窗。</td></tr>
+    <tr><td>没命中关注，但命中勿扰</td><td><b>false</b></td><td>归因句给的是被哪条勿扰压掉。</td></tr>
+    <tr><td>配了关注、一条都没命中</td><td><b>false</b></td><td>归因句是「没匹配上」。</td></tr>
+  </tbody>
+</table>
+<p class="legend"><b>「命中」是语义判定，不是字符串相等</b>：你们配「经过」，画面说「进入」，这算命中（你们 11-24 举的「人员经过」就是这个例子）。所以 <code>focus_hit</code> / <code>mute_hit</code> 里存的是<b>你们配的那条原话</b>，画面说法只在 <code>business_reason</code> 里出现。<code>focus_hit ⊆ detected_events</code> 是按<b>语义</b>成立的，按<b>文本</b>比会看出差（比如 <code>focus_hit</code> 里有「人员经过」而 <code>detected_events</code> 里只有「人员出现」）——这也是上一节说「别求交集」的原因。想核对支撑关系，用事件级那三格（<code>events_in_region</code> / <code>events_outside_region</code> / <code>events_unknown</code>）。</p>
+<table>
+  <thead><tr><th style="width:190px">格</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td><span class="k">time_in_range</span></td><td><b>三态</b>：<code>true</code> / <code>false</code> / <code>null</code>。本次没配 <code>time_range</code> 时回的是 <b><code>null</code></b>（§4.4 那段无 config 样例就是这个形状）；带过来但<b>写法不合约定</b>时也是 null。这一格不参与识别，只用来判「在不在你们自设的时段里」。</td></tr>
+    <tr><td>跨天时段</td><td><code>start&gt;end</code> 即跨天（<code>22:00~08:00</code> 是夜窗），归因句里写「当天 22:00 至次日 08:00」。回包里 <code>time_range.cross_day</code> 是<b>派生值</b>：你们原样回传我们按多余键忽略，判定只认钟点。</td></tr>
+    <tr><td>多段时段</td><td>配置只有<b>一格</b>时段。一句话提到多个时段时取<b>首个</b>，其余按「一句配置一件事」丢掉，并把整句原文显示给客户。<b>要多个时段请分几次配</b>（§13）。</td></tr>
+    <tr><td><span class="k">mute_abstract</span></td><td>勾了它：<b>只改归因、不改判定</b>。真有人在镜头里，勾了这项也照样提醒——它说的是「画面里没有有价值的目标就别告警」，不是「有目标也压掉」。</td></tr>
+  </tbody>
+</table>
+<div class="callout warn"><b>时段这一格要按你们给的 <code>captured_at</code> 走，注意时区。</b>我们比的是<b>墙上时刻</b>：本例 <code>captured_at = 2026-11-30T17:20:00+08:00</code> 落在 <code>00:00~23:59</code> → <code>true</code>。<br>
+<b>这条对国内设备是对的，对海外设备不一定对。</b>如果你们那边统一给 UTC（如 <code>2026-12-01T01:00:00Z</code>），我们按 <code>Z</code> 认、换算成北京时间去比窗，国内设备没问题；但如果给的是「设备当地墙上时刻 + 当地时区」，而你们配的是<b>北京时间</b>的钟点，海外摄像头就会整段偏——实测过：同一批图，时刻按当地墙上钟取是 100% 对，硬换算成北京时后海外摄像头只剩 34.5%。<b>所以下面三问请你们定一条</b>：<br>
+① <code>captured_at</code> 给的是<b>UTC</b>，还是<b>设备所在时区的墙上时刻</b>？<br>
+② 客户的值守时段（如「22:00~08:00」）按<b>北京时间</b>还是<b>设备当地时区</b>理解？<br>
+③ 若是「设备当地」，我们这边这一格是可配的（按你们定的口径），把设备时区随请求给一个字段即可（不必每台都配）。<br>
+<b>今天的行为</b>：这一格留空时按时间戳自带的偏移取小时——所以「时间戳是设备当地时间 + 时段按当地时间配」这一种组合不用改任何东西；「统一给 UTC + 时段按北京时间」也不用改。<b>只有「给的是别的时区的墙上时刻，而时段按北京时间配」这一种会偏，需要你们回一句。</b></div>
+
+<h3>5.7 识别结果的语言</h3>
+<p><code>lang</code> 收你们系统里那 <b>24 个码</b>（<code>cn</code>、<code>cht</code>、<code>en</code>、<code>ja</code>、<code>ko</code>、<code>de</code>、<code>fr</code>、<code>ita</code>、<code>es</code>、<code>pt</code>、<code>ru</code>、<code>ar</code>、<code>th</code>、<code>vi</code>、<code>fa</code>、<code>tr</code>、<code>hu</code>、<code>ro</code>、<code>id</code>、<code>cs</code>、<code>sk</code>、<code>uk</code>、<code>pl</code>、<code>kd</code>），另接受常见别名（<code>zh</code>/<code>zh-cn</code>→<code>cn</code>、<code>zh-tw</code>/<code>zh-hant</code>→<code>cht</code>、<code>it</code>→<code>ita</code>、<code>in</code>→<code>id</code>、<code>pt-br</code>→<code>pt</code>、<code>es-mx</code>→<code>es</code>、<code>da</code>→<code>kd</code>）。<b>不传或不认 = 按中文走</b>，不会因为一个文案参数把整条识别判成入参错误。</p>
+<ul>
+  <li><b>带 <code>lang</code> 时，给人看的字都用那一门语言</b>：<code>summary</code>、<code>rationale</code>、<code>business_reason</code>、<code>custom_events</code>（模型自拟的细节写法，跟着语言出）、<code>targets[].label</code>（目标描述，如 <code>Woman in plaid shirt</code>），以及<b>非规范层的事件标签</b>。</li>
+  <li><b>永远不动</b>：<code>code</code>、坐标、时刻、<b>规范层四个事件词</b>（人员出现 / 车辆出现 / 宠物出现 / 包裹出现仍是中文原词）、场景码值、<code>base_code</code>。存和回传照中文规范值，界面要显示那一门语言时读多出来的 <code>display</code> 分组（逐字段）。</li>
+</ul>
+<pre class="json">// lang=en 的原文（节选）：细节层与描述出英文，规范层四词与 base_code 仍是中文/英文码
+"data": {
+  "detected_events": ["人员出现", "宠物出现", "Person sitting on beach", "Dog shaking hands"],
+  "targets": [ {"base": "人", "label": "Woman in plaid shirt", "base_code": "Person",
+                "bbox": [0.45,0.38,0.73,0.79], "pixel_bbox": [922,519,1495,1078], "confidence": 0.98} ],
+  "standard_events": ["人员出现", "宠物出现"],
+  "custom_events":   ["Person sitting on beach", "Dog shaking hands"],
+  "summary": "A woman and a dog are sitting on the sand at the beach during sunset, interacting with each other.",
+  "business_reason": "Matched watch events: 宠物出现; the capture time is outside the monitored window (22:00 to 08:00 next day). Whether an alert is sent is decided by the Hongshi rule engine.",
+  "time_in_range": false, "suggest_alarm": true,
+  "display": {"scene": "Other",
+              "detected_events": ["Person detected", "Pet detected", "Person sitting on beach", "Dog shaking hands"]}
+}</pre>
+<p class="legend">这条样例把三件事演全了：<b>规范层四词照旧中文</b>（存与匹配用它）；<b>细节层跟着语言</b>（这一门语言的写法，<code>detected_events</code> 与 <code>custom_events</code> 里同一条逐字一致）；<b>只有规范值需要显示译名时才出 <code>display</code></b>——这里 <code>scene</code> 与两条规范事件有译名，细节层那条原样在 <code>detected_events</code> 里、<b>不在 <code>display</code> 里重复</b>。这一屏给客户看就读 <code>display</code> 里那几项，其余照原文显示。另外这条也是 §5.6 那一行的实例：<b>命中了关注但不在时段内 → <code>time_in_range:false</code> 而 <code>suggest_alarm</code> 仍为 true</b>，归因句里写了「推不推由宏视规则引擎判」。</p>
+<p class="legend">接口一的整屏语言见 §2.8。你们 24 个码里 <b>14 个</b>我们已按「用什么文字」补齐了口径（汉字、拉丁、西里尔、阿拉伯、天城、泰、韩各一支），屏面文案跟着那一支文字走（阿拉伯语输出从右往左读，这是语言本身的性质）。<b>表外的码会回包带一句提示并照出</b>，不会硬翻成中文，也不会报错。</p>
+
+<h3>5.8 拼接图：整张按一张算</h3>
+<p><b>双目 / 三目 / 四目都不拆片</b>，整图一次视觉调用。这是定死的口径，理由三条：</p>
+<ul>
+  <li><b>配额</b>：一条报警=一次调用=一张图。拆成 N 片就是 N 倍调用，模型侧并发上限直接顶穿（你们给的量是 QPM 8~9k，见 §10）。</li>
+  <li><b>语义</b>：「这个人同时在两个镜头里」是拼接图才说得清的（你们要的是「门口有人」，不是「左镜头有人+右镜头有人」）。</li>
+  <li><b>你们传的样式不固定</b>，规则要硬编码，且各设备拼法不一致时只能靠人肉对；改一条要重发版，改一次要全量回归（测过：硬编码那条 48 个用例里有 18 个会挂）。</li>
+</ul>
+<p><code>frame_layout</code> 这一格<b>收下来、原样存进任务行、不影响识别</b>，也不再因 <code>rows×cols</code> 超上限而拒单——<b>不做事的字段不该拒人</b>。坐标是相对<b>整张拼接图</b>量的，所以子画面各自 640×360 也不影响换算：按出参的 <code>image_width/height</code> 或显示分辨率映射即可（实测过子画面 640×360 与整图 1280×720 那两种排布）。</p>
+<h2 id="s6"><span class="no">6</span>其余 16 个口 · 查询 / 账 / 设置页要调的</h2>
+<p>三个辅助口都用同一把钥匙、同一个信封。</p>
+<h3>6.1 <code>GET /api/ai/recognize/{event_id}</code></h3>
+<p>按 <code>event_id</code> 取那条报警的终态（回调没落、或你们没接回调时用这个）。回的是任务壳 + 完整结果。<code>data</code> 恒是六个键（下面这份是原文，只是 <code>result.targets</code> 为省版面折了两行）。</p>
+<pre class="json">{"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
+ "data": {
+  "task_id": "76084e9d58a14c16a575fa7732fe8c46",
+  "status": "succeeded",
+  "result": {
+    "event_id": "doc-1201-rcta", "device_id": "94036568",
+    "captured_at": "2026-12-01T09:00:00+08:00", "scene": "其他",
+    "has_valuable_target": true,
+    "detected_events": ["人员出现", "宠物出现", "人宠互动"],
+    "focus_hit": [], "mute_hit": [],
+    "targets": [
+      {"base": "人", "label": "长发女子", "base_code": "Person", "confidence": 0.98,
+       "bbox": [0.452, 0.381, 0.729, 0.796], "pixel_bbox": [926, 520, 1493, 1087]},
+      {"base": "宠", "label": "黄色拉布拉多犬", "base_code": "Pet", "confidence": 0.98,
+       "bbox": [0.226, 0.426, 0.578, 0.886], "pixel_bbox": [463, 581, 1184, 1209]}],
+    "standard_events": ["人员出现", "宠物出现"], "custom_events": ["人宠互动"],
+    "measured_size": [2048, 1365],
+    "summary": "在海滩场景下，一名长发女子坐在沙滩上与一只佩戴胸背带的黄色拉布拉多犬进行击掌互动。",
+    "rationale": "画面清晰显示一名身穿格子衬衫的女子坐在沙地上，正与面前的一只大型犬（特征符合拉布拉多）进行肢体接触（握手/击掌）。背景为海浪和天空，属于户外海滩环境。",
+    "business_reason": "未配置关注事件，画面存在有效目标",
+    "time_in_range": null, "suggest_alarm": true,
+    "image_width": 2048, "image_height": 1365, "model": "qwen3.8-flash"},
+  "elapsed_ms": 4468,
+  "callback_status": "skipped",
+  "usage": {"tokens_prompt": 3672, "tokens_completion": 322, "tokens_cached": 3584, "llm_calls": 1}
+ }}</pre>
+<ul>
+  <li><b><code>result</code> 里没有 <code>usage</code> / <code>elapsed_ms</code> / 排队三格</b>——那四格挂在这份壳上（<code>data.usage</code>、<code>data.elapsed_ms</code>）或只在 HTTP 出口上有。这条推送登记时没带回调地址，所以 <code>callback_status</code> 是 <code>skipped</code>。</li>
+  <li>这一份是「同一张图换一个新 <code>event_id</code>」跑出来的，所以它和 §4.4 那份是<b>两次独立识别</b>：<code>elapsed_ms</code> 4,468 vs 8,567、框差 4~9 个像素、摘要措辞不同、<code>tokens_cached</code> 3,584 vs 0。<b>同一帧的两次识别不逐字相同</b>，你们的验收判据请按「事件集合与命中一致」比，别按整段文字比。</li>
+</ul>
+<ul>
+  <li><b>回 200 而不是 404</b>：查不到时是 HTTP 200 + <code>ok:false</code> + <code>code:"NOT_FOUND"</code> + <code>error:"未找到 event_id 对应的任务: …"</code>（原文见 §4.8）。所以请按 <code>code</code> 判，别按状态码判。</li>
+  <li><code>status</code> 是任务态：<code>pending</code> / <code>running</code> / <code>succeeded</code> / <code>failed</code> / <code>canceled</code>。没到终态时 <code>result</code> 是 <code>null</code>，你们继续轮询即可。</li>
+  <li><code>callback_status</code> 是回调投递状态：<code>skipped</code>=这条登记时没带 <code>callback_url</code>（§4.3），<code>pending</code> / <code>delivered</code> / <code>failed</code>=带了地址的投递结果。<b>它不影响 <code>status</code></b>：投递失败不回滚任务结论。</li>
+  <li>带租户密钥时只查得到你们自己名下的任务；查别家回的是<b>同一句「未找到」</b>，不替别人确认这个 ID 存在。</li>
+  <li>结果正文保留 30 天（终态任务），超期回 <code>NOT_FOUND</code>。</li>
+</ul>
+<h3>6.2 <code>GET /api/ai/tasks/{task_id}</code></h3>
+<p>按 <code>task_id</code> 查任务行——接口一超时那一格（<code>status=running</code>）和 §4.3 那条「等待超时转异步」给的 <code>message</code> 都指向这里。回的是任务本身，<b>不含识别结果正身</b>（要结果请用 §6.1 那个口按 <code>event_id</code> 查）。</p>
+<pre class="json">{"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
+ "data": {"task_id": "ce5cc8d9f5484c8baeedfddc015da2d5", "flow_type": "alarm_recognize",
+          "biz_key": "doc-1201-rec-1", "tenant_id": "tn_22cde19bfbf668e2",
+          "status": "succeeded", "attempt": 1, "max_attempts": 3, "priority": 100,
+          "suspend_step": null, "error": null,
+          "callback_status": "skipped", "callback_code": null,
+          "usage": {"tokens_prompt": 4472, "tokens_completion": 482, "tokens_cached": 0, "llm_calls": 1},
+          "created_at": "2026-12-01T03:56:25Z", "started_at": "2026-12-01T03:56:26Z",
+          "finished_at": "2026-12-01T03:56:35Z", "elapsed_ms": 8567}}</pre>
+<p class="legend"><code>created_at</code> / <code>started_at</code> / <code>finished_at</code> 是 UTC（带 <code>Z</code>）；<code>attempt</code> 是流程内部的重试次数，不是你们推了几次。</p>
+<h3>6.3 <code>GET /api/ai/queue</code></h3>
+<p>你们主动问「现在挤不挤」时用这个，省一次识别调用。数的是<b>整台的盘子</b>（不按家切，worker 池共用），和每次 POST 回执里那三个数是同一份、不可能对不上。</p>
+<pre class="json">{"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
+ "data": {"queue_pending": 0, "queue_running": 0, "throttle": false, "worker_slots": 3}}</pre>
+<p class="legend"><code>worker_slots</code> 是<b>能同时在跑几条</b>，积压数才是「已经排了多久」，两个数一起才决定得出发多少。我们<b>不给「建议 QPS」这类换算值</b>：单条耗时随档位波动，用瞬时数推出来的每秒条数会把你们锚死——按这两个数配你们自己的推送节奏更准。这台自测环境是 3 槽；生产的并发与模型配额是另一回事，见 §10。</p>
+<h3>6.4 <code>GET /api/ai/recommend</code></h3>
+<p>不带参数回<b>清单</b>（每台设备第一次设置时给个起点），带 <code>?scene=</code> 回<b>这一场景那一条</b>。<b>两种形状不一样</b>：不带时 <code>data</code> 是<b>数组</b>、带时是<b>对象</b>，你们的解析要么两条路都写、要么只走不带这一条自己挑。清单之外没有别的模板，场景也不限于清单里这几项，客户可以直接说一句话（§2）。这一份是 v0，你们的正式场景标签表到位后我们只替换数据源，形状不变。</p>
+<pre class="json">// GET /api/ai/recommend  —— 不带 scene，data 是数组（全文三条，一字未改）
+{"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
+ "data": [
+  {"scene": "商铺/门店", "label": "商铺/门店-经营状况",
+   "focus_events": ["人员进入", "人员出现"], "mute_events": ["宠物出现", "车辆出现"],
+   "notes": "营业时间外有人进入重点关注；宠物与门店外普通车辆经过不提醒"},
+  {"scene": "家庭", "label": "家庭-日常安全",
+   "focus_events": ["人员进入", "包裹出现"], "mute_events": ["宠物出现", "人员出现"],
+   "notes": "家人日常活动不提醒；有人进入或包裹送达时提醒"},
+  {"scene": "办公室", "label": "办公室-值守",
+   "focus_events": ["人员进入", "车辆出现"], "mute_events": ["宠物出现"],
+   "notes": "非办公时间人员进入/车辆出现重点关注；日常人员活动不提醒"}
+]}
+
+// GET /api/ai/recommend?scene=商铺/门店 —— 带 scene，data 是对象（就上面第一条）
+{"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
+ "data": {"scene": "商铺/门店", "label": "商铺/门店-经营状况",
+   "focus_events": ["人员进入", "人员出现"], "mute_events": ["宠物出现", "车辆出现"],
+   "notes": "营业时间外有人进入重点关注；宠物与门店外普通车辆经过不提醒"}}</pre>
+<p class="legend"><code>scene</code> 与 <code>config.scene</code> 同源，回传时<b>照抄这里的字符串</b>；带 <code>scene</code> 查询时它要 URL 编码（<code>%E5%95%86%E9%93%BA/%E9%97%A8%E5%BA%97</code>）。<b>推荐出来的事件名不强制你们接受</b>：那是起点，客户照改即可——事件值域本来就是放开的（§3.2、§13.2 第 8 项）。<b>场景不影响识别</b>，只决定推荐哪几格和确认屏怎么写。场景在支持值域里但没模板、或压根不支持，都回 HTTP 200 + <code>ok:false</code> + <code>NOT_SUPPORTED</code>，<code>error</code> 里列出可选项——这是「能力边界」不是「这次调用坏了」，<b>按提示显示即可，别重推</b>。</p>
+
+<h3>6.5 <code>GET /api/ai/tasks</code>：你们家的任务列表</h3>
+<p>带租户钥匙时<b>只看得到你们自己那一家</b>，状态计数也只数自己家的。翻页要 <code>total</code>（这一家一共多少条），别拿本页行数当总数。</p>
+<pre class="json">// GET /api/ai/tasks?limit=1&amp;status=succeeded   —— 原文
+{"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
+ "data": {
+  "total": 422,
+  "items": [{
+    "task_id": "cbb2310db5de4977bbe7e9b01041df9c", "flow_type": "alarm_recognize",
+    "biz_key": "f4320d75ecb372597aad394653ed2679",
+    "session_id": null, "user_id": null, "tenant_id": "tn_22cde19bfbf668e2",
+    "status": "succeeded", "attempt": 1, "max_attempts": 3, "priority": 100,
+    "suspend_step": null, "error": null,
+    "callback_status": "succeeded", "callback_code": 200,
+    "usage": {"tokens_prompt": 1865, "tokens_completion": 413, "tokens_cached": 1792, "llm_calls": 1},
+    "created_at": "2026-12-01T04:55:40Z", "started_at": "2026-12-01T04:55:41Z",
+    "finished_at": "2026-12-01T04:55:49Z", "elapsed_ms": 8340}],
+  "counts": {"canceled": 2202, "succeeded": 422, "failed": 1451, "awaiting": 7}}}</pre>
+<table>
+  <thead><tr><th style="width:130px">查询参数</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td><span class="k">type</span></td><td>流程类型。AI 值守两条：<code>alarm_config</code>（接口一）、<code>alarm_recognize</code>（接口二）。不填=全部。</td></tr>
+    <tr><td><span class="k">status</span></td><td><code>pending</code> / <code>running</code> / <code>succeeded</code> / <code>failed</code> / <code>canceled</code> / <code>awaiting_input</code>。</td></tr>
+    <tr><td><span class="k">limit</span> / <span class="k">offset</span></td><td>默认 50 条 / 从 0 起。这一口不封顶（想整家拉平也可以），批量对账建议 500 一页。</td></tr>
+  </tbody>
+</table>
+<p class="legend"><code>items[]</code> 的字段与 §6.2 任务档案同一套；<code>biz_key</code> 对接口二就是你们的 <code>event_id</code>。</p>
+
+<h3>6.6 <code>GET /api/ai/tasks/{task_id}/result</code>：只要成品</h3>
+<p>四键，<code>result</code> 与回调体里那份<b>同一套算法算出来的</b>，两边不会漂；没有状态、时间、usage 那些档案字段。</p>
+<pre class="json">// 原文（result 内层与 §5 那份一致，这里省掉中间几格）
+{"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
+ "data": {"task_id": "cbb2310db5de4977bbe7e9b01041df9c", "flow_type": "alarm_recognize",
+  "status": "succeeded",
+  "result": {"event_id": "f4320d75ecb372597aad394653ed2679", "device_id": "39508455",
+             "captured_at": "2026-12-01T12:55:25+08:00", "scene": "门口/入口",
+             "detected_events": ["人员出现", "车辆出现", "人员在院内行走", "停放轿车"],
+             "focus_hit": ["人员进入"], "suggest_alarm": true,
+             "standard_events": ["人员出现", "车辆出现"],
+             "custom_events": ["人员在院内行走", "停放轿车"],
+             "measured_size": [640, 720], "image_width": 640, "image_height": 720,
+             "model": "qwen3.8-flash"}}}</pre>
+<p><b>跑成了却是空 result</b> 时多一个 <code>note</code>：「这一步的正文已不在步骤表里（多半被保留策略清掉了），要结果请重新提交一条任务」——这一句的意思是 30 天保留期外或过程正文已回收，<b>不是</b>「业务上没识别到」。</p>
+
+<h3>6.7 <code>POST /api/ai/tasks/{task_id}/cancel</code>：撤一条</h3>
+<p>没有请求体。已终态的也回 <code>SUCCESS</code>，<code>status</code> 原样是它本来的终态（不会把 <code>succeeded</code> 改成 <code>canceled</code>）。</p>
+<pre class="json">// 原文（对一条已成功的任务打）
+{"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
+ "data": {"task_id": "cbb2310db5de4977bbe7e9b01041df9c", "status": "succeeded"}}</pre>
+<p class="legend">取消是协作式的：正在跑的那一步跑完才落 <code>canceled</code>，实测检查点约 40 秒。<code>awaiting_input</code>（等人回答）的一撤即终态。同一 <code>event_id</code> 撤过之后再推不会重跑（§1 幂等），要重算换新键。</p>
+
+<h3>6.8 <code>GET /api/tenant/me</code>：这把钥匙是谁家的 + 全部时间的账</h3>
+<pre class="json">// 原文（flows 与 usage_means 之外都在下面这份里）
+{"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
+ "data": {"tenant_id": "tn_22cde19bfbf668e2", "name": "宏视科技", "status": "enabled",
+  "login_name": "", "key_hint": "qk-eb83e5a5", "contact": "", "note": "",
+  "created_at": "2026-11-19T07:02:09Z", "last_used_at": "2026-12-01T05:34:07Z",
+  "usage": {"tasks": 4082, "succeeded": 422, "failed": 1451, "success_rate": 0.2253,
+            "duration_ms": 668233961000, "step_rows": 12291,
+            "step_raw_bytes": 96474818, "step_stored_bytes": 73511010,
+            "tokens_prompt": 5479396, "tokens_completion": 2413600, "tokens_cached": 3577088,
+            "llm_calls": 4805,
+            "flows": [{"flow_type": "alarm_config", "name": "AI值守-自然语言配置告警", "tasks": 3522},
+                      {"flow_type": "alarm_recognize", "name": "AI值守-设备报警识别", "tasks": 541}
+                      // 原文里还有两行（标签提取、语音转写各一条），是这台机器上跑过的其它流程，
+                      // 与本项目无关：按多余行忽略即可，你们按 flow_type 取那两条就够
+            ],
+            "last_created_at": "2026-12-01T04:55:40Z"},
+  "usage_means": "「消耗」给的是条数、成功率、执行耗时合计、模型调用次数与输入/输出token…"}}</pre>
+<ul>
+  <li><code>login_name</code> 走 <code>qk-</code> 密钥调用时<b>恒是空串</b>（机器调用没有登录名），这一格不要拿去做判据。</li>
+  <li><code>key_hint</code> 是这把钥匙的前缀，够认领「这是我那把」，<b>不够调用</b>；明文只在发给你那一次给过，库里只有哈希。</li>
+  <li><b>没有金额</b>：<code>usage_means</code> 那一格明说了 token 换成本要价目表，这一屏不编数。要按档位折算的成本我们另给口径。</li>
+  <li><code>duration_ms</code> 是<b>登记到终态的合计</b>（含排队），不是模型耗时；单条模型耗时看 <code>elapsed_ms</code> 与 §4.6 的分位。</li>
+  <li><code>success_rate</code> 这一家今天 0.2253，是因为这台测试机上大量任务是被撤掉的模拟单（<code>canceled</code> 2202 条占了一半），<b>不是识别质量</b>。</li>
+</ul>
+
+<h3>6.9 <code>GET /api/tenant/usage?created_from=&amp;created_to=</code>：按日期段查账</h3>
+<p>出参与 §6.8 的 <code>usage</code> 同一套算法，外面换成 <code>{"range":…, "usage":…}</code> 两键；两个日期都不给 = 全部（<code>range</code> 回空对象）。</p>
+<pre class="json">// GET /api/tenant/usage?created_from=2026-11-25&amp;created_to=2026-12-01  —— 原文
+{"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
+ "data": {"range": {"created_from": "2026-11-24T16:00:00Z", "created_to": "2026-12-01T16:00:00Z"},
+  "usage": {"tasks": 3683, "succeeded": 361, "failed": 1270, "success_rate": 0.2213,
+            "duration_ms": 549246149000, "step_rows": 12182,
+            "step_raw_bytes": 96436022, "step_stored_bytes": 73472214,
+            "tokens_prompt": 5088555, "tokens_completion": 2237100, "tokens_cached": 3532544,
+            "llm_calls": 4304,
+            "flows": [{"flow_type": "alarm_config", "name": "AI值守-自然语言配置告警", "tasks": 3199},
+                      {"flow_type": "alarm_recognize", "name": "AI值守-设备报警识别", "tasks": 465}
+                      // 另有两条非本项目的流程行，同样按多余行忽略
+            ],
+            "last_created_at": "2026-12-01T04:55:40Z"}}}</pre>
+<p class="legend">日期是 <b>YYYY-MM-DD，含当天</b>，服务端按 UTC+8 换算成 UTC 边界（所以 <code>range</code> 里回的是 <code>…T16:00:00Z</code> 这种）。写错格式<b>不进 HTTP 400</b>：回 HTTP 200 + <code>ok:false</code> + <code>error:"日期读不出来：created_from 读不出来：时间格式看不懂：'乱写'（要用 YYYY-MM-DD 或 YYYY-MM-DDTHH:MM）</code>（原文实测）。</p>
+
+<h3>6.10 <code>GET /api/tenant/tasks</code>：同一家任务的精简列表</h3>
+<p>与 §6.5 是同一件事的两面：<b>这份每行只有 10 格</b>，多一个中文流程名 <code>flow_name</code>，少掉 attempt / priority / usage 那些档案字段。翻页看 <code>total</code>，<code>limit</code> 这里<b>封顶 200</b>。</p>
+<pre class="json">// GET /api/tenant/tasks?limit=2  —— 原文
+{"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
+ "data": {"total": 4082, "limit": 2, "offset": 0,
+  "items": [{"task_id": "cbb2310db5de4977bbe7e9b01041df9c", "flow_type": "alarm_recognize",
+             "flow_name": "AI值守-设备报警识别", "biz_key": "f4320d75ecb372597aad394653ed2679",
+             "status": "succeeded", "created_at": "2026-12-01T04:55:40Z",
+             "finished_at": "2026-12-01T04:55:49Z", "elapsed_ms": 8340,
+             "error": null, "callback_status": "succeeded"},
+            {"…": "第二条同形状"}],
+  "counts": {"canceled": 2202, "succeeded": 422, "failed": 1451, "awaiting": 7}}}</pre>
+<p class="legend">多两个筛选：<code>created_from</code> / <code>created_to</code>（口径同 §6.9）。没有 <code>keyword</code>：手上拿着 ID 就直接开 §6.11，比列表搜索快。</p>
+
+<h3>6.11 <code>GET /api/tenant/tasks/{task_id}</code>：一条任务的结论</h3>
+<p>11 键 = §6.10 那一行 + <code>result</code>。<b>没有步骤正文</b>。别人的任务号和不存在<b>回同一个 404</b>（<code>{"detail":"任务不存在: …"}</code>，不给可猜性反馈）。</p>
+
+<h3>6.12 <code>GET /api/ai/sim/scripts</code>：设置页开屏拿值域</h3>
+<p>只读、不打模型。我们那页 <code>/h5</code> 第一件事就是调它（11-24 那份文档没写，这版补上）。你们自研设置页时<b>建议同样从这里取值域</b>，别把场景名和事件清单写死在自己代码里——清单改过一次，写死的两边就漂移。</p>
+<pre class="json">// 原文（4,931 字，scripts 与 sample_images 各留一条）
+{"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
+ "data": {
+  "scenes": ["家庭", "商铺/门店", "门口/入口", "院子/庭院", "道路", "办公室", "停车场", "仓库", "农场/牧区", "鱼塘"],
+  "scene": "家庭",
+  "events": ["人员进入", "人员离开", "人员出现", "车辆出现", "车辆离开", "宠物出现", "包裹出现"],
+  "abstract_mute_keywords": ["起雾", "雾", "反光", "反射", "光线", "风吹", "晃动", "模糊"],
+  "max_image_bytes": 8388608,
+  "region_limit": 8,
+  "region_name_max_chars": 32,
+  "sample_images": [{"label": "双目 · 门店广场", "url": "/h5/assets/双目-门店广场.jpeg",
+                     "width": 640, "height": 720, "bytes": 83117, "default": true},
+                    {"label": "三目 · 路口", "url": "/h5/assets/三目-路口.jpeg", "width": 640, "height": 1080, "bytes": 94359, "default": false}],
+  "scripts": [{"key": "event:人员进入", "label": "人员进入", "kind": "事件",
+               "hint": "只识别到「人员进入」：配成关注该报警、配成勿扰则压掉",
+               "perception": {"scene": "家庭", "has_valuable_target": true,
+                              "detected_events": ["人员进入"],
+                              "targets": [{"label": "人员进入", "base": "人", "base_code": "Person",
+                                          "bbox": [0.02, 0.22, 0.74, 0.81], "confidence": 0.92}],
+                              "summary": "画面中识别到「人员进入」。",
+                              "rationale": "替身剧本：按约定给出 ['人员进入']"}}]}}</pre>
+<table>
+  <thead><tr><th style="width:190px">格</th><th>怎么用</th></tr></thead>
+  <tbody>
+    <tr><td><span class="k">scenes</span> / <span class="k">scene</span></td><td>场景清单（10 个）与默认场景。<code>?scene=</code> 给了清单外的值<b>不报错</b>，实测回退成默认那个（§13.2 第 9 项说的词表口径同样适用于这里）。</td></tr>
+    <tr><td><span class="k">events</span></td><td>推荐清单里的事件名。页面用它渲染那一排开关；<b>它不是入参上限</b>，接口一/二照旧收自造标签（§5.5）。</td></tr>
+    <tr><td><span class="k">abstract_mute_keywords</span></td><td>「环境干扰」这类抽象勿扰的命中词，页面按它做提示文案。</td></tr>
+    <tr><td><span class="k">max_image_bytes</span></td><td>上传闸，<b>8 MiB</b>（=8388608）。页面在上传前先拦一道，数字只从这一格读。</td></tr>
+    <tr><td><span class="k">region_limit</span> / <span class="k">region_name_max_chars</span></td><td>块数上限 8、块名最长 32 字，与入参校验同一处权威。</td></tr>
+    <tr><td><span class="k">sample_images</span></td><td>服务自己就能取到的真样张（含现量尺寸）与 <code>default</code> 标记。<code>url</code> 是同源相对路径（<code>/h5/assets/…</code>），拼上服务地址即可 GET。</td></tr>
+    <tr><td><span class="k">scripts</span></td><td>我们那页演示用的剧本清单（10 条），每条给一份能直接喂给判定链的 <code>perception</code>。<b>你们自研页面不用取这一格</b>；真链路一律走 §4。</td></tr>
+  </tbody>
+</table>
+
+<h3>6.13 <code>GET /api/ai/sim/times?start=&amp;end=</code>：时段内/外两个可点时间戳</h3>
+<p>给定时间段，回两个当场能用的 <code>captured_at</code>：一个落在时段内、一个落在时段外。判定用的尺子与 §5.6 完全同一个，所以拿它配出来的两条测试帧一定能验出 <code>true</code> / <code>false</code>。</p>
+<pre class="json">// GET /api/ai/sim/times?start=22:00&amp;end=08:00  —— 原文（跨天）
+{"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
+ "data": {"time_range": {"start": "22:00", "end": "08:00", "cross_day": true},
+  "displayed_as": null,
+  "in_range":  {"time": "00:00", "captured_at": "2026-12-01T00:00:00", "time_in_range": true},
+  "out_of_range": {"time": "08:01", "captured_at": "2026-12-01T08:01:00", "time_in_range": false},
+  "note": ""}}</pre>
+<p class="legend">两个都不给 = 按全天算：<code>time_range:null</code>、<code>out_of_range</code> 是 <code>null</code>、<code>displayed_as</code> 回 <code>{"start":"00:00","end":"23:59"}</code>、<code>note</code> 说明「全天本来就没有时段外」。<b>只给一个</b>是不完整输入：回 HTTP 200 + <code>ok:false</code> + <code>error:"时间段不完整：start=25:00 end=None，两个都要 HH:MM（或都不给 = 全天）"</code>。</p>
+
+<h3>6.14 <code>POST /api/upload</code>：上传一张本地图换 <code>file_id</code></h3>
+<p>不是 JSON，是 <b>multipart/form-data</b>，字段名固定 <code>file</code>。带 <code>X-API-Key</code>。</p>
+<pre class="json">// 原文
+{"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
+ "data": {"file_id": "6c0dd56271da4e91bf2b31fe80ae5c22",
+          "filename": "0a87712d5a4b4345a984cf5f8fe6c73a.jpg",
+          "size": 117086, "content_type": "image/jpeg"}}</pre>
+<table>
+  <thead><tr><th style="width:150px">规则</th><th>实测行为</th></tr></thead>
+  <tbody>
+    <tr><td>大小</td><td>边读边封顶，超 <b>8 MiB</b> 当场回 <code>ok:false</code> +「文件过大（&gt;8MB）」，不会先把整个 body 吃进内存。</td></tr>
+    <tr><td>后缀</td><td>落盘按 uuid 重命名，只保留后缀。<b>材料类之外的一律拒</b>：html / htm / xhtml / svg / js / mjs / jsx / ts / tsx / php / phtml / asp / aspx / jsp / cgi / pl / exe / dll / com / bat / cmd / ps1 / vbs / jar / sh。双后缀按最后一段判（<code>a.png.html</code> 拒）。拒时回 HTTP 200 + <code>ok:false</code> +「这种后缀的文件不落 uploads/（收到 .html）：这里只存材料类文件」。</td></tr>
+    <tr><td>文件名</td><td><code>filename</code> 原样回显仅作记录，<b>不参与落盘路径</b>；扩展名最长 16 字符。</td></tr>
+    <tr><td>归属</td><td>上传件是<b>系统级共享</b>，不按家切：任何一把有效钥匙传进去的 <code>file_id</code>，任何一把都能取回（§13.2 已定口径）。所以<b>不要用它存客户隐私原图</b>，只用来走一次候选区域识别。</td></tr>
+    <tr><td>用途</td><td>只给 §6.16 那条候选区域识别用。<b>接口二的 <code>image_url</code> 不吃 <code>file_id</code></b>，那边仍要给能下载到的地址（§4.7）。</td></tr>
+  </tbody>
+</table>
+
+<h3>6.15 <code>GET /api/upload/{file_id}</code>：把上传件取回来显示</h3>
+<p>成功时回的是<b>图片字节本身</b>（<code>Content-Type: image/jpeg</code>、<code>Cache-Control: no-store</code>、<code>X-Content-Type-Options: nosniff</code>），可以直接给 <code>&lt;img src&gt;</code>；<b>读不到时回 JSON 信封</b>，两种都要能接。</p>
+<pre class="json">// HTTP 200  image/jpeg  Content-Length: 117086  （前 8 字节 ffd8ffe000104a46）
+
+// file_id 不存在 → HTTP 200 + JSON
+{"ok": false, "valuetype": "object", "data": null,
+ "error": "uploads/ 里没有 file_id=0000000000000000000000000000ffff 的图片件", "code": "FILE_NOT_FOUND"}
+
+// file_id 不是 32 位十六进制 → HTTP 200 + JSON
+{"ok": false, "valuetype": "object", "data": null,
+ "error": "file_id 不是 32 位十六进制", "code": "INVALID_FILE_ID"}</pre>
+<p class="legend">这两个码不在 §8 那张业务码表里，只出现在这一口。</p>
+
+<h3>6.16 <code>POST /api/ai/regions</code>：让模型给候选检测区域</h3>
+<p>入参一个 <code>file_id</code>（§6.14 那个），<b>不是图片地址</b>：我方按 id 从 <code>uploads/</code> 取回字节转 base64 内联送进模型。一次同步的看图回答，<b>不落库、不产生任务行</b>，所以这个口没有 §6.1 那种回查、也不能按 <code>event_id</code> 查。</p>
+<pre class="json">// 原文（6 块，框按整张图归一化）
+{"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
+ "data": {"regions": [
+    {"name": "分拣打包台", "bbox": [0.15, 0.35, 0.55, 0.80]},
+    {"name": "右侧货架区", "bbox": [0.65, 0.45, 0.95, 0.85]},
+    {"name": "纸箱堆放区", "bbox": [0.25, 0.10, 0.55, 0.30]},
+    {"name": "左侧货架区", "bbox": [0.05, 0.15, 0.25, 0.80]},
+    {"name": "休息办公区", "bbox": [0.60, 0.20, 0.90, 0.45]},
+    {"name": "中央通道",   "bbox": [0.45, 0.20, 0.65, 0.60]}],
+  "usage": {"prompt": 524, "completion": 2032, "total": 2556, "cached": 0,
+            "reasoning": 1681, "model": "qwen3.8-flash", "calls": 1},
+  "elapsed_ms": 26008}}</pre>
+<div class="callout warn"><b>这个口的 <code>usage</code> 键名和识别接口那一份不一样</b>：这里是 <code>prompt / completion / total / cached / reasoning / model / calls</code>，§4.4 与回调里的是 <code>tokens_prompt / tokens_completion / tokens_cached / llm_calls</code>。<b>两套解析别共用一个结构体</b>；这一格是记账用的，不是契约字段，认不出来忽略即可。</div>
+<table>
+  <thead><tr><th style="width:190px">情况</th><th>实测回包</th></tr></thead>
+  <tbody>
+    <tr><td>不给 <code>file_id</code></td><td><b>HTTP 400</b> + <code>code:"FIELD_MISSING"</code> +「入参不符合约定：缺少必要字段 file_id」，一次模型都不打。</td></tr>
+    <tr><td><code>file_id</code> 不在 uploads/</td><td>HTTP 200 + <code>ok:false</code> + <code>code:"IMAGE_UNAVAILABLE"</code> +「uploads/ 里没有这个 file_id 的图片件（选完图后要先把图传进服务）」——<b>没打模型，usage 是空对象</b>。</td></tr>
+    <tr><td>模型三遍都没给合规结果</td><td>HTTP 200 + <code>ok:false</code>，带<b>三遍真花掉的</b> <code>usage</code>（这一条失败也计费，§8）。</td></tr>
+  </tbody>
+</table>
+<p class="legend">耗时：本次实测 <b>26.0 秒</b>（640×720 的仓库图，6 块，含推理 1,681 token）——这一口是同步的、比 §4 那条更慢，因为它要模型自己分区。<b>页面侧要放在「客户点了识别候选区域」那一下</b>，别在切图时自动打。区域名是客户能改的（页面就地改名，最长 32 字），改名之后要连规则里的块名一起改（§13.2 第 7 项）。</p>
+
+<h2 id="s7"><span class="no">7</span>回调与验签</h2>
+<h3>7.1 什么时候回调</h3>
+<p><b>接口二登记时带了 <code>callback_url</code>，任务到终态就回调一次</b>（成功、失败、取消三种终态都回调）。接口一没有回调（它靠一问一答，超时那一格回 <code>task_id</code>，你们轮询 §6.2）。<b>带 <code>callback_url</code> 的请求一定是异步</b>（§4.3），所以回调是拿结果的<b>主路</b>，不是补充。</p>
+<h3>7.2 回调体</h3>
+<p><b>POST</b>，<code>Content-Type: application/json</code>，UTF-8。七格固定，成功时 <code>error</code> 为 <code>null</code>：</p>
+<pre class="json">{
+  "task_id": "3db95a4ef60e421199c8ce489f487db6",   // 任务号（不是 event_id）
+  "status": "succeeded",                            // succeeded / failed / canceled
+  "result": { …接口二那份出参，同一套键… },         // 成功时整份都在；失败时是 null
+  "error": null,                                    // 成功时恒为 null；失败时是「CODE: 中文原因」
+  "code": "SUCCESS",                                // 恒定存在，见 §8
+  "created_at": "2026-12-01T03:58:30Z",
+  "finished_at": "2026-12-01T03:58:37Z",
+  "usage": {"tokens_prompt": 3926, "tokens_completion": 390, "tokens_cached": 3584, "llm_calls": 1}
+}</pre>
+<ul>
+  <li>你们从回调里拿 <code>result.event_id</code> 对回自己那条告警。<b>回调没收到时先用 §6.1 那个口按 <code>event_id</code> 补查</b>，别靠重推同一 <code>event_id</code> 拿结果（同值只会回第一次那条，取不到新结果，§4.1）。</li>
+  <li><code>usage</code> 这一格是记账用的真账：失败也带（回灌重试烧掉的 token 记进去）。<code>result</code> 为 <code>null</code> 时别去读 <code>result.*</code>，按 <code>code</code> 走。</li>
+  <li>三种终态都回调。<b>投递失败不回滚任务状态</b>：任务行仍是 <code>succeeded</code>，只是回调没送到——所以<b>你们的 2xx 应答只代表「收到了」</b>；这种情况用 §6.1 那个口按 <code>event_id</code> 补查即可拿到同一份结果。</li>
+  <li>回调里<b>不含图片正文、不含我们内部步骤名与请求号</b>。</li>
+</ul>
+<h3>7.3 请求头与验签</h3>
+<pre>X-Task-Id:        3db95a4ef60e421199c8ce489f487db6
+X-Task-Status:    succeeded
+X-Task-Timestamp: 1796097518                                  // Unix 秒，UTC
+X-Task-Signature: 697bcff8b1faa324dca09f19807bd3d916a3980643d3b591f82e4042f916d1a4
+User-Agent:       zhiliu-callback/1.0</pre>
+<pre>待签字符串 = X-Task-Timestamp + "." + &lt;请求体原始字节&gt;
+X-Task-Signature = hex( HMAC-SHA256( 共享密钥, 待签字符串 ) )</pre>
+<table>
+  <thead><tr><th style="width:230px">项</th><th>值</th></tr></thead>
+  <tbody>
+    <tr><td>共享密钥</td><td>已随本文一并交付（单独的《回调验签密钥与方法》那份，<b>不进本文、不进仓库、不进任何接口报文</b>）。换密钥走邮件或当面，别在群里发。</td></tr>
+    <tr><td>时间戳容差</td><td><b>±300 秒</b>（5 分钟）。超出当伪造。</td></tr>
+    <tr><td>验签用的 body</td><td><b>原始字节，不要先反序列化再重新序列化</b>——键序变了 HMAC 就对不上（下面那段 Go 的注释写明了这一点）。这个坑是双方对不上时的第一位原因。</td></tr>
+    <tr><td>换密钥怎么不断流</td><td>验签侧<b>新旧两把都试一遍，任一匹配即通过</b>；我们侧切换后立刻用新那把签。确认没有旧签名的回调了，再删旧那把。</td></tr>
+    <tr><td>你们该答什么</td><td>处理成功请答 <b>2xx</b>（内容不限，我们只看状态码）。任何非 2xx 都按失败进重试（下表）。<b>处理慢就先应答再异步做</b>——我们的回调超时是 10 秒，超了算这次没投成。</td></tr>
+  </tbody>
+</table>
+<p class="legend">本文贴的那一条回调（§7.4 那段原文）<b>已用这把密钥在本机算过一遍 HMAC，与 <code>X-Task-Signature</code> 逐字相同</b>。你们接第一版时直接拿 §12 那个函数验本文这段样例，验通就说明形状和密钥两件事都对了；对不上就检查有没有先把 body 反序列化过。</p>
+<h3>7.4 一条真回调</h3>
+<pre class="json">{
+ "task_id": "3db95a4ef60e421199c8ce489f487db6", "status": "succeeded",
+ "result": {
+  "event_id": "doc-1201-cb-1", "device_id": "94036568",
+  "captured_at": "2026-11-30T17:20:00+08:00",
+  "scene": "其他", "has_valuable_target": true,
+  "detected_events": ["人员出现", "宠物出现", "沙滩静坐", "人宠互动"],
+  "focus_hit": ["宠物出现"], "mute_hit": [],
+  "targets": [
+   {"base": "人", "bbox": [0.45,0.38,0.73,0.79], "label": "长发女子", "base_code": "Person",
+    "confidence": 0.99, "pixel_bbox": [922,519,1495,1078]},
+   {"base": "宠", "bbox": [0.22,0.42,0.57,0.88], "label": "金毛犬", "base_code": "Pet",
+    "confidence": 0.99, "pixel_bbox": [451,573,1167,1201]}],
+  "standard_events": ["人员出现", "宠物出现"], "custom_events": ["沙滩静坐", "人宠互动"],
+  "measured_size": [2048, 1365],
+  "summary": "画面显示一名女子在沙滩上与一只金毛犬进行握手互动。",
+  "rationale": "场景为海边沙滩，光线充足。画面中清晰可见一名身穿格子衬衫的女子坐在地上，正与一只佩戴胸背带的金毛犬互动（握手），主体特征明显，无遮挡。",
+  "business_reason": "命中重点关注事件：宠物出现",
+  "time_in_range": true, "suggest_alarm": true,
+  "image_width": 2048, "image_height": 1365, "model": "qwen3.8-flash"},
+ "error": null, "code": "SUCCESS",
+ "created_at": "2026-12-01T03:58:30Z", "finished_at": "2026-12-01T03:58:37Z",
+ "usage": {"tokens_prompt": 3926, "tokens_completion": 390, "tokens_cached": 3584, "llm_calls": 1}
+}</pre>
+<p class="legend">这条没有 <code>in_region</code> / <code>region_check</code> / <code>watch_targets</code> 那几格，因为登记那条时 <code>config</code> 只带了事件与时段、没带 <code>regions</code> 和 <code>watch_objects</code>（§4.2：没配就不出这格）。这一条的 <code>result</code> 1,144 字节、整包 1,511 字节。</p>
+<h3>7.5 重试与退避</h3>
+<p>默认值（<b>要改会先告诉你们</b>）：首次投递失败后按 <b>60 秒 → 5 分 → 15 分 → 1 小时 → 6 小时</b> 退避，<b>共试 5 次</b>；单次请求超时 <b>10 秒</b>；投递线程每 2 秒扫一轮、每轮最多 20 条。5 次都没投出去就停，<b>但你们随时能按 <code>event_id</code> 查回来（§6.1）</b>。</p>
+<table>
+  <thead><tr><th style="width:250px">你们那边</th><th>我们会看到什么</th><th>怎么办</th></tr></thead>
+  <tbody>
+    <tr><td>只在内网、没有公网入口</td><td>连不上 / 超时，5 次后放弃</td><td>不接回调也行：<b>主动 POST 一次不带 <code>callback_url</code>（同步等）</b>，或走 §6.1 轮询。已确认这条路投得到，那就把地址给我们。</td></tr>
+    <tr><td>公网 HTTPS，证书名字对不上</td><td><code>tls: bad certificate</code>，5 次后放弃</td><td>换正常证书，或给一个 IP 也能访问的地址（回调走你们给的那个地址）。</td></tr>
+    <tr><td>处理要超过 10 秒</td><td>超时，我们按失败重试</td><td>先应答 2xx、自己异步做（推荐），否则会被重复投递。你们那侧请<b>按 <code>task_id</code> 去重</b>。</td></tr>
+    <tr><td>答了非 2xx</td><td>按失败进重试</td><td>业务上已经收下了就答 2xx，别用状态码告诉我们「这条我们不要」。</td></tr>
+    <tr><td>你们的接收端换了地址</td><td>—</td><td>告诉我们新地址即可（按 <code>task_id</code> 改，历史那条补投一次）。</td></tr>
+  </tbody>
+</table>
+<p class="legend">回调投递状态可以在 §6.2 那个口的 <code>callback_status</code> / <code>callback_code</code> 两格里查到（<code>skipped</code>=登记时没带回调地址，<code>pending</code> / <code>delivered</code> / <code>failed</code>=带了地址的投递结果）。<b>投递失败不影响任务结论</b>，也不改变 <code>status</code>。</p>
+
+<h2 id="s8"><span class="no">8</span>错误码全表</h2>
+<p>判包两步：① HTTP 非 2xx → 看是不是五键信封，是就按 <code>code</code> 走，不是（只有 <code>detail</code>）就按网络/鉴权处理；② HTTP 2xx → 读 <code>code</code>，不是 <code>SUCCESS</code> 就按下面这张表。</p>
+<p><b>这张表就是这个口的全集，没有别的值</b>（<code>code</code> 不会出现表外内容）。12 个码来自你们《告警功能系统逻辑结构图》§5.4.4.5 那七类，加四类我们实测真发得出的业务码，再加成功本身。<b>两个接口都是 HTTP 200 出业务结论</b>（入参不对 400、未鉴权 401），所以 <code>data.status</code> 与 <code>ok</code> 都要看：</p>
+<ul>
+  <li><b>接口一</b>：业务结论（做不到 / 没听清 / 模型没打通）走 <code>HTTP 200 + ok:true + code≠SUCCESS</code>，给人看的那句在 <code>data.reply</code>，<code>error</code> 保持 <code>null</code>。所以<b>接口一请按 <code>code</code> 分支，别拿 <code>ok</code> 当「有没有规则」的判据</b>。</li>
+  <li><b>接口二 / 查询口</b>：失败走 <code>HTTP 200 + ok:false + code≠SUCCESS</code>，原因在 <code>error</code>。</li>
+  <li>入参不对（两个接口都有）走 <code>HTTP 400 + ok:false + FIELD_MISSING</code>，一次模型都不打（§3.1）。</li>
+</ul>
+<table>
+  <thead><tr><th style="width:150px"><span class="k">code</span></th><th style="width:160px">名称</th><th style="width:290px">什么时候出现</th><th>你们怎么办</th></tr></thead>
+  <tbody>
+    <tr><td><code>SUCCESS</code></td><td>正常返回</td><td>HTTP 200，这次调用被正常答完（接口一的业务结论也走这一格 HTTP）。</td><td>接口一读 <code>data.status</code>；接口二读 <code>data</code> 那份结果。</td></tr>
+    <tr><td><code>MODEL_CALL_FAILED</code></td><td>模型调用失败</td><td>主副档都没打通（网关错、限流、鉴权失效）。带已烧的 <code>usage</code>。</td><td><b>可重推</b>（同 <code>event_id</code> 幂等，不会多烧一次调用）。</td></tr>
+    <tr><td><code>MODEL_TIMEOUT</code></td><td>模型响应超时</td><td>整条链路超过这一次调用等待上限（<code>wait_secs</code>）。带 <code>usage</code>。</td><td>别重推同一 <code>event_id</code>（任务还在跑）；等回调或按 §6.1 查。</td></tr>
+    <tr><td><code>IMAGE_UNAVAILABLE</code></td><td>图片无法获取</td><td>我方下载抓图失败：预签名过期、对象不允许匿名 GET、防盗链、跨地域内网不可达（§4.7）。<code>usage</code> 四个 0。</td><td><b>先补图再重推</b>（换一条有效地址，同 <code>event_id</code>）。这类不是模型问题，换档没用。</td></tr>
+    <tr><td><code>AI_PARSE_FAILED</code></td><td>AI 结果无法解析</td><td>模型答完但我方解析没落上任何已知语义（已就地回灌重试过）。</td><td>重推一次，或直接降级放过。</td></tr>
+    <tr><td><code>RESULT_INVALID</code></td><td>模型返回结果不符合标准</td><td>模型回的东西形状不合约定（缺字段、类型不对）。<b>重试过仍不合</b>。</td><td>按「没结论」处理，别当接口故障告警。</td></tr>
+    <tr><td><code>PROVIDER_ERROR</code></td><td>第三方模型服务异常</td><td>供应商明确报错（内容审核拦下、账号配额用尽）。摘不出具体哪类时也兜到这里。</td><td>看你们配额；可换档或稍后重推。</td></tr>
+    <tr><td><code>FIELD_MISSING</code></td><td>必要字段缺失</td><td><b>HTTP 400</b> 这一格，一次模型都不打。缺字段、类型/形状不对、<b>入参超长</b>都在这一码（原因句里写明哪一格、实给了什么）。</td><td>改入参再发。重推同一个 <code>event_id</code> 不会留下半途任务（校验在登记之前）。</td></tr>
+    <tr><td><code>NOT_SUPPORTED</code></td><td>需求超出当前能力边界</td><td><b>只可能来自接口一/推荐口</b>：这句话我们做不到（徘徊、火焰这类连续行为），或这个场景没模板。带 <code>reply</code>，常有 <code>alternatives</code>。</td><td>把 <code>reply</code> 显示给客户；有候选就渲染成按钮。<b>不是故障，别重推、别告警</b>。</td></tr>
+    <tr><td><code>NEED_MORE_INFO</code></td><td>需求信息不足</td><td><b>只可能来自接口一</b>：追问一轮之后仍没落上任何事件。</td><td>照 <code>reply</code> 把问题问回去，客户再答一句即可续跑。<b>不是故障</b>。</td></tr>
+    <tr><td><code>CANCELED</code></td><td>任务已取消</td><td>这条任务被取消（你们调 §6.7 撤的，或租约过期由我方回收兜底落终态）。走<b>回调/查询</b>，HTTP 出口不会出现这一码。</td><td>该事件按「无结果」记账，别重推。</td></tr>
+    <tr><td><code>NOT_FOUND</code></td><td>记录不存在</td><td>按 <code>event_id</code> 查得太早，或那个键根本没推过。<b>HTTP 200 + <code>ok:false</code></b>（不是 404，见 §6.1）。</td><td>按「还没跑完/没这条」处理，过一阵再查。</td></tr>
+  </tbody>
+</table>
+<p class="legend">另有三类是<b>非信封</b>、没有 <code>code</code>：未带/带错钥匙与无权限（<b>401 / 403</b>，<code>{"detail":…}</code>，§1）、方法不对（<b>405</b>）、路径不存在（<b>404</b>，含 <code>/docs</code> 与 <code>/openapi.json</code>，§1）。<b>这一版没有按次限流</b>：三个对客口都不返回 429，也不会在你们发快时静默丢单，拥塞只通过 <code>throttle</code> 那三格告诉你（§10）。排队与取消的口径：取消是<b>协作式</b>的（在跑的那一步跑完才落 <code>canceled</code>），40 秒内生效。</p>
+
+<h2 id="s9"><span class="no">9</span>字段字典（一次查全）</h2>
+<p class="legend">按接口分组，<b>只列契约字段</b>。「缺席条件」一列说明这一格什么时候<b>不在报文里</b>——解析时按这一列写可空判断。</p>
+<h3>9.1 接口一</h3>
+<table>
+  <thead><tr><th style="width:180px">字段</th><th style="width:80px">位置</th><th>含义 / 类型</th><th style="width:210px">缺席条件</th></tr></thead>
+  <tbody>
+    <tr><td><span class="k">message</span></td><td>入参</td><td>用户这句话，文本，1~200 字</td><td>必填</td></tr>
+    <tr><td><span class="k">session_id</span> / <span class="k">current</span> / <span class="k">action</span> / <span class="k">wait_secs</span> / <span class="k">lang</span></td><td>入参</td><td>见 §2.1</td><td>可空</td></tr>
+    <tr><td><span class="k">status</span></td><td>出参</td><td><code>clarify</code> / <code>pending_confirm</code> / <code>saved</code> / <code>unsupported</code> / <code>running</code></td><td>恒在</td></tr>
+    <tr><td><span class="k">reply</span></td><td>出参</td><td>显示给客户的那一句（跟随 <code>lang</code>）</td><td>恒在</td></tr>
+    <tr><td><span class="k">config</span></td><td>出参</td><td>合并完的最新规则（§2.5）</td><td>恒在</td></tr>
+    <tr><td><span class="k">clarify</span></td><td>出参</td><td><code>{question, options, options_display}</code>，反问那一屏</td><td>非 <code>clarify</code> 态为 <code>null</code></td></tr>
+    <tr><td><span class="k">confirm_text</span></td><td>出参</td><td>「你希望设置为：…」那一句</td><td>未到确认屏为 <code>null</code></td></tr>
+    <tr><td><span class="k">alternatives</span></td><td>出参</td><td>做不到的近似候选：<code>{note, options, options_display}</code></td><td>只在 <code>unsupported</code> 且有候选时出现</td></tr>
+    <tr><td><span class="k">display</span></td><td>出参</td><td>规范值的显示名（带 <code>lang</code> 时）</td><td>不带 <code>lang</code>、或这一轮没改规范值时整组不出现</td></tr>
+    <tr><td><span class="k">note</span></td><td>出参</td><td>给客户的一条提示（如「未能识别时间段，已默认全天」、「这个名字有不止一块在用，保存时只认第一块」）</td><td>没有要提示的就没有这格</td></tr>
+    <tr><td><span class="k">task_id</span> / <span class="k">elapsed_ms</span> / <span class="k">lang</span></td><td>出参</td><td>本轮任务号 / 本轮等了多久（毫秒）/ 本次实际按哪门语言出</td><td>不花钱的出口（400）没有后两格</td></tr>
+  </tbody>
+</table>
+<h3>9.2 接口二</h3>
+<table>
+  <thead><tr><th style="width:200px">字段</th><th style="width:64px">方向</th><th>含义 / 类型</th><th style="width:230px">缺席条件 / 备注</th></tr></thead>
+  <tbody>
+    <tr><td><span class="k">image_url</span></td><td>入</td><td>抓图地址（或 <code>data:image/…;base64,</code>），≤8 MB</td><td><b>唯一必填</b></td></tr>
+    <tr><td><span class="k">event_id</span></td><td>入/出</td><td>幂等键 + 回查键</td><td>不传则每次新事件、重推重复计费</td></tr>
+    <tr><td><span class="k">device_id</span> / <span class="k">captured_at</span></td><td>入/出</td><td>设备号 / 拍摄时刻（带时区）</td><td>可空，照搬回显</td></tr>
+    <tr><td><span class="k">config</span></td><td>入</td><td>那份规则整份（§4.2），含 <code>regions</code> / <code>watch_objects</code></td><td>不传走默认（全天、无区域）</td></tr>
+    <tr><td><span class="k">callback_url</span></td><td>入</td><td>给了就异步、只回执（§4.3）</td><td>不给就同步等，且不会有回调</td></tr>
+    <tr><td><span class="k">wait_secs</span></td><td>入</td><td>同步最长等待，0~300，默认 90</td><td>带 <code>callback_url</code> 时忽略</td></tr>
+    <tr><td><span class="k">model_tier</span> / <span class="k">lang</span> / <span class="k">frame_layout</span></td><td>入</td><td>档位 / 语言 / 布局（只回显）</td><td>可空</td></tr>
+    <tr><td><span class="k">detected_events</span></td><td>出</td><td>画面事实，字符串数组，<b>无截断、无折算</b></td><td>恒在（空场可能是空数组）</td></tr>
+    <tr><td><span class="k">standard_events</span> / <span class="k">custom_events</span></td><td>出</td><td>事件两层账目（§5.5）</td><td>模型没分层时整格省略</td></tr>
+    <tr><td><span class="k">targets[]</span></td><td>出</td><td><code>label</code> / <code>base</code> / <code>base_code</code> / <code>bbox</code>(0~1) / <code>pixel_bbox</code> / <code>confidence</code> / <code>in_region</code> / <code>in_region_names</code></td><td><code>pixel_bbox</code> 要量到图尺寸；后两格要带 <code>regions</code></td></tr>
+    <tr><td><span class="k">measured_size</span> / <span class="k">image_width</span> / <span class="k">image_height</span></td><td>出</td><td>我方量到的图尺寸（同一份数，两种写法方便你们取）</td><td>量不到时省略，此时只有 0~1 框</td></tr>
+    <tr><td><span class="k">in_region</span> / <span class="k">events_in_region</span> / <span class="k">events_outside_region</span> / <span class="k">region_check</span></td><td>出</td><td>区域账目（§5.3）</td><td><b>只在带了 <code>config.regions</code> 时出现</b></td></tr>
+    <tr><td><span class="k">watch_targets</span></td><td>出</td><td>按点名词分组的目标（§5.4）</td><td>没填 <code>watch_objects</code> 就不出</td></tr>
+    <tr><td><span class="k">focus_hit</span> / <span class="k">mute_hit</span></td><td>出</td><td>命中你们配的哪几条（存的是<b>你们那条原话</b>）</td><td>恒在（空数组=没中）</td></tr>
+    <tr><td><span class="k">has_valuable_target</span> / <span class="k">scene</span> / <span class="k">summary</span> / <span class="k">rationale</span> / <span class="k">business_reason</span></td><td>出</td><td>空场标记 / 场景 / 画面原话 / 事实依据 / 判定依据（<b>可直接当推送文案</b>）</td><td>恒在</td></tr>
+    <tr><td><span class="k">time_in_range</span></td><td>出</td><td><b>三态</b> <code>true</code>/<code>false</code>/<code>null</code>（§5.6）</td><td>没配时段或写法不合约定 = <code>null</code></td></tr>
+    <tr><td><span class="k">suggest_alarm</span></td><td>出</td><td>我方建议（判据见 §5.6）</td><td>恒在；<b>最终推不推由你们判</b></td></tr>
+    <tr><td><span class="k">model</span></td><td>出</td><td>实际出结果那一档的模型名</td><td>恒在；<b>别当分支条件</b>（§4.5）</td></tr>
+    <tr><td><span class="k">usage</span></td><td>出</td><td><code>tokens_prompt</code> / <code>tokens_completion</code> / <code>tokens_cached</code> / <code>llm_calls</code></td><td>恒在（还没开跑的两个出口除外）</td></tr>
+    <tr><td><span class="k">task_id</span> / <span class="k">elapsed_ms</span> / <span class="k">display</span></td><td>出</td><td>任务号 / 本轮耗时 / 显示名分组（§5.7）</td><td><code>display</code> 只在带 <code>lang</code> 且有规范值时出现</td></tr>
+    <tr><td><span class="k">queue_pending</span> / <span class="k">queue_running</span> / <span class="k">throttle</span></td><td>出</td><td>拥塞三格（§10）</td><td>三个 HTTP 出口都带；回调体不带</td></tr>
+    <tr><td><span class="k">async</span> / <span class="k">status</span> / <span class="k">accepted_at</span> / <span class="k">result_url</span> / <span class="k">message</span></td><td>出</td><td>异步回执那五格（§4.3）</td><td>只在回执里；<code>message</code> 只在等超时那条回执里</td></tr>
+  </tbody>
+</table>
+<h3>9.3 回调</h3>
+<table>
+  <thead><tr><th style="width:170px">字段</th><th>含义</th></tr></thead>
+  <tbody>
+    <tr><td><span class="k">task_id</span> / <span class="k">status</span></td><td>任务号 / 终态（<code>succeeded</code> / <code>failed</code> / <code>canceled</code>）</td></tr>
+    <tr><td><span class="k">result</span></td><td>接口二那份出参；<b>失败时为 <code>null</code></b></td></tr>
+    <tr><td><span class="k">error</span> / <span class="k">code</span></td><td>失败时是「CODE: 中文原因」/ 归类用的码（成功 <code>SUCCESS</code>、<code>error</code> 为 <code>null</code>）</td></tr>
+    <tr><td><span class="k">created_at</span> / <span class="k">finished_at</span></td><td>登记与完成时刻（UTC，带 <code>Z</code>）</td></tr>
+    <tr><td><span class="k">usage</span></td><td>这一次真花了多少；失败也带</td></tr>
+  </tbody>
+</table>
+<p class="legend">回调<b>不带</b>：图片正文、我们内部步骤名、排队三格、配置回显。<b>唯一会多出来的键</b>是 §1 说的那三种兜底情况下的顶层 <code>request_id</code>（本文这条正常回调里没有）。事件正文保留 7 天、终态任务与其结果保留 30 天（§10.2）。</p>
+
+<h3>9.4 其余 16 个口 · <code>data</code> 里就这些键</h3>
+<p>每格左边是 <code>data</code> 的<b>全部</b>键（今天现打回来的，不是推测），右边是你们真正要读的那几个。报文原文在对应小节。</p>
+<table>
+  <thead><tr><th style="width:250px">口</th><th><code>data</code> 的键</th><th style="width:270px">要读什么</th></tr></thead>
+  <tbody>
+    <tr><td><code>GET /api/ai/recognize/{event_id}</code>（§6.1）</td><td><code>task_id</code> / <code>status</code> / <code>result</code> / <code>usage</code> / <code>elapsed_ms</code> / <code>callback_status</code></td><td><code>result</code> 就是 §5 那份识别正身；没到终态时它是 <code>null</code>，继续按这个键查。</td></tr>
+    <tr><td><code>GET /api/ai/tasks/{task_id}</code>（§6.2）</td><td>19 格：多出 <code>biz_key</code>（= 你们的 <code>event_id</code>）/ <code>flow_type</code> / <code>attempt</code> / <code>max_attempts</code> / <code>priority</code> / <code>session_id</code> / <code>started_at</code> / <code>created_at</code> / <code>finished_at</code> / <code>error</code> / <code>suspend_step</code> / <code>tenant_id</code> / <code>user_id</code>，<b>没有 <code>result</code></b></td><td>只有状态与用量，<b>不含识别结果</b>；要成品按 <code>event_id</code> 走 §6.1。这一格是任务壳，字段比 §6.1 那一份多而浅。</td></tr>
+    <tr><td><code>GET /api/ai/tasks</code>（§6.5）</td><td><code>total</code> / <code>items</code> / <code>counts</code> / <code>limit</code> / <code>offset</code></td><td><code>items[]</code> 每行 19 个字段（与 §6.2 同一套）；<code>counts</code> 是按状态分好的总数，做看板直接用它。</td></tr>
+    <tr><td><code>GET /api/ai/tasks/{id}/result</code>（§6.6）</td><td><code>task_id</code> / <code>status</code> / <code>flow_type</code> / <code>result</code></td><td>只要成品时用这条，省掉任务壳；未结束时多一个 <code>note</code>。</td></tr>
+    <tr><td><code>POST /api/ai/tasks/{id}/cancel</code>（§6.7）</td><td><code>task_id</code> / <code>status</code></td><td>回的是<b>受理后的当前态</b>，不是终态：在跑的那一步跑完才落 <code>canceled</code>（40 秒内的检查点）。</td></tr>
+    <tr><td><code>GET /api/ai/queue</code>（§6.3）</td><td><code>queue_pending</code> / <code>queue_running</code> / <code>throttle</code> / <code>worker_slots</code></td><td>与每次回执里那三格同一份数；整台的盘子，不按家切。</td></tr>
+    <tr><td><code>GET /api/ai/recommend</code>（§6.4）</td><td>不带参数：<code>data</code> 是数组；带 <code>?scene=</code>：<code>data</code> 是对象</td><td>两种形状不同，两条解析路都要能接，或只走不带这一条。</td></tr>
+    <tr><td><code>GET /api/tenant/me</code>（§6.8）</td><td>11 格：身份 8 格（<code>tenant_id</code> / <code>name</code> / <code>contact</code> / <code>note</code> / <code>status</code> / <code>key_hint</code> / <code>created_at</code> / <code>last_used_at</code> / <code>login_name</code>）+ <code>usage</code> + <code>usage_means</code></td><td><code>usage</code> 是这把钥匙挂的那一家的账（全时段）；<code>key_hint</code> 用来核对「现在用的是哪把」。</td></tr>
+    <tr><td><code>GET /api/tenant/usage</code>（§6.9）</td><td><code>range</code> / <code>usage</code></td><td><code>range</code> 回我们实际按哪一段算（UTC），跟你们传进来的日期不逐字相同；<code>usage</code> 里是 <code>tasks</code> / 各状态条数 / <code>success_rate</code> / token 与金额。</td></tr>
+    <tr><td><code>GET /api/tenant/tasks</code>（§6.10）</td><td><code>total</code> / <code>items</code> / <code>counts</code></td><td><code>items[]</code> 是精简行（10 个字段，够列表页），要详情走 §6.11。<code>limit</code> 封顶 200。</td></tr>
+    <tr><td><code>GET /api/tenant/tasks/{task_id}</code>（§6.11）</td><td><code>task_id</code> / <code>status</code> / <code>result</code> / <code>error</code> / <code>usage</code> / <code>elapsed_ms</code> / <code>biz_key</code> / <code>flow_name</code> / <code>flow_type</code> / <code>callback_status</code> / <code>created_at</code> / <code>finished_at</code></td><td>别家或不存在都同一记 <code>HTTP 404 + TASK_NOT_FOUND</code>，不区分。</td></tr>
+    <tr><td><code>GET /api/ai/sim/scripts</code>（§6.12）</td><td><code>scene</code> / <code>scenes</code> / <code>events</code> / <code>abstract_mute_keywords</code> / <code>max_image_bytes</code> / <code>region_limit</code> / <code>region_name_max_chars</code> / <code>sample_images</code> / <code>scripts</code></td><td>自研设置页取这一格当值域：事件清单、区域块数上限 8、块名最长 32 字、上传封顶 8 MiB。<code>scripts</code> 是我们那页的演示剧本，你们不用。</td></tr>
+    <tr><td><code>GET /api/ai/sim/times</code>（§6.13）</td><td><code>time_range</code> / <code>in_range</code> / <code>out_of_range</code> / <code>displayed_as</code> / <code>note</code></td><td>回「时段内 / 时段外」两个可点时间戳，跨天时 <code>displayed_as</code> 里带「次日」。都不传 = 按全天算，<code>time_range</code> 是 <code>null</code>。</td></tr>
+    <tr><td><code>POST /api/upload</code>（§6.14）</td><td><code>file_id</code> / <code>filename</code> / <code>size</code> / <code>content_type</code>（就这四格，回包不量尺寸）</td><td><code>file_id</code> 是 32 位十六进制；<b>它不是 <code>image_url</code></b>，接口二那一格要的是 http 地址或 base64（§4.1）。</td></tr>
+    <tr><td><code>GET /api/upload/{file_id}</code>（§6.15）</td><td>成功回<b>图片字节本身</b>（<code>image/jpeg</code>），读不到才回 JSON 信封</td><td>两条路都要能接：<code>Content-Type</code> 是图片就当 <code>&lt;img src&gt;</code> 用，是 JSON 就按信封解析错码。</td></tr>
+    <tr><td><code>POST /api/ai/regions</code>（§6.16）</td><td><code>regions[]</code>（每块 <code>name</code> + <code>bbox</code>，0~1）+ <code>usage</code></td><td>这一口的 <code>usage</code> 是 <code>prompt</code> / <code>completion</code> / <code>total</code> / <code>cached</code> / <code>reasoning</code> / <code>model</code> / <code>calls</code>，<b>与识别接口那套 <code>tokens_*</code> + <code>llm_calls</code> 不同名</b>，别复用同一段解析。同步，实测 26 秒（<code>elapsed_ms</code> 26,008）。</td></tr>
+  </tbody>
+</table>
+<p class="legend">这 16 个口共用 §1 的信封与 §8 的码表：<code>ok</code> / <code>valuetype</code> / <code>data</code> / <code>error</code> / <code>code</code> 五键恒定，查不到东西是 <code>HTTP 200 + ok:false</code> 而不是 404（唯一例外是 §6.11 与 §6.2 那种「路径里带别人的 id」→ 404）。</p>
+
+<h2 id="s10"><span class="no">10</span>限制与量</h2>
+<h3>10.1 入参上限（超出即入参错误，一次模型都不打）</h3>
+<table>
+  <thead><tr><th style="width:250px">什么</th><th style="width:130px">上限</th><th>超了会怎样</th></tr></thead>
+  <tbody>
+    <tr><td>用户一句话（<code>message</code>）</td><td>200 字</td><td>400，写明本次几字、上限多少</td></tr>
+    <tr><td>一条规则的事件（<code>focus_events</code> / <code>mute_events</code>）</td><td>20 条</td><td>接口一/二均<b>静默保留前 20 条</b>、不报错（§3.2，待我们改）；界面侧按 20 条拦</td></tr>
+    <tr><td>一个事件写法的长度</td><td>汉字 12 字 / 其他文字 6 词</td><td>400，写明是哪条写法、超长还是整句话</td></tr>
+    <tr><td>点名要盯的对象（<code>watch_objects</code>）</td><td>20 样，同样 12 字 / 6 词</td><td>超样数<b>当场拒</b>，写明本次几样、上限多少；单条写成整句话也拒（该走事件）</td></tr>
+    <tr><td>检测区域（<code>regions</code>）</td><td>8 块，块名 32 字</td><td>400（区域数超限、块名不在清单都拒，§3.1）</td></tr>
+    <tr><td>区域说明（<code>region</code>）</td><td>200 字</td><td>400</td></tr>
+    <tr><td>钟点写法（<code>time_range</code>）</td><td>24 小时 <code>HH:MM</code></td><td>400。<b>差一个前导 0 会把窗读反</b>，所以不自动补零；跨天写 <code>start&gt;end</code></td></tr>
+    <tr><td>事件规则的对象写法</td><td>绑定的块名必须真在 <code>regions</code> 里</td><td>400，句子里点出是哪个块名对不上（防「配了却不响」）</td></tr>
+    <tr><td>语言码（<code>lang</code>）</td><td>接口二收 24 个码 + 别名；接口一另加 8 个，最长 8 字符</td><td>接口一表外码当场报错（句子里列出可用码与写法）；接口二不认的值按「没带」处理，<b>不因文案参数把识别判成入参错</b></td></tr>
+    <tr><td>图片大小 / 类型 / 长宽比</td><td>8 MB / JPEG·PNG·BMP·WEBP·GIF / ≤200:1</td><td>超限在<b>下载那一步</b>就拒（不先进模型再失败）；异常形状走「这一帧没法判」，回包干净、不会出空结果</td></tr>
+    <tr><td>多段时段</td><td>1 段</td><td>取首个、丢其余并<b>回包带一句说明</b>；要分段配多次（§13）</td></tr>
+    <tr><td>单条报警的等待上限</td><td>300 秒（默认 90）</td><td>超时转异步（§4.3），不重烧、不丢单</td></tr>
+    <tr><td>一轮对话的反问上限</td><td>6 轮</td><td>到上限就把已攒下的落成一条规则，不丢会话</td></tr>
+    <tr><td>挂起会话</td><td>3 天</td><td>过期关成 <code>canceled</code>，客户再说同一句是新会话</td></tr>
+  </tbody>
+</table>
+<h3>10.2 并发、排队与限流</h3>
+<ul>
+  <li><b>排队不丢单</b>：任务登记即进队列，worker 空了自动捡。你们只管 POST。</li>
+  <li><b>容量由两处一起决定</b>：这台自测机同时跑 3 条（出参 <code>worker_slots</code>），单条 7~13 秒，所以吞吐 ≈ <code>worker_slots ÷ 单条耗时</code>；生产要顶住你们给的量（QPM 8~9k、每台日均 100 条、需满足 150 QPS），<b>真正卡的是模型侧并发配额而不是机器数</b>，需要按供应商工单申请提额。</li>
+  <li><b>这一版没有按次限流</b>：三个对客口都不会回 429，也不会静默丢单。拥塞只通过 <code>throttle</code> 那三格告诉你们：<b>待跑 + 在跑 ≥ 阈值</b>（这台按默认 20 条）时 <code>throttle=true</code>，<b>语义是「建议你们慢一点」，不是这次失败</b>。你们收到 <code>throttle:true</code> 时降速（降推送速率、或改走异步 + 队列）。</li>
+  <li>worker 全占满、队列暂时为空时也照样报 <code>throttle</code>——那正是同步等待要整片超时的时刻；两个数分开给，你们想自己算等待时长也算得出来。</li>
+  <li><b>排队信号只在 HTTP 出口上</b>（同步成功、异步回执、等超时那三种回包都带），回调体里不带。</li>
+  <li>结果<b>保留 30 天</b>（终态任务行），过程正文（步骤输出）7 天后取不回，接口按「这一段不可用」标出来，<b>不报错、不影响取结论</b>。</li>
+  <li><b>幂等窗口 = 任务保留期</b>（30 天）：同 <code>event_id</code> 在保留期内重推都返回同一条任务。</li>
+</ul>
+<h3>10.3 量级实测（这台自测环境）</h3>
+<table>
+  <thead><tr><th style="width:210px">项</th><th>实测</th></tr></thead>
+  <tbody>
+    <tr><td>识别一条耗时</td><td>本文四条同步样例：<b>9.7 / 7.9 / 6.7 秒</b>（低档、单图）；分档分位见 §4.5。验收口径按 P95：<code>low</code> 15 秒、<code>mid</code> 20 秒、<code>high</code> 15 秒。</td></tr>
+    <tr><td>设置一句话耗时</td><td>本文三条：<b>10.6 / 5.8 / 8.8 秒</b>，确认保存 &lt;1 秒。</td></tr>
+    <tr><td>一条识别的用量</td><td>输入 <b>3,672~4,472</b> token、输出 <b>319~482</b>、命中缓存 0~3,584、1 次调用。按档位与画面复杂度浮动。</td></tr>
+    <tr><td>一条回调多大</td><td><b>约 1.1~1.5 KB</b>（本文那条 1,511 字节）。</td></tr>
+    <tr><td>入参 <code>config</code> 多大</td><td>本文那份（2 条关注 + 2 块区域 + 1 个盯查对象 + 时段）<b>844 字节</b>；按上限算满配 ≈ 2 KB。</td></tr>
+    <tr><td>同时能跑几条 / 排队多深</td><td>这台 3 槽；排队积压上万条任务行仍能登记、入库、按序消费。</td></tr>
+  </tbody>
+</table>
+<h2 id="s11"><span class="no">11</span>联调自测清单</h2>
+<p>这 21 项请你们在自己环境里先跑一遍再开对接会。每一项都是本文给过原文的形状，跑不通就是形状对不上（或环境不通），当场提出来比我们联调时才发现省时间。</p>
+<table>
+  <thead><tr><th style="width:30px">#</th><th style="width:210px">验什么</th><th>怎么算过</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td>信封与分支</td><td>进了业务层的回包恒有 <code>ok</code> / <code>valuetype</code> / <code>data</code> / <code>error</code> / <code>code</code> 五个键；判分支只读 <code>code</code>，不读 HTTP 码（§1）。</td></tr>
+    <tr><td>2</td><td>钥匙</td><td>带 <code>X-API-Key</code> 通；不带 → HTTP 401 + <code>{"detail":"Invalid or missing API key."}</code>，<b>没有 <code>code</code> 键</b>，你们的解析要能接这一种（§1）。</td></tr>
+    <tr><td>3</td><td>坐标只有一种尺度</td><td>把 <code>bbox</code> 写成 <code>[0.0, 0.0, 1400.0, 1000.0]</code> → HTTP 400 + <code>FIELD_MISSING</code>，原因句写明「每个数都在 0~1」（§3.1）。写成 0~1 正常过。</td></tr>
+    <tr><td>4</td><td>出参有像素框</td><td>每个目标带 <code>pixel_bbox</code>（四个整数），顶层带 <code>image_width</code> / <code>image_height</code>；拿 <code>bbox × 宽</code> 手算能对上（§5.2）。</td></tr>
+    <tr><td>5</td><td>两层事件</td><td><code>standard_events</code> / <code>custom_events</code> 都在，且并起来等于 <code>detected_events</code>；模型没分层时这两格整格省略（§5.5）。</td></tr>
+    <tr><td>6</td><td>盯查对象</td><td>传 <code>"watch_objects":["狗"]</code> → 回包多出 <code>watch_targets</code>，里面那组目标带自己的框（§5.4）。</td></tr>
+    <tr><td>7</td><td>区域归属</td><td>带 <code>config.regions</code> 时回包多出 <code>targets[].in_region</code> / <code>in_region_names</code>、<code>events_in_region</code> / <code>events_outside_region</code>、<code>region_check</code>；不带时这几格整组消失，你们的解析要能接「键不存在」（§4.4、§5.3）。</td></tr>
+    <tr><td>8</td><td>规则绑到块</td><td>把某条关注写成 <code>{"label":"人员出现","regions":["店门口"]}</code>，人只出现在「路边」时：<code>rule_regions.focus</code> 给 <code>outside</code>、这条<b>不进</b> <code>focus_hit</code>（§2.6）。</td></tr>
+    <tr><td>9</td><td>事件写法超限</td><td>一条规则塞 25 项 → 目前回 HTTP 200、<b>静默留前 20 项</b>、不带提示（§3.2）。你们界面侧按 20 拦一条。</td></tr>
+    <tr><td>10</td><td>空场</td><td>推一张没人的图：<code>has_valuable_target:false</code>、<code>targets</code> 空数组、<code>suggest_alarm:false</code>，HTTP 仍是 200，<b>不是 500、不是空 body</b>。</td></tr>
+    <tr><td>11</td><td>异步 + 回调</td><td>带 <code>callback_url</code> POST → 0.1 秒回 HTTP 200 回执（<b>不是 202</b>，<code>data.async:true</code>、<code>data.status:"pending"</code>、9 个键、<b>不带 <code>usage</code></b>）；约 10 秒后收到回调。再用 <code>wait_secs:1</code> 逼一次「等超时」那份，确认你们也接得住它的 7 键形状（没有 <code>event_id</code> / <code>result_url</code>，多一句 <code>message</code>）（§4.3）。</td></tr>
+    <tr><td>12</td><td>回调验签</td><td>用 §12 那个函数验 §7.4 那段原文，算出的十六进制与它头里的 <code>X-Task-Signature</code> 逐字相同。对不上先查是不是把 body 反序列化后重新序列化过（§7.3）。</td></tr>
+    <tr><td>13</td><td>查询口</td><td>按 <code>event_id</code> 查回完整结果（§6.1，<code>data</code> 六个键）；查一个没推过的键 → <b>HTTP 200</b> + <code>ok:false</code> + <code>NOT_FOUND</code>，<b>不是 404</b>（§4.8）。</td></tr>
+    <tr><td>14</td><td>重推与重算</td><td>同一个 <code>event_id</code> 连推两次 → 回同一个 <code>task_id</code>、0.1 秒返回第一次那份、<code>usage</code> 只记一次。<b>换新 <code>event_id</code>（如加 <code>:r2</code>）才真的重跑</b>，换档请用新键（§4.1、§4.6）。</td></tr>
+    <tr><td>15</td><td>外语屏</td><td><code>lang=en</code> 时整屏句子是英文，但 <code>clarify.options</code> 的存值与 <code>config</code> 仍是规范值（显示读 <code>options_display</code> / <code>display</code>，§2.8、§5.7）。<b>已知不达标的一处</b>：HTTP 400 那一层的文案仍是中文（§3.1）。</td></tr>
+    <tr><td>16</td><td>探活</td><td><code>GET /healthz</code> → <code>{"status":"ok"}</code>，不需要钥匙。这台没有 <code>/docs</code> 也没有 <code>/openapi.json</code>，别拿它们当就绪探针（§1）。</td></tr>
+    <tr><td>17</td><td>上传与取回</td><td><code>POST /api/upload</code>（multipart，字段名 <code>file</code>）→ <code>data.file_id</code> 是 32 位十六进制；拿它 <code>GET /api/upload/{file_id}</code> 回的是图片字节本身（<code>image/jpeg</code> + <code>no-store</code>）。后缀不合或超 8 MiB → <code>HTTP 400</code>；id 不是 32 位十六进制 → <code>INVALID_FILE_ID</code>（§6.14、§6.15）。</td></tr>
+    <tr><td>18</td><td>候选检测区域</td><td><code>POST /api/ai/regions</code> 带 <code>{"file_id":…}</code> → <code>data.regions</code> 若干块，每块 <code>{"name","bbox"}</code>、bbox 仍是 0~1。<b>这一口同步、实测 26 秒</b>，页面侧放在客户点「识别候选区域」那一下，别在切图时自动打（§6.16）。</td></tr>
+    <tr><td>19</td><td>设置页开屏</td><td><code>GET /api/ai/sim/scripts</code> 回 <code>scenes / events / max_image_bytes / region_limit / region_name_max_chars</code> 这些值域；<code>GET /api/ai/sim/times?start=22:00&amp;end=08:00</code> 回时段内、时段外两个可点时间戳，跨天时 <code>end</code> 那句带「次日」。只给 <code>start</code> 是不完整输入 → <code>HTTP 200 + ok:false</code> 的原文（§6.12、§6.13）。</td></tr>
+    <tr><td>20</td><td>账目自查</td><td><code>GET /api/tenant/me</code> 回这把钥匙挂在哪家 + 全部时间的账；<code>GET /api/tenant/usage?created_from=&amp;created_to=</code> 按日期段；<code>GET /api/tenant/tasks</code> 是精简列表（10 个字段，<code>limit</code> 封顶 200）。日期写错不进 400：回 <code>HTTP 200 + ok:false</code> + 那句原文（§6.8~§6.10）。</td></tr>
+    <tr><td>21</td><td>别人家的任务查不到</td><td>拿<b>不是这一家</b>的 <code>task_id</code> 调 <code>GET /api/tenant/tasks/{id}</code> 或 <code>GET /api/ai/tasks/{id}</code> → <code>HTTP 404 + TASK_NOT_FOUND</code>，与「这个 id 压根不存在」同一副样子，不会先告诉你「存在但不归你」（§6.11）。</td></tr>  </tbody>
+</table>
+<p class="legend">第 12 项不通基本是验签写法问题；第 10、14 项不通请把 HTTP 码 + 整份回包 + <code>event_id</code> / <code>session_id</code> + 时间点发我们；其余各项不通同样带上这三样，我们按 <code>task_id</code> 查内部步骤。</p>
+
+<h3>11.1 十八条命令：把要填的只填这一处</h3>
+<p class="legend">已经带上测试环境地址与示例专用钥匙，<b>只有标成 <code>&lt;…&gt;</code> 的才要换</b>。接口一那几条不花钱；接口二每打一次模型约 0.01~0.03 元。<b>含中文的报文请写成文件再 <code>--data-binary @文件</code></b>（命令行里内嵌中文 JSON 会被 shell 弄坏），纯 ASCII 的那几条照抄即可。</p>
+<pre># 1  接口一 · 问一句（不花钱；先看 data.status 是 clarify 还是 pending_confirm）
+curl -sS -X POST http://8.136.226.220:8000/api/ai/intent   -H "Content-Type: application/json" -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484"   --data-binary @intent1.json
+# intent1.json = {"message":"路边停车区有车出现就通知我","session_id":"doc-1201-a",
+#   "current":{"regions":[{"name":"路边停车区","bbox":[0.0,0.2,0.5,0.6]},
+#                        {"name":"电动车停放区","bbox":[0.4,0.7,1.0,1.0]},
+#                        {"name":"店铺门口","bbox":[0.05,0.05,0.4,0.3]}]}}
+
+# 2  接口一 · 客户点「可以」之后落库（message 仍然必填，填「确认」即可）
+curl -sS -X POST http://8.136.226.220:8000/api/ai/intent   -H "Content-Type: application/json" -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484"   --data-binary "{\"session_id\":\"doc-1201-a\",\"message\":\"确认\",\"action\":\"confirm\"}"
+
+# 3  接口二 · 同步（最多等 120 秒；不带 callback_url 才会在这条连接里等结果）
+curl -sS -X POST http://8.136.226.220:8000/api/ai/recognize   -H "Content-Type: application/json" -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484"   --data-binary @rec.json
+# rec.json = §4.1 那份入参，image_url 换成 &lt;一条有效抓图地址&gt;、event_id 换成你们的流水号
+
+# 4  接口二 · 异步（立即回执，结果走回调）
+curl -sS -X POST http://8.136.226.220:8000/api/ai/recognize   -H "Content-Type: application/json" -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484"   --data-binary @rec_async.json
+# rec_async.json = 第 3 条那份 + "callback_url":"http://&lt;你们的服务&gt;:9099/alarm-cb"
+
+# 5  接口二 · 换档重算（务必换新 event_id，同值不会重跑）
+curl -sS -X POST http://8.136.226.220:8000/api/ai/recognize   -H "Content-Type: application/json" -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484"   --data-binary @rec_r2.json
+# rec_r2.json = 第 3 条那份，event_id 加个 :r2 后缀，再加 "model_tier":"mid"
+
+# 6  负例 · 块名不在区域清单里（预期 HTTP 400 + FIELD_MISSING，原文见 §3.1）
+curl -sS -i -X POST http://8.136.226.220:8000/api/ai/intent   -H "Content-Type: application/json" -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484"   --data-binary @bad_rule.json
+
+# 7  负例 · bbox 写成像素值（预期 HTTP 400 + FIELD_MISSING）
+curl -sS -i -X POST http://8.136.226.220:8000/api/ai/intent   -H "Content-Type: application/json" -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484"   --data-binary @bad_bbox.json
+# bad_bbox.json = {"message":"有人出现告诉我","session_id":"t7",
+#   "current":{"regions":[{"name":"a","bbox":[0.0,0.0,1400.0,1000.0]}]}}
+
+# 8  负例 · 缺 image_url（预期 HTTP 400 + FIELD_MISSING）
+curl -sS -i -X POST http://8.136.226.220:8000/api/ai/recognize   -H "Content-Type: application/json" -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484"   --data-binary "{\"event_id\":\"t8\"}"
+
+# 9  按 event_id 补查结果（查不存在的键回 HTTP 200 + ok:false + NOT_FOUND，不是 404）
+curl -sS -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484"   "http://8.136.226.220:8000/api/ai/recognize/alarm-0008"
+
+# 10 按 task_id 查任务行（§6.2）
+curl -sS -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484"   "http://8.136.226.220:8000/api/ai/tasks/&lt;task_id&gt;"
+
+# 11 看队列（§6.3）
+curl -sS -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484"   http://8.136.226.220:8000/api/ai/queue
+
+# 12 推荐模板（§6.4；带 scene 时它要 URL 编码）
+curl -sS -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484"   "http://8.136.226.220:8000/api/ai/recommend?scene=%E5%95%86%E9%93%BA/%E9%97%A8%E5%BA%97"
+
+# 13 探活（不带钥匙，就绪探针用它）
+curl -sS http://8.136.226.220:8000/healthz</pre>
+<pre class="sh"># 14 上传一张本地图换 file_id（§6.14；multipart 的字段名就是 file）
+curl -sS -X POST http://8.136.226.220:8000/api/upload -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484" -F "file=@shot.jpg"
+
+# 15 把刚上传的那张取回来（回的是图片字节，不是 JSON）
+curl -sS -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484" -o back.jpg "http://8.136.226.220:8000/api/upload/&lt;第 14 条那个 file_id&gt;"
+
+# 16 让模型给候选检测区域（同步、约 26 秒、花一次模型钱）
+curl -sS -X POST http://8.136.226.220:8000/api/ai/regions -H "Content-Type: application/json" -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484" --data-binary "{\"file_id\":\"&lt;第 14 条那个 file_id&gt;\"}"
+
+# 17 设置页开屏那两个只读口（§6.12、§6.13）
+curl -sS -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484" http://8.136.226.220:8000/api/ai/sim/scripts
+curl -sS -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484" "http://8.136.226.220:8000/api/ai/sim/times?start=22:00&amp;end=08:00"
+
+# 18 账与身份（§6.8~§6.10；日期段换成你们要看的）
+curl -sS -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484" http://8.136.226.220:8000/api/tenant/me
+curl -sS -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484" "http://8.136.226.220:8000/api/tenant/usage?created_from=2026-11-25&created_to=2026-12-01"
+curl -sS -H "X-API-Key: qk-eb83e5a5686c403ca14ec5e24a1e8484" "http://8.136.226.220:8000/api/tenant/tasks?type=alarm_recognize&amp;limit=5"</pre>
+<p class="legend">推荐口（§6.4）带场景时 <code>scene</code> 要 URL 编码：<code>/api/ai/recommend?scene=%E5%95%86%E9%93%BA/%E9%97%A8%E5%BA%97</code>（「商铺/门店」）；不带 <code>scene</code> 直接 <code>GET /api/ai/recommend</code> 就回全部三条。</p>
+
+<h2 id="s12"><span class="no">12</span>Go 代码</h2>
+<p>你们这套是 Go，所以只给 Go 一份，覆盖<b>接口一整轮对话、接口二同步与异步、回调接收与验签（含防重放）、按 <code>event_id</code> 补查</b>。包名和日志按你们工程改。</p>
+<div class="callout warn"><b>这段没有编译过</b>：我们这边环境里没有 Go 工具链。已经做的静态核对是——结构体 tag 与本文真报文逐字段比对、括号与反引号配对、导入的包都被用到、调用实参个数与形参一致。<b>类型层面的错静态核对查不出来</b>（三态那两格最容易被写错：<code>time_in_range</code> 没配时段时是 <code>null</code>，要用 <code>*bool</code>；<code>targets[].in_region</code> 只有「出/不出这一格」，出了就是真布尔，用 <code>bool</code>）。第一次编译或跑通后按报错改即可，字段名和形状以本文为准。</div>
+<pre>// ============================================================================
+// 智流 AI 值守 —— 对接参考实现（Go 1.18+，只用标准库）
+//   ① 接口一 设置对话   ② 接口二 报警识别（同步 / 异步）
+//   ③ 回调接收 + HMAC-SHA256 验签 + 防重放
+//   ④ 按 event_id 补查、看队列、取推荐模板
+// ============================================================================
+package main
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"strconv"
+	"sync"
+	"time"
+)
+
+const (
+	baseURL        = "http://8.136.226.220:8000" // 自测环境；生产换成 HTTPS 域名
+	apiKey         = "qk-eb83e5a5686c403ca14ec5e24a1e8484"
+	callbackSecret = "CHANGE_ME" // 从配置中心/环境变量取；明文不进代码库
+	listenAddr     = ":9099"     // 你们接回调的地址，要让我们投得到
+)
+
+// ---------------- 通用：信封与发送 ----------------
+
+// envelope 五键信封。Error 用指针：成功时那一格是 null，要把它和空串分开。
+// 三种兜底情况回包会在五键之外多一个顶层 request_id（§1），这里按「多余键忽略」不收。
+type envelope struct {
+	OK        bool            `json:"ok"`
+	ValueType string          `json:"valuetype"`
+	Data      json.RawMessage `json:"data"`
+	Error     *string         `json:"error"`
+	Code      string          `json:"code"`
+}
+
+var httpClient = &amp;http.Client{Timeout: 60 * time.Second}
+
+func postJSON(path string, in any, env *envelope) error {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPost, baseURL+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-API-Key", apiKey) // 不带或带错 → 401 {"detail":"…"}，那不是信封
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	// 非 2xx 时回的不一定是五键（401/403/404/405 只有 detail），所以先探一眼再解。
+	if resp.StatusCode/100 != 2 {
+		var f struct {
+			Detail string `json:"detail"`
+		}
+		if json.Unmarshal(raw, &amp;f) == nil &amp;&amp; f.Detail != "" {
+			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, f.Detail)
+		}
+	}
+	if err := json.Unmarshal(raw, env); err != nil {
+		return fmt.Errorf("回包不是信封（HTTP %d）: %.200s", resp.StatusCode, string(raw))
+	}
+	return nil
+}
+
+// post 发一次并解开 data。code 一并返回：判分支只读 code，别读 HTTP 状态码。
+func post(path string, in any, data any) (string, error) {
+	var env envelope
+	if err := postJSON(path, in, &amp;env); err != nil {
+		return "", err
+	}
+	if data != nil &amp;&amp; len(env.Data) &gt; 0 &amp;&amp; string(env.Data) != "null" {
+		if err := json.Unmarshal(env.Data, data); err != nil {
+			return env.Code, fmt.Errorf("解析 data 失败（code=%s）: %w", env.Code, err)
+		}
+	}
+	return env.Code, nil
+}
+
+// ---------------- 规则那份结构（两个接口共用）----------------
+
+type TimeRange struct {
+	Start string `json:"start,omitempty"` // 两位小时 HH:MM；9:00 我们会补成 09:00
+	End   string `json:"end,omitempty"`   // Start &gt; End 即跨天
+}
+
+type Region struct {
+	Name string    `json:"name,omitempty"` // 不传我们按顺序叫 区域1、区域2
+	BBox []float64 `json:"bbox"`           // [x1,y1,x2,y2]，只有 0~1 这一把尺子，越界直接 400
+}
+
+// RuleEvent 一条规则：既收裸字符串（全局生效），也收 {"label":…,"regions":[块名]}（只在那些块里算）。
+// 标准库对 union 类型会先试 struct，把裸字符串拆成逐字符，所以这里自己判。
+type RuleEvent struct {
+	Label   string
+	Regions []string // 空 = 全局规则
+}
+
+func (r *RuleEvent) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &amp;s); err == nil {
+		r.Label, r.Regions = s, nil
+		return nil
+	}
+	var o struct {
+		Label   string   `json:"label"`
+		Regions []string `json:"regions"`
+	}
+	if err := json.Unmarshal(b, &amp;o); err != nil {
+		return err
+	}
+	r.Label, r.Regions = o.Label, o.Regions
+	return nil
+}
+
+func (r RuleEvent) MarshalJSON() ([]byte, error) {
+	if len(r.Regions) == 0 {
+		return json.Marshal(r.Label) // 不绑区域就按裸字符串出去，两种写法服务端都认
+	}
+	return json.Marshal(struct {
+		Label   string   `json:"label"`
+		Regions []string `json:"regions"`
+	}{r.Label, r.Regions})
+}
+
+type AlarmConfig struct {
+	Scene        string      `json:"scene,omitempty"`
+	FocusEvents  []RuleEvent `json:"focus_events,omitempty"`
+	MuteEvents   []RuleEvent `json:"mute_events,omitempty"`
+	MuteAbstract bool        `json:"mute_abstract,omitempty"` // 整类环境干扰直接静音
+	TimeRange    *TimeRange  `json:"time_range,omitempty"`
+	Region       string      `json:"region,omitempty"` // 自然语言的范围描述
+	Regions      []Region    `json:"regions,omitempty"`
+	WatchObjects []string    `json:"watch_objects,omitempty"` // 只框这些对象，≤20 样
+}
+
+// ---------------- ① 接口一 · 设置对话 ----------------
+
+type IntentReq struct {
+	Message   string       `json:"message"` // 必填，1~200 字
+	SessionID string       `json:"session_id,omitempty"`
+	Current   *AlarmConfig `json:"current,omitempty"` // 上一轮回给你的那份 config，整格带回
+	Action    string       `json:"action,omitempty"`  // 空 / confirm / reset
+	WaitSecs  int          `json:"wait_secs,omitempty"`
+	Lang      string       `json:"lang,omitempty"`
+}
+
+type Clarify struct {
+	Question       string   `json:"question"`
+	Options        []string `json:"options"`         // 回传用（规范值）
+	OptionsDisplay []string `json:"options_display"` // 界面显示用，与 Options 一一对应，可能整格省略
+}
+
+type IntentData struct {
+	SessionID string `json:"session_id"`
+	TaskID    string `json:"task_id"`
+	Status    string `json:"status"` // clarify / pending_confirm / saved / unsupported / running
+	Reply     string `json:"reply"`
+	Config    AlarmConfig `json:"config"`
+	Clarify   *Clarify    `json:"clarify"`
+	Confirm   string      `json:"confirm_text"` // pending_confirm 那一屏要显示的句子，别自己拼
+	Display   *struct {
+		Scene        string   `json:"scene"`
+		FocusEvents  []string `json:"focus_events"`
+		MuteEvents   []string `json:"mute_events"`
+		Region       string   `json:"region"`
+		RegionNames  []string `json:"region_names"`
+		WatchObjects []string `json:"watch_objects"`
+	} `json:"display"`
+	Note      string `json:"note"`
+	ElapsedMS int    `json:"elapsed_ms"`
+	Lang      string `json:"lang"`
+	// 只有 unsupported 才有；NEED_MORE_INFO 那句引导也带这一组候选
+	Alternatives struct {
+		Note           string   `json:"note"`
+		Options        []string `json:"options"`
+		OptionsDisplay []string `json:"options_display"`
+	} `json:"alternatives"`
+}
+
+// IntentTurn 发一句设置需求。整份 config 要回传（设置是累积的、我们不翻历史合并），
+// current 里带上界面已经画好的检测区域，否则我们不知道客户说的「这块」是哪一块。
+func IntentTurn(sessionID, text string, current *AlarmConfig, lang string) (*IntentData, string, error) {
+	var d IntentData
+	code, err := post("/api/ai/intent",
+		IntentReq{SessionID: sessionID, Message: text, Current: current, Lang: lang}, &amp;d)
+	if err != nil {
+		return nil, "", err
+	}
+	return &amp;d, code, nil
+}
+
+// ---------------- ② 接口二 · 报警识别 ----------------
+
+type Target struct {
+	Label         string    `json:"label"` // 细节层描述，如「黄色拉布拉多犬」
+	Base          string    `json:"base"`  // 规范层单字：人 / 车 / 包 / 宠
+	BaseCode      string    `json:"base_code"`
+	Confidence    float64   `json:"confidence"`
+	BBox          []float64 `json:"bbox"`       // 0~1
+	PixelBBox     []int     `json:"pixel_bbox"` // 我们量到那张图的像素值
+	InRegion      bool      `json:"in_region"`       // 只在带 regions 时出（布尔：中心点在不在框里）
+	InRegionNames []string  `json:"in_region_names"` // 落在哪几块，可多块
+}
+
+type RegionCheck struct {
+	Names       []string `json:"names"`
+	Blocks      int      `json:"blocks"`
+	EventsIn    []string `json:"events_in"`
+	EventsOut   []string `json:"events_out"`
+	EventsUnk   []string `json:"events_unknown"` // 判定依据不足，别当成「框外」
+	TargetsIn   int      `json:"targets_in"`
+	TargetsOut  int      `json:"targets_out"`
+	AllOutside  bool     `json:"all_outside"`
+	EventsByBlock map[string][]string `json:"events_by_block"` // 每条事件落在哪几块
+	RuleRegions struct {
+		Focus map[string]string `json:"focus"` // inside / outside / unknown
+		Mute  map[string]string `json:"mute"`
+	} `json:"rule_regions"`
+}
+
+type RecognizeReq struct {
+	ImageURL    string         `json:"image_url"` // 必填；我方下载后转 base64 内联，≤8 MB
+	EventID     string         `json:"event_id"`  // 强烈建议填：幂等键 + 回查键
+	DeviceID    string         `json:"device_id,omitempty"`
+	CapturedAt  string         `json:"captured_at,omitempty"` // 带时区，用于判在不在时段内
+	ModelTier   string         `json:"model_tier,omitempty"`  // high / mid / low；空 = 按部署默认
+	Lang        string         `json:"lang,omitempty"`
+	Config      *AlarmConfig   `json:"config,omitempty"` // 接口一存下来的那份，整条带上
+	FrameLayout map[string]int `json:"frame_layout,omitempty"` // 只原样存档，不据此切图
+	CallbackURL string         `json:"callback_url,omitempty"` // 给了就只回执，结果走回调
+	WaitSecs    int            `json:"wait_secs,omitempty"`    // 0~300，默认 90；带 callback_url 时忽略
+}
+
+type RecognizeData struct {
+	// 这一份结构体同时接三种回包：完整结果、立即回执（9 格：多 event_id/accepted_at/result_url、
+	// status=pending）、等超时回执（7 格：多 message、无 event_id/result_url、status=running）。
+	// 判「这是回执」只看 Async；两份回执都不带 Usage。详见 §4.3。
+	TaskID       string `json:"task_id"`
+	Status       string `json:"status"`
+	Async        bool   `json:"async"` // 用它判「这是回执」，别按状态码判
+	EventID      string `json:"event_id"`
+	Message      string `json:"message"`  // 只有「同步等超时」那条才有
+	AcceptedAt   string `json:"accepted_at"`
+	ResultURL    string `json:"result_url"`
+	ElapsedMS    int    `json:"elapsed_ms"`
+	QueuePending int    `json:"queue_pending"`
+	QueueRunning int    `json:"queue_running"`
+	Throttle     bool   `json:"throttle"` // 建议降速，不是失败（§10.2）
+	Usage        struct {
+		TokensPrompt     int `json:"tokens_prompt"`
+		TokensCompletion int `json:"tokens_completion"`
+		TokensCached     int `json:"tokens_cached"`
+		LLMCalls         int `json:"llm_calls"`
+	} `json:"usage"`
+
+	DeviceID   string `json:"device_id"`
+	CapturedAt string `json:"captured_at"`
+	Scene      string `json:"scene"`
+
+	HasValuableTarget bool     `json:"has_valuable_target"`
+	DetectedEvents    []string `json:"detected_events"` // 画面事实，无截断、无折算
+	StandardEvents    []string `json:"standard_events"` // 没分层时整格省略
+	CustomEvents      []string `json:"custom_events"`
+	FocusHit          []string `json:"focus_hit"` // 命中你们配的那条原话
+	MuteHit           []string `json:"mute_hit"`
+	Targets           []Target `json:"targets"`
+
+	EventsInRegion     []string     `json:"events_in_region"`      // 只要配了区域就出
+	EventsOutsideRegion []string    `json:"events_outside_region"`
+	RegionCheck        *RegionCheck `json:"region_check"`
+	WatchTargets       []struct {
+		Name    string   `json:"name"`
+		Targets []Target `json:"targets"`
+	} `json:"watch_targets"`
+
+	Summary        string `json:"summary"`
+	Rationale      string `json:"rationale"`       // 判据：模型为什么这么判
+	BusinessReason string `json:"business_reason"` // 给人看的那句结论
+	TimeInRange    *bool  `json:"time_in_range"`   // 三态：没配时段 = null
+	SuggestAlarm   bool   `json:"suggest_alarm"`   // 建议值，推不推最终由你们判
+
+	ImageWidth   int   `json:"image_width"` // 出参才有这两格（入参已经不带）
+	ImageHeight  int   `json:"image_height"`
+	MeasuredSize []int `json:"measured_size"`
+	Model        string `json:"model"` // 实际出结果的模型名，记账用，别当分支条件
+	Display      *struct {
+		Scene          string   `json:"scene"`
+		DetectedEvents []string `json:"detected_events"`
+	} `json:"display"`
+}
+
+func Recognize(req RecognizeReq) (*RecognizeData, string, error) {
+	var d RecognizeData
+	code, err := post("/api/ai/recognize", req, &amp;d)
+	if err != nil {
+		return nil, "", err
+	}
+	return &amp;d, code, nil
+}
+
+// ---------------- ③ 回调接收 + 验签（含防重放）----------------
+
+type CallbackBody struct {
+	TaskID     string         `json:"task_id"`
+	Status     string         `json:"status"` // succeeded / failed / canceled
+	Result     *RecognizeData `json:"result"`  // 失败与取消时为 null，别去读 result.*
+	Error      *string        `json:"error"`   // 失败时是「CODE: 中文原因」
+	Code       string         `json:"code"`
+	CreatedAt  string         `json:"created_at"`
+	FinishedAt string         `json:"finished_at"`
+	Usage      json.RawMessage `json:"usage"`
+}
+
+// verifySign 按「还没反序列化过」的那份原始 body 字节算：hex(hmac_sha256(secret, timestamp + "." + body))。
+// 顺序不能换：一旦先反序列化再重新序列化，键序变了签名必然对不上。
+func verifySign(secret string, body []byte, tsHeader, sigHeader string) error {
+	ts, err := strconv.ParseInt(tsHeader, 10, 64)
+	if err != nil {
+		return fmt.Errorf("时间戳读不出来: %q", tsHeader)
+	}
+	if d := time.Now().Unix() - ts; d &gt; 300 || d &lt; -300 { // 只认 ±5 分钟
+		return fmt.Errorf("时间戳偏差 %d 秒（超过 ±300）", d)
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(tsHeader))
+	mac.Write([]byte("."))
+	mac.Write(body) // ← 原始字节，不是重新 marshal 出来的那份
+	want := hex.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(want), []byte(sigHeader)) {
+		return fmt.Errorf("签名不匹配：期望 %s 收到 %s", want, sigHeader)
+	}
+	return nil
+}
+
+// 我们最多投 5 次（间隔 60/300/900/3600/21600 秒），同一 task_id 会重复到达，这里去重。
+var (
+	seenMu   sync.Mutex
+	seenTask = map[string]time.Time{}
+)
+
+func firstSeen(taskID string) bool {
+	seenMu.Lock()
+	defer seenMu.Unlock()
+	if t, ok := seenTask[taskID]; ok &amp;&amp; time.Since(t) &lt; 7*24*time.Hour {
+		return false
+	}
+	seenTask[taskID] = time.Now()
+	return true
+}
+
+func handleCallback(w http.ResponseWriter, r *http.Request) {
+	// ★ 第一原则：先把 body 原样读进 []byte，验签只用这一份，验过之后再解析。
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "read body", http.StatusBadRequest)
+		return
+	}
+	if err := verifySign(callbackSecret, body,
+		r.Header.Get("X-Task-Timestamp"), r.Header.Get("X-Task-Signature")); err != nil {
+		log.Printf("验签失败 task_id=%s: %v", r.Header.Get("X-Task-Id"), err)
+		http.Error(w, "invalid signature", http.StatusUnauthorized) // 我们收到 401 会按失败重试
+		return
+	}
+	var cb CallbackBody
+	if err := json.Unmarshal(body, &amp;cb); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	if !firstSeen(cb.TaskID) {
+		w.WriteHeader(http.StatusOK) // 重复投递：确认收到，别二次入库
+		return
+	}
+	switch {
+	case cb.Status == "succeeded" &amp;&amp; cb.Result != nil:
+		r0 := cb.Result
+		log.Printf("回调 %s device=%s suggest_alarm=%v 命中=%v 事实=%v 依据=%s",
+			r0.EventID, r0.DeviceID, r0.SuggestAlarm, r0.FocusHit, r0.DetectedEvents, r0.BusinessReason)
+		// TODO: 走你们自己的规则与推送；换算成你们那张图的像素：
+		for _, t := range r0.Targets {
+			if len(t.PixelBBox) == 4 {
+				_ = float64(t.PixelBBox[0]) / float64(r0.ImageWidth) // 再乘你们的显示宽度
+			}
+		}
+	default:
+		// 失败与取消：cb.Code 给归类（§8），cb.Error 给人看，已烧的账在 cb.Usage
+		log.Printf("回调 %s 未出结果：status=%s code=%s error=%v",
+			cb.TaskID, cb.Status, cb.Code, cb.Error)
+	}
+	w.WriteHeader(http.StatusOK) // 非 2xx 我们会按失败重试；2xx 只代表你们收到了
+}
+
+// ---------------- ④ 查询 / 队列 / 推荐 ----------------
+
+func getJSON(path string, out any) error {
+	req, err := http.NewRequest(http.MethodGet, baseURL+path, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-API-Key", apiKey)
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	var env envelope
+	if err := json.Unmarshal(raw, &amp;env); err != nil {
+		return fmt.Errorf("HTTP %d 回包不是信封: %.200s", resp.StatusCode, string(raw))
+	}
+	if env.Code != "SUCCESS" {
+		return fmt.Errorf("code=%s error=%v", env.Code, env.Error)
+	}
+	if out != nil &amp;&amp; len(env.Data) &gt; 0 {
+		return json.Unmarshal(env.Data, out)
+	}
+	return nil
+}
+
+// ResultWrap 是 GET /api/ai/recognize/{event_id} 的 data（六个键，§6.1）。
+// 查不到是 HTTP 200 + ok:false + NOT_FOUND（不是 404）；没到终态时 Result 是 nil。
+type ResultWrap struct {
+	TaskID         string          `json:"task_id"`
+	Status         string          `json:"status"`
+	Result         *RecognizeData  `json:"result"`
+	ElapsedMS      int             `json:"elapsed_ms"`
+	CallbackStatus string          `json:"callback_status"` // skipped / pending / delivered / failed
+	Usage          json.RawMessage `json:"usage"`
+}
+
+func RecognizeByID(eventID string) (*ResultWrap, error) {
+	var out ResultWrap
+	err := getJSON("/api/ai/recognize/"+eventID, &amp;out)
+	return &amp;out, err
+}
+
+type Queue struct {
+	QueuePending int  `json:"queue_pending"`
+	QueueRunning int  `json:"queue_running"`
+	Throttle     bool `json:"throttle"`
+	WorkerSlots  int  `json:"worker_slots"`
+}
+
+func QueueStatus() (*Queue, error) {
+	var q Queue
+	err := getJSON("/api/ai/queue", &amp;q)
+	return &amp;q, err
+}
+
+// Recommendation 一条推荐。注意这个口两种形状：不带 scene 时 data 是数组，
+// 带 ?scene= 时 data 是对象（就是数组里那一条）。两个函数分开写，别混。
+type Recommendation struct {
+	Scene       string   `json:"scene"` // 照抄进 config.scene
+	Label       string   `json:"label"`
+	FocusEvents []string `json:"focus_events"`
+	MuteEvents  []string `json:"mute_events"`
+	Notes       string   `json:"notes"`
+}
+
+func RecommendAll() ([]Recommendation, error) {
+	var out []Recommendation
+	err := getJSON("/api/ai/recommend", &amp;out) // 三条，§6.4 原文
+	return out, err
+}
+
+func RecommendOne(scene string) (*Recommendation, error) {
+	var out Recommendation
+	// scene 要 URL 编码，比如「商铺/门店」→ %E5%95%86%E9%93%BA/%E9%97%A8%E5%BA%97
+	err := getJSON("/api/ai/recommend?scene="+url.QueryEscape(scene), &amp;out)
+	return &amp;out, err
+}
+
+// ---------------- 完整链路 ----------------
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/alarm-cb", handleCallback)
+	go func() {
+		log.Printf("回调接收端监听 %s", listenAddr)
+		log.Fatal(http.ListenAndServe(listenAddr, mux))
+	}()
+
+	// ① 界面已画的检测区域整份随每条推（一块 = name + bbox，0~1）
+	box := func(name string, x1, y1, x2, y2 float64) Region {
+		return Region{Name: name, BBox: []float64{x1, y1, x2, y2}}
+	}
+	cfg := &amp;AlarmConfig{Regions: []Region{
+		box("路边停车区", 0.0, 0.2, 0.5, 0.6),
+		box("电动车停放区", 0.4, 0.7, 1.0, 1.0),
+		box("店铺门口", 0.05, 0.05, 0.4, 0.3),
+	}}
+
+	// ② 接口一：一句 →（该问就问）→ 客户点「可以」→ saved
+	session := ""
+	for _, text := range []string{"路边停车区有车出现就通知我", "电动车停放区有车也要通知我"} {
+		d, code, err := IntentTurn(session, text, cfg, "cn")
+		if err != nil {
+			log.Fatalf("接口一失败: %v", err)
+		}
+		if code != "SUCCESS" { // 做不到 / 没听清 / 模型没打通：显示 Reply，别重推同一条
+			log.Printf("接口一 code=%s reply=%s", code, d.Reply)
+			return
+		}
+		session = d.SessionID
+		merged := d.Config // 回包那份就是合并完的，整份存下来随每条推
+		log.Printf("[%s] %s", d.Status, d.Reply)
+		if d.Status == "clarify" {
+			for i, o := range d.Clarify.Options {
+				show := o
+				if i &lt; len(d.Clarify.OptionsDisplay) &amp;&amp; d.Clarify.OptionsDisplay[i] != "" {
+					show = d.Clarify.OptionsDisplay[i] // 外语屏显示这一格
+				}
+				log.Printf("  候选%d: %s（存储值 %s）", i+1, show, o)
+			}
+		}
+		if d.Status == "pending_confirm" {
+			// 客户点「可以」才落库。action=confirm 这一句 message 仍然必填（实测不带回 400）
+			d2, _, err := post2Confirm(session, &amp;merged)
+			if err != nil {
+				log.Fatalf("接口一确认失败: %v", err)
+			}
+			log.Printf("确认 → %s: %s", d2.Status, d2.Reply)
+			cfg = &amp;merged
+			break
+		}
+		cfg = &amp;merged
+	}
+
+	// ③ 接口二：带 callback_url 就只回执，结果约 10 秒后到 /alarm-cb
+	d, code, err := Recognize(RecognizeReq{
+		ImageURL:    "https://&lt;你们的抓图地址&gt;",
+		EventID:     "alarm-2026-12-01-0007", // 同一事件重复推，我们只算一次
+		DeviceID:    "94036568",
+		CapturedAt:  "2026-12-01T09:00:00+08:00",
+		ModelTier:   "low",
+		CallbackURL: "http://&lt;你们的服务&gt;:9099/alarm-cb",
+		Config:      cfg,
+	})
+	if err != nil {
+		log.Fatalf("接口二失败: %v", err)
+	}
+	switch {
+	case d.Async:
+		log.Printf("已登记 task_id=%s，结果走回调 %s", d.TaskID, baseURL+d.ResultURL)
+	case code != "SUCCESS":
+		// 换档或重试请换新 event_id（同值只回第一次那条，不会重跑，§4.1）
+		log.Printf("未出结果 code=%s，按你们兜底策略走", code)
+	default:
+		log.Printf("识别完成 suggest_alarm=%v 命中=%v 事实=%v 时段=%v 依据=%s",
+			d.SuggestAlarm, d.FocusHit, d.DetectedEvents, d.TimeInRange, d.BusinessReason)
+	}
+}
+
+// post2Confirm 客户点「可以」那一下。message 是必填格，这里照我们界面的写法填「确认」。
+func post2Confirm(sessionID string, cfg *AlarmConfig) (*IntentData, string, error) {
+	var d IntentData
+	code, err := post("/api/ai/intent",
+		IntentReq{SessionID: sessionID, Message: "确认", Action: "confirm", Current: cfg}, &amp;d)
+	if err != nil {
+		return nil, "", err
+	}
+	return &amp;d, code, nil
+}
+</pre>
+<p class="legend">三格别自己拼：确认屏显示 <code>confirm_text</code>、反问屏显示 <code>reply</code> + <code>clarify.options</code>、落库判据用 <code>status=="saved"</code>。下一句请带上我们回的那份 <code>config</code>（整格回传，§2.2）——我们只读这一格，不会去翻这个会话以前说过什么。</p>
+
+<h2 id="s13"><span class="no">13</span>本版改动与待你们确认</h2>
+<h3>13.1 会动到你们代码的九处（相对 11-24 那份）</h3>
+<table>
+  <thead><tr><th style="width:190px">位置</th><th>现在是这样</th><th style="width:230px">你们要改什么</th></tr></thead>
+  <tbody>
+    <tr><td>入参 <code>image_width</code> / <code>image_height</code></td><td><b>已从接口二的入参里去掉</b>（图是我们下载的，尺寸我们自己量，量到的值 <code>measured_size</code> 连同 <code>image_width</code> / <code>image_height</code> 放回<b>出参</b>）。多传不报错——实测带上这两格照样正常受理（HTTP 200、任务照跑），我们只是不采信。<b>这条对你们影响面我们数过</b>：测试 ECS 上最近 200 条识别任务里有 <b>147 条</b>带过这两格，所以请把它们从请求体里摘掉、改读出参。</td><td>停止传这两格；要尺寸读得出参。</td></tr>
+    <tr><td>坐标尺度</td><td>全文只有 <code>0~1</code> 一种。入参越界（如写成 1400）当场 400，<b>不做「看量级换算」</b>。</td><td>demo 那套 <code>round(x × W / 1000)</code> 改成 <code>round(x × W)</code>；或直接取每个目标自带的 <code>pixel_bbox</code>（§5.2）。</td></tr>
+    <tr><td>入参错误的状态码</td><td><b>HTTP 400 + <code>code:"FIELD_MISSING"</code>，一次模型都不打</b>。11-24 那份写的「422 + <code>RULE_REGION_UNKNOWN</code> 等八个码」已经收进这一格，原因文字保留、状态码与 <code>code</code> 变了（§3.1）。</td><td>删掉按 422 与那八个码分支的代码，改读 <code>code</code>。</td></tr>
+    <tr><td>接口一的业务结论</td><td><b>一律 HTTP 200</b>：<code>ok:true</code> + 非 <code>SUCCESS</code> 的 <code>code</code> + <code>error:null</code>，给人看的那句在 <code>data.reply</code>。这个口不会再出现 404 / 409 / 422 / 5xx（§2.3）。</td><td>分支条件从状态码换成 <code>code</code>。</td></tr>
+    <tr><td>异步回执</td><td>给 <code>callback_url</code> 就<b>强制异步</b>（此时 <code>wait_secs</code> 忽略、这条连接里没有结果）；状态码是 <b>200 不是 202</b>。<b>两份回执键集不同</b>：立即回执 9 格（含 <code>event_id</code> / <code>accepted_at</code> / <code>result_url</code>），同步等到超时那份 7 格（含 <code>message</code>、<b>不含</b> <code>event_id</code> / <code>result_url</code>）；两份都<b>不带 <code>usage</code></b>（§4.3 有两条原文）。</td><td>用 <code>data.async</code> 判回执、别用状态码；回执解析里去掉 <code>usage</code>；<code>event_id</code> 在超时那份取不到，请自己留住推送时用的那个值。</td></tr>
+    <tr><td>幂等</td><td>同 <code>event_id</code> 重推只回第一次那条（<b>已失败的也一样</b>，0.1 秒返回原错），<b>重推不是重算</b>；要重跑请换新键（§4.1、§4.6）。</td><td>重试 / 换档 / 改规则再看一次这三处，都要<b>换一个新 <code>event_id</code></b>（如加 <code>:r2</code>）。回调没到改用 §6.1 的查询口补查。</td></tr>
+    <tr><td>规则的形状</td><td><code>focus_events</code> / <code>mute_events</code> 的每一项<b>既收裸字符串、也收 <code>{"label":…,"regions":[块名]}</code></b>（这一条只在指定块里算命中，§2.6）。Go 标准库解 union 会把裸字符串拆成逐字符，§12 给了自定义解法。</td><td>规则结构体按两型兼容写；回传时整份带上。</td></tr>
+    <tr><td>限流</td><td><b>这一版没有按次限流，也就没有 429 / <code>RATE_LIMITED</code></b>。拥塞只通过 <code>throttle:true</code> + <code>queue_pending</code> 提醒（§8、§10.2）。</td><td>把「按 429 退避」改成「按 <code>throttle</code> 降速」。</td></tr>
+    <tr><td>探活</td><td><code>/api/whoami</code> 已下线（不在放行名单里，回 404）。就绪探针用 <code>GET /healthz</code> → <code>{"status":"ok"}</code>，不需要钥匙；这台也没有 <code>/docs</code> / <code>/openapi.json</code>（§1）。</td><td>探针地址换掉。</td></tr>
+  </tbody>
+</table>
+<p class="legend">新增的出参（不影响你们已有解析，认不出来就忽略）：<code>pixel_bbox</code>、<code>standard_events</code> / <code>custom_events</code>、<code>watch_targets</code>、<code>targets[].in_region</code> / <code>in_region_names</code>、<code>events_in_region</code> / <code>events_outside_region</code>、<code>region_check.events_by_block</code> / <code>rule_regions</code>、<code>measured_size</code>、<code>image_width</code> / <code>image_height</code>、外语屏的 <code>display</code> / <code>options_display</code> / <code>alternatives</code>。<b>回包里不再附我方排障编号</b>，只有三种兜底情况会在五键之外多一个顶层 <code>request_id</code>（§1）。</p>
+
+<h3>13.2 请你们定的（按「不回我们就往下走不动」排）</h3>
+<table>
+  <thead><tr><th style="width:30px">#</th><th style="width:150px">事项</th><th>要你们回什么</th><th style="width:150px">不回会怎样</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td>时段按哪个时区判</td><td>三选一：<b>①</b> 你们把 <code>captured_at</code> 统一换成北京时间（我们不用改）；<b>②</b> 保持设备当地时间 + 当地时区，你们按设备/分组告诉我们该按哪个时区判；<b>③</b> 你们给 UTC、钟点也按 UTC 配。实测：墙上钟取法 100% 对，硬换算成北京时后海外摄像头只剩 <b>34.5%</b>（§5.6）。</td><td>有海外设备的批次 <code>time_in_range</code> 不可用，我们也不改默认。</td></tr>
+    <tr><td>2</td><td>一条有效抓图地址</td><td>给一条能匿名 GET 的预签名地址（有效期 60 分钟够不够也一并说），我们用它跑端到端。内网端点我们已经能走公网端点同签名取图，不需要开桶（§4.7）。</td><td>端到端只能继续用我们的样例图，真实抓图链路的耗时与尺寸核对做不了。</td></tr>
+    <tr><td>3</td><td>回调接收端与时间窗</td><td>给一个我们能投到的 URL（生产要 HTTPS）+ 你们联调排期。密钥已随本文单独交付，不在这份文档里（§7.3）。你们那边回 2xx 我们才算投成功。</td><td>异步这条你们只能靠查询口轮询，实时性差一档。</td></tr>
+    <tr><td>4</td><td>换档与重试的写法</td><td>确认你们的重试逻辑改成「<b>换新 <code>event_id</code></b> + 带 <code>model_tier</code>」（同值重推不会重跑，§4.6）。以及一次告警你们最多重试几档，我们据此看是否要提供批量重算口。</td><td>失败帧永远拿不到第二次结果，你们以为「重推了没变化」。</td></tr>
+    <tr><td>5</td><td>拼接图口径</td><td>确认双目/三目/四目<b>整张按一张算一次</b>、坐标按整张图归一化（不是按子画面），以及是否需要把目标归属到某一路（<code>frame_layout</code> 现在只原样存档、不参与处理，§5.8）。</td><td>验收时按子画面核对坐标会全部对不上。</td></tr>
+    <tr><td>6</td><td>这一格从哪一页配给客户</td><td>「这条规则只在这几块里算」接口两侧入参都支持，我们挂在 <code>/h5</code> 那份设置页也已经能配出来：客户圈了块之后，每条事件下面多出一排「全部区域 / 各块名」芯片，勾了块才发对象写法，一个都不勾仍是裸字符串（回包与不带这一格的旧版逐字一致，§2.6）。所以要你们定的只有一件：<b>客户自助配置走我们这份 H5，还是走你们 APP 自己的设置页</b>。走前者你们前端不用动；走后者，这一格要你们那一页也放出来，否则从你们页面存回的规则永远是整张图那种。</td><td>客户自助配不出「只在这几块里算」，按块报与不报的差异就只能靠调用方在 <code>config</code> 里手工写。</td></tr>
+    <tr><td>7</td><td>块名以哪边为准</td><td>H5 上的块名是客户自己输入的说法，原样进 <code>config.regions[].name</code>；接口二的 <code>config.regions</code> 每次推送自带、<b>我们不跨请求存</b>（§2.6）。请确认<b>你们推送时带的那批块名就是客户在设置页起的名字</b>。这一格不匹配时<b>不静默</b>：当场 <b>HTTP 400 + <code>FIELD_MISSING</code></b>，原文是「<code>config.focus_events[0].regions 里的「门口」在 config.regions 里没有这块…</code>」（§3.1、§5.3）。若你们内部另有一套区域 ID，请说清以哪边为准、由谁做映射。</td><td>客户改完块名、你们仍按旧名推，这一批请求全部 400，表面看像接口挂了。</td></tr>
+    <tr><td>8</td><td>夜间 / 蒸汽样张</td><td>这两类各给十几张真图（11-28 那份 40 条维度核对里唯一还缺样的两类），我们补准确率数字进验收稿。</td><td>验收标准里这两项仍只能标「未测」。</td></tr>
+    <tr><td>9</td><td>事件词表收不收</td><td>现在值域是放开的（只校长度形状，11-23 起），客户写「叉车进场」也收。要不要收回成固定清单，请给一句结论。</td><td>我们维持放开；你们下游若按枚举校验会撞上词表外的值。</td></tr>
+  </tbody>
+</table>
+
+<h3>13.3 我们这边两条待改</h3>
+<ul>
+  <li><b>入参错误那一层的文案不按 <code>lang</code></b>：<code>lang=en</code> 时业务屏是干净英文，但 HTTP 400 那句仍是中文（§3.1 实测原文）。改完只换这一层文案的语言，形状与状态码都不动，<b>你们不用改代码</b>。</li>
+  <li><b>一条规则里事件超过 20 项时静默截断</b>：现在回 200、落库只留前 20 项、不带提示（§3.2），而同样的超限在盯查对象和区域两格是硬拒。我们改成「超出即报」或「截断并回一句 <code>note</code>」，两选一，改完告知。<b>在那之前请你们界面按 20 条拦一条。</b></li>
+</ul>
+
+<p class="sub" style="margin-top:26px">本文贴的每一段报文都是从宏视测试 ECS 现打的（示例专用钥匙 <code>qk-eb83e5a5</code>…，明文只在文档与你们手上、库里存哈希）。代码口径本机与 ECS 的磁盘、进程三处都是 <code>e87904e4dc5e</code>（104 个文件），H5 标记 <code>2026-12-01 R24</code>，12-01 用发布脚本比对过。对接中任何一段回包和本文对不上，请把 HTTP 状态码、整份回包、<code>event_id</code> 或 <code>session_id</code> 与时间点发我们。</p>
+</div></body>
+</html>

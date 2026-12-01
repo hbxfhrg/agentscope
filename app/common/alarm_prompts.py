@@ -201,6 +201,20 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
    一句话里有多个不连续时段（"早上7点前和晚上10点后"）也输出 null；
    无法确定的时间表达（如下班以后、一会儿）输出 null；
 4. mute_abstract：勿扰表达属于环境/画面质量类（镜头起雾、光线反射、风吹草动等）时为 true，此时 mute_events 可为空；
+5a. **按区域设的规则**：用户把某个事件绑到了画面上圈好的某几块（如「店门口有人出现就提醒，
+   路边有车就提醒」），那一条就**必须**写成对象 ``{{"label": "事件写法", "regions": ["块名"]}}``，
+   块名逐字取自下面「客户在这张画面上圈好的块」那份名单 —— 名单里没有的名字一律不写；
+   这句话点了哪几块就只放哪几块。写成字符串等于这条规则整张图都算，
+   客户说的「只在那块」就丢了；
+   用户没提地点，或说的是「整张图都看」，就照旧写成一个字符串 —— **别给每条都挂上全部块**，
+   挂了块意味着别处不算，挂错等于把该报的压掉；
+5b. 上面那条带区域的规则，``regions`` 里要给**这一条当前生效的全部块**，不是只给这句新提到的：
+   草稿里「车辆出现」已经绑着「路边停车区」，用户又说「电动停放区有车也要通知我」，
+   就写 ``["路边停车区","电动车停放区"]``；
+   同时给一格 ``region_scope``：用户这句是**追加**（「…也要」「再加上」）就写 ``"add"``
+   （可省略），是**收窄/替换**（「只看店门口」「改成只在路边」「别管其他区域」）就写
+   ``"replace"`` —— 这一格决定前一句绑的块是留着还是被换掉，判错方向就是丢配置，
+   所以只在用户明确说了「只/改成/别管其他」这类话时才写 replace，拿不准一律 add；
 5. 输入语种不限：中文、外文、拼音或混着说都按语义正常理解，**不要因为语种判不支持**
    （"有人 enter 我的 shop"、"you ren jin ru dian pu"、"有人进店就 notify me" 都要照常解析）；
    输出的事件标签{label_shape}，不要因为「清单里没有」留空或判死；
@@ -234,8 +248,10 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
 【输出 JSON Schema】只输出 JSON：
 {{"understood": true, "supported": true, "unsupported_reason": "",
   "nearest": [], "gap": "",
-  "scene": "{scene_enum}|未提及", "focus_events": [], "mute_events": [],
-  "mute_abstract": false, "time_range": null, "region": null,{region_pick} "summary": ""}}
+  "scene": "{scene_enum}|未提及",
+  "focus_events": ["事件写法；这一条只在某几块检测区域里算时写成 {{\"label\": \"事件写法\", \"regions\": [\"检测区域名\"]}}"],
+  "mute_events": [同上两种写法都行],
+  "mute_abstract": false, "time_range": null, "region": null, "region_scope": "add|replace",{region_pick} "summary": ""}}
 time_range 结构：{{"start": "HH:MM", "end": "HH:MM"}} 或 null。
 
 【输出写法】""" + NO_PLACEHOLDER_RULE + """
@@ -265,7 +281,7 @@ EVENTS_ONLY_SYSTEM = """只看这一句里用户想设的告警事件，输出 J
 - 写法用 4~12 个汉字的动宾或名词短语（「车辆出现」「宠物出现」）；「有…也提醒」「还要」「另外」
   这种追加说法，只写它新提到的那一个，不要复述别的；
 - 「不要提醒」「别吵我」「勿扰」归 mute_events；
-- 画面质量类（起雾、反光、风吹晃动）归 mute_events，能整类勿扰就写「环境干扰」。{lang_line}"""
+- 画面质量类（起雾、反光、风吹晃动）归 mute_events，能整类勿扰就写「环境干扰」。{region_note}{lang_line}"""
 
 
 # 它们一句都不发往模型 —— 但**不因此就该写成 steps.py 里的字符串**：同一句会原样填进
@@ -392,9 +408,12 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
                        "它在「回灌追加句」那一格，改这句不影响第一轮。"),
             _part("events_only", "追问轮的事件补抽（整份 system）", _TEMPLATE, "system",
                   EVENTS_ONLY_SYSTEM, whole=True, max_chars=2000,
-                  placeholders=("lang_line",),
+                  placeholders=("lang_line", "region_note"),
                   hint="草稿里已经有事件时，第二遍只问这一句新提到了哪些事件，"
-                       "由程序做并集 —— 整份意图正文那一趟会倾向把草稿原样抄回来。"),
+                       "由程序做并集 —— 整份意图正文那一趟会倾向把草稿原样抄回来。"
+                       "{region_note} 由程序按客户圈好的块现填（没圈时那一整段为空，"
+                       "正文逐字节不变）：追问轮挂在「要不要特定时间段？」后面时，"
+                       "understand 那一步是缓存的，块的归属只能从这一格拿。"),
             _part("retry", "回灌追加句", _TEXT, "user", INTENT_RETRY,
                   max_chars=500,
                   hint="上一轮答的不是合规 JSON 时，程序把这句话空两行追加到用户消息后面"

@@ -139,8 +139,9 @@ def _display(cfg: dict | None, lang: str) -> dict | None:
     if cfg.get("scene"):
         out["scene"] = core.display_of(cfg["scene"], lang)
     for key in ("focus_events", "mute_events"):
+        # 规则可能是对象写法（带区域归属），显示名一律按那份写法去配，同序同长
         if cfg.get(key):
-            out[key] = core.display_list(cfg[key], lang)
+            out[key] = core.display_list(core.rule_labels(cfg[key]), lang)
     return out or None
 
 

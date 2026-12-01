@@ -104,11 +104,17 @@ async def understand(ctx: dict) -> StepResult:
         # 代价只在追问轮付：第一句没有草稿，这一步一次都不多打。
         more: dict = {}
         ext2 = await core.extract_events_only(text, lang=lang, usage_out=more,
+                                              regions=base.get("regions"),
                                               **pp.llm_args("understand"))
         for k, v in more.items():
             usage[k] = usage.get(k, 0) + v if isinstance(v, (int, float)) else v
         for key in ("focus_events", "mute_events"):
-            ext[key] = core.dedupe_labels(list(ext.get(key) or []) + list(ext2[key]))
+            # merge_rule_lists 而不是 rule_items(两份拼一起)：补抽那一份的小正文只问「这句
+            # 说了哪些事件」，回的是裸字符串，直接拼接会把主正文好不容易标好的
+            # {"label":..., "regions":[...]} 拍平成字符串 —— 真链路两句连调（12-01）实测
+            # 到的正是这个：客户第二句换了块，检测区域还停在第一句那块。
+            # rule_items 只负责把不合形状的条目丢掉，这里交给按标签并集的那一个。
+            ext[key] = core.merge_rule_lists(ext.get(key), ext2[key])
     # 模型偶尔会把句子里的动作推断成一个地点（「有人进店」→ region=「店铺」），而用户从没说过
     # 任何一块 —— 那种说法不算用户指定的区域，否则下一问就是「你说的这块对不上画面」，
     # 客户只会莫名其妙（判据与实测见 :func:`common.alarm_core.region_is_the_users_own_words`）。
@@ -264,6 +270,7 @@ async def clarify_time(ctx: dict) -> StepResult:
     lang = core.lang_of(ctx.get("lang"))
     more: dict = {}
     ext2 = await core.extract_events_only(answer, lang=lang, usage_out=more,
+                                          regions=draft.get("regions"),
                                           **pp.llm_args("understand"))
     for k, v in more.items():
         usage[k] = usage.get(k, 0) + v if isinstance(v, (int, float)) else v

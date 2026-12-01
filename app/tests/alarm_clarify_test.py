@@ -262,7 +262,9 @@ class KindTest(_Clean):
         """没圈块时正文一个字节都不多：这一格是随圈随到的，不是常驻提示词。"""
         plain = ac._intent_system(ac.draft_default(), None)
         self.assertNotIn("region_choice", plain)
-        self.assertNotIn("客户在这张画面上圈好的块", plain)
+        # 判据取那段名单独有的半句：5a 正文里也提「客户在这张画面上圈好的块」那份名单，
+        # 但没圈块时那份名单本身不注入
+        self.assertNotIn("只能从这几块里选", plain)
         boxes = [{"name": "室内走廊", "bbox": [0.3, 0.1, 0.5, 0.9]}]
         with_boxes = ac._intent_system(ac.merge_draft(ac.draft_default(), {"regions": boxes}), None)
         self.assertIn('"region_choice": []', with_boxes)

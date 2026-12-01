@@ -3843,6 +3843,244 @@ class WatchTargetsTest(_AlarmBase):
         self.assertIn("watch_targets", body["data"])
 
 
+class IntentRuleBindingTest(_AlarmBase):
+    """接口一也收「这一条只在哪几块里算」（11-30 直接动契约，不等客户确认形状）。
+
+    接口二早就收了对象写法，接口一却只回字符串 —— 于是「店门口只盯人员」这句话在 APP
+    侧配不出来：客户圈了块、说了地点，回来还是两条全局规则，推不推跟那几块没关系。
+    现在两边同一个形状，客户把接口一回的 config 原样带去接口二就能生效。
+    """
+
+    _REGIONS = [{"name": "店门口", "bbox": [0.0, 0.2, 0.5, 0.6]},
+                {"name": "路边", "bbox": [0.4, 0.7, 1.0, 1.0]}]
+
+    async def _ask(self, reply, sid, current=None):
+        self.script_chat(reply)
+        body = {"message": "店门口有人出现就提醒，路边有车辆出现也提醒", "session_id": sid}
+        if current is not None:
+            body["current"] = current
+        return self.body_of(await self.client.post("/api/ai/intent", json=body))
+
+    async def test_bindings_survive_into_the_echoed_config(self) -> None:
+        cur = {"scene": "商铺/门店", "focus_events": [], "mute_events": [],
+               "regions": self._REGIONS}
+        reply = _intent_json(focus_events=[{"label": "人员出现", "regions": ["店门口"]},
+                                           {"label": "车辆出现", "regions": ["路边"]}],
+                             mute_events=[])
+        body = await self._ask(reply, "sess-bind-1", cur)
+        rules = body["data"]["config"]["focus_events"]
+        self.assertEqual(rules, [{"label": "人员出现", "regions": ["店门口"]},
+                                 {"label": "车辆出现", "regions": ["路边"]}])
+        # 确认文案念的还是那两个写法本身，不会因为换成对象形状就少念一条
+        for word in ("人员出现", "车辆出现"):
+            self.assertIn(word, body["data"]["confirm_text"] or body["data"]["reply"])
+
+    async def test_a_block_name_that_was_never_drawn_widens_not_silences(self) -> None:
+        """模型编了一块没圈过的名字：这条规则退回全局，而不是变成一条永远不响的。
+
+        方向必须是「放宽」——收窄等于该报的不报，而「我们认不出那个名字」并不等于
+        「客户不想在那块之外报」。接口二对同样的错法是 400，因为那是客户自己写的；
+        这一路的块名是模型写的，拒不了客户的请求，只能就地放宽。
+        """
+        cur = {"scene": "商铺/门店", "focus_events": [], "mute_events": [],
+               "regions": self._REGIONS}
+        reply = _intent_json(focus_events=[{"label": "人员出现", "regions": ["大门口"]}])
+        body = await self._ask(reply, "sess-bind-2", cur)
+        self.assertEqual(body["data"]["config"]["focus_events"], ["人员出现"])
+
+    async def test_the_same_label_written_twice_keeps_the_narrower_binding(self) -> None:
+        """先一句「有人就提醒」、后一句「店门口只盯人员」：后一句是在收窄，要赢。"""
+        cur = {"scene": "商铺/门店", "focus_events": ["人员出现"], "mute_events": [],
+               "regions": self._REGIONS}
+        reply = _intent_json(focus_events=[{"label": "人员出现", "regions": ["店门口"]}])
+        body = await self._ask(reply, "sess-bind-3", cur)
+        self.assertEqual(body["data"]["config"]["focus_events"],
+                         [{"label": "人员出现", "regions": ["店门口"]}])
+
+    async def test_the_addition_pass_does_not_flatten_bindings(self) -> None:
+        """补抽那一遍（只问「这句说了哪些事件」）回的是裸字符串，不许把标好的块抹掉。
+
+        12-01 真链路两句连调撞到的正是这一格：并集用 ``rule_items(两份拼一起)``，
+        主正文好不容易写出的 ``{label, regions}`` 在补抽那份字符串面前退化，
+        客户第二句换了块、界面上的检测区域还停在第一句那块。并集换成
+        :func:`common.alarm_core.merge_rule_lists` —— 同一个标签取块的并集，
+        新出现且没提地点的仍然落成字符串。
+        """
+        cur = {"scene": "商铺/门店",
+               "focus_events": [{"label": "人员出现", "regions": ["店门口"]}],
+               "mute_events": [], "regions": self._REGIONS}
+        self.script_chat(
+            _intent_json(focus_events=[{"label": "人员出现", "regions": ["店门口"]},
+                                       {"label": "车辆出现", "regions": ["路边"]}]),
+            _events_only_json(focus=["人员出现", "车辆出现"]))
+        body = self.body_of(await self.client.post(
+            "/api/ai/intent",
+            json={"message": "路边有车辆出现也提醒", "session_id": "sess-bind-5",
+                  "current": cur}))
+        self.assertEqual(body["data"]["config"]["focus_events"],
+                         [{"label": "人员出现", "regions": ["店门口"]},
+                          {"label": "车辆出现", "regions": ["路边"]}])
+
+    async def test_plain_string_rules_still_come_back_as_strings(self) -> None:
+        """没提地点的一句：形状与今天逐字相同，不多这一层。"""
+        cur = {"scene": "商铺/门店", "focus_events": [], "mute_events": [],
+               "regions": self._REGIONS}
+        body = await self._ask(_intent_json(focus_events=["人员出现"]), "sess-bind-4", cur)
+        self.assertEqual(body["data"]["config"]["focus_events"], ["人员出现"])
+
+    async def test_what_interface_one_echoes_is_what_interface_two_reads(self) -> None:
+        """闭环：接口一回的那份 config 原样发给接口二，绑定就生效（不用客户二次翻译）。"""
+        cur = {"scene": "商铺/门店", "focus_events": [], "mute_events": [],
+               "regions": self._REGIONS}
+        echoed = (await self._ask(_intent_json(
+            focus_events=[{"label": "人员出现", "regions": ["店门口"]}]),
+            "sess-bind-5", cur))["data"]["config"]
+        self.script_vl(_perception_json(
+            detected_events=["人员出现"],
+            targets=[{"label": "行人", "bbox": [0.60, 0.80, 0.80, 0.95], "confidence": 0.9}],
+            event_targets={"人员出现": [0]}))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/bind.jpg", "event_id": "ev-bind-loop",
+            "config": {**echoed, "mute_events": []}}))
+        self.assertEqual(data["focus_hit"], [],
+                         "人员在路边、规则只认店门口，这条不该命中")
+        self.assertEqual(data["region_check"]["rule_regions"]["focus"],
+                         {"人员出现": "outside"})
+
+
+class RegionAccumulationTest(_AlarmBase):
+    """连着两句各说一个区域：后一句不许把前一句的块顶掉（11-30 客户实测到的那条）。
+
+    以前 ``region`` 是标量、合并口径是「以后者为准」，于是「停车区有车通知我」+
+    「电动停放区有车也要通知我」回来只剩第二个区域 —— 客户说的是两个范围，丢了一个，
+    而且丢的那个是从不报警的那个。现在生效范围挂在规则上，提示语从绑定并集派生。
+
+    收窄是另一件事，由模型说（``region_scope=replace``）：「改成只看店门口」要真的换掉，
+    而不是和旧的并在一起。代码只认这个值、只校验块名真存在。
+    """
+
+    _REGIONS = [{"name": "路边停车区", "bbox": [0.0, 0.2, 0.5, 0.6]},
+                {"name": "电动车停放区", "bbox": [0.4, 0.7, 1.0, 1.0]},
+                {"name": "店铺门口", "bbox": [0.05, 0.05, 0.4, 0.3]}]
+
+    def _turn(self, sid, rules, **extra):
+        """跑一句：返回合并后的草稿（直接走 merge，不借模型，免得把判据和概率混在一起）。"""
+        draft = core.merge_draft(core.draft_default(), {"regions": self._REGIONS,
+                                                        "focus_events": rules, **extra})
+        return core.merge_draft(draft, {"focus_events": rules[1] if len(rules) > 1 else [],
+                                        **extra})
+
+    def test_two_turns_keep_both_blocks(self) -> None:
+        first = core.merge_draft(core.draft_default(), {
+            "regions": self._REGIONS,
+            "focus_events": [{"label": "车辆出现", "regions": ["路边停车区"]}]})
+        second = core.merge_draft(first, {
+            "focus_events": [{"label": "车辆出现", "regions": ["电动车停放区"]}]})
+        self.assertEqual(second["focus_events"],
+                         [{"label": "车辆出现", "regions": ["路边停车区", "电动车停放区"]}])
+        # 提示语从绑定派生，两句都在
+        self.assertEqual(second["region"], "路边停车区、电动车停放区")
+
+    def test_an_explicit_narrowing_replaces_instead_of_adding(self) -> None:
+        first = core.merge_draft(core.draft_default(), {
+            "regions": self._REGIONS,
+            "focus_events": [{"label": "车辆出现", "regions": ["路边停车区"]}]})
+        narrow = core.merge_draft(first, {
+            "focus_events": [{"label": "车辆出现", "regions": ["店铺门口"]}],
+            "region_scope": "replace"})
+        self.assertEqual(narrow["focus_events"],
+                         [{"label": "车辆出现", "regions": ["店铺门口"]}])
+        self.assertEqual(narrow["region"], "店铺门口")
+
+    def test_narrowing_back_to_the_whole_picture_clears_the_hint(self) -> None:
+        """收窄到「整张图都算」时，提示语必须一起清掉。
+
+        留着旧块名就是两份事实：规则里没有 regions，屏上和发往模型的提示词却写着
+        「检测区域：路边停车区」，下一问还会拿它去挑块。
+        """
+        first = core.merge_draft(core.draft_default(), {
+            "regions": self._REGIONS,
+            "focus_events": [{"label": "车辆出现", "regions": ["路边停车区"]}]})
+        back = core.merge_draft(first, {"focus_events": ["车辆出现"],
+                                        "region_scope": "replace"})
+        self.assertEqual(back["focus_events"], ["车辆出现"])
+        self.assertIsNone(back["region"], "规则已经不绑块，提示语还写着旧块")
+
+    def test_a_sentence_about_time_does_not_touch_the_blocks(self) -> None:
+        """「改成晚上10点后」这句没提区域：块与绑定原样留着（覆盖只该覆盖它说到的）。"""
+        first = core.merge_draft(core.draft_default(), {
+            "regions": self._REGIONS,
+            "focus_events": [{"label": "车辆出现", "regions": ["路边停车区"]}]})
+        later = core.merge_draft(first, {"time_range": {"start": "22:00", "end": "08:00"}})
+        self.assertEqual(later["focus_events"], first["focus_events"])
+        self.assertEqual(later["region"], "路边停车区")
+
+    def test_the_hint_order_follows_the_drawn_boxes(self) -> None:
+        """派生出来的那句按客户圈框的先后排，不按模型给的顺序 —— 界面和文案要能对上。"""
+        draft = core.merge_draft(core.draft_default(), {
+            "regions": self._REGIONS,
+            "focus_events": [{"label": "车辆出现",
+                              "regions": ["电动车停放区", "路边停车区"]}]})
+        self.assertEqual(draft["region"], "路边停车区、电动车停放区")
+
+    def test_the_block_named_by_this_sentence_lands_even_when_the_model_forgets_it(
+            self) -> None:
+        """模型把「这句指的是哪一块」答对了、却没把它写进规则 —— 代码按那一格补。
+
+        12-01 真链路走查（挂在「要不要特定时间段？」后面那句「电动车停放区有车也要通知我」）
+        实测回来的是 ``{"label": "车辆出现", "regions": ["路边停车区"]}`` 加一个
+        ``region_choice: ["电动车停放区"]``：块挑对了，绑定没并上，客户看到的就是
+        「说了两个区域只剩一个」。补的依据是已经验过名字的 region_choice，不是猜词。
+        """
+        first = core.merge_draft(core.draft_default(), {
+            "regions": self._REGIONS,
+            "focus_events": [{"label": "车辆出现", "regions": ["路边停车区"]}]})
+        second = core.merge_draft(first, {
+            "focus_events": [{"label": "车辆出现", "regions": ["路边停车区"]}],
+            "region_choice": ["电动车停放区"]})
+        self.assertEqual(second["focus_events"],
+                         [{"label": "车辆出现", "regions": ["路边停车区", "电动车停放区"]}])
+        self.assertEqual(second["region"], "路边停车区、电动车停放区")
+
+    def test_a_global_rule_is_not_narrowed_by_another_sentence_block(self) -> None:
+        """草稿里那条全局规则不许因为别的句子点了块就被收窄。
+
+        挂块意味着「别处不算」，把一个整张图都算的规则改窄等于该报的不报 —— 这个方向
+        比丢一块更糟，所以这种一律不动。
+        """
+        first = core.merge_draft(core.draft_default(), {
+            "regions": self._REGIONS, "focus_events": ["人员出现"]})
+        second = core.merge_draft(first, {
+            "focus_events": ["人员出现", {"label": "车辆出现", "regions": ["店铺门口"]}],
+            "region_choice": ["店铺门口"]})
+        self.assertEqual(second["focus_events"],
+                         ["人员出现", {"label": "车辆出现", "regions": ["店铺门口"]}])
+        self.assertEqual(second["region"], "店铺门口")
+
+    def test_a_new_rule_the_sentence_scopes_gets_that_block(self) -> None:
+        """这句新加的那条、客户嘴上点了块的：即使模型写成字符串，也按挑中的块绑上。"""
+        first = core.merge_draft(core.draft_default(), {
+            "regions": self._REGIONS,
+            "focus_events": [{"label": "车辆出现", "regions": ["路边停车区"]}]})
+        second = core.merge_draft(first, {
+            "focus_events": [{"label": "车辆出现", "regions": ["路边停车区"]}, "宠物出现"],
+            "region_choice": ["店铺门口"]})
+        self.assertEqual(second["focus_events"],
+                         [{"label": "车辆出现", "regions": ["路边停车区"]},
+                          {"label": "宠物出现", "regions": ["店铺门口"]}])
+
+    def test_replace_does_not_get_the_union_back(self) -> None:
+        """「只看这一块的」那句：补块那一刀不能把旧块并回去，否则收窄等于没生效。"""
+        first = core.merge_draft(core.draft_default(), {
+            "regions": self._REGIONS,
+            "focus_events": [{"label": "车辆出现", "regions": ["路边停车区"]}]})
+        narrow = core.merge_draft(first, {
+            "focus_events": [{"label": "车辆出现", "regions": ["店铺门口"]}],
+            "region_choice": ["店铺门口"], "region_scope": "replace"})
+        self.assertEqual(narrow["focus_events"],
+                         [{"label": "车辆出现", "regions": ["店铺门口"]}])
+
+
 class RequestIdOutwardTest(_AlarmBase):
     """出错报文里的网关请求号：原文照发，号单独一格（宏视 11-30 那条）。
 

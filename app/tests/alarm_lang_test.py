@@ -128,8 +128,13 @@ class LangRulesTest(unittest.TestCase):
         # 2ac775f2a14f/2598 = 同日再加「判不了时给最相近可行说法 + 差在哪一层」那条之后的值
         # 41f53ffacfd6/2910 = 11-26 把「有草稿时输出的是这一句之后的完整清单」写进第 6 条之后的值
         # a0d41891fce0/2965 = 11-28 那条出路从「一个」放开到「1~3 个、按最可行排」之后的值
+        # e200f08e29a3/3308 = 11-30 加「按区域设的规则」（focus/mute 可写 {label, regions}）之后的值
+        # 8cd3a39bf923/3681 = 同日再加 region_scope（这句是追加还是收窄，交模型判）之后的值
+        # 2bfc2bf0c339/3713 = 12-01 那句改了指向之后的值：草稿快照里从来不带几何块（_prompt_draft
+        #   整格摘掉），而 5a 却叫模型「照草稿里 regions 的 name 写」—— 真链路两句连调实测模型
+        #   因此一条对象都不给，客户说的「只在那块」全程丢。改成指向正文里那份「客户圈好的块」名单
         # （与 alarm_prompts_test 的 intent.system 同一枚）
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "a0d41891fce0")
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "2bfc2bf0c339")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")

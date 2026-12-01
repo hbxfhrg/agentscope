@@ -1054,6 +1054,7 @@ def _region_pick_rule(draft: dict) -> str:
     return ("\n客户在这张画面上圈好的块（只能从这几块里选，别自己造名字）：" + "、".join(names)
             + "\n这句话指的是其中哪一块，就把那一块的**原名一字不差**写进 region_choice；"
               "说到几块就写几块；哪一块都不是、或这句根本没提位置，给空数组。"
+              "上面第 5 条那种「只在某几块里算」的规则，regions 里放的也是这几块的名字。"
               "region 那一格仍照用户自己的说法写，不要换成块名。")
 
 
@@ -1475,6 +1476,85 @@ async def extract_intent(message: str, draft=None, pending=None, *,
     raise last or ec.AlarmError(ec.RESULT_INVALID, "连续 3 次没有得到合规的意图理解结果")
 
 
+def _drop_bindings_on_unknown_blocks(draft: dict) -> None:
+    """规则里挂的块名，必须是这份配置里真圈着的那几块 —— 认不出的名字一律摘掉。
+
+    方向要说清：摘掉绑定等于**这条规则变宽**（从「只在那块算」变回「整张图都算」），
+    不是变窄。反过来留着错名字，客户看到的就是「配了却永远不响」，而那正是我们否掉
+    ``rule_regions`` 指向没圈过的块时给接口二定 400 的同一个理由 —— 只是这一路的块名是
+    模型写的，拒不了客户的请求，所以就地放宽并让确认文案照全局规则念。
+    """
+    known = {str((r or {}).get("name") or "").strip() for r in (draft.get("regions") or [])}
+    for key in ("focus_events", "mute_events"):
+        fixed = []
+        for item in draft.get(key) or []:
+            if isinstance(item, dict) and item.get("regions"):
+                good = [r for r in item["regions"] if r in known]
+                fixed.append({**item, "regions": good} if good else str(item.get("label") or ""))
+            else:
+                fixed.append(item)
+        draft[key] = [x for x in fixed if x]
+
+
+def _extend_bindings_with_this_sentence(draft: dict, ext: dict, old_labels: dict,
+                                        ext_labels: dict, picked: list[str],
+                                        *, replace: bool) -> None:
+    """客户点了块、模型没落到规则上时，把那一块补给**归属唯一**的那条规则。
+
+    为什么要有这一刀：5b 让模型自己把「这一条当前生效的全部块」写全，本机连调三遍都对，
+    但 12-01 走真链路（挂在「要不要特定时间段？」那一句后面）实测它只写旧块 ——
+    「电动车停放区有车也要通知我」回来还是 ``["路边停车区"]``，客户看到的正是他报的那条
+    「说了两个区域只剩一个」。模型那句不可靠，而**这一句指的是哪一块**它是答对的
+    （``region_choice``，名字由 :func:`_picked_regions` 验过真圈着），所以拿这一格补。
+
+    只补「归属没有第二种可能」那两种，都是安全的方向：
+
+    1. 这句欠着一块、且这句里只有本来就已绑块的那一条规则 → 并进去（并集不会让它少报）；
+    2. 这句欠着一块、且只有一条**新出现且没绑块**的规则 → 绑给那一条。
+
+    一块都对不上、或同时欠两块、或既有条绑块的又有条新出的 —— 归属有歧义，代码不猜。
+    **也不动**「草稿里已经全局生效、这句又抄了一遍」那种：挂块意味着别处不算，
+    把一个本来整张图都算的规则收窄，等于该报的不报 —— 那比丢一块严重，所以宁可留宽。
+    ``region_scope=replace`` 时整条不补：那一句的方向就是「以这句为准」。
+    """
+    if not picked or replace:
+        return
+    for key in ("focus_events", "mute_events"):
+        mine = ext_labels.get(key) or set()
+        before = old_labels.get(key) or set()
+        items = draft.get(key) or []
+        # 这句自己已经用上那些块的，就不再摊给别的规则：「店铺门口有宠物也提醒」那句里
+        # 店铺门口属于宠物那条，不该顺手也绑给车辆。剩下没被用掉的块，才是「客户点了、
+        # 但模型没落到任何一条上」的那一块 —— 补它。
+        claimed = {r for i in (ext.get(key) or []) if isinstance(i, dict)
+                   for r in (i.get("regions") or [])}
+        add = [b for b in picked if b not in claimed]
+        if len(add) != 1:
+            # 一块都对不上、或同时欠着两块：归属有两种可能，代码不猜，照模型那份落
+            continue
+        block = add[0]
+
+        def _word(item: Any) -> str:
+            return norm_label(item.get("label") if isinstance(item, dict) else item)
+
+        ext_items = ext.get(key) or []
+        obj_labels = {_word(i) for i in ext_items if isinstance(i, dict) and i.get("regions")}
+        new_bare = [w for w in mine if w not in before and w not in obj_labels]
+        scoped = [i for i in items if isinstance(i, dict) and i.get("regions")
+                  and _word(i) in mine]
+        if len(new_bare) == 1:
+            # 「店铺门口有宠物也提醒」：这句新出现的那条 + 只欠这一块 —— 先给它。
+            # 客户嘴上点一块、同时又新增一条规则，那块大概率就是给新这条的（旧那条本来
+            # 就有自己的块，不用这句补）
+            for idx, item in enumerate(items):
+                if _word(item) == new_bare[0]:
+                    items[idx] = {"label": new_bare[0], "regions": [block]}
+                    break
+        elif not new_bare and len(scoped) == 1:
+            # 「电动车停放区有车也要通知我」：车那条本来就绑着块，这句只欠这一块 —— 并进去
+            scoped[0]["regions"].append(block)
+
+
 def merge_draft(draft: dict, ext: dict) -> dict:
     """增量合并：标量以后者为准，事件列表追加新项（文档 3.1）。
 
@@ -1483,10 +1563,23 @@ def merge_draft(draft: dict, ext: dict) -> dict:
     """
     if ext.get("scene") in supported_scenes():
         draft["scene"] = ext["scene"]
+    # 「改成只看店门口」这类收窄由模型说（它读得懂句子里的「只/改成」），代码只认这个值
+    scope_replace = str(ext.get("region_scope") or "").strip() == "replace"
+    # 合并前先记一份「旧提示语是不是从绑定派生的」：收窄到「整张图都算」之后绑定空了，
+    # 派生那条不再成立，此时必须把那句一起清掉 —— 留着就是规则里没绑块、屏上却写着
+    # 「检测区域：店门口」，客户和发往模型的提示词看到的是两份事实。
+    was_derived_hint = bool(bound_blocks(draft))
+    # 并之前先留两份名单：这句里出现哪些写法、草稿里原本有哪些 —— 补块那一刀只在
+    # 「这句说了它」且「不是把一条全局规则收窄」时才落手
+    old_labels = {key: {norm_label(i.get("label") if isinstance(i, dict) else i)
+                        for i in (draft.get(key) or [])}
+                  for key in ("focus_events", "mute_events")}
+    ext_labels = {key: {norm_label(i.get("label") if isinstance(i, dict) else i)
+                        for i in (ext.get(key) or [])}
+                  for key in ("focus_events", "mute_events")}
     for key in ("focus_events", "mute_events"):
-        for item in dedupe_labels(list(draft.get(key) or []) + list(ext.get(key) or [])):
-            if item not in draft[key]:
-                draft[key].append(item)
+        draft[key] = merge_rule_lists(draft.get(key), ext.get(key),
+                                      replace=scope_replace)
     if ext.get("mute_abstract"):
         draft["mute_abstract"] = True
     tr = norm_tr(ext.get("time_range"))
@@ -1499,8 +1592,19 @@ def merge_draft(draft: dict, ext: dict) -> dict:
         # 与候选区域、接口二入参同一把尺子（bbox 归一、同名去重、截到 REGION_LIMIT）：
         # 客户在界面上圈的框和模型识别出来的框，从这里开始是同一个形状
         draft["regions"] = validate_regions({"regions": ext.get("regions") or []})
+    _drop_bindings_on_unknown_blocks(draft)
     picked = _picked_regions(ext, draft)
-    if picked:
+    _extend_bindings_with_this_sentence(draft, ext, old_labels, ext_labels, picked,
+                                        replace=scope_replace)
+    bound = bound_blocks(draft)
+    if was_derived_hint and not bound and not picked and not ext.get("region"):
+        draft["region"] = None
+    elif bound:
+        # 规则真绑了块：这句提示语就是**那些块的并集**，从绑定派生，不再由这一句单独覆盖。
+        # 派生而不是另存一份，是为了「提示语、规则里的 regions、界面上那几个框」三处
+        # 永远是同一个集合 —— 各存一份的话，客户看到的和发往模型的就对不上。
+        draft["region"] = "、".join(bound)[:REGION_HINT_MAX_CHARS]
+    elif picked:
         # 模型挑中的就是客户自己起的那几块名，直接落原名（截齐仍按同一把尺子）
         draft["region"] = "、".join(picked)[:REGION_HINT_MAX_CHARS]
     elif ext.get("region"):
@@ -1520,8 +1624,10 @@ def conflict_tags(draft: dict) -> list[str]:
     不拦、不猜：这两条同时命中时按现有口径关注优先（见 :func:`match` 的 ``focus_hit`` 分支），
     但那是宏视该看见的一个决定，不该由一句念得通的确认文案盖过去。
     """
-    mute = draft.get("mute_events") or []
-    return [e for e in (draft.get("focus_events") or []) if e in mute]
+    # 两边都先取写法：规则可以是对象写法（带区域归属），拿 dict 去 `in` 一份字符串列表
+    # 永远不相等，那种错法是「同时被关注和勿扰」这条提醒从此消失。
+    mute = set(rule_labels(draft.get("mute_events") or []))
+    return [e for e in rule_labels(draft.get("focus_events") or []) if e in mute]
 
 
 def conflict_note(draft: dict, lang: str = "") -> str:
@@ -1548,7 +1654,10 @@ def confirm_text(draft: dict, lang: str = "") -> str:
     note = conflict_note(draft, lang)
     # 标点也跟着语言：全角冒号和顿号混进英文句子里，读起来就是机器拼的
     colon, sep = (": ", ", ") if en else ("：", "、")
-    named = (lambda vs: sep.join(display_of(v, lang) for v in vs)) if en else (lambda vs: sep.join(vs))
+    # rule_labels 在这一格不是可选的：规则可能是对象写法，直接 join 会 TypeError，
+    # 整个确认屏就发不出去了。
+    labels = lambda vs: sep.join(display_of(v, lang) for v in rule_labels(vs)) if en         else sep.join(rule_labels(vs))
+    named = labels
     parts = []
     if draft.get("focus_events"):
         parts.append(f"{'watch for' if en else '重点关注'}{colon}{named(draft['focus_events'])}")
@@ -2030,9 +2139,12 @@ def apply_choice(kind: str, answer: str, draft: dict) -> dict | None:
     answer = (answer or "").strip()
     d = dict(draft, focus_events=list(draft.get("focus_events") or []),
              mute_events=list(draft.get("mute_events") or []))
+    # 判重一律按写法（规则可能是对象写法），否则点一下「宠物出现」会把同一条存成两份
+    have_focus = set(rule_labels(d["focus_events"]))
+    have_mute = set(rule_labels(d["mute_events"]))
     if kind == ASK_EVENTS:
         if answer in supported_events():
-            if answer not in d["focus_events"]:
+            if answer not in have_focus:
                 d["focus_events"].append(answer)
             return d
         hit = next((s for s in RECOMMEND_TABLE
@@ -2306,7 +2418,24 @@ def _events_only_lang_line(lang: str | None) -> str:
             "能对上规范层四个词的仍给那四个中文原词")
 
 
+def _events_only_region_note(regions: Any) -> str:
+    """补抽那一份小正文里唯一涉及区域的一句：客户圈的块名 + 什么时候该写成对象。
+
+    没圈块时回空串 —— 那一版正文与加这一格之前逐字节相同（钉基线的测线管着这件事）。
+    """
+    names = [str((r or {}).get("name") if isinstance(r, dict) else r or "").strip()
+             for r in (regions or [])]
+    names = [n for n in names if n]
+    if not names:
+        return ""
+    return ("\n- 客户在这张画面上圈好的检测区域有：" + "、".join(names)
+            + "。这一句点到其中哪一块，那一条就写成 "
+              "{\"label\": \"事件写法\", \"regions\": [\"块名\"]}（块名逐字照抄，别自己造）；"
+              "这句没提地点就仍写字符串，也别把没提到的块挂上去。")
+
+
 async def extract_events_only(text: str, *, lang: str = "",
+                              regions: Any = None,
                               model: str | None = None,
                               enable_thinking: bool | None = None,
                               fallback: str | None = None,
@@ -2316,13 +2445,18 @@ async def extract_events_only(text: str, *, lang: str = "",
     为什么要有这一遍：11-26 实测「草稿里已有人员出现 + 这句说有车辆也提醒」在整份意图正文
     那一趟 6 轮只并上 3 轮 —— 小模型倾向把草稿那份清单原样抄回来，判据写在正文里也压不住。
     这一份小正文不问别的，只问这句说了哪些事件，并集由程序做，说过的话就不会被下一句顶掉。
+
+    ``regions`` 是 12-01 补的：客户第二句挂在「要不要特定时间段？」后面时，understand
+    那一步整段是缓存的（trace 里那一格 status=cached），块的归属只剩这一格能拿到 ——
+    不给块名，客户说的「电动车停放区有车也要通知我」就永远落不成绑定。
     """
     empty = {"focus_events": [], "mute_events": []}
     try:
         raw, _used = await with_fallback(
             lambda model: chat_completion(
                 ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "events_only",
-                        lang_line=_events_only_lang_line(lang)),
+                        lang_line=_events_only_lang_line(lang),
+                        region_note=_events_only_region_note(regions)),
                 text, temperature=0.0, model=model,
                 enable_thinking=enable_thinking, usage_out=usage_out),
             model=model, backup=fallback)
@@ -2331,8 +2465,8 @@ async def extract_events_only(text: str, *, lang: str = "",
         return empty
     if not isinstance(d, dict):
         return empty
-    return {"focus_events": rule_labels(d.get("focus_events")),
-            "mute_events": rule_labels(d.get("mute_events"))}
+    return {"focus_events": rule_items(d.get("focus_events")),
+            "mute_events": rule_items(d.get("mute_events"))}
 
 
 async def extract_time(text: str, *, model: str | None = None,
@@ -3016,6 +3150,111 @@ def _hit_rules(cfg_words: list[str], detected: list[str],
             hit.append(word)
             basis[word] = word
     return hit, basis
+
+
+def bound_blocks(draft: dict) -> list[str]:
+    """这份配置里被任何一条规则绑到的块名，顺序按 ``regions`` 圈的先后。
+
+    没绑定时回空表 —— 那时 ``region`` 那一格照旧走「这句怎么说就怎么记」的老路，
+    客户说的可能是「院子里那棵树下」这种没圈过的说法，不该被派生逻辑抹掉。
+    """
+    names: list[str] = []
+    for key in ("focus_events", "mute_events"):
+        for regs in rule_regions(draft.get(key) or {}).values():
+            for name in regs:
+                if name not in names:
+                    names.append(name)
+    boxes = drawn_region_names(draft)
+    ordered = [n for n in boxes if n in names] + [n for n in names if n not in boxes]
+    return ordered
+
+
+def merge_rule_lists(old: Any, new: Any, *, replace: bool = False) -> list:
+    """两句的规则表并到一起：默认把生效范围**取并集**，收窄时以这一句为准。
+
+    为什么默认是并集：客户连着说「停车区有车通知我」「电动停放区有车也要通知我」，第二句是
+    在**追加**一块范围。以前 ``region`` 那一格是标量、后一句直接顶掉前一句，客户看到的就是
+    「说了两个区域，只剩一个」——那是丢配置，不是改配置。
+
+    ``replace=True`` 走另一条：这一句点到的那几条规则，生效块**整份以这句为准**（用户说
+    「改成只看店门口」），没被点到的规则原样留着。这个判断归模型（它知道句子里有没有
+    「只/改成」那类词），代码只认这个值、只校验块名真存在。
+
+    两种模式下，**没在这句里出现的旧规则一律原样保留** —— 一句「改成晚上10点后」不该把
+    客户配好的事件与区域抹平。
+    """
+    def pairs(items):
+        out = []
+        for item in items or []:
+            if isinstance(item, dict):
+                word = norm_label(item.get("label"))
+                regs = [str(r or "").strip() for r in (item.get("regions") or [])
+                        if str(r or "").strip()]
+            else:
+                word = norm_label(item)
+                regs = []
+            if word:
+                out.append((word, regs))
+        return out
+
+    old_pairs, new_pairs = pairs(old), pairs(new)
+    merged: dict[str, list[str]] = {}
+    order: list[str] = []
+    for word, regs in old_pairs:
+        if word not in merged:
+            order.append(word)
+        merged[word] = list(regs)
+    for word, regs in new_pairs:
+        if word not in merged:
+            order.append(word)
+        if replace or word not in dict(old_pairs):
+            merged[word] = list(regs)
+        else:
+            keep = merged[word]
+            for r in regs:
+                if r not in keep:
+                    keep.append(r)
+    items = []
+    for word in order[:EVENT_MAX_COUNT]:
+        regs = merged.get(word) or []
+        items.append({"label": word, "regions": regs} if regs else word)
+    return items
+
+
+def rule_items(raw_rules: Any) -> list:
+    """规则列表的**带归属那份**：写法归一、按写法去重、保住 ``{label, regions}`` 不被拆掉。
+
+    与 :func:`rule_labels` 的分工就一条：要拿规则去比字符串、拼给人看的句子、发往模型，
+    用 ``rule_labels``（只出写法）；要落进草稿、回给对方、算区域归属，用这一份（带归属）。
+    两条都从 :func:`norm_label` 过一遍，所以「人员出现 」和「人员出现」在两边都是同一个键，
+    不会出现「闸门放过、回包里又消失」那种两套判据。
+
+    同一个写法出现多次（一份全局、一份带块）时**带块那份赢**：客户后一句「店门口只盯人员」
+    是在收窄前一句「有人就提醒」，反过来让全局那份覆盖，等于把刚圈的块抹掉。
+    """
+    out: dict[str, list[str]] = {}
+    order: list[str] = []
+    for item in raw_rules or []:
+        if isinstance(item, dict):
+            word = norm_label(item.get("label"))
+            regs = [str(r or "").strip() for r in (item.get("regions") or [])
+                    if str(r or "").strip()]
+        else:
+            word = norm_label(item)
+            regs = []
+        if not word:
+            continue
+        if word not in out:
+            order.append(word)
+        merged = out.get(word, [])
+        for r in regs:
+            if r not in merged:
+                merged.append(r)
+        out[word] = merged
+    items = []
+    for word in order[:EVENT_MAX_COUNT]:
+        items.append({"label": word, "regions": out[word]} if out[word] else word)
+    return items
 
 
 def rule_labels(raw_rules: Any) -> list[str]:

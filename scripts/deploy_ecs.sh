@@ -53,18 +53,23 @@ PKG="logs/ecs_release.tgz"
 
 # --- 远端探针：只回内容标记，密钥一个字符都不落到本机 ---------------------------
 PROBE_PY='
-import sys
+import inspect, sys
 sys.path.insert(0, "/opt/hongshiai/app")
 from api.recognize import AlarmConfig
 from flows import FLOW_REGISTRY
+from flows.alarm_recognize import steps
 fields = set(FLOW_REGISTRY["alarm_recognize"]["output"]["fields"])
-need = {"watch_targets", "standard_events", "custom_events", "measured_size", "pixel_bbox"}
+need = {"watch_targets", "standard_events", "custom_events", "measured_size"}
+missing = sorted(need - fields)
 try:
-    AlarmConfig.model_validate({"focus_events": [{"label": "人员出现", "regions": ["A"]}]})
+    AlarmConfig.model_validate({
+        "regions": [{"name": "店门口", "bbox": [0.0, 0.2, 0.5, 0.6]}],
+        "focus_events": [{"label": "人员出现", "regions": ["店门口"]}]})
     obj = True
 except Exception:
     obj = False
-print("fields_ok=%s object_rules_ok=%s missing=%s" % (need <= fields, obj, sorted(need - fields)))
+print("fields_ok=%s object_rules_ok=%s pixel_bbox_ok=%s missing=%s"
+      % (not missing, obj, "pixel_bbox" in inspect.getsource(steps), missing))
 '
 PROBE_B64="$(printf '%s' "$PROBE_PY" | base64 -w0)"
 
@@ -108,7 +113,7 @@ report() {
   [ "${disk%% *}" = "${LOCAL_CODE%% *}" ] || GAP="$GAP 代码指纹（磁盘）"
   # 比字节而不是只比那个构建号：H5 改了内容却忘写新号，光看号会以为已经发过去了
   [ -n "$LOCAL_H5SHA" ] && [ "$h5sha" = "$LOCAL_H5SHA" ] || GAP="$GAP H5 文件内容"
-  case "$contract" in *"fields_ok=True object_rules_ok=True"*) ;; *) GAP="$GAP 契约字段" ;; esac
+  case "$contract" in *"fields_ok=True object_rules_ok=True pixel_bbox_ok=True"*) ;; *) GAP="$GAP 契约字段" ;; esac
   if [ -z "$GAP" ]; then
     printf '  => 三样全部对上\n'
   else

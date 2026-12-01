@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# 宏视 ECS 的一键发布（跑在 Git bash 里，PowerShell 只负责起它）
+#
+# 为什么要有这个脚本：11-30 那次 H5 的修复我发到本机、也在本机验过，但发布包只打了
+# app/，deliverables/ 下那份还停在旧构建号 —— 客户在服务器上看到的还是老页面，
+# 我这边已经报过「解决了」。这不是判断错，是**发布范围靠人记**。所以把「带哪几样」
+# 和「发完逐样回读什么」写死在这里，每次发布都必须过这三格。
+#
+# 发三样（PARTS）：
+#   app/                                代码，含管理台构建产物 app/static/web
+#   scripts/                            服务器上要手工跑的核对脚本
+#   deliverables/AI值守-H5设置界面模拟   APP 侧那份 H5，同源挂在 /h5
+# 不动：app/uploads/（客户图件）、app/data/（任务库）、app/blobs/、.env（密钥）
+#
+# 用法（在项目根）：
+#   bash scripts/deploy_ecs.sh --status     # 只比对三样，不动任何东西
+#   bash scripts/deploy_ecs.sh --dry-run    # 说清要做什么，不真做
+#   bash scripts/deploy_ecs.sh              # 快照 → 打包 → 覆盖 → 重启 → 逐样回读
+#   bash scripts/deploy_ecs.sh --keep 3     # 服务器上留几份回滚点
+#
+# 为什么不用 PowerShell 直接拼 ssh 命令：PowerShell 把带引号的字符串当参数交给
+# ssh.exe 时会吞掉内层双引号，远端 bash 就在 K=$(grep ...) 那种行上报
+# `syntax error near unexpected token '('`；中文目录名还会被 ANSI 码页转成问号。
+# 走 stdin 喂 bash -s + 需要引号的 Python 一律 base64，两件事一次性绕开。
+set -uo pipefail
+
+HOST="root@8.136.226.220"
+REMOTE="/opt/hongshiai"
+KEY="${USERPROFILE:-$HOME}"
+KEY="$KEY/.ssh/hongshiai_ecs"
+SSH="/c/Program Files/Git/usr/bin/ssh.exe"
+[ -x "$SSH" ] || SSH="ssh"
+H5_REL="deliverables/AI值守-H5设置界面模拟"
+PARTS=("app" "scripts" "$H5_REL")
+# 远端 app/ 下这些是运行期数据，覆盖发布必须原地保回来
+KEEP=("uploads" "data" "blobs")
+
+MODE="deploy"; KEEP_N=2
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --status) MODE="status" ;;
+    --dry-run) MODE="dry" ;;
+    --keep) KEEP_N="${2:-2}"; shift ;;
+    *) echo "未知参数：$1"; exit 2 ;;
+  esac
+  shift
+done
+
+cd "$(dirname "$0")/.." || exit 1
+ROOT_WIN="$(pwd -W 2>/dev/null || pwd)"
+PY_LOCAL=".venv/Scripts/python.exe"
+PKG="logs/ecs_release.tgz"
+
+# --- 远端探针：只回内容标记，密钥一个字符都不落到本机 ---------------------------
+PROBE_PY='
+import sys
+sys.path.insert(0, "/opt/hongshiai/app")
+from api.recognize import AlarmConfig
+from flows import FLOW_REGISTRY
+fields = set(FLOW_REGISTRY["alarm_recognize"]["output"]["fields"])
+need = {"watch_targets", "standard_events", "custom_events", "measured_size", "pixel_bbox"}
+try:
+    AlarmConfig.model_validate({"focus_events": [{"label": "人员出现", "regions": ["A"]}]})
+    obj = True
+except Exception:
+    obj = False
+print("fields_ok=%s object_rules_ok=%s missing=%s" % (need <= fields, obj, sorted(need - fields)))
+'
+PROBE_B64="$(printf '%s' "$PROBE_PY" | base64 -w0)"
+
+remote_probe() {
+  sed "s|@B6@|$PROBE_B64|" <<'TPL'
+echo "SERVICE $(systemctl is-active hongshiai 2>/dev/null)"
+echo "CODE_LIVE $(curl -s -m 10 -H "X-API-Key: $(grep -E '^API_KEY' /opt/hongshiai/.env | head -1 | cut -d= -f2- | tr -d "\"' ")" http://127.0.0.1:8000/api/admin/health 2>/dev/null | /opt/hongshiai/venv/bin/python3 -c 'import sys,json;c=json.load(sys.stdin)["data"]["code"];print(c["stamp"],c["files"])' 2>/dev/null)"
+echo "DISK_CODE $(/opt/hongshiai/venv/bin/python3 -c 'import sys;sys.path.insert(0,"/opt/hongshiai/app");from common import code_stamp;c=code_stamp.compute();print(c["stamp"],c["files"])' 2>/dev/null)"
+echo "H5 $(grep -o 'const BUILD = \"[^\"]*\"' /opt/hongshiai/deliverables/*H5*/index.html 2>/dev/null | head -1)"
+echo "H5SHA $(sha1sum /opt/hongshiai/deliverables/*H5*/index.html 2>/dev/null | cut -c1-12)"
+echo "@B6@" | base64 -d | /opt/hongshiai/venv/bin/python3 2>&1 | tail -1 | sed 's/^/CONTRACT /'
+TPL
+}
+
+remote_run() { remote_probe | "$SSH" -i "$KEY" -o BatchMode=yes -o ConnectTimeout=12 "$HOST" bash -s 2>&1; }
+
+local_state() {
+  export NO_PROXY= no_proxy=
+  LOCAL_CODE="$("$PY_LOCAL" -c "import sys;sys.path.insert(0,r'$ROOT_WIN/app')
+from common import code_stamp;c=code_stamp.compute();print(c['stamp'],c['files'])" 2>&1 | tail -1)"
+  LOCAL_H5="$(grep -o 'const BUILD = "[^"]*"' "$H5_REL/index.html" | head -1)"
+  LOCAL_H5SHA="$(sha1sum "$H5_REL/index.html" 2>/dev/null | cut -c1-12)"
+}
+
+report() {
+  local r="$1"
+  local svc live disk h5 h5sha contract
+  svc="$(grep '^SERVICE ' <<<"$r" | cut -d' ' -f2)"
+  live="$(grep '^CODE_LIVE ' <<<"$r" | cut -d' ' -f2-)"
+  disk="$(grep '^DISK_CODE ' <<<"$r" | cut -d' ' -f2-)"
+  h5="$(grep '^H5 ' <<<"$r" | cut -d' ' -f2-)"
+  h5sha="$(grep '^H5SHA ' <<<"$r" | cut -d' ' -f2-)"
+  contract="$(grep '^CONTRACT ' <<<"$r" | cut -d' ' -f2-)"
+  printf '  代码   本机 %s\n' "$LOCAL_CODE"
+  printf '         磁盘 %s\n' "$disk"
+  printf '         进程 %s（服务 %s）\n' "${live:-取不到}" "${svc:-unknown}"
+  printf '  H5     本机 %s %s | 远端 %s %s\n' "${LOCAL_H5SHA:-取不到}" "$LOCAL_H5" "${h5sha:-取不到}" "${h5:-（文件不在）}"
+  printf '  契约   %s\n' "$contract"
+  GAP=""
+  [ "${live%% *}" = "${LOCAL_CODE%% *}" ] || GAP="$GAP 代码指纹（进程）"
+  [ "${disk%% *}" = "${LOCAL_CODE%% *}" ] || GAP="$GAP 代码指纹（磁盘）"
+  # 比字节而不是只比那个构建号：H5 改了内容却忘写新号，光看号会以为已经发过去了
+  [ -n "$LOCAL_H5SHA" ] && [ "$h5sha" = "$LOCAL_H5SHA" ] || GAP="$GAP H5 文件内容"
+  case "$contract" in *"fields_ok=True object_rules_ok=True"*) ;; *) GAP="$GAP 契约字段" ;; esac
+  if [ -z "$GAP" ]; then
+    printf '  => 三样全部对上\n'
+  else
+    printf '  => 不一致：%s\n' "$GAP"
+  fi
+}
+
+local_state
+echo "[deploy] 目标 $HOST  远端 $REMOTE  本机 $ROOT_WIN"
+R="$(remote_run)"
+if ! grep -q '^SERVICE ' <<<"$R"; then
+  echo "[deploy] 连不上服务器或探针没跑成，原始输出："; echo "$R"; exit 1
+fi
+echo "[deploy] 发布前"; report "$R"
+
+case "$MODE" in
+  status) exit 0 ;;
+  dry)
+    echo
+    echo "[deploy] --dry-run 将执行：快照 app+$H5_REL → 打包 ${PARTS[*]}（排除运行期数据）→ app 换名保数据再解开 → systemctl restart hongshiai → 再比上面三行 → 只留 $KEEP_N 份回滚点"
+    exit 0 ;;
+esac
+
+TAG="$(date +%Y%m%d-%H%M%S)"
+echo
+echo "[deploy] 1/5 快照"
+"$SSH" -i "$KEY" -o BatchMode=yes "$HOST" \
+  "tar -czf $REMOTE/rollback-$TAG.tgz -C $REMOTE app $H5_REL 2>/dev/null; du -h $REMOTE/rollback-$TAG.tgz | cut -f1" 2>&1 |
+  sed "s|^|  rollback-$TAG.tgz |"
+
+echo "[deploy] 2/5 打包"
+[ -d logs ] || mkdir logs
+rm -f "$PKG"
+tar -czf "$PKG" --exclude=__pycache__ --exclude=.pytest_cache --exclude=uploads --exclude=data --exclude=blobs \
+    --exclude=logs --exclude=tmp --exclude=workspaces --exclude=.env "${PARTS[@]}" || { echo "  打包失败"; exit 1; }
+printf '  %s 字节（%s）\n' "$(wc -c <"$PKG" | tr -d " ")" "${PARTS[*]}"
+
+echo "[deploy] 3/5 覆盖（保 uploads/data/blobs）"
+{ "scp" -q -i "$KEY" -o BatchMode=yes "$PKG" "$HOST:/tmp/ecs_release.tgz" || { echo "  scp 失败"; exit 1; }
+  "$SSH" -i "$KEY" -o BatchMode=yes "$HOST" bash -s <<TPL
+set -e
+cd $REMOTE
+mkdir -p keep-$TAG
+for d in ${KEEP[*]}; do [ -d "app/\$d" ] && cp -a "app/\$d" "keep-$TAG/\$d"; done
+rm -rf app-old-$TAG
+mv app app-old-$TAG
+tar -xzf /tmp/ecs_release.tgz -C $REMOTE && rm -f /tmp/ecs_release.tgz
+mkdir -p app
+for d in ${KEEP[*]}; do [ -d "keep-$TAG/\$d" ] && cp -a "keep-$TAG/\$d" "app/\$d"; done
+rm -rf keep-$TAG
+echo "  app 已换新版，旧版在 app-old-$TAG"
+TPL
+} 2>&1 | sed 's/^/  /'
+# 整段在管道里跑，子 shell 里的 exit 传不出来，所以这里按首段退出码判
+[ "${PIPESTATUS[0]}" = "0" ] || { echo "  覆盖这步失败，服务器还是旧版"; exit 1; }
+
+echo "[deploy] 4/5 重启"
+"$SSH" -i "$KEY" -o BatchMode=yes "$HOST" \
+  "systemctl restart hongshiai && sleep 8 && systemctl is-active hongshiai" 2>&1 | sed 's/^/  服务 /'
+sleep 3
+
+echo "[deploy] 5/5 逐样回读"
+R2="$(remote_run)"
+report "$R2"
+
+"$SSH" -i "$KEY" -o BatchMode=yes "$HOST" \
+  "ls -1t $REMOTE/rollback-*.tgz 2>/dev/null | tail -n +$((KEEP_N + 1)) | xargs -r rm -f; \
+   ls -1t -d $REMOTE/app-old-* 2>/dev/null | tail -n +$((KEEP_N + 1)) | xargs -r rm -rf; \
+   echo -n '  回滚点 ' ; ls -1 $REMOTE/rollback-*.tgz 2>/dev/null | wc -l ; echo -n ' 份'" 2>&1
+rm -f "$PKG"
+
+if [ -n "$GAP" ]; then
+  echo "[deploy] 没发对：$GAP —— 回滚用 bash scripts/deploy_ecs.sh --status 看三样各是什么"
+  exit 1
+fi
+echo "[deploy] 发布完成"

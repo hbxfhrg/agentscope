@@ -215,14 +215,65 @@ type IntentRequest struct {
 	Lang      string `json:"lang,omitempty"`       // 24 个语言码；不传 = 按 Message 那句话本身的文字回（汉字中文、拉丁英文）
 }
 
+// Rule 一条关注/勿扰规则。线上两种写法都合法，且可以混在同一个数组里：
+//
+//	"人员出现"                                  整张图都算
+//	{"label":"人员出现","regions":["店门口"]}    只在这几块检测区域里算命中
+//
+// 所以这一格不能声明成 string，也不能把两块内容并列成两个字段：用自定义的
+// MarshalJSON / UnmarshalJSON 让两种写法都读得进来，写出去时**保持你传进来的那种形状**
+// —— 没绑区域就写字符串，不凭空多包一层对象（多包一层会让对方日志里两份配置看着不一样，
+// 而语义完全相同，排查时最容易白绕）。
+type Rule struct {
+	Label   string
+	Regions []string
+	bound   bool
+}
+
+func (r Rule) MarshalJSON() ([]byte, error) {
+	if !r.bound || len(r.Regions) == 0 {
+		return json.Marshal(r.Label)
+	}
+	return json.Marshal(struct {
+		Label   string   `json:"label"`
+		Regions []string `json:"regions"`
+	}{r.Label, r.Regions})
+}
+
+func (r *Rule) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		r.Label, r.Regions, r.bound = s, nil, false
+		return nil
+	}
+	var o struct {
+		Label   string   `json:"label"`
+		Regions []string `json:"regions"`
+	}
+	if err := json.Unmarshal(b, &o); err != nil {
+		return err
+	}
+	r.Label, r.Regions, r.bound = o.Label, o.Regions, len(o.Regions) > 0
+	return nil
+}
+
+// Global 与 Bounded 是两个构造助手：读代码的人一眼看得出这条规则管多大范围。
+// Bounded 里的块名必须逐字取自同一份 config 的 regions[].name（客户自己起的名字），
+// 写了没圈过的名字时：接口一那边会把它退回全局（放宽，不是收窄），接口二那边直接 400。
+func Global(label string) Rule { return Rule{Label: label} }
+
+func Bounded(label string, blocks ...string) Rule {
+	return Rule{Label: label, Regions: blocks, bound: true}
+}
+
 // CurrentConfig 是接口一 11-26 新加的可选入参 current：界面上**当前这份**配置。
 // 传了就以它为这一句话的起点 —— 没在这句里提到的部分原样留着（说「改成晚上10点后」
 // 不会把客户刚圈的框抹掉）。语义是「起点」不是「结果」，保存仍然只在这句被确认之后。
-// 形状 = 接口二的 config 再加一格 scene；坏框、超长标签、超过 8 块都在登记前 400，不进模型。
+// 形状 = 接口二的 config 再加一格 scene；坏框、超长标签、超过 8 块、块名没圈过都在登记前 400，不进模型。
 type CurrentConfig struct {
 	Scene        string      `json:"scene,omitempty"`          // 界面选中的场景；不在清单里按没给处理
-	FocusEvents  []string    `json:"focus_events,omitempty"`
-	MuteEvents   []string    `json:"mute_events,omitempty"`
+	FocusEvents  []Rule      `json:"focus_events,omitempty"`   // 字符串=整张图都算；对象=只在那几块里算
+	MuteEvents   []Rule      `json:"mute_events,omitempty"`
 	MuteAbstract bool        `json:"mute_abstract,omitempty"`
 	TimeRange    *TimeWindow `json:"time_range,omitempty"`
 	Region       *string     `json:"region,omitempty"`         // 客户嘴上说的那句区域提示
@@ -235,8 +286,8 @@ type CurrentConfig struct {
 // 配置接口自己不产坐标：框要么在 H5/APP 的画面上拉，要么由「识别候选区域」给候选后确认。
 type RuleConfig struct {
 	Scene        string      `json:"scene"`                 // 10 个场景之一，或「未提及」
-	FocusEvents  []string    `json:"focus_events"`          // 重点关注事件
-	MuteEvents   []string    `json:"mute_events"`           // 勿扰事件
+	FocusEvents  []Rule      `json:"focus_events"`          // 重点关注事件（两种写法都可能出现在这里）
+	MuteEvents   []Rule      `json:"mute_events"`           // 勿扰事件
 	MuteAbstract bool        `json:"mute_abstract"`         // 环境类干扰勿扰
 	TimeRange    *TimeWindow `json:"time_range"`            // null = 没配时段（按全天）
 	Region       *string     `json:"region"`                // 一句话区域提示，不过滤
@@ -285,8 +336,8 @@ type RegionBox struct {
 // 其他文字每条 ≤6 个词（"person walking" 合法，整句话不合法），一条规则 ≤20 项。
 // 带 Lang 的请求里，事件标签按 Lang 那门语言回；规范层四词（人员出现等）仍是中文原词。
 type AlertConfig struct {
-	FocusEvents  []string     `json:"focus_events,omitempty"`
-	MuteEvents   []string     `json:"mute_events,omitempty"`
+	FocusEvents  []Rule       `json:"focus_events,omitempty"`   // 也可以原样收接口一回的那份，含带区域的对象写法
+	MuteEvents   []Rule       `json:"mute_events,omitempty"`
 	MuteAbstract bool         `json:"mute_abstract,omitempty"`
 	TimeRange    *TimeWindow  `json:"time_range,omitempty"`
 	Region       *string      `json:"region,omitempty"`

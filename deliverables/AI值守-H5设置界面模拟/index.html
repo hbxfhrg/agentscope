@@ -124,7 +124,15 @@
   .btn.block{display:block; width:100%;}
   .btn.sm{padding:6px 12px; font-size:12.5px; border-radius:9px;}
   /* 事件三态 */
-  .evrow{display:flex; align-items:center; gap:8px; padding:7px 0; border-bottom:1px dashed var(--line);}
+  .evrow{display:flex; align-items:center; gap:8px; padding:7px 0; border-bottom:1px dashed var(--line); flex-wrap:wrap;}
+  /* 一条规则的生效范围：默认「整张图都算」，勾了某几块就只在那几块里算。
+     单独占一行，是因为它只在「这条要报」时才出现，挤在同一行会把三选一的按钮顶变形。 */
+  .evscope{flex:1 0 100%; display:flex; align-items:center; gap:6px; flex-wrap:wrap;
+           margin:2px 0 1px; font-size:11.5px; color:var(--slate);}
+  .evscope button{border:1px solid var(--line); background:#fff; border-radius:999px;
+                  padding:2px 9px; font-size:11.5px; cursor:pointer; color:var(--slate);}
+  .evscope button[aria-pressed="true"]{border-color:var(--teal); background:var(--teal-soft);
+                                       color:var(--teal); font-weight:600;}
   .evrow:last-child{border-bottom:none;}
   .evrow .name{flex:1; font-size:13.5px;}
   .seg{display:flex; border:1px solid var(--line); border-radius:9px; overflow:hidden; flex:0 0 auto;}
@@ -490,7 +498,7 @@ const S = {
   customSeq: 0, renaming: null, hist: [],
   local: {img: "", name: ""}, aiNote: "", aiBusy: false,
   scene: "未提及",
-  ev: {}, abstract: false, allDay: true, tStart: "22:00", tEnd: "08:00",
+  ev: {}, evScope: {}, abstract: false, allDay: true, tStart: "22:00", tEnd: "08:00",
   tab: "scene",
   session: null, chat: [], busy: false,
   nlCfg: null, tabBase: null,
@@ -499,11 +507,17 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-11-26 R22";
+const BUILD = "2026-12-01 R24";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+/* 规则两种写法都收：一个字符串（整张图都算），或 {label, regions:[块名]}（只在这几块里算）。
+   读法统一走这两个小函数，与后端 alarm_core.rule_items / rule_labels 同一条口径 ——
+   页面不另造一份判据，否则「界面上看着对、发出去是另一种」最难查。 */
+const rLabel = r => (r && typeof r === "object") ? String(r.label || "") : String(r == null ? "" : r);
+const rScope = r => (r && typeof r === "object" && Array.isArray(r.regions)) ? r.regions.map(String) : [];
 
 /* ---------- 契约：与 core.confirm_text / draft_default 同口径 ---------- */
 function draft() {
@@ -511,10 +525,17 @@ function draft() {
   const mute = S.events.filter(e => S.ev[e] === "mute");
   const on = S.regions.filter(r => r.on);
   const names = on.map(r => r.name);
+  /* 勾了块才写成对象；一块都没勾就是字符串（全局）。块名只认这份配置里真勾着的块 ——
+     框被取消勾选或删掉之后，残留的名字会把这条规则绑到一块不存在的区域上，
+     后端那边等于一条永远不响的规则。 */
+  const mk = list => list.map(e => {
+    const sc = (S.evScope[e] || []).filter(nm => names.indexOf(nm) >= 0);
+    return sc.length ? {label: e, regions: sc} : e;
+  });
   return {
     scene: S.scene,
-    focus_events: focus,
-    mute_events: mute,
+    focus_events: mk(focus),
+    mute_events: mk(mute),
     mute_abstract: S.abstract,
     time_range: S.allDay ? null : {start: S.tStart, end: S.tEnd},
     region: names.length ? names.join("、") : null,
@@ -1081,8 +1102,8 @@ function renderRecommend() {
     + '<p class="hint">套用后仍可逐项调整。</p>';
   $("recApply").addEventListener("click", () => {
     S.events.forEach(e => S.ev[e] = "off");
-    rec.focus_events.forEach(e => { if (e in S.ev) S.ev[e] = "focus"; });
-    rec.mute_events.forEach(e => { if (e in S.ev) S.ev[e] = "mute"; });
+    rec.focus_events.forEach(e => { if (rLabel(e) in S.ev) S.ev[rLabel(e)] = "focus"; });
+    rec.mute_events.forEach(e => { if (rLabel(e) in S.ev) S.ev[rLabel(e)] = "mute"; });
     renderEvents(); renderSaveBar();
   });
 }
@@ -1097,8 +1118,38 @@ function renderEvents() {
       + ["focus","mute","off"].map(v => '<button data-v="' + v + '" aria-pressed="' + (S.ev[ev] === v) + '">'
         + ({focus:"关注", mute:"勿扰", off:"不检测"})[v] + "</button>").join("") + "</span>";
     row.querySelectorAll(".seg button").forEach(b => {
-      b.addEventListener("click", () => { S.ev[ev] = b.dataset.v; renderEvents(); renderSaveBar(); });
+      b.addEventListener("click", () => {
+        S.ev[ev] = b.dataset.v;
+        if (b.dataset.v === "off") delete S.evScope[ev];
+        renderEvents(); renderSaveBar();
+      });
     });
+    /* 只有真勾了块才给这一排：没圈块时「按区域设」这件事根本不存在，摆一排空芯片等于
+       让客户以为能点。默认「全部区域」= 发出去是字符串，与今天逐字一致。 */
+    const onNames = S.regions.filter(r => r.on).map(r => r.name);
+    if (S.ev[ev] !== "off" && onNames.length) {
+      const sc = document.createElement("div");
+      sc.className = "evscope";
+      const picked = S.evScope[ev] || [];
+      sc.innerHTML = '<span class="lb">' + (picked.length ? "只在这几块里算" : "整张图都算") + "</span>"
+        + '<button data-v="" aria-pressed="' + (picked.length === 0) + '">全部区域</button>'
+        + onNames.map(nm => '<button data-v="' + esc(nm) + '" aria-pressed="'
+            + (picked.indexOf(nm) >= 0) + '">' + esc(nm) + "</button>").join("");
+      sc.querySelectorAll("button").forEach(b => {
+        b.addEventListener("click", () => {
+          const nm = b.dataset.v;
+          if (!nm) delete S.evScope[ev];
+          else {
+            const cur = S.evScope[ev] ? S.evScope[ev].slice() : [];
+            const at = cur.indexOf(nm);
+            if (at >= 0) cur.splice(at, 1); else cur.push(nm);
+            if (cur.length) S.evScope[ev] = cur; else delete S.evScope[ev];
+          }
+          renderEvents(); renderSaveBar();
+        });
+      });
+      row.appendChild(sc);
+    }
     wrap.appendChild(row);
   });
   $("swAbstract").setAttribute("aria-checked", String(S.abstract));
@@ -1234,15 +1285,29 @@ function renderChat() {
       if (cfg && (cfg.focus_events.length || cfg.mute_events.length || cfg.mute_abstract || cfg.time_range)) {
         html += '<div class="cfgline">'
           + (cfg.scene && cfg.scene !== "未提及" ? '<span class="tg m">' + esc((m.display && m.display.scene) || cfg.scene) + "</span>" : "")
-          + cfg.focus_events.map((e, i) => '<span class="tg f">关注 ' + esc(dv("focus_events", i, e)) + "</span>").join("")
-          + cfg.mute_events.map((e, i) => '<span class="tg m">勿扰 ' + esc(dv("mute_events", i, e)) + "</span>").join("")
+          + cfg.focus_events.map((e, i) => '<span class="tg f">关注 ' + esc(dv("focus_events", i, rLabel(e)))
+            + (rScope(e).length ? "（仅 " + esc(rScope(e).join("、")) + "）" : "") + "</span>").join("")
+          + cfg.mute_events.map((e, i) => '<span class="tg m">勿扰 ' + esc(dv("mute_events", i, rLabel(e)))
+            + (rScope(e).length ? "（仅 " + esc(rScope(e).join("、")) + "）" : "") + "</span>").join("")
           + (cfg.mute_abstract ? '<span class="tg m">环境干扰不提醒</span>' : "")
           + '<span class="tg m">' + esc(trText(cfg.time_range)) + "</span>"
           // 圈过的框必须在这一条里露出来：这一条就是接口回的那份 config，
           // 客户要能看出「我圈的这两块还在、这句话只改了时间」
-          + (cfg.regions && cfg.regions.length
-             ? '<span class="tg m">检测区域 ' + esc(cfg.regions.map(r => r.name).join("、")) + "</span>"
-             : "")
+          + (function () {
+              /* 「圈了几何框」和「规则生效在哪几块」是两件事，以前这里只念前者：
+                 画面上圈了 6 块、这句话只管其中 1 块，卡片却把 6 块全列成「检测区域」，
+                 客户自然问「其他几块为啥自动选上了」。现在分开念。 */
+              const drawn = (cfg.regions || []).map(r => r.name);
+              const used = [];
+              [].concat(cfg.focus_events || [], cfg.mute_events || [])
+                .forEach(r => rScope(r).forEach(nm => { if (used.indexOf(nm) < 0) used.push(nm); }));
+              if (!drawn.length) return "";
+              if (!used.length) return '<span class="tg m">已圈区域 ' + esc(drawn.join("、"))
+                + "（规则未限定，整张图都算）</span>";
+              const rest = drawn.filter(nm => used.indexOf(nm) < 0);
+              return '<span class="tg f">检测区域 仅 ' + esc(used.join("、")) + "</span>"
+                + (rest.length ? '<span class="tg m">已圈未用 ' + esc(rest.join("、")) + "</span>" : "");
+            }())
           + "</div>";
       }
       if (st === "clarify" && m.clarify && m.clarify.options && m.clarify.options.length) {
@@ -1277,8 +1342,9 @@ function applyToScene(i) {
   if (!cfg) return;
   if (S.scenes.includes(cfg.scene)) S.scene = cfg.scene;
   S.events.forEach(e => S.ev[e] = "off");
-  cfg.focus_events.forEach(e => { if (e in S.ev) S.ev[e] = "focus"; });
-  cfg.mute_events.forEach(e => { if (e in S.ev) S.ev[e] = "mute"; });
+  S.evScope = {};
+  cfg.focus_events.forEach(e => { const w = rLabel(e); if (w in S.ev) { S.ev[w] = "focus"; if (rScope(e).length) S.evScope[w] = rScope(e); } });
+  cfg.mute_events.forEach(e => { const w = rLabel(e); if (w in S.ev) { S.ev[w] = "mute"; if (rScope(e).length) S.evScope[w] = rScope(e); } });
   S.abstract = !!cfg.mute_abstract;
   S.allDay = !cfg.time_range;
   if (cfg.time_range) { S.tStart = cfg.time_range.start; S.tEnd = cfg.time_range.end; }

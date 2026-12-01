@@ -1,6 +1,8 @@
 // 大页签判据、深链读写（一级 + 二级）、接口示例那一屏「调试」的判据、模型档位那一格的候选
-// 判据、AI 值守推送带出去的配置 —— 六处纯函数的离线断言：web/src/mainTabs.js 那四条规则、
+// 判据、AI 值守推送带出去的配置、菜单按角色与功能位收窄 —— 七处纯函数的离线断言：
+// web/src/mainTabs.js 那四条规则、
 // web/src/routeHash.js 的拆/拼、web/src/settingsSubs.js 的二级菜单清单与配置分组、
+// web/src/navGrant.js 的「哪一格画得出来、二级收窄成哪几屏」、
 // web/src/debugRun.js 的「什么时候该跟任务 / 内容该塞进哪个字段」、web/src/modelOptions.js 的
 // 「当前值不在清单里 / 停用行 / 清单没回来」、web/src/alarmPush.js 的「五项配置一个不许少」。
 //
@@ -11,6 +13,7 @@
 import assert from "node:assert/strict";
 import { buildEditHash, buildNav, parseHash, parseNav } from "./src/routeHash.js";
 import { SETTINGS_SUBS, buildConfigHash, configGroupView, pickSub } from "./src/settingsSubs.js";
+import { navView } from "./src/navGrant.js";
 import { debugActions, followTarget, isRealContent, isTerminal, writeContent } from "./src/debugRun.js";
 import { effectNote, promptTabLabel, tabView } from "./src/mainTabs.js";
 import { CUSTOM, modelHint, modelOptions, optionLabel } from "./src/modelOptions.js";
@@ -234,6 +237,42 @@ check("没有二级的模块（运行台这类）拿到的是 null，外壳据�
   assert.equal(pickSub([], "x"), null);
 });
 
+// —— 菜单按角色与功能位收窄（web/src/navGrant.js）——
+const NAV_FIX = [
+  { hash: "#/run", label: "业务流程台" },
+  { hash: "#/sim", label: "AI 值守模拟" },
+  { hash: "#/ops", label: "任务运维中心" },
+  { hash: "#/settings", label: "设置", subs: SETTINGS_SUBS },
+];
+const subKeys = (navs, hash) => (navs.find((n) => n.hash === hash) || { subs: [] }).subs.map((s) => s.key);
+const hashes = (navs) => navs.map((n) => n.hash);
+
+check("超管六格全在，设置那一格六屏都给", () => {
+  const navs = navView("admin", [], NAV_FIX);
+  assert.deepEqual(hashes(navs), ["#/run", "#/sim", "#/ops", "#/settings"]);
+  assert.deepEqual(subKeys(navs, "#/settings"), SETTINGS_SUBS.map((s) => s.key));
+});
+
+check("租户一格都没勾：只剩任务运维中心", () => {
+  assert.deepEqual(hashes(navView("tenant", [], NAV_FIX)), ["#/ops"]);
+});
+
+check("勾了一级入口（#/sim）：那一格出现，设置照旧不出现", () => {
+  const navs = navView("tenant", ["#/sim"], NAV_FIX);
+  assert.deepEqual(hashes(navs), ["#/sim", "#/ops"]);
+});
+
+check("勾的是二级入口（#/settings/tenantcfg）：设置出现，但只放开租户参数那一屏", () => {
+  const navs = navView("tenant", ["#/settings/tenantcfg"], NAV_FIX);
+  assert.deepEqual(hashes(navs), ["#/ops", "#/settings"]);
+  assert.deepEqual(subKeys(navs, "#/settings"), ["tenantcfg"]);
+});
+
+check("整格被放开时（entry 写在一級）二级不收窄", () => {
+  const navs = navView("tenant", ["#/settings"], NAV_FIX);
+  assert.deepEqual(subKeys(navs, "#/settings"), SETTINGS_SUBS.map((s) => s.key));
+});
+
 check("配置分组：清单和顺序都跟着后端走，前端不写死组名", () => {
   const g = { 存储: [1], 回调: [2, 3] };
   assert.deepEqual(configGroupView(g, "").keys, ["存储", "回调"]);
@@ -322,6 +361,17 @@ check("选中之后那行小字说用途和能力，说法来自后端不写死�
   assert.match(modelHint([M_RAW], M_RAW.name), /补一行/);
   // 前后空格不该让人被判成「没登记」
   assert.equal(modelHint([M_ON], " qwen3.8-flash "), "文本 · 认这个参数");
+});
+
+check("租户那一屏把「去设置→大模型登记」换掉：那一格他们看不见", () => {
+  const own = "这个名字不在你们这一档的清单里：填了会照发，网关不认就是这次调用失败。";
+  // 清单里没有这个名字 → 说他能办的那句，而不是「去登记一行」
+  assert.equal(modelHint([], "deepseek-v3", own), own);
+  assert.equal(modelHint(null, "deepseek-v3", own), "");   // 清单还没回来仍然不下结论
+  // 在清单里的行：只留这一档本身的说法，台账那句「还没登记」不再出现
+  assert.doesNotMatch(modelHint([M_RAW], M_RAW.name, own), /补一行|没登记/);
+  assert.match(modelHint([M_RAW], M_RAW.name, own), /按模型族判/);
+  assert.match(modelHint([M_RAW], M_RAW.name), /补一行/);  // 不传第三参 = 超管那一份不变
 });
 
 check("附加信息为空时光显示名字，不拖一对空括号", () => {

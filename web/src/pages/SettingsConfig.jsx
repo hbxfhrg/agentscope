@@ -17,7 +17,15 @@ const GROUP_HINT = {
   AI值守: "报警识别这条链：时段按哪个时区判、排队到多少条报拥塞、两路模型打不通时换谁 —— 四项都热生效。时区与两个备用档留空 = 保持今天的行为（认时间戳自带的偏移、失败不换档）",
 };
 
-function Editor({ item, value, onChange }) {
+// 按家那一版（超管点某一家 / 租户自己那一屏）只剩这一家改得动的格子，组说得不一样：
+// 「鉴权」在平台那一屏指后台那把 API_KEY，按家这一屏只有回调验签密钥（CALLBACK_SIGN_SECRET），
+// 沿用原句会把人指到一条他点不到的出路（「租户与密钥」是超管屏）。
+const SCOPED_HINT = {
+  鉴权: "这一格是回调验签密钥（HMAC-SHA256）：这一家投出去的回调体用它签，接收方拿同一把验，" +
+        "没填跟平台那一份。入口那把 API_KEY 与发给调用方的 qk- 钥匙不在这一屏。",
+};
+
+function Editor({ item, value, onChange, self = false }) {
   const v = value === undefined || value === null ? "" : String(value);
   if (item.kind === "bool") {
     return (
@@ -47,11 +55,19 @@ function Editor({ item, value, onChange }) {
   if (item.is_model) {
     // 值是模型名的那几格从清单取候选（后端标的 is_model，前端不抄「键名以 MODEL 结尾」那条规则）。
     // 留空在这一层的含义是「不覆盖」，往下落哪一档由「当前生效值」和说明那两列说。
+    // 租户自己那一屏走 self 那份清单：平台台账那个口对租户会话是 403，而「去设置 → 大模型
+    // 登记一行」这一屏他们看不见，所以清单外的名字要换成一句他能办的话。
     return (
       <ModelSelect
         value={v}
         onChange={onChange}
         emptyLabel="留空（这一层不覆盖）"
+        source={self ? "self" : "admin"}
+        unknownHint={
+          self
+            ? "这个名字不在你们这一档的清单里：填了会照发，网关不认就是这次调用失败。"
+            : ""
+        }
         style={{ width: 220, fontSize: 12 }}
       />
     );
@@ -76,11 +92,12 @@ function dirtyCount(draft, items) {
   return items.filter((it) => draft[it.key] !== undefined && draft[it.key] !== "").length;
 }
 
-export default function SettingsConfig({ tenant = "" }) {
-  // 同一套格子摆两处：不带 tenant 是平台那一份，带 tenant 是「这一家盖掉的那几层」。
-  // 分两个文件写会立刻漂 —— 平台侧加一种来源（比如这次的 tenant）时，
+export default function SettingsConfig({ tenant = "", self = false }) {
+  // 同一套格子摆三处：不带 tenant 是平台那一份，带 tenant 是超管按号点的某一家，
+  // self 是租户账号看自己那一家（号在会话里，路径上不带）。
+  // 分三个文件写会立刻漂 —— 平台侧加一种来源（比如这次的 tenant）时，
   // 页面只会红一半，而「看不出来这格跟谁走」正是这一屏要避免的那件事。
-  const scoped = !!tenant;
+  const scoped = !!tenant || self;
   const [groups, setGroups] = useState({});
   const [meta, setMeta] = useState({ pending_restart: [], dialect: "" });
   const [draft, setDraft] = useState({});
@@ -91,8 +108,14 @@ export default function SettingsConfig({ tenant = "" }) {
     () => parseHash(window.location.hash).params.group || ""
   );
 
+  // 三个走法各自的口：格子、校验、回执文案全共用一份，只有「读哪一口」不同
+  const load = () => (self ? api.adminSelfTenantSettings()
+    : tenant ? api.adminTenantSettings(tenant) : api.adminSettings());
+  const saveValues = (values) => (self ? api.adminSaveSelfTenantSettings(values)
+    : tenant ? api.adminSaveTenantSettings(tenant, values) : api.adminSaveSettings(values));
+
   const reload = useCallback(async () => {
-    const r = scoped ? await api.adminTenantSettings(tenant) : await api.adminSettings();
+    const r = await load();
     if (!r.ok) {
       setMsg({ tone: "err", text: r.error || "读取设置失败" });
       return;
@@ -100,7 +123,7 @@ export default function SettingsConfig({ tenant = "" }) {
     setGroups(r.data.by_group || {});
     setMeta(r.data);
     setDraft({});
-  }, [scoped, tenant]);
+  }, [self, tenant]);
 
   useEffect(() => {
     reload();
@@ -113,8 +136,10 @@ export default function SettingsConfig({ tenant = "" }) {
 
   function pickGroup(key) {
     setGroup(key);
+    // 自服务那一支不往地址栏写号：那一口认的是会话里那一家，写了反而是个能改却改了没用的参数
     const next = buildConfigHash(key, gv.keys[0],
-      { base: scoped ? "#/settings/tenantcfg" : "#/settings/config", tenant: scoped ? tenant : "" });
+      { base: scoped ? "#/settings/tenantcfg" : "#/settings/config",
+        tenant: scoped && !self ? tenant : "" });
     if (window.location.hash !== next) window.history.replaceState(null, "", next);
   }
 
@@ -123,8 +148,7 @@ export default function SettingsConfig({ tenant = "" }) {
     setBusy(true);
     try {
       const values = Object.fromEntries(dirty.map((k) => [k, draft[k]]));
-      const r = scoped ? await api.adminSaveTenantSettings(tenant, values)
-        : await api.adminSaveSettings(values);
+      const r = await saveValues(values);
       if (!r.ok) {
         setMsg({ tone: "err", text: r.error || "保存失败" });
       } else {
@@ -142,7 +166,7 @@ export default function SettingsConfig({ tenant = "" }) {
 
   async function resetOne(key) {
     // 租户那一屏不另发一个 reset 口：写空串就是撤掉这一家的覆盖，与平台侧删行同一语义
-    const r = scoped ? await api.adminSaveTenantSettings(tenant, { [key]: "" })
+    const r = scoped ? await saveValues({ [key]: "" })
       : await api.adminResetSettings([key]);
     if (!r.ok) {
       setMsg({ tone: "err", text: r.error || "没撤掉" });
@@ -230,7 +254,7 @@ export default function SettingsConfig({ tenant = "" }) {
 
       <Panel title={`${gv.active}（${items.length} 项）`} style={{ marginBottom: 12 }}>
         <div style={{ fontSize: 12, color: C.mute, marginBottom: 8 }}>
-          {GROUP_HINT[gv.active]}
+          {scoped ? (SCOPED_HINT[gv.active] || GROUP_HINT[gv.active]) : GROUP_HINT[gv.active]}
         </div>
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
           <thead>
@@ -270,6 +294,7 @@ export default function SettingsConfig({ tenant = "" }) {
                         <Editor
                           item={it}
                           value={draft[it.key]}
+                          self={self}
                           onChange={(v) => setDraft((d) => ({ ...d, [it.key]: v }))}
                         />
                         {it.source === (scoped ? "tenant" : "db") && (

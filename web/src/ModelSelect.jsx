@@ -12,54 +12,58 @@ import { CUSTOM, modelHint, modelOptions } from "./modelOptions.js";
 import { C, inputStyle } from "./ui.jsx";
 
 // 整份清单进模块缓存：编排台一屏摊着 15 个模型框，各拉一次就是 15 个请求。
-// TTL 和后端那层（5 秒）同一节奏；同一刻的并发由 _inflight 收成一次。
-let _choices = null;
-let _loadedAt = 0;
-let _err = "";
-let _inflight = null;
+// TTL 和后端那层（5 秒）同一节奏；同一刻的并发由 inflight 收成一次。
+// 两份清单分开缓存：超管吃平台整本台账，租户那一屏吃「只回登记过的」那一份（同一个口
+// 打过去会是 403），谁刷新都不会把另一份盖掉。
 const TTL = 5000;
+const CACHE = {
+  admin: { at: 0, choices: null, err: "", inflight: null, load: () => api.modelChoices() },
+  self: { at: 0, choices: null, err: "", inflight: null, load: () => api.adminSelfModelChoices() },
+};
 
-function fetchChoices() {
-  if (_inflight) return _inflight;
-  _inflight = api
-    .modelChoices()
+function fetchChoices(source) {
+  const c = CACHE[source] || CACHE.admin;
+  if (c.inflight) return c.inflight;
+  c.inflight = c
+    .load()
     .then((r) => {
       if (r.ok) {
-        _choices = r.data.items || [];
-        _err = "";
+        c.choices = r.data.items || [];
+        c.err = "";
       } else {
-        _err = r.error || "清单读取失败";
+        c.err = r.error || "清单读取失败";
       }
     })
     .catch((e) => {
       // 404 是「后端还没重启」这一种确定情形，说清楚比甩一句英文状态码有用
-      _err = e?.response?.status === 404
+      c.err = e?.response?.status === 404
         ? "服务还没有这个接口（后端改动要重启才生效）"
         : e?.message || "清单读取失败";
     })
     .finally(() => {
-      _loadedAt = Date.now();
-      _inflight = null;
+      c.at = Date.now();
+      c.inflight = null;
     });
-  return _inflight;
+  return c.inflight;
 }
 
 /** 清单那一屏写完之后调一次：下一次打开档位框就是新清单，不用等 TTL 走完。 */
 export function invalidateModelChoices() {
-  _loadedAt = 0;
+  for (const c of Object.values(CACHE)) c.at = 0;
 }
 
-export function useModelChoices() {
+export function useModelChoices(source = "admin") {
+  const c = CACHE[source] || CACHE.admin;
   const [, bump] = useState(0);
   useEffect(() => {
-    if (_loadedAt && Date.now() - _loadedAt < TTL) return undefined;
+    if (c.at && Date.now() - c.at < TTL) return undefined;
     let alive = true;
-    fetchChoices().then(() => alive && bump((n) => n + 1));
+    fetchChoices(source).then(() => alive && bump((n) => n + 1));
     return () => {
       alive = false;
     };
   }, []);
-  return { choices: _choices, err: _err };
+  return { choices: c.choices, err: c.err };
 }
 
 const link = {
@@ -73,18 +77,20 @@ const link = {
 };
 
 /**
- * @param value      这一格现在的值（空 = 跟随回落链）
- * @param onChange   写回字符串；选「留空」给的是 ""
- * @param emptyLabel 留空那一格的说法：两处调用点的回落链不一样，由调用方给
- * @param style      控件本身的样式（宽度、字号）；外层跟着它的宽度走
+ * @param value       这一格现在的值（空 = 跟随回落链）
+ * @param onChange    写回字符串；选「留空」给的是 ""
+ * @param emptyLabel  留空那一格的说法：两处调用点的回落链不一样，由调用方给
+ * @param source      清单从哪来："admin" 是平台整本台账，"self" 是租户那一屏只给登记过的
+ * @param unknownHint 清单外的名字怎么说：租户看不到「大模型」那一屏，得换一句他能办的
+ * @param style       控件本身的样式（宽度、字号）；外层跟着它的宽度走
  */
-export default function ModelSelect({ value, onChange, emptyLabel, style }) {
-  const { choices, err } = useModelChoices();
+export default function ModelSelect({ value, onChange, emptyLabel, source = "admin", unknownHint, style }) {
+  const { choices, err } = useModelChoices(source);
   const [custom, setCustom] = useState(false);
   const v = value === undefined || value === null ? "" : String(value);
   const ctl = { ...inputStyle, fontFamily: "Consolas, 'Courier New', monospace", ...style };
   const width = style?.width ?? "100%";
-  const hint = modelHint(choices, v);
+  const hint = modelHint(choices, v, unknownHint);
 
   const textInput = (
     <input

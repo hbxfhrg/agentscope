@@ -52,19 +52,24 @@ export function metaOf(choices, name) {
 }
 
 /** 选中之后那一行小字：这一档的用途、认不认思考、停没停用。 */
-export function modelHint(choices, current) {
+export function modelHint(choices, current, unknownHint) {
   // 清单还没回来时别说话：那时说「不在清单里」是拿未知当事实。
   if (!choices) return "";
   const cur = (current || "").trim();
   if (!cur) return "";
   const m = metaOf(choices, cur);
   if (!m) {
-    return "这个名字还没登记：认不认思考开关由代码按模型族判。去「设置 → 大模型」登记一次就能写明。";
+    return (
+      unknownHint ||
+      "这个名字还没登记：认不认思考开关由代码按模型族判。去「设置 → 大模型」登记一次就能写明。"
+    );
   }
   return [
     m.purpose_label,
     m.thinking_label,
     m.status === "disabled" ? "已停用（仍会照发，只是不在推荐位）" : "",
-    m.registered ? "" : "还没登记，点「设置 → 大模型」补一行",
+    // 租户那一屏（调用方给了 unknownHint）不写这句：他们那份清单本来就只含候选，
+    // 「去登记一行」既不是他们能办的事，也和清单里这一行自相矛盾。
+    m.registered || unknownHint ? "" : "还没登记，点「设置 → 大模型」补一行",
   ].filter(Boolean).join(" · ");
 }

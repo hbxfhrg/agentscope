@@ -8,6 +8,7 @@ import PortalPage from "./pages/Portal.jsx";
 import SettingsPage from "./pages/SettingsPage.jsx";
 import { Badge, Btn, C, Field, HelpTip, T } from "./ui.jsx";
 import { buildNav, parseNav } from "./routeHash.js";
+import { navView } from "./navGrant.js";
 import { SETTINGS_SUBS, pickSub } from "./settingsSubs.js";
 
 // 顶部一级 + 可选的二级（`subs`）：一级只有六个模块，模块里再叠了多件事的那一个用自己的
@@ -18,9 +19,8 @@ import { SETTINGS_SUBS, pickSub } from "./settingsSubs.js";
 // 角色决定菜单：租户管理员默认只有「任务运维中心」，而且那一屏的写操作在后端也是 403。
 // 这里藏菜单是为了让人**看得见**自己能用什么，不是为了收权 —— 收权在服务端
 // （`api/_auth.require_superadmin` 与 `require_feature`），直接敲 #/settings 或 curl 都拦得住。
-// 名单里的 #/sim 是例外：那一格按**功能位**放开（超管在「设置 → 租户与密钥」勾），
-// 勾了才画，位从 /api/admin/login 与 /api/admin/session 的 features 里来。
-const NAV_ADMIN_ONLY = new Set(["#/run", "#/edit", "#/sim", "#/asr", "#/settings"]);
+// 收窄的判据（哪些格按功能位开放、二级怎么跟着收）在 navGrant.js：那里能离线断言，
+// 走查只负责画出来对不对。功能位从 /api/admin/login 与 /api/admin/session 的 features 里来。
 
 const NAV = [
   { hash: "#/run", label: "业务流程台", hint: "上传/输入 → 运行一次 → 实时看进度和结果" },
@@ -45,6 +45,9 @@ const NAV = [
     hash: "#/settings",
     label: "设置",
     hint: "配置项 / 大模型 / 租户与密钥 / 登录账号 / 配置自检 —— 五屏已拆开，用下面那条二级菜单切",
+    // 租户角色进得来这一格，只因为「租户参数」那一屏按功能位开放了；那句必须说清
+    // 放开的是哪一屏，否则人以为整个设置都是他的。
+    hintTenant: "这一家自己能改的那几格：模型档位与钥匙、回调地址与验签、判据与事件清单",
     subs: SETTINGS_SUBS,
   },
 ];
@@ -165,6 +168,9 @@ function Login({ onDone }) {
       onDone({
         role: r.data.role || "admin",
         tenantId: r.data.tenant_id || "",
+        // 「这一家叫什么」由会话报：租户那一屏不查租户清单（那是超管那一口），
+        // 少了这一格，页面上只剩一个 tn_xxx 这种号。
+        tenantName: r.data.tenant_name || "",
         username: r.data.username || name,
         features: r.data.features || [],
       });
@@ -295,7 +301,9 @@ export default function Shell() {
   const [checked, setChecked] = useState(false);
   // 这次登录是谁：role=admin（超管）或 role=tenant（那家的账号）+ tenantId + 登录名。
   // 值来自服务端 /api/admin/session，不是本机自己记的 —— 菜单只是照它画，收权在后端。
-  const [who, setWho] = useState({ role: "admin", tenantId: "", username: "", features: [] });
+  const [who, setWho] = useState({
+    role: "admin", tenantId: "", tenantName: "", username: "", features: [],
+  });
 
   useEffect(() => {
     const onHash = () => setNav(currentNav());
@@ -315,6 +323,7 @@ export default function Shell() {
           setWho({
             role: r.data.role || "admin",
             tenantId: r.data.tenant_id || "",
+            tenantName: r.data.tenant_name || "",
             username: r.data.username || "",
             features: r.data.features || [],
           });
@@ -325,6 +334,17 @@ export default function Shell() {
       setChecked(true);
     })();
   }, []);
+
+  // 地址栏不许停在「这一屏不存在」上：位被关掉、或人直接敲了一个没开放给他们的 hash 时，
+  // 上面那句已经把他落回第一格，但 URL 还写着 #/settings/config —— 客户会把这条链接贴过来，
+  // 而我们照它打开又是另一屏。这里补一刀 replace：不进历史，退出去还是原来那格。
+  useEffect(() => {
+    if (!authed || nav.top === PORTAL) return;
+    const granted = navView(who.role, (who.features || []).map((f) => f.entry), NAV);
+    if (granted.some((n) => n.hash === nav.top)) return;
+    const home = buildNav((granted[0] || NAV[0]).hash, "");
+    if (home && home !== location.hash) location.replace(home);
+  }, [authed, who, nav.top]);
 
   // 门户在后台登录门**之前**判：它自己有一道门（那一家自己的登录名），超管账号与它无关。
   // 顺序放反了会这样：客户拿着账号点开链接，先撞见「后台登录」输入框。
@@ -343,11 +363,8 @@ export default function Shell() {
   }
 
   const role = who.role;
-  // 这一家被开放的功能位对应哪些入口（entry 由后端注册表给，前端不写死 key）
-  const granted = new Set((who.features || []).map((f) => f.entry));
-  const navs = role === "tenant"
-    ? NAV.filter((n) => !NAV_ADMIN_ONLY.has(n.hash) || granted.has(n.hash))
-    : NAV;
+  // 一级和二级一起按角色与功能位收窄（判据在 navGrant.js，那里离线断言得动）
+  const navs = navView(role, (who.features || []).map((f) => f.entry), NAV);
 
   // 租户管理员敲 #/settings 这类地址：菜单里没有它，这里直接落到第一格，
   // 而不是留一个空白屏 —— 后端那道 403 才是真拦，这一层只是不让人卡在空页上。
@@ -467,7 +484,10 @@ export default function Shell() {
         {shown.top === "#/sim" && <AlarmSimPage />}
         {shown.top === "#/asr" && <AsrWorkbenchPage />}
         {shown.top === "#/ops" && <OpsPage role={role} />}
-        {shown.top === "#/settings" && <SettingsPage sub={subKey} />}
+        {shown.top === "#/settings" && (
+          <SettingsPage sub={subKey} subs={subs} role={role}
+            tenantId={who.tenantId} tenantName={who.tenantName} />
+        )}
       </div>
     </div>
   );

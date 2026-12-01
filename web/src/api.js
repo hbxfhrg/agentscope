@@ -380,6 +380,18 @@ export async function adminSaveTenantSettings(tenantId, values) {
   return data;
 }
 
+// 租户自服务那两口：路径里没有号，「哪一家」由会话决定。所以这一支不需要 encodeURIComponent
+// 也就没有「把号拼错打到别人的口上」那种事；超管那一支（上面两个）才有号。
+export async function adminSelfTenantSettings() {
+  const { data } = await client.get("/api/admin/tenant/self/settings");
+  return data;
+}
+
+export async function adminSaveSelfTenantSettings(values) {
+  const { data } = await client.put("/api/admin/tenant/self/settings", { values });
+  return data;
+}
+
 export async function adminOverview() {
   const { data } = await client.get("/api/admin/overview");
   return data;
@@ -453,6 +465,13 @@ export async function adminDeleteModel(name, force = false) {
 export async function modelChoices() {
   const { data } = await client.get("/api/flow/config/models");
   return data; // { ok, data:{items:[{name,label,purpose,purpose_label,thinking,thinking_label,status,registered}]} }
+}
+
+// 租户自服务那一屏的模型候选：号来自会话，且只回我方登记过的行
+// （/api/flow/config/models 是超管只读口，租户打它是 403）。
+export async function adminSelfModelChoices() {
+  const { data } = await client.get("/api/admin/tenant/self/models");
+  return data;
 }
 
 export async function adminReplay(taskId) {

@@ -440,15 +440,16 @@
 </ul>
 
 <h3>4.3 同步、异步、超时转异步</h3>
-<p><b>给不给 <code>callback_url</code> 决定了这个请求会不会等结果</b>：给了就一定只登记、立即回执（此时 <code>wait_secs</code> 忽略）；不给才在这条连接里等，最长 <code>wait_secs</code> 秒。</p>
+<p><b>给不给 <code>callback_url</code> 决定了这个请求会不会等结果</b>：给了就一定只登记、立即回执（此时 <code>wait_secs</code> 忽略）；不给才在这条连接里等，最长 <code>wait_secs</code> 秒。例外只有一种：<code>wait_secs: 0</code> 是「我不等」的意思，这一条即使没带 <code>callback_url</code> 也不会占着连接——结果投到哪儿，看下面第三行。</p>
 <table>
   <thead><tr><th style="width:250px">入参</th><th>回包</th></tr></thead>
   <tbody>
     <tr><td>带 <code>callback_url</code><br>或 <code>wait_secs: 0</code></td><td><b>HTTP 200</b> + 回执（<code>data.async=true</code>，含 <code>task_id</code> / <code>status</code> / <code>event_id</code> / <code>accepted_at</code> / <code>result_url</code> / 排队三格）。识别约 10 秒后，结果<b>推到 <code>callback_url</code></b>（§7），也可按 <code>event_id</code> 查（§6.1）。<b>这条路上没有同步结果，所以别在回执里找 <code>detected_events</code>。</b>回执本身不含 <code>usage</code>（还没开跑、账没发生），用量看终态那两条出口。</td></tr>
+    <tr><td>不带 <code>callback_url</code>、<code>wait_secs</code> = 0</td><td>同样 <b>HTTP 200</b> + 立即回执，这次连接里没有结果。结果投到哪儿由一件事决定：<b>你们这一家在我方配了默认回调地址</b>就投那里（和带了 <code>callback_url</code> 完全同一条路，签名头也一样）；没配就只能按 <code>event_id</code> 回查（§6.1），<code>callback_status</code> 回 <code>skipped</code>。<b>默认地址不会覆盖这一条里显式带的 <code>callback_url</code></b>。</td></tr>
     <tr><td>不带 <code>callback_url</code>、<code>wait_secs</code> &gt; 0</td><td>跑完就<b>直接回完整结果</b>（§5）。等不到（默认 90 秒）也回 HTTP 200，<code>data.async=true</code> + 一句 <code>message</code> 指向 <code>/api/ai/tasks/{task_id}</code>——任务仍在跑，<b>这一条不会走回调</b>（登记时没带回调地址），只能查。<b>别重推</b>（同 <code>event_id</code> 的重推命中同一任务，但也不会给你第二个结果）。</td></tr>
   </tbody>
 </table>
-<p class="legend">超时那一格在 300 秒之内几乎碰不到（一条 8~13 秒）。两件事要记住：<b>带回调的推送不会有同步结果</b>；<b>同步等超时的那一条不会补发回调</b>。所以生产建议：要回调就每条都带 <code>callback_url</code>，同时留一条按 <code>event_id</code> 的补偿查询（§11 第 13 项）。</p>
+<p class="legend">超时那一格在 300 秒之内几乎碰不到（一条 8~13 秒）。两件事要记住：<b>带回调的推送不会有同步结果</b>；<b>同步等超时的那一条不会补发回调</b>。所以生产建议：要回调就每条都带 <code>callback_url</code>，同时留一条按 <code>event_id</code> 的补偿查询（§11 第 13 项）。<b>嫌每条都带麻烦</b>，就把固定那个地址给我们，我们在你们这一家配成默认回调地址——之后 <code>wait_secs: 0</code> 的请求不填 <code>callback_url</code> 也照投（这一格是每家一份，改它不用发版，也不影响别家）。</p>
 <h4>异步回执原文（带 <code>callback_url</code>，HTTP 200，实测 0.1 秒返回）</h4>
 <pre class="json">{"ok": true, "valuetype": "json", "error": null, "code": "SUCCESS",
  "data": {"task_id": "002f1f3a95eb485c8ccb3db6cb171446", "status": "pending", "async": true,
@@ -736,7 +737,7 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
 <ul>
   <li><b>回 200 而不是 404</b>：查不到时是 HTTP 200 + <code>ok:false</code> + <code>code:"NOT_FOUND"</code> + <code>error:"未找到 event_id 对应的任务: …"</code>（原文见 §4.8）。所以请按 <code>code</code> 判，别按状态码判。</li>
   <li><code>status</code> 是任务态：<code>pending</code> / <code>running</code> / <code>succeeded</code> / <code>failed</code> / <code>canceled</code>。没到终态时 <code>result</code> 是 <code>null</code>，你们继续轮询即可。</li>
-  <li><code>callback_status</code> 是回调投递状态：<code>skipped</code>=这条登记时没带 <code>callback_url</code>（§4.3），<code>pending</code> / <code>delivered</code> / <code>failed</code>=带了地址的投递结果。<b>它不影响 <code>status</code></b>：投递失败不回滚任务结论。</li>
+  <li><code>callback_status</code> 是回调投递状态：<code>skipped</code>=这一条落下来没有地址可投（没带 <code>callback_url</code>，也不在默认地址的适用情形里——那条只管 <code>wait_secs: 0</code>，§4.3），<code>pending</code> / <code>delivered</code> / <code>failed</code>=带了地址的投递结果。<b>它不影响 <code>status</code></b>：投递失败不回滚任务结论。</li>
   <li>带租户密钥时只查得到你们自己名下的任务；查别家回的是<b>同一句「未找到」</b>，不替别人确认这个 ID 存在。</li>
   <li>结果正文保留 30 天（终态任务），超期回 <code>NOT_FOUND</code>。</li>
 </ul>
@@ -996,6 +997,7 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
 <h2 id="s7"><span class="no">7</span>回调与验签</h2>
 <h3>7.1 什么时候回调</h3>
 <p><b>接口二登记时带了 <code>callback_url</code>，任务到终态就回调一次</b>（成功、失败、取消三种终态都回调）。接口一没有回调（它靠一问一答，超时那一格回 <code>task_id</code>，你们轮询 §6.2）。<b>带 <code>callback_url</code> 的请求一定是异步</b>（§4.3），所以回调是拿结果的<b>主路</b>，不是补充。</p>
+<p>这一格还有第二条路：<b>你们这一家在我方配了默认回调地址</b>时，<code>wait_secs: 0</code> 且没带 <code>callback_url</code> 的请求同样回调，投的就是那一格——签名头、重试、退避与上面完全同一条路，你们那边不需要区分。这条只补「本来就不等结果」的调用：<b>同步已经在这条连接里回过完整结果的那一条不会再来一次回调</b>（同一份正文投两遍约 0.19 MB，没有意义）。这一格里显式带的 <code>callback_url</code> 永远压过默认地址；要开或改这一格，把地址给我们即可，不用发版、也不影响别家。</p>
 <h3>7.2 回调体</h3>
 <p><b>POST</b>，<code>Content-Type: application/json</code>，UTF-8。七格固定，成功时 <code>error</code> 为 <code>null</code>：</p>
 <pre class="json">{
@@ -1127,8 +1129,8 @@ X-Task-Signature = hex( HMAC-SHA256( 共享密钥, 待签字符串 ) )</pre>
     <tr><td><span class="k">event_id</span></td><td>入/出</td><td>幂等键 + 回查键</td><td>不传则每次新事件、重推重复计费</td></tr>
     <tr><td><span class="k">device_id</span> / <span class="k">captured_at</span></td><td>入/出</td><td>设备号 / 拍摄时刻（带时区）</td><td>可空，照搬回显</td></tr>
     <tr><td><span class="k">config</span></td><td>入</td><td>那份规则整份（§4.2），含 <code>regions</code> / <code>watch_objects</code></td><td>不传走默认（全天、无区域）</td></tr>
-    <tr><td><span class="k">callback_url</span></td><td>入</td><td>给了就异步、只回执（§4.3）</td><td>不给就同步等，且不会有回调</td></tr>
-    <tr><td><span class="k">wait_secs</span></td><td>入</td><td>同步最长等待，0~300，默认 90</td><td>带 <code>callback_url</code> 时忽略</td></tr>
+    <tr><td><span class="k">callback_url</span></td><td>入</td><td>给了就异步、只回执（§4.3）</td><td>不给就在这条连接里等（默认最长 90 秒）。<b>另一种不给</b>：<code>wait_secs: 0</code> 且你们这一家配了默认回调地址 → 照样异步、投默认地址</td></tr>
+    <tr><td><span class="k">wait_secs</span></td><td>入</td><td>同步最长等待，0~300，默认 90</td><td>带 <code>callback_url</code> 时忽略；设 0 = 不等结果（§4.3）</td></tr>
     <tr><td><span class="k">model_tier</span> / <span class="k">lang</span> / <span class="k">frame_layout</span></td><td>入</td><td>档位 / 语言 / 布局（只回显）</td><td>可空</td></tr>
     <tr><td><span class="k">detected_events</span></td><td>出</td><td>画面事实，字符串数组，<b>无截断、无折算</b></td><td>恒在（空场可能是空数组）</td></tr>
     <tr><td><span class="k">standard_events</span> / <span class="k">custom_events</span></td><td>出</td><td>事件两层账目（§5.5）</td><td>模型没分层时整格省略</td></tr>

@@ -401,9 +401,14 @@ class RecognizeRequest(BaseModel):
                     "什么），但不再据此切图，也不再因为 rows×cols 超上限而拒单 —— 不做事的字段"
                     "不该拒人。一条报警 = 一次视觉调用 = 一张图，配额按这个数算。")
     callback_url: Optional[str] = Field(
-        default=None, description="给了就走异步：立即 202 回执，终态时回调此地址")
+        default=None, description="给了就走异步：立即回 HTTP 200 回执（不是 202），任务到终态时"
+                                  "回调这个地址。留空时，若这一家在我方配了默认回调地址，只有 "
+                                  "wait_secs=0 的那次调用改投默认地址；同步已经在这条连接里拿到"
+                                  "结果的那一条不再补发回调，而这里显式带的地址永远压过默认地址。")
     wait_secs: float = Field(default=90, ge=0, le=300,
-                             description="同步模式的最长等待；callback_url 存在时忽略")
+                             description="同步模式的最长等待；带 callback_url 时这一格忽略。"
+                                         "设成 0 = 只登记、不等结果：此时没带 callback_url 也走异步"
+                                         "（这一家配了默认回调地址就投那里，没配就按 event_id 回查）")
 
     @field_validator("image_url", mode="before")
     @classmethod

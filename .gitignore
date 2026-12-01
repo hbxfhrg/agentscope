@@ -179,3 +179,18 @@ app/uploads/
 
 # 改配置前的现场备份，含密钥，不入库
 .env.bak-*
+
+# 两份「对客但不入库」的件（12-01 他拍的：不入）
+#   openapi.json —— 765 KB 生成物，而这份对客稿自己写着「这台没有机器可读契约」，
+#     /openapi.json 在公网也是 404；要核对就走 scripts/schema_*，别把 dump 留在仓库里。
+deliverables/openapi.json
+#   回调验签那把 cb-… 是**正在用的**（同一串在 ECS 的 .env 里），不是示例值；
+#   对客稿里那把 qk- 是示例专用，性质不同。这把只走文件发给他们，不进 git 历史。
+deliverables/AI值守-回调验签密钥与方法-1130.md
+
+# 两份对客件不入仓库（12-01 他拍的）
+#   openapi.json：765 KB 的生成物，而稿子自己写着「这台没有机器可读契约」，公网 /openapi.json 也是 404
+deliverables/openapi.json
+#   回调验签那份带的是**正在用**的那把 cb-… 密钥（同一串在 ECS 的 .env 里），不是示例值；
+#   对客稿里那把 qk- 才是示例专用。这把走文件发，不进 git 历史。
+deliverables/AI值守-回调验签密钥与方法-1130.md

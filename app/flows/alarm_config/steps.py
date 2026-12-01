@@ -49,6 +49,22 @@ def _stop_asking(ctx: dict):
                            valuetype="json", data={"usage": {"calls": 0}})
 
 
+def _keep_spoken_region(ext: dict, text: str, draft: dict) -> dict:
+    """一个说法撞上好几块时，把 ``region`` 这一格退回客户自己的原话。
+
+    模型遇到「人行道」这种半截名称，习惯把两块全名一起写回来（``region`` 写成
+    「店前砖铺人行道、底商前人行道」，甚至直接挂到事件的 ``regions`` 上）。那样「撞了几块」
+    这个事实活不到反问判据面前（12-01 实测：这样一句绑上两块、一句没问，而客户从没做过
+    这个选择）。:func:`common.alarm_core.ambiguity_kind` 那条「指哪一块」读的是草稿里的
+    ``region``，所以这里换回原话，并把模型挑的块名一并退掉。
+    客户自己把两块全名都说出来了（「A区和B区」）时不算歧义：那种并列是他做的选择。
+    """
+    phrase, hits = core.region_spoken_phrase(text, draft)
+    if len(hits) < 2:
+        return ext
+    return {**ext, "region": phrase, "region_choice": []}
+
+
 @step(desc="意图理解：问句先答不存 + 能力边界判断 + 结构化抽取")
 async def understand(ctx: dict) -> StepResult:
     text = (ctx.get("text") or "").strip()
@@ -121,6 +137,7 @@ async def understand(ctx: dict) -> StepResult:
     if ext.get("region") and not core.region_is_the_users_own_words(
             ext["region"], text, base.get("regions")):
         ext = {**ext, "region": None}
+    ext = _keep_spoken_region(ext, text, base)
     draft = core.merge_draft(base, ext)
     # 「8点到10点不要提醒，14点到16点也不要提醒」这类**判不准的否定**：模型给的 time_range
     # 正是被排除的那一段，留着它往下走，挂起屏与确认屏都会带着一个反了的窗（用户点确认就存进去）。
@@ -190,7 +207,7 @@ async def clarify_scope(ctx: dict) -> StepResult:
     if ext.get("region") and not core.region_is_the_users_own_words(
             ext["region"], answer, draft.get("regions")):
         ext = {**ext, "region": None}
-    merged = core.merge_draft(draft, ext)
+    merged = core.merge_draft(_keep_spoken_region(ext, answer, draft), draft)
     if kind == core.ASK_EVENTS and not merged["focus_events"] \
             and not merged["mute_events"] and not merged["mute_abstract"]:
         # 追问都答了还是落不到任何事件上 —— 这才回那句「挑一个再说一句」（带上事件清单），

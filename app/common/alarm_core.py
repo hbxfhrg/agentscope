@@ -1599,7 +1599,7 @@ def merge_draft(draft: dict, ext: dict) -> dict:
     bound = bound_blocks(draft)
     if was_derived_hint and not bound and not picked and not ext.get("region"):
         draft["region"] = None
-    elif bound:
+    elif bound and not _spoken_region_collides(ext, draft):
         # 规则真绑了块：这句提示语就是**那些块的并集**，从绑定派生，不再由这一句单独覆盖。
         # 派生而不是另存一份，是为了「提示语、规则里的 regions、界面上那几个框」三处
         # 永远是同一个集合 —— 各存一份的话，客户看到的和发往模型的就对不上。
@@ -1981,6 +1981,37 @@ def region_candidates(spoken: str, draft: dict) -> list[str]:
     return hit
 
 
+def region_spoken_phrase(spoken: str, draft: dict) -> tuple[str, list[str]]:
+    """客户这句话里指的那块（**原话**的一段）与它挨上的块名。
+
+    为什么不能拿 ``region`` 那一格去数撞了几块：模型经常把「人行道」直接写成
+    「店前砖铺人行道、底商前人行道」两块全名 —— 于是「一个说法撞上好几块」这个事实，
+    在反问判据看到之前就没了（11-30 实测：这样一句绑上了两块，一句没问，而客户从没
+    做过这个选择）。判据要落在客户说过的话上，不是模型改写后的值上。
+
+    先按整段说法比（全等/互为子串），对不上再退到**最长那一截**（沿用
+    :func:`_region_longest_slice` 的思路，但不建时间词表、不建地名表）；切片最长只取到
+    12 个字，再长就只是把整句拖进循环。
+    """
+    boxes = drawn_region_names(draft)
+    if not boxes:
+        return "", []
+    for core in _region_cores(spoken):
+        hit = [w for w in boxes if len(core) >= 2 and (core in w or w in core)]
+        if hit:
+            return core, hit
+    best: tuple[str, list[str]] = ("", [])
+    for core in _region_cores(spoken):
+        for i in range(len(core)):
+            for j in range(i + 2, min(len(core), i + 12) + 1):
+                seg = core[i:j]
+                hits = [w for w in boxes if seg in w]
+                if len(hits) > len(best[1]) or (
+                        len(hits) == len(best[1]) and len(seg) > len(best[0])):
+                    best = (seg, hits)
+    return best
+
+
 def region_known(spoken: str, draft: dict) -> bool:
     """说出来的这块，是不是清单里认得出的某一块（可以是好几块，用顿号/逗号/「和」分开）。
 
@@ -2025,6 +2056,19 @@ def match_region_name(spoken: str, draft: dict) -> str | None:
         if cands[0] not in hit:
             hit.append(cands[0])
     return "、".join(hit)
+
+
+def _spoken_region_collides(ext: dict, draft: dict) -> bool:
+    """这一句客户自己说的那块，是不是同时挨上了好几块画好的框。
+
+    是的话**不能用规则绑定去覆盖 ``region`` 那一格**：绑定是模型替客户挑的（他只在嘴上说了
+    「人行道」），一覆盖，「撞了好几块」这个事实在反问判据看到之前就没了 —— 下一屏直接把
+    模型的选择当成客户的选择发出去。判据和 :func:`ambiguity_kind` 里 ``ASK_REGION_MULTI``
+    那一条是同一把尺子（按客户说法的每一小段数块，不是按模型改写后的全名）。
+    """
+    said = str(ext.get("region") or "").strip()
+    return bool(said) and any(len(region_candidates(p, draft)) > 1
+                              for p in _region_parts(said))
 
 
 def ambiguity_kind(draft: dict) -> str:
@@ -2158,7 +2202,6 @@ def apply_choice(kind: str, answer: str, draft: dict) -> dict | None:
                                 if e in supported_events()]
             return d
         return None
-        return None
     if kind == ASK_REGION:
         if answer == NO_REGION:
             d["region"] = None
@@ -2169,12 +2212,14 @@ def apply_choice(kind: str, answer: str, draft: dict) -> dict | None:
             d["region"] = answer
             return d
     if kind == ASK_REGION_MULTI:
+        # 撞选的那几块 = 这句原话挨上的块，也是模型替客户挑的那几块
+        collide = region_candidates(str(draft.get("region") or ""), d)
         if answer == NO_REGION:
             d["region"] = None
-            return d
+            return _retarget_block_bindings(d, collide, None)
         if answer in region_words(d):
             d["region"] = answer      # 撞了两块时客户点的那一块就是唯一解，直接落原词
-            return d
+            return _retarget_block_bindings(d, collide, answer)
     return None
 
 
@@ -3167,6 +3212,33 @@ def bound_blocks(draft: dict) -> list[str]:
     boxes = drawn_region_names(draft)
     ordered = [n for n in boxes if n in names] + [n for n in names if n not in boxes]
     return ordered
+
+
+def _retarget_block_bindings(draft: dict, collide: list[str], to: str | None) -> dict:
+    """把「生效块正好就是撞选那几块」的规则改绑到客户点的那一块；``to`` 为空即解绑。
+
+    撞两块那句里，块是模型替客户挑的（客户只说了「人行道」）。反问既然已经问完，那份猜测
+    就得跟着回答改 —— 否则屏上写着「底商前人行道」、规则里仍挂着两块，接口二按块筛事件时
+    看的正是规则里那份（``events_by_block``），客户看到的和实际生效的是两件事。
+    只动**整组正好等于撞选那份**的条目：客户单独绑过某一块（``regions`` 只有一个名）是
+    他自己做的选择，这一答不该连它一起改。
+    """
+    want = {n for n in collide if n}
+    if not want:
+        return draft
+    for key in ("focus_events", "mute_events"):
+        items: list = []
+        for item in (draft.get(key) or []):
+            regs = ([str(r or "").strip() for r in (item.get("regions") or []) if str(r or "").strip()]
+                    if isinstance(item, dict) else [])
+            if set(regs) != want:
+                items.append(item)
+            elif to:
+                items.append({"label": item.get("label"), "regions": [to]})
+            else:
+                items.append(item.get("label"))   # 不区分区域 = 退回整张图都管
+        draft[key] = items
+    return draft
 
 
 def merge_rule_lists(old: Any, new: Any, *, replace: bool = False) -> list:

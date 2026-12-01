@@ -704,5 +704,120 @@ class RegionOwnWordsTest(_Clean):
         self.assertEqual(got.data["draft"]["region"], "门口")
 
 
+class RegionCollisionTest(_Clean):
+    """一个说法撞上好几块：不许模型替客户把几块全收下（11-30 实测的漏）。
+
+    现场是宏视调试台那句「人行道有人出现提醒我」：圈好的块里有「店前砖铺人行道」和
+    「底商前人行道」两块，模型把两块全名一起写进 ``region``，于是「撞两块」这个事实在
+    反问判据看到之前就被抹掉 —— 结果一句没问，两块都绑上了，而这个选择客户没做过。
+    """
+
+    BLOCKS = [{"name": "店前砖铺人行道", "bbox": [0.0, 0.25, 1.0, 0.5]},
+              {"name": "底商前人行道", "bbox": [0.0, 0.84, 0.32, 1.0]},
+              {"name": "电动车停放区", "bbox": [0.35, 0.80, 0.68, 1.0]},
+              {"name": "街道机动车道", "bbox": [0.85, 0.75, 1.0, 1.0]}]
+
+    def _d(self, **over):
+        base = draft(focus_events=["人员出现"], mute_events=[], time_range=None)
+        base["regions"] = self.BLOCKS
+        base.update(over)
+        return base
+
+    def test_the_phrase_is_taken_from_the_users_own_words(self) -> None:
+        phrase, hits = ac.region_spoken_phrase("人行道有人出现提醒我", self._d())
+        self.assertEqual(phrase, "人行道")
+        self.assertEqual(hits, ["店前砖铺人行道", "底商前人行道"])
+
+    def test_a_single_block_phrase_does_not_trigger_the_question(self) -> None:
+        phrase, hits = ac.region_spoken_phrase("电动车停放区有人提醒我", self._d())
+        self.assertEqual(len(hits), 1)
+
+    def test_the_step_pushes_the_region_back_to_the_spoken_phrase(self) -> None:
+        """模型给的两块全名，进草稿之前要退回成客户那句「人行道」。"""
+        async def fake(message, draft=None, pending=None, **kw):
+            return {"understood": True, "supported": True, "unsupported_reason": "",
+                    "scene": "商铺/门店", "focus_events": ["人员出现"], "mute_events": [],
+                    "mute_abstract": False, "time_range": None,
+                    "region": "店前砖铺人行道、底商前人行道", "summary": "人行道有人"}
+
+        with mock.patch.object(ac, "extract_intent", fake):
+            got = asyncio.run(st.understand({
+                "text": "人行道有人出现提醒我", "lang": "",
+                "draft": self._d(focus_events=[], mute_events=[])}))
+        self.assertEqual(got.data["draft"]["region"], "人行道")
+
+    def test_the_collision_now_asks_which_block(self) -> None:
+        """退回说法之后，反问照旧触发，候选就是撞上那两块。"""
+        ctx = {"understand": {"draft": self._d(region="人行道")}}
+        with self.assertRaises(st.FlowSuspend) as box:
+            asyncio.run(st.clarify_scope(ctx))
+        self.assertIn("人行道", box.exception.reason)
+        self.assertEqual(box.exception.options[:2], ["店前砖铺人行道", "底商前人行道"])
+
+    def test_a_customer_who_named_both_blocks_is_not_asked_again(self) -> None:
+        """客户自己把两块全名都说出来了，那是他做的选择，不该再反问。"""
+        async def fake(message, draft=None, pending=None, **kw):
+            return {"understood": True, "supported": True, "unsupported_reason": "",
+                    "scene": "商铺/门店", "focus_events": ["人员出现"], "mute_events": [],
+                    "mute_abstract": False, "time_range": None,
+                    "region": "店前砖铺人行道、底商前人行道", "summary": "两块都要"}
+
+        text = "店前砖铺人行道和底商前人行道有人提醒我"
+        with mock.patch.object(ac, "extract_intent", fake):
+            got = asyncio.run(st.understand({
+                "text": text, "lang": "",
+                "draft": self._d(focus_events=[], mute_events=[])}))
+        self.assertEqual(got.data["draft"]["region"], "店前砖铺人行道、底商前人行道")
+        self.assertEqual(ac.ambiguity_kind(got.data["draft"]), "")
+
+    def test_the_model_binding_both_blocks_does_not_skip_the_question(self) -> None:
+        """真链路那一版撞法：模型不改 ``region``，而是把两块同时挂到事件的 ``regions`` 上。
+
+        提示语由绑定派生（11-30 那条「规则可按检测区域绑定」），派生出来的两块全名会把
+        「撞几块」再次抹掉 —— 本机实测到的正是这一条，所以绑定不能盖过客户的原话。
+        """
+        async def fake(message, draft=None, pending=None, **kw):
+            return {"understood": True, "supported": True, "unsupported_reason": "",
+                    "scene": "商铺/门店", "mute_events": [],
+                    "mute_abstract": False, "time_range": None,
+                    "focus_events": [{"label": "人员出现",
+                                      "regions": ["店前砖铺人行道", "底商前人行道"]}],
+                    "region": "店前砖铺人行道、底商前人行道",
+                    "region_choice": ["店前砖铺人行道", "底商前人行道"], "summary": "人行道有人"}
+
+        with mock.patch.object(ac, "extract_intent", fake):
+            got = asyncio.run(st.understand({
+                "text": "人行道有人出现提醒我", "lang": "",
+                "draft": self._d(focus_events=[], mute_events=[])}))
+        draft = got.data["draft"]
+        self.assertEqual(draft["region"], "人行道")
+        self.assertEqual(ac.ambiguity_kind(draft), ac.ASK_REGION_MULTI)
+
+    def test_the_pick_rebinds_the_rule_to_that_block(self) -> None:
+        """点了哪一块，事件就只挂那一块：屏上与规则里必须留同一份事实。"""
+        d = self._d(region="人行道",
+                    focus_events=[{"label": "人员出现",
+                                   "regions": ["店前砖铺人行道", "底商前人行道"]}])
+        got = ac.apply_choice(ac.ASK_REGION_MULTI, "底商前人行道", d)
+        self.assertEqual(got["region"], "底商前人行道")
+        self.assertEqual(got["focus_events"], [{"label": "人员出现", "regions": ["底商前人行道"]}])
+
+    def test_choosing_no_block_puts_the_rule_back_on_the_whole_frame(self) -> None:
+        d = self._d(region="人行道",
+                    focus_events=[{"label": "人员出现",
+                                   "regions": ["店前砖铺人行道", "底商前人行道"]}])
+        got = ac.apply_choice(ac.ASK_REGION_MULTI, ac.NO_REGION, d)
+        self.assertIsNone(got["region"])
+        self.assertEqual(got["focus_events"], ["人员出现"])
+
+    def test_a_block_the_user_bound_on_purpose_stays_bound(self) -> None:
+        """客户上一句单独绑好的那块，不该被这一答顺手改掉。"""
+        d = self._d(region="人行道", focus_events=[
+            {"label": "车辆出现", "regions": ["街道机动车道"]},
+            {"label": "人员出现", "regions": ["店前砖铺人行道", "底商前人行道"]}])
+        got = ac.apply_choice(ac.ASK_REGION_MULTI, "底商前人行道", d)
+        self.assertEqual(got["focus_events"][0], {"label": "车辆出现", "regions": ["街道机动车道"]})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

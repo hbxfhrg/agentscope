@@ -82,6 +82,42 @@ check("openLayer 与 data-close 指的层 id 都存在", () => {
   assert.deepEqual(missing, [], `这些层找不到对应的元素：${missing.join(", ")}`);
 });
 
+// —— ④ 识别 ≠ 选中 ——
+check("AI 认回来的候选区域一块都不预选，亮由那句话决定", () => {
+  const fn = js.match(/async function recognizeRegions\([\s\S]*?\n\}/);
+  assert.ok(fn, "找不到 recognizeRegions");
+  assert.match(fn[0], /on: false/, "recognizeRegions 里候选块要给 on:false（虚线待点亮）");
+  assert.doesNotMatch(fn[0], /on: true/, "识别那一步出现 on:true = 又变回「一认完就全选中」");
+  assert.match(js, /function lightHit\(cfg\)/, "点亮命中块的那一步（lightHit）不见了");
+});
+
+// —— ⑤ 确认屏的三个动作 ——
+check("pending_confirm 那一屏给的是「确认 / 新增一块 / 改这几块」", () => {
+  const blk = js.match(/if \(st === "pending_confirm"\) \{[\s\S]*?\n      \}/);
+  assert.ok(blk, "找不到 pending_confirm 那一屏的渲染");
+  ["data-confirm", "data-add", "data-edit"].forEach((a) =>
+    assert.ok(blk[0].includes(a), `确认屏少了 ${a} 这个动作`));
+  ["confirmNl", "addRegionFor", "applyToScene"].forEach((f) =>
+    assert.ok(new RegExp(`function ${f}\\(`).test(js), `${f} 声明不见了，按钮会点了没反应`));
+});
+
+// —— ⑥ 落库只交点亮过的块 ——
+check("两条保存路都只送已点亮的块（draft(true)）", () => {
+  ["btnSave", "btnConfirmSave"].forEach((id) => {
+    const blk = js.match(new RegExp(`\\$\\("${id}"\\)\\.addEventListener[\\s\\S]{0,320}`));
+    assert.ok(blk, `找不到 ${id} 的点击处理`);
+    assert.match(blk[0], /draft\(true\)/, `${id} 落库必须用 draft(true)，否则虚线候选会混进客户的选择`);
+  });
+});
+
+// —— ⑦ 「全天检测」开了，时间框与那句说明都不许留 ——
+check("hidden 属性真能隐藏（有一条 CSS 压住带 display 的规则）", () => {
+  const css = [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join("\n");
+  assert.match(css, /\[hidden\]\s*\{[^}]*display\s*:\s*none\s*!important/, "CSS 里少了 [hidden]{display:none !important}：.timerow 是 flex，会把浏览器的 hidden 默认值盖掉，「全天检测」开着时两个时间框照旧露着（他 11-30 圈出来过）");
+  assert.match(js, /\$\("timeRow"\)\.hidden = S\.allDay/, "时间框的显隐没跟着「全天检测」走");
+  assert.match(js, /\$\("timeHint"\)\.hidden = S\.allDay/, "那句跨天说明没跟着时间框一起收");
+});
+
 const bad = cases.filter((c) => !c.ok);
 for (const c of cases) console.log(`${c.ok ? "OK  " : "FAIL"} ${c.name}${c.detail ? " —— " + c.detail : ""}`);
 console.log(`H5 那份交付物的声明断言：${cases.length} 项 / 红 ${bad.length}`);

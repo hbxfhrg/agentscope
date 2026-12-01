@@ -16,6 +16,9 @@
   }
   *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
   html,body{margin:0; padding:0;}
+  /* 带 display 的规则会盖掉浏览器给 [hidden] 的默认 display:none（.timerow 就是 flex），
+     所以「全天检测」打开后那两个时间框照旧露着 —— 隐藏一律以属性为准。 */
+  [hidden]{display:none !important;}
   body{
     background:#0e1215; color:var(--ink);
     font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
@@ -88,6 +91,13 @@
     padding:1px 6px; border-radius:5px 5px 5px 0; white-space:nowrap; pointer-events:none;
   }
   .rbox.on .tag{background:#0f766e;}
+  /* 候选（虚线）不画底色，只有被这句话点亮的才实心；点亮那一下给一圈散出去的波纹，
+     让客户看见「亮的是刚才那句话挑中的」，而不是自己之前圈过的。 */
+  .rbox.hit{animation:hitring .9s ease-out 1;}
+  @keyframes hitring{
+    from{box-shadow:0 0 0 0 rgba(20,184,166,.55);}
+    to{box-shadow:0 0 0 14px rgba(20,184,166,0);}
+  }
   .rbox.tmp{border:2px solid #f59e0b; background:rgba(245,158,11,.18);}
   /* 拉伸把手：只有四角。八个把手在手机上会打架 —— 30px 的透明热区要框宽 ≥ 60px 才不重叠，
      而 375px 的画面里归一化 0.13 的区域只有 49px。角能表达全部四个自由度，边中点不做。
@@ -430,7 +440,7 @@
         <div class="kv"><b>覆盖的需求</b></div>
         <p class="kv">§3.3.1 场景化：圈检测区域 → 调事件开关 / 检测时间 →（可选）选场景带出推荐配置 → 确认保存。</p>
         <p class="kv">§3.3.2 自然语言：A 支持且明确 → 结构化 + 复述 + 确认；B 超出边界 → 提示修改并给原因，不强行转换；C 有歧义 → 追问补全。<b>时间上有两种现在不再追问</b>：只说代称（「打烊后」「上班时间」）按宏视那张默认值表先填上并在复述里说出来；说「8-10不要提醒」这类被排除的时段，填的是它的<b>补集</b>（那两小时之外才提醒），复述里同样写明。两种都判不准时才反问你。</p>
-        <p class="kv">§5.2.4 区域兜底：AI 识别候选区域 → 用户确认 / 调整 → 保存。</p>
+        <p class="kv">§5.2.4 区域兜底：取图 → AI 认候选区域（<b>认出来只是一排虚线，一块都不算选中</b>）→ 客户说一句规则 → <b>这句话点到哪几块就亮哪几块，没点到就不亮</b> → 客户三选一：确认 / 新增一块 / 改这几块 → 保存。</p>
         <div class="divider"></div>
         <div class="kv"><b>哪些是真的</b></div>
         <p class="kv">设备画面：默认那一张是<b>宏视提供的真实抓图</b>（2025-06-06）；也可以上传一张自己的图来试画框与候选识别。</p>
@@ -497,6 +507,7 @@ const S = {
   device: "a", regions: JSON.parse(JSON.stringify(DEVICES.a.regions)),
   customSeq: 0, renaming: null, hist: [],
   local: {img: "", name: ""}, aiNote: "", aiBusy: false,
+  justHit: [], addRow: null,   // 刚被这句话点亮的块 / 从「新增一块」等出来的那次拉框
   scene: "未提及",
   ev: {}, evScope: {}, abstract: false, allDay: true, tStart: "22:00", tEnd: "08:00",
   tab: "scene",
@@ -507,7 +518,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-01 R24";
+const BUILD = "2026-12-01 R27";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -520,11 +531,15 @@ const rLabel = r => (r && typeof r === "object") ? String(r.label || "") : Strin
 const rScope = r => (r && typeof r === "object" && Array.isArray(r.regions)) ? r.regions.map(String) : [];
 
 /* ---------- 契约：与 core.confirm_text / draft_default 同口径 ---------- */
-function draft() {
+/* onlyChosen=true 只用在「确认落库」那一趟：那一刻起，只有点亮过的块才算检测区域。
+   平时（送对话那一趟）把虚线候选也写进 regions，几何是真几何 —— 客户刚让模型认完就想说
+   「店门口那块盯一下」，块名不在清单里后端只能反问「你说的这块是哪一个」，甚至当场 400。 */
+function draft(onlyChosen) {
   const focus = S.events.filter(e => S.ev[e] === "focus");
   const mute = S.events.filter(e => S.ev[e] === "mute");
-  const on = S.regions.filter(r => r.on);
-  const names = on.map(r => r.name);
+  const drawn = onlyChosen ? S.regions.filter(r => r.on) : S.regions;
+  const chosen = S.regions.filter(r => r.on);
+  const names = drawn.map(r => r.name);
   /* 勾了块才写成对象；一块都没勾就是字符串（全局）。块名只认这份配置里真勾着的块 ——
      框被取消勾选或删掉之后，残留的名字会把这条规则绑到一块不存在的区域上，
      后端那边等于一条永远不响的规则。 */
@@ -538,14 +553,27 @@ function draft() {
     mute_events: mk(mute),
     mute_abstract: S.abstract,
     time_range: S.allDay ? null : {start: S.tStart, end: S.tEnd},
-    region: names.length ? names.join("、") : null,
+    region: chosen.length ? chosen.map(r => r.name).join("、") : null,
     /* 几何框跟着名字一起出去：后端 config.regions 收的是「拼接整图」的 0~1 归一化 bbox，
        与 targets[].bbox 同一把尺子。页面只存百分比这一份，这里现算现换，不落第二份事实。
        没勾选任何框时给 null —— 那一格在后端契约里就是「结果里不多 in_region，老形状零变化」。 */
-    regions: names.length ? on.map(r => ({name: r.name,
+    regions: names.length ? drawn.map(r => ({name: r.name,
       bbox: [r.x / 100, r.y / 100, (r.x + r.w) / 100, (r.y + r.h) / 100]
         .map(v => +v.toFixed(4))})) : null,
   };
+}
+/* 一句话回来后，把这句话的规则真用到的块名点亮（没用到就一块都不亮）。
+   块名由后端那份 config 给（模型挑、代码验过名字真存在），页面不再自己拿关键词猜。 */
+function lightHit(cfg) {
+  S.justHit = [];
+  const used = [];
+  [].concat((cfg && cfg.focus_events) || [], (cfg && cfg.mute_events) || [])
+    .forEach(r => rScope(r).forEach(nm => { if (used.indexOf(nm) < 0) used.push(nm); }));
+  if (!used.length) return [];
+  S.regions.forEach(r => {
+    if (used.indexOf(r.name) >= 0) { r.on = true; S.justHit.push(r.id); }
+  });
+  return used;
 }
 function trText(tr) {
   // 跨天必须写出「次日」：只打 22:00~08:00，读的人得先自己判断这不是填反了，判断错就会手工
@@ -621,11 +649,13 @@ function renderShot() {
   box.innerHTML = "";
   S.regions.forEach(r => {
     const el = document.createElement("div");
-    el.className = "rbox" + (r.on ? " on" : "");
+    const lit = r.on && S.justHit && S.justHit.indexOf(r.id) >= 0;
+    el.className = "rbox" + (r.on ? " on" : "") + (lit ? " hit" : "");
     el.style.left = r.x + "%"; el.style.top = r.y + "%";
     el.style.width = r.w + "%"; el.style.height = r.h + "%";
     el.dataset.id = r.id;
-    el.innerHTML = '<span class="tag">' + esc(r.name) + (r.on ? " ✓" : "") + "</span>";
+    // 虚线那几块标签上写「候选」：客户要能分辨这是 AI 认出来的、还是自己点亮过的
+    el.innerHTML = '<span class="tag">' + esc(r.name) + (r.on ? " ✓" : " 候选") + "</span>";
     // 把手一直在：能不能动由「按在哪」决定，不再由一个开关决定
     HANDLES.forEach(h => {
       const hd = document.createElement("div");
@@ -852,6 +882,7 @@ async function recognizeRegions(rec) {
     return;
   }
   S.aiBusy = true;
+  S.justHit = []; S.addRow = null;   // 重新认一次 = 上一句话点亮的账清掉，别把旧的高亮带到新候选上
   setShotBusy("正在让大模型看这张图找候选区域（一次视觉调用，实测约 7 秒）…");
   let data = null, why = "";
   try {
@@ -872,15 +903,19 @@ async function recognizeRegions(rec) {
     return;
   }
   const secs = (data.elapsed_ms / 1000).toFixed(1);
+  /* 认出来的块是**候选**，一块都不算已选：以前这里给 on:true，客户点完「识别候选区域」
+     看到六块全亮，读出来的意思是「这六块都已经在检测了」——而他一句话都还没说。
+     现在候选走虚线淡显，亮哪几块由下面那句话决定（lightHit）。 */
   S.regions = (data.regions || []).map((x, i) => ({
     id: "ai" + (i + 1), name: x.name,
     x: +(x.bbox[0] * 100).toFixed(1), y: +(x.bbox[1] * 100).toFixed(1),
     w: +((x.bbox[2] - x.bbox[0]) * 100).toFixed(1), h: +((x.bbox[3] - x.bbox[1]) * 100).toFixed(1),
-    on: true, ai: true,
+    on: false, ai: true,
   }));
   S.aiNote = S.regions.length
-    ? "大模型认出的 " + S.regions.length + " 个候选区域（用时 " + secs
-      + " 秒）—— 这是 AI 认的，不是你画的，确认到想要的为止。"
+    ? "大模型认出 " + S.regions.length + " 块候选（用时 " + secs
+      + " 秒），虚线的是还没选。你在下面说一句要盯什么，用到哪几块就亮哪几块；"
+      + "一句话都点不到的块保持虚线，也可以在空白处按住自己拉一个框。"
     : "大模型说这张图切不出可勾选的功能区（用时 " + secs + " 秒）：在空白处按住自己拉一个框。";
   renderShot();
 }
@@ -1036,6 +1071,7 @@ $("btnRegionNone").addEventListener("click", () => { S.regions.forEach(r => r.on
         S.regions.push({id: "c" + S.customSeq, name: "自定义区域" + S.customSeq,
           x: +rc.x.toFixed(1), y: +rc.y.toFixed(1), w: +rc.w.toFixed(1), h: +rc.h.toFixed(1),
           on: true, custom: true});
+        takeNewRegionForRule("自定义区域" + S.customSeq);   // 从「新增一块」进来的：这块要并进那条规则
       }
     } else if (!drag.moved) {
       drag.r.on = !drag.r.on;                        // 点一下 = 选中/取消，一个像素都不挪
@@ -1124,9 +1160,11 @@ function renderEvents() {
         renderEvents(); renderSaveBar();
       });
     });
-    /* 只有真勾了块才给这一排：没圈块时「按区域设」这件事根本不存在，摆一排空芯片等于
-       让客户以为能点。默认「全部区域」= 发出去是字符串，与今天逐字一致。 */
-    const onNames = S.regions.filter(r => r.on).map(r => r.name);
+    /* 只有真画了块才给这一排：没圈块时「按区域设」这件事根本不存在，摆一排空芯片等于
+       让客户以为能点。默认「全部区域」= 发出去是字符串，与今天逐字一致。
+       候选（虚线）也列进来 —— 客户把某条规则点到这块上，本身就是「这块要」的决定，
+       所以下面 click 里顺手把它点亮，画面和这条规则是同一件事。 */
+    const onNames = S.regions.map(r => r.name);
     if (S.ev[ev] !== "off" && onNames.length) {
       const sc = document.createElement("div");
       sc.className = "evscope";
@@ -1144,8 +1182,10 @@ function renderEvents() {
             const at = cur.indexOf(nm);
             if (at >= 0) cur.splice(at, 1); else cur.push(nm);
             if (cur.length) S.evScope[ev] = cur; else delete S.evScope[ev];
+            const rr = S.regions.find(r => r.name === nm);
+            if (rr && cur.indexOf(nm) >= 0) rr.on = true;
           }
-          renderEvents(); renderSaveBar();
+          renderEvents(); renderShot();
         });
       });
       row.appendChild(sc);
@@ -1186,7 +1226,7 @@ function saveBlocked(d) {
   return !d.focus_events.length && !d.mute_events.length && !d.mute_abstract;
 }
 $("btnSave").addEventListener("click", () => {
-  const d = draft();
+  const d = draft(true);   // 逐项屏这条路没有「一句话」点亮，落库只认客户真勾着的块
   if (saveBlocked(d)) {
     openLayer("layerSaved");
     $("savedMsg").textContent = "还没有任何关注或勿扰项：至少给一个事件选「关注」或「勿扰」，或打开环境干扰不提醒，再保存。";
@@ -1201,7 +1241,7 @@ $("btnSave").addEventListener("click", () => {
   openLayer("layerSave");
 });
 $("btnConfirmSave").addEventListener("click", () => {
-  const d = draft();
+  const d = draft(true);   // 逐项屏这条路没有「一句话」点亮，落库只认客户真勾着的块
   if (saveBlocked(d)) {
     closeLayer("layerSave");
     $("layerSaved").querySelector("header b").textContent = "还差一步";
@@ -1316,8 +1356,17 @@ function renderChat() {
           '<button class="chip small" data-opt="' + i + ":" + j + '">' + esc(shown[j] || o) + "</button>").join("") + "</div>";
       }
       if (st === "pending_confirm") {
-        html += '<div class="optrow"><button class="btn sm" data-confirm="' + i + '">确认保存</button>'
-          + '<button class="btn gray sm" data-edit="' + i + '">逐项调整</button></div>';
+        /* 这一屏的三个动作就是客户的全部出路：亮着的几块就这样（确认）、还要再管一块（新增）、
+           亮错了或框要动（改）。一句话都没点到时一块都不亮，那句提示必须当场说清「确认=整张图都算」。 */
+        const lit = [];
+        [].concat((cfg && cfg.focus_events) || [], (cfg && cfg.mute_events) || [])
+          .forEach(r => rScope(r).forEach(nm => { if (lit.indexOf(nm) < 0) lit.push(nm); }));
+        html += (lit.length
+            ? '<div class="cfgline"><span class="tg f">亮起来的块 ' + esc(lit.join("、")) + "</span></div>"
+            : '<div class="cfgline"><span class="tg m">这句话没点到图上任何一块 —— 确认就是整张图都算</span></div>')
+          + '<div class="optrow"><button class="btn sm" data-confirm="' + i + '">确认</button>'
+          + '<button class="btn gray sm" data-add="' + i + '">新增一块</button>'
+          + '<button class="btn gray sm" data-edit="' + i + '">改这几块</button></div>';
       }
       if (st === "running" && m.task_id) {
         html += '<div class="cfgline"><span class="tg m">task_id ' + esc(m.task_id) + "</span></div>"
@@ -1333,6 +1382,7 @@ function renderChat() {
   wrap.querySelectorAll("[data-opt]").forEach(b => b.addEventListener("click", () => answerOpt(b.dataset.opt)));
   wrap.querySelectorAll("[data-confirm]").forEach(b => b.addEventListener("click", () => confirmNl(+b.dataset.confirm)));
   wrap.querySelectorAll("[data-edit]").forEach(b => b.addEventListener("click", () => applyToScene(+b.dataset.edit)));
+  wrap.querySelectorAll("[data-add]").forEach(b => b.addEventListener("click", () => addRegionFor(+b.dataset.add)));
   wrap.querySelectorAll("[data-poll]").forEach(b => b.addEventListener("click", () => pollTask(+b.dataset.poll)));
   wrap.querySelectorAll("[data-key]").forEach(b => b.addEventListener("click", () => openKeyLayer()));
   $("scroll").scrollTop = $("scroll").scrollHeight;
@@ -1368,8 +1418,43 @@ async function answerOpt(key) {
 async function confirmNl(i) {
   const m = S.chat[i];
   pushMsg({role: "me", text: "确认保存"});
-  await sendLive("确认保存", m.config, "confirm");
+  /* 落库这一趟只交点亮过的块：虚线那些是 AI 认的候选、客户一句话都没提到，
+     混进他的检测区域等于替他做了一次没经确认的决定。 */
+  await sendLive("确认保存", m.config, "confirm", true);
 }
+/* 「新增」= 这句话还管一块，那块现在图上没有。切回画面让他按住拉一个框，
+   拉好之后那块自动点亮、并进这句话里已经绑了块的每一条规则（原本就是「整张图都算」的
+   规则不动 —— 新那块本来就在整张图里）。纯本地一步，不再花一次模型钱。 */
+function addRegionFor(i) {
+  const m = S.chat[i];
+  if (!m.config) return;
+  let said = "";
+  for (let k = i - 1; k >= 0; k--) { if (S.chat[k] && S.chat[k].role === "me") { said = S.chat[k].text; break; } }
+  S.addRow = {msg: i, said: said};
+  setTab("scene");
+  S.aiNote = "在画面空白处按住拉一个框：这块一亮，刚才那句话"
+    + (said ? "（" + said.slice(0, 24) + "）" : "") + "的范围里就把它算进去。";
+  renderShot();
+}
+function takeNewRegionForRule(name) {
+  const row = S.addRow;
+  S.addRow = null;
+  if (!row) return;
+  const m = S.chat[row.msg];
+  if (!m || !m.config) return;
+  ["focus_events", "mute_events"].forEach(k => {
+    m.config[k] = (m.config[k] || []).map(r => {
+      const sc = rScope(r);
+      if (!sc.length || sc.indexOf(name) >= 0) return r;
+      return {label: rLabel(r), regions: sc.concat([name])};
+    });
+  });
+  /* 面板必须跟着这份改过的规则走：否则「确认保存」那一趟的 current 取的是回包里
+     那份旧范围（只有店门口），新拉的那一块永远进不了他的检测区域。 */
+  applyToScene(row.msg);
+  renderChat();
+}
+/* 「修改」走 applyToScene：把这份回包搬到「按区域设置」那一屏，块、事件、时段都在那里改。 */
 
 /* ---------- 自然语言：真实接口 ---------- */
 async function fetchJson(path, opt) {
@@ -1407,8 +1492,8 @@ async function api(path, opt) {
    还是空的 —— 于是每说一句都等于把上一句清零，客户说「有车辆也提醒」，回包里只剩车辆出现，
    第一句的人员出现静默消失。现在以接口上一轮回的那份打底，界面上用户真动过的格子覆盖它，
    圈好的框永远以界面为准。 */
-function currentForTurn() {
-  const tab = draft();
+function currentForTurn(onlyChosen) {
+  const tab = draft(onlyChosen);
   if (S.tabBase === null) S.tabBase = JSON.parse(JSON.stringify(tab));
   if (!S.nlCfg) { S.tabBase = JSON.parse(JSON.stringify(tab)); return tab; }
   const changed = {};
@@ -1420,7 +1505,7 @@ function currentForTurn() {
   cur.region = tab.region;
   return cur;
 }
-async function sendLive(text, cfgHint, action) {
+async function sendLive(text, cfgHint, action, onlyChosen) {
   S.busy = true; renderNlHint();
   // 把界面上当前这份配置一起带过去（含刚圈的几何区域）：以前只发一句话，接口那边
   // 不知道客户已经圈好了哪几块，于是「先圈范围、再说要盯什么」这条顺序在接口上断成两套状态
@@ -1428,7 +1513,7 @@ async function sendLive(text, cfgHint, action) {
   // current 里的 region 这一格给 null：界面上那串「机动车道、店前人行道」是把勾选的块名
   // 拼起来**显示**用的，不是客户嘴上说的区域提示。当成提示发过去，后端会按「区域对不上画面」
   // 反问一句刚圈好框的客户。块本身照走 regions 那一格，几何全程由代码算。
-  const cur = currentForTurn();
+  const cur = currentForTurn(!!onlyChosen);
   cur.region = null;
   const body = {message: text, wait_secs: 60, current: cur};
   if (S.session) body.session_id = S.session;
@@ -1442,6 +1527,10 @@ async function sendLive(text, cfgHint, action) {
     if (d.config) S.nlCfg = JSON.parse(JSON.stringify(d.config));
     if (d.session_id) postHost("session", {session: d.session_id});
     if (d.status === "saved" && d.config) postHost("saved", {config: d.config});
+    /* 这句话点到哪几块，由后端那份 config 说了算（模型挑块名、代码验名字存在）；
+       页面只负责把它亮出来。一句都没点到就一块都不亮 —— 那就是「没命中则不高亮」。 */
+    lightHit(d.config);
+    renderShot();
     const m = {role: "ai", src: "真实接口", status: d.status, reply: d.reply, config: d.config || cfgHint,
       clarify: d.clarify, confirm_text: d.confirm_text, task_id: d.task_id,
       lang: d.lang, display: d.display || null,

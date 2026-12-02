@@ -103,7 +103,7 @@
     <tr><td><code>GET /api/ai/sim/times</code></td><td>按时间段算出「时段内 / 时段外」两个可点的时间戳</td><td>否</td><td>§6.13</td></tr>
     <tr><td><code>POST /api/upload</code></td><td>客户上传本地图片（multipart，字段名 <code>file</code>）→ <code>file_id</code></td><td>否</td><td>§6.14</td></tr>
     <tr><td><code>GET /api/upload/{file_id}</code></td><td>把上传件取回来显示（回图片字节，不是 JSON）</td><td>否</td><td>§6.15</td></tr>
-    <tr><td><code>POST /api/ai/regions</code></td><td>让模型看这张上传图给候选检测区域（名称 + 0~1 框）</td><td><b>是</b></td><td>§6.16</td></tr>
+    <tr><td><code>POST /api/ai/regions</code></td><td>让模型看这张上传图给候选检测区域（名称 + 0~1 框；名称的语言由可选 <code>lang</code> 定，不带 = 中文）</td><td><b>是</b></td><td>§6.16</td></tr>
   </tbody>
 </table>
 <h3>0.5 E 组 · 探活与我们投给你们的回调（2 个）</h3>
@@ -989,6 +989,20 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
 
 <h3>6.16 <code>POST /api/ai/regions</code>：让模型给候选检测区域</h3>
 <p>入参一个 <code>file_id</code>（§6.14 那个），<b>不是图片地址</b>：我方按 id 从 <code>uploads/</code> 取回字节转 base64 内联送进模型。一次同步的看图回答，<b>不落库、不产生任务行</b>，所以这个口没有 §6.1 那种回查、也不能按 <code>event_id</code> 查。</p>
+<p><b>这一口现在收一个可选的 <code>lang</code>（12-02 加）</b>，码表与接口二同一张。<b>它只改一件事：候选区域的 <code>name</code> 用哪种文字写</b>——坐标、条数、像素框、清洗规则一个字都不动。<b>不带 <code>lang</code> 时逐字节是今天那份中文名单</b>，你们现有调用一行不用改。实测同一张图（<code>low</code> 档、各一次调用）：</p>
+<pre class="json">// {"file_id":"…","lang":"th"} → 6 块
+"regions": [{"name": "ทางเข้าร้าน"}, {"name": "ลานนั่งเล่น"}, {"name": "ถนนคนเดิน"},
+            {"name": "ที่จอดรถมอเตอร์ไซค์"}, {"name": "ถนนรถยนต์"}, {"name": "หน้าอาคาร"}]
+// {"file_id":"…","lang":"ar"} → 5 块
+"regions": [{"name": "منطقة المقهى الخارجية"}, {"name": "رصيف المشاة"}, {"name": "مدخل المبنى"},
+            {"name": "موقف الدراجات النارية"}, {"name": "شارع السيارات"}]</pre>
+<div class="callout warn"><b>这一格的名字是按块筛规则的键，换语言重认会得到另一批名字。</b>
+客户勾了哪一块、规则里就写那个名字（<code>config.focus_events[].regions</code> 逐字比，
+对不上当场 400，§3.1）。所以界面切语言时，请让客户<b>重新认一次、重新勾一次</b>，
+不要只把旧名字翻译一遍——旧规则里绑着的还是旧那批名字，翻译过来的新名字对不上。
+名字回成了要求的语言之外的文字（少见，模型偶尔仍给中文），我方重问一遍、最多三遍；
+三遍都不合就照发最后一份，<b>不因此报错</b>：一份读不太懂的区域名客户还能就地改名，
+一个 400 让那一屏开不了。</div>
 <pre class="json">// 原文（6 块，框按整张图归一化）
 {"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
  "data": {"regions": [

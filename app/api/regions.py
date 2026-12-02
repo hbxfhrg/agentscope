@@ -17,6 +17,7 @@ import time
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
+from typing import Optional
 
 from ._auth import require_identified
 from common import alarm_core as core
@@ -30,6 +31,14 @@ router = APIRouter()
 
 class RegionsRequest(BaseModel):
     file_id: str = Field(description="POST /api/upload 返回的 file_id")
+    lang: Optional[str] = Field(
+        default=None, max_length=8,
+        description="候选区域的**名字**用哪种语言给，与接口二那一格同一张码表（24 码 + 别名）。"
+                    "不带 = 中文（现状逐字节不变）。只影响 name 这一格：bbox、条数、像素框、"
+                    "清洗规则都不受影响。"
+                    "**注意这一格的名字是按块筛规则的键**：客户勾了哪一块、规则里就写那个名字，"
+                    "所以同一张图换语言重认会得到另一批名字，旧规则里绑着的旧名不会跟着变 —— "
+                    "要换语言的界面请让客户重新勾一次，别只把旧名字翻译一遍")
 
 
 @router.post("/api/ai/regions", dependencies=[Depends(require_identified)])
@@ -58,7 +67,8 @@ async def ai_regions(req: RegionsRequest) -> dict:
         # 明确关 4.2~6.2 秒。识别流程那一次早就显式关了，这一口漏了，所以只有它慢。
         r = await core.suggest_regions(
             src, fallback=get_str("ALARM_VL_FALLBACK_MODEL").strip() or None,
-            enable_thinking=get_bool("ALARM_VL_THINKING"), usage_out=usage)
+            enable_thinking=get_bool("ALARM_VL_THINKING"), usage_out=usage,
+            lang=req.lang or "")
     except ec.AlarmError as e:
         return ec.fail_envelope(e.as_text(), "json", billed(usage))
     regions = r["regions"]

@@ -3082,10 +3082,63 @@ _REGION_SYSTEM = """你是安防摄像头的画面分区引擎。请把这张监
 
 【字段要求】
 1. 最多 {limit} 个区域，按重要程度从前往后排；
-2. name：不超过 8 个汉字的中文功能区名称，写画面里那块地方是干什么的（如「店门口」「人行通道」「电动车停放区」），不要写「区域1」这种没有信息量的名字；
+{name_rule}
 3. bbox=[x1,y1,x2,y2]，**用 0~1 的小数表示**（例如 0.23 而不是 224），x1<x2，y1<y2；
 4. 区域之间不要大面积重叠，画面里覆盖不到的空白不用硬补；
 5. 整幅糊成一片、认不出功能区时 regions 输出空数组，不要凑数。"""
+
+#: 第 2 条（区域名怎么写）按 lang 换的一份。
+#: 不带 lang、传 zh、传 cn 时**逐字节是原来那句中文** —— 这份正文没有基线钉子钉着，
+#: 一旦默认值漂了没人报，所以把「不变」写成测线（``test_the_region_naming_line_is_unchanged``）。
+_NAME_RULE_ZH = ("2. name：不超过 8 个汉字的中文功能区名称，写画面里那块地方是干什么的"
+                 "（如「店门口」「人行通道」「电动车停放区」），不要写「区域1」这种没有信息量的名字；")
+
+
+def region_name_rule(lang: str = "") -> str:
+    """候选区域的名字用哪种文字给。
+
+    为什么这一口也要 lang：``/api/ai/regions`` 以前没有 ``lang``，不管谁问都回中文名 ——
+    泰语、阿拉伯语的终端用户在设置页上看到的是「店门口」「人行通道」这种他读不懂的字，
+    而这一格的名字**就是他随后勾、随后进 config.regions 的那个键**，不是纯装饰。
+
+    尺子用 :data:`LANG_WRITING` 那张码表（键是语言码），**不是** :func:`base_lang` ——
+    那一函数只有中英两支（``base_lang("th") == "en"``），拿它判「该不该出中文」会把
+    泰语、俄语一路判成英文底稿。
+    """
+    code = lang_of(lang)
+    if not code or code == "cn":
+        return _NAME_RULE_ZH
+    label = lang_label(code)
+    if code == "cht":
+        return ("2. name：用繁體中文寫那块地方是干什么的功能区名"
+                "（如「店門口」「人行通道」「電動車停放區」），不超過 8 個字；"
+                "不要寫「區域1」這種沒有信息量的名字；")
+    scripts = LANG_WRITING.get(code, ((), ""))[0]
+    tail = "" if "han" in scripts else "名字里不要出现汉字。"
+    return (f"2. name：用 {label} 写那块地方是干什么的功能区名（例如门口、人行通道、"
+            f"电动车停放区那一类说法，翻成 {label} 的惯用词），"
+            f"不超过 4 个词或 8 个词字符，不要写「区域1」这种没有信息量的名字；{tail}")
+
+
+def region_names_in_writing(regions: list, lang: str = "") -> bool:
+    """这一批名字是不是真用了 ``lang`` 那门文字写的（空数组算过 —— 那是合法的「认不出」）。
+
+    判据与整屏本地化同一把尺子（:data:`LANG_WRITING` 那份文字系统表）：表外的码
+    没有尺子可拿，那种情况一律放过，不拿一个我们没有校对过的标准去拦别人。
+    """
+    code = lang_of(lang)
+    if not code or code == "cn":
+        return True
+    scripts = LANG_WRITING.get(code, ((), ""))[0]
+    if not scripts:
+        return True
+    for one in regions or []:
+        name = str(one.get("name") or "").strip()
+        if not name:
+            continue
+        if not any(re.search(SCRIPT_RANGES[s], name) for s in scripts if s in SCRIPT_RANGES):
+            return False
+    return True
 
 
 def validate_regions(d) -> list[dict]:
@@ -3157,11 +3210,17 @@ async def suggest_regions(image_src: str, *,
                           model: str | None = None,
                           enable_thinking: bool | None = None,
                           fallback: str | None = None,
-                          usage_out: dict | None = None) -> dict:
+                          usage_out: dict | None = None,
+                          lang: str = "") -> dict:
     """视觉分区：一张抓图 → 候选区域清单。输出非法时回灌重试，最多三遍。
 
     ``image_src`` 直接进视觉接口的 ``image_url``：可下载的 HTTPS 地址和
     ``data:image/jpeg;base64,…`` 都行（模拟页选的本地图没有公网地址，走 base64）。
+
+    ``lang`` 只改**区域名用哪种文字写**这一件事：坐标、条数、清洗规则一个字都不动。
+    不带时逐字节是今天那份中文正文（:func:`region_name_rule`）。名字回成了别的文字
+    （最常见是仍然回中文）就重问一遍，最多三遍；**三遍都不合也不报错** —— 发一份
+    客户读不太懂的区域名，比这一屏直接失败有用，何况他本来就能就地改名。
 
     档位与 :func:`perceive` 同一层（设置中心「视觉理解模型」+「值守视觉备用档」），
     但调用点自己传：这一条是**配置时**用一次，不是每条报警都跑，成本口径和识别不同，
@@ -3174,9 +3233,11 @@ async def suggest_regions(image_src: str, *,
     （含回灌的这几遍、含换档那一遍）才留在调用方手里 —— 这一路没有任务行也没有步骤正文，
     账只能由 ``/api/ai/regions`` 带在自己的响应里。
     """
-    system = _REGION_SYSTEM.format(schema=_REGION_SCHEMA, limit=REGION_LIMIT)
+    system = _REGION_SYSTEM.format(schema=_REGION_SCHEMA, limit=REGION_LIMIT,
+                                   name_rule=region_name_rule(lang))
     user = "请给出这张画面的值守候选区域。"
     last: ec.AlarmError | None = None
+    last_regions: list | None = None
     for _ in range(3):
         try:
             raw, used = await with_fallback(
@@ -3196,9 +3257,20 @@ async def suggest_regions(image_src: str, *,
             except ec.AlarmError as e:
                 last = e
             else:
-                return {"regions": regions, "model": used or default_vl_model()}
+                if region_names_in_writing(regions, lang):
+                    return {"regions": regions, "model": used or default_vl_model()}
+                # 形状合规、名字却用了别的文字：先重问一遍（这是这一趟唯一要重问的语言问题）。
+                # 记着这一份，是因为三遍都不合时也要有东西可发 —— 那种情况报错最没用。
+                last_regions = regions
+                last = ec.AlarmError(ec.AI_PARSE_FAILED, "区域名没有用要求的语言书写")
+                user += (f"\n\n上次输出的区域名不是用 {lang_label(lang_of(lang))} 写的。"
+                         "bbox 与条数都不用改，只把每个 name 换成"
+                         f" {lang_label(lang_of(lang))} 的说法重新输出，不要任何解释文字。")
+                continue
         user += (f"\n\n上次输出不符合约定 Schema（{last.detail}）。"
                  "请严格按 JSON Schema 重新输出，不要输出任何解释文字。")
+    if last_regions is not None:
+        return {"regions": last_regions, "model": default_vl_model()}
     raise last or ec.AlarmError(ec.RESULT_INVALID, "连续 3 次没有得到合规的区域结果")
 
 

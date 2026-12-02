@@ -230,8 +230,11 @@ class _RegionBase(_UploadBase):
         self.assertTrue(body["ok"], body)
         return body["data"]["file_id"]
 
-    async def _regions(self, fid: str):
-        return await self.client.post("/api/ai/regions", json={"file_id": fid})
+    async def _regions(self, fid: str, lang: str | None = None):
+        body = {"file_id": fid}
+        if lang:
+            body["lang"] = lang
+        return await self.client.post("/api/ai/regions", json=body)
 
 
 class _ScriptedVl:
@@ -344,6 +347,64 @@ class TestRegionRecognition(_RegionBase):
         self.assertEqual(env["code"], "AI_PARSE_FAILED")
         self.assertEqual(self.vl.n, 3, self.vl.n)
         self.assertIn("上次输出不符合约定 Schema", self.vl.calls[-1]["user"])
+
+
+    async def test_the_naming_line_without_lang_is_byte_for_byte_today(self) -> None:
+        """不带 lang 时，模型收到的正文与今天**逐字节相同**。
+
+        这一口以前只有中文那一句，新加的 ``lang`` 若把默认值一起改了，H5 与现有调用方
+        拿到的区域名会跟着漂，而这份正文没有基线钉子钉着 —— 所以「不变」必须由测线钉，
+        不能靠读代码确认。
+        """
+        self.vl.replies = [_OK_REGIONS]
+        env = (await self._regions(await self._upload())).json()
+        self.assertTrue(env["ok"], env)
+        system = self.vl.calls[0]["system"]
+        self.assertIn("不超过 8 个汉字的中文功能区名称", system)
+        self.assertIn("没有信息量的名字；\n3. bbox", system,
+                      "第 2 条换了行尾就把第 3 条挤动了，那就不叫逐字节不变")
+        self.assertEqual(self.vl.n, 1, "不带 lang 不该多问一遍")
+
+    async def test_lang_changes_only_the_naming_line(self) -> None:
+        """带 lang=th：正文里只换第 2 条那一句，坐标与条数那几条一个字不动。"""
+        self.vl.replies = [json.dumps({"regions": [
+            {"name": "หน้าร้าน", "bbox": [0.36, 0.05, 0.76, 0.23]},
+            {"name": "ที่จอดรถจักรยานยนต์", "bbox": [0.5, 0.6, 0.8, 0.9]}]},
+            ensure_ascii=False)]
+        fid = await self._upload()
+        env = (await self._regions(fid, "th")).json()
+        self.assertTrue(env["ok"], env)
+        system = self.vl.calls[0]["system"]
+        self.assertIn("ไทย", system, "语言名没进正文，模型凭什么知道要写泰文")
+        self.assertNotIn("不超过 8 个汉字的中文功能区名称", system)
+        self.assertIn("用 0~1 的小数表示", system, "坐标那一条不许跟着语言漂")
+        self.assertIn("最多 8 个区域", system)
+        got = [r["name"] for r in env["data"]["regions"]]
+        self.assertEqual(got, ["หน้าร้าน", "ที่จอดรถจักรยานยนต์"], env["data"])
+        self.assertEqual(self.vl.n, 1, "名字合闸就不该重问")
+
+    async def test_a_chinese_name_on_a_foreign_request_is_reasked_then_still_returned(
+            self) -> None:
+        """要泰文名却回了中文：重问，最多三遍；三遍都不合**也照发**，不报错。
+
+        后半句是这条测线真正钉的东西：那种情况报错等于让客户的设置页开不了 ——
+        一份读不太懂的区域名还有用（他本来就能就地改名），一个 500 没有。
+        """
+        self.vl.replies = [_OK_REGIONS]          # 三遍都是中文名
+        env = (await self._regions(await self._upload(), "th")).json()
+        self.assertTrue(env["ok"], env)
+        # 那份替身里第二条的 bbox 写成大数，本来就会被形状闸门丢掉 —— 这里要看的不是它
+        self.assertEqual([r["name"] for r in env["data"]["regions"]],
+                         ["店门口"], "发出去的是最后一份，不是空表")
+        self.assertEqual(self.vl.n, 3, "不合文字系统要重问，最多三遍")
+        self.assertIn("不是用", self.vl.calls[1]["user"], "重问那句要说是语言问题，不是 Schema 问题")
+
+    async def test_an_unknown_lang_code_is_not_measured_by_a_ruler_we_do_not_have(self) -> None:
+        """码表外的语言没有尺子可拿：一律放过，不拿没校对过的标准去拦别人。"""
+        self.vl.replies = [_OK_REGIONS]
+        env = (await self._regions(await self._upload(), "yue")).json()
+        self.assertTrue(env["ok"], env)
+        self.assertEqual(self.vl.n, 1, "表外码不该因为「文字系统不合」多烧两遍")
 
 
 class RegionPixelBoxTest(_RegionBase):

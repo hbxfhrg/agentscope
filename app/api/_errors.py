@@ -58,28 +58,111 @@ _PARSE_TEXT = {"float_parsing": "数字", "int_parsing": "整数"}
 _KIND_TEXT = {str: "文本", int: "数字", float: "数字", bool: "true/false",
               list: "数组", dict: "对象", type(None): "空"}
 
+_KIND_EN = {str: "text", int: "a number", float: "a number", bool: "true/false",
+            list: "an array", dict: "an object", type(None): "null"}
 
-def _kind(value: object) -> str:
-    return _KIND_TEXT.get(type(value), type(value).__name__)
+#: 入参没写对这一层以前只有中文：`lang=en` 时业务屏（复述句、追问句、note）都是英文，
+#: 唯独 HTTP 400 那句仍是中文 —— 英文客户读到的是「英文屏 + 中文报错」。
+#: 为什么做成常量表而不是把中文那句交给模型翻一次：**错误路径不该花钱**，
+#: 而模型翻的句子会漂，同一类错在两次请求里长得不一样，对方没法照着写分支。
+#: 表里没有的 type 仍回中文那句（新加一条自定义校验不需要回来补这张表，
+#: 但稿子里要写清「没补的那几条在英文屏仍是中文」）。
+_EN = {
+    "prefix": "Invalid input: ",
+    "sep": "; ",
+    "missing": "Missing required field {name}",
+    "too_long": "Field {name} is longer than the {limit}-character limit (this one: {used})",
+    "empty": "Field {name} must not be empty",
+    "too_short": "Field {name} is too short (at least {low} characters)",
+    "list_too_short": "Field {name} has too few items ({need} expected, this one: {actual})",
+    "list_too_long": "Field {name} has too many items (at most {limit}, this one: {actual})",
+    "range_ge": "must not be less than",
+    "range_le": "must not be greater than",
+    "range": "Field {name} is out of range ({word} {bound}, this one: {raw})",
+    "pattern": "Field {name} must be one of: {choices} (this one: {raw})",
+    "format": "Field {name} is not in the agreed format (this one: {raw})",
+    "parse": "Field {name} must be {want}; the value sent could not be read as one (this one: {raw})",
+    "type": "Field {name} has the wrong type: expected {want}, this one is {got}",
+    "custom": "Field {name} is not in the agreed format ({msg})",
+}
+
+#: 自定义校验（PydanticCustomError）那 12 条的英文写法，按 type 取，槽位来自同一条 ctx。
+_CUSTOM_EN = {
+    "clock_format": "time must be 24-hour HH:MM (e.g. 22:00, 08:00), two digits for hour "
+                    "and minute; this one: {value}. For a window past midnight write "
+                    "start > end, e.g. 22:00~08:00",
+    "bbox_shape": "regions[].bbox must be [x1, y1, x2, y2] with x1 < x2 and y1 < y2, each "
+                  "value between 0 and 1 (normalised to the whole frame, origin at the top "
+                  "left); this one: {value}",
+    "rule_region_blank": "regions must not contain an empty area name (use a name from "
+                         "config.regions, or leave the whole field out)",
+    "event_shape": "{field} contains labels that cannot be compared: {bad}. An event label "
+                   "is a short phrase - at most {lim} characters for CJK, {words} words for "
+                   "other scripts (e.g. \"person entering\"); it is not limited to a fixed list",
+    "rule_limit": "config.{field} accepts at most {lim} rules per request (this one: {n} "
+                  "after de-duplication). We neither drop the extra ones nor apply only the "
+                  "first {lim} - send the rest in another request, or merge them on your side",
+    "rule_list": "config.{field} must be an array; this one is {got}",
+    "rule_shape": "config.{field}[{i}] must be either a string or an object with a label "
+                  "(e.g. {\"label\": \"person appearing\", \"regions\": [area name]}); "
+                  "this item is {got}",
+    "rule_region_unknown": "\"{name}\" in config.{field}[{i}].regions is not one of the "
+                           "areas in config.regions; use a name that was actually drawn, or "
+                           "drop regions (then the rule covers the whole frame)",
+    "watch_shape": "each watch_objects item is a short phrase - at most {c} characters for "
+                   "CJK and {w} words for other scripts, not a whole sentence (use "
+                   "focus_events for events)",
+    "watch_limit": "watch_objects accepts at most {lim} items per request (this one: {n} "
+                   "after de-duplication)",
+    "region_too_long": "config.region is a hint appended to the prompt, at most {lim} "
+                       "characters (this one: {n}); to describe geometry use regions",
+    "region_limit": "regions accepts at most {lim} areas (this one: {n}). It is the same "
+                    "limit the candidate-area endpoint uses; areas beyond it are not read",
+}
+
+#: pydantic 的类型名 → 英文说法（与 _TYPE_TEXT 同一批，漏一条就会在英文报文里冒出一句中文）
+_TYPE_EN = {
+    "string_type": "text", "list_type": "an array",
+    "dict_type": "an object (key/value), not text or an array",
+    "model_type": "an object (key/value), not text or an array",
+    "model_attributes_type": "an object (key/value), not text or an array",
+    "int_type": "an integer", "float_type": "a number", "bool_type": "true / false",
+}
+_PARSE_EN = {"float_parsing": "a number", "int_parsing": "an integer"}
 
 
-def _field(err: dict) -> str:
+def _kind(value: object, en: bool = False) -> str:
+    return (_KIND_EN if en else _KIND_TEXT).get(type(value), type(value).__name__)
+
+
+def _field(err: dict, en: bool = False) -> str:
     """``loc`` 去掉框架放的前缀（body/query/path/header），拼成调用方看得懂的名字。"""
     parts = [str(x) for x in (err.get("loc") or ()) if x not in ("body", "query", "path", "header")]
-    return ".".join(parts) or "请求"
+    return ".".join(parts) or ("request" if en else "请求")
 
 
-def _describe(err: dict) -> str:
-    name = _field(err)
+def _en(key: str, **kw) -> str:
+    """英文那一份只在 ``lang`` 判成英文时才取；取不到槽位值就把那一格留空，不报半句错。"""
+    try:
+        return _EN[key].format(**kw)
+    except KeyError:
+        return _EN[key]
+
+
+def _describe(err: dict, en: bool = False) -> str:
+    name = _field(err, en)
     t = err.get("type")
     ctx = err.get("ctx") or {}
     raw = err.get("input")
     if t == _MISSING or str(err.get("msg", "")).lower().startswith("field required"):
-        return f"缺少必要字段 {name}"
+        return _en("missing", name=name) if en else f"缺少必要字段 {name}"
     if t == _TOO_LONG:
         # 框架那句是英文的 "String should have at most 200 characters"，直接抄进对客
         # 句子会让中文报文里冒出一句英文；上限和本次字数都报出来，改的人不用再数一遍。
         limit = ctx.get("max_length")
+        if en:
+            return _en("too_long", name=name, limit=limit,
+                       used=f"{len(raw)} characters" if isinstance(raw, str) else "n/a")
         used = f"（本次 {len(raw)} 字）" if isinstance(raw, str) else ""
         return f"字段 {name} 超过 {limit} 字上限{used}"
     if t == _TOO_SHORT:
@@ -87,17 +170,31 @@ def _describe(err: dict) -> str:
         # 「必填格给了空串」用到（message、image_url 都只设 min_length=1），所以说人话：
         # 空串不是「短」，是根本没填 —— 报成「至少 1 个字符」对方会以为自己填了但不够长。
         low = ctx.get("min_length") or 1
-        if low <= 1 and not (isinstance(raw, str) and raw.strip()):
+        blank = not (isinstance(raw, str) and raw.strip())
+        if en:
+            return _en("empty", name=name) if (low <= 1 and blank) \
+                else _en("too_short", name=name, low=low)
+        if low <= 1 and blank:
             return f"字段 {name} 不能为空"
         return f"字段 {name} 太短（至少 {low} 字）"
     if t == "too_short" and ctx.get("field_type") == "List":
         # bbox 只给了 3 个数这一类：框架那句是 "List should have at least 4 items …"。
         # 把「要几个、本次几个」都写出来，改的人不用回头数。
+        if en:
+            return _en("list_too_short", name=name, need=ctx.get("min_length"),
+                       actual=ctx.get("actual_length"))
         return f"字段 {name} 个数不够（要 {ctx.get('min_length')} 个，本次 {ctx.get('actual_length')} 个）"
     if t == "too_long" and ctx.get("field_type") == "List":
+        if en:
+            return _en("list_too_long", name=name, limit=ctx.get("max_length"),
+                       actual=len(raw or []))
         return f"字段 {name} 个数超了（上限 {ctx.get('max_length')} 个，本次 {len(raw or [])} 个）"
     if t in ("greater_than", "greater_than_equal", "less_than", "less_than_equal"):
         bound = ctx.get("ge", ctx.get("gt", ctx.get("le", ctx.get("lt"))))
+        if en:
+            return _en("range", name=name,
+                       word=_en("range_ge" if t.startswith("greater") else "range_le"),
+                       bound=bound, raw=raw)
         word = "不能小于" if t.startswith("greater") else "不能大于"
         return f"字段 {name} 超出范围（{word} {bound}，本次 {raw}）"
     if t == "string_pattern_mismatch":
@@ -111,26 +208,72 @@ def _describe(err: dict) -> str:
             inner = inner.replace(mark, "")
         choices = [c.strip() for c in inner.split("|")
                    if c.strip() and c.isascii() and c.isalnum()]
+        if en:
+            return (_en("pattern", name=name, choices=" / ".join(choices), raw=repr(raw))
+                    if choices else _en("format", name=name, raw=repr(raw)))
         if choices:
             return f"字段 {name} 只能填 {' / '.join(choices)}（本次 {raw!r}）"
         return f"字段 {name} 的写法不合约定（本次 {raw!r}）"
     if t in _PARSE_TEXT:
+        if en:
+            return _en("parse", name=name, want=_PARSE_EN[t], raw=repr(raw))
         return f"字段 {name} 要的是{_PARSE_TEXT[t]}，本次给的值读不成{_PARSE_TEXT[t]}（{raw!r}）"
     if t in _TYPE_TEXT:
+        if en:
+            return _en("type", name=name, want=_TYPE_EN[t], got=_kind(raw, en=True))
         return f"字段 {name} 类型不对：这一格要的是{_TYPE_TEXT[t]}，本次给的是{_kind(raw)}"
     # 走到这里的是**我方自定义校验**（PydanticCustomError）：它的 msg 本来就是写给客户看的中文，
     # 里面带着那条规则本身（时段要 HH:MM、框要 x1<x2 且 y1<y2、区域提示不超 200 字…）。
     # 这句兜底不能把 msg 换成「本次给的是什么类型」—— 那等于把规则删了，只留下类型。
     # 判据用「有没有中文」而不是列类型名：新加一条自定义校验不需要回来改这里。
+    # lang=en 时先按 type 取那份英文写法（_CUSTOM_EN）；表里没有的就仍回中文那句 ——
+    # 半句英文夹中文比整句中文更难读，但编一句没人写过的英文是拔高。
     msg = str(err.get("msg") or "")
+    if en:
+        twin = _CUSTOM_EN.get(str(t))
+        if twin:
+            try:
+                msg = twin.format(**ctx)
+            except KeyError:
+                pass       # 槽位对不上就照原文发出去，不报半句拼坏的英文
+        return _en("custom", name=name, msg=msg)
     if any("\u4e00" <= ch <= "\u9fff" for ch in msg):
         return f"字段 {name} 不合约定（{msg}）"
     return f"字段 {name} 不合约定（本次给的是{_kind(raw)}）"
 
 
+def _wants_english(body: object) -> bool:
+    """这一条 400 该不该用英文说：与业务屏同一把尺子 —— 先看 ``lang`` 那一格，
+    没带就看这句话本身写的是什么文字（宏视不传 lang 是常态）。
+
+    报文本身没解析成功、``body`` 是空的或不是对象时回中文 —— 那种情况下连对方想说什么
+    都读不出来，不该猜语言。
+    """
+    if not isinstance(body, dict):
+        return False
+    from common import alarm_core as core
+
+    raw = str(body.get("lang") or "").strip()
+    if raw:
+        return core.base_lang(core.lang_of(raw)) == "en"
+    msg = body.get("message")
+    return isinstance(msg, str) and core.base_lang(core.lang_of_text(msg)) == "en"
+
+
 def envelope(exc: RequestValidationError) -> dict:
-    """校验异常 → 失败信封。多条一次说全，不挑一条报。"""
-    items = [_describe(e) for e in (exc.errors() or [])]
+    """校验异常 → 失败信封。多条一次说全，不挑一条报。
+
+    语言按这一条请求自己说（``_wants_english``）：不带 ``lang`` 时逐字节是今天那份中文，
+    ``code`` 与状态码任何情况下都不动。
+    """
+    en = _wants_english(getattr(exc, "body", None))
+    items = [_describe(e, en) for e in (exc.errors() or [])]
+    if en:
+        # 码前缀照旧要带：``fail_envelope`` 是从「CODE: 文案」里拆 code 的，
+        # 少了这一截英文报文的 ``code`` 就成了 null —— 语言只换给人看的那一半。
+        return ec.fail_envelope(
+            f"{ec.FIELD_MISSING}: " + _EN["prefix"] + _EN["sep"].join(dict.fromkeys(items)),
+            valuetype="json")
     return ec.fail_envelope(
         f"{ec.FIELD_MISSING}: 入参不符合约定：" + "；".join(dict.fromkeys(items)),
         valuetype="json",

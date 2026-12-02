@@ -193,6 +193,29 @@ def clean_events(values) -> tuple[list[str], list[str]]:
     return kept[:EVENT_MAX_COUNT], bad
 
 
+def rule_shape_check(values) -> tuple[list[str], list[str], int]:
+    """和 :func:`clean_events` 同一趟清洗，多回一个**截断之前**的条数。
+
+    为什么单开一个函数而不是改 :func:`clean_events` 的返回：那一格在模型输出清洗、语料回归
+    等好几条路上都在用「截断后那份」，语义是对的（我方自己抽出来多了就截）。要判「客户是不是
+    超了」的只有入参闸门那一处，它需要的是去重后的原始条数 —— 12-02 实测就是这个差别：
+    ``watch_objects`` 拿截断后的 ``len`` 比上限，那条 ``watch_limit`` 分支永远走不到，
+    超条数报成了「写法不合约定」；``focus_events`` 更干脆，21 项回 200 静默丢一条。
+    """
+    kept: list[str] = []
+    bad: list[str] = []
+    for raw in values or []:
+        s = norm_label(raw)
+        if s:
+            if s not in kept:
+                kept.append(s)
+        else:
+            item = raw if isinstance(raw, str) else repr(raw)
+            if item not in bad:
+                bad.append(item)
+    return kept[:EVENT_MAX_COUNT], bad, len(kept)
+
+
 #: 接口 ``lang`` 的白名单：**码表按宏视那份 24 个语言码来**（他们的系统里就是 cn/cht/ita/kd，
 #: 不是 ISO 的 zh/zh-TW/it/da），值 = 写进提示词时对那种语言的人话称呼。
 #: 这一串要拼进模型正文，所以只收这里的键 —— 放调用方原文进去就是提示词注入。
@@ -471,6 +494,13 @@ REASON_TEXTS = {
     "count_short": {
         "zh": "；「{label}」这条要{mode}{need}个，画面里可见 {seen} 个，没达到",
         "en": "; \"{label}\" needs {mode} {need}, this frame shows {seen}, so it is not matched",
+    },
+    # 12-02 他拍的 C：模型漏给 count 那一格时**不压**，但要把「这次没核到个数」说出来 ——
+    # 不说就等于我方悄悄退回了「只判有没有」，客户还以为自己配的阈值在生效。
+    "count_unverified": {
+        "zh": "；「{labels}」写了数量，但这一帧没核到个数，这次按有没有出现判的",
+        "en": "; \"{labels}\" mentions a count, but the number could not be verified in this "
+             "frame, so it was matched on presence only",
     },
     "not_matched": {
         "zh": "未命中任何重点关注事件",
@@ -2691,7 +2721,7 @@ def _clean_count(raw: Any) -> dict | None:
     """``rule_hits[].count`` 那份「这一类要几个」：形状不合就当没给。
 
     这一格必须跟着清洗活下来 —— 12-02 第一版把它在 :func:`_clean_rule_hits` 里重建掉了，
-    于是 ``_count_shortfall`` 在生产链路上一次都没拿到过依据，测线抓出来的正是这个。
+    于是 ``_count_check`` 在生产链路上一次都没拿到过依据，测线抓出来的正是这个。
     类别只认那八个 ``base``（值域锁死，与 :func:`target_base_of` 同一把尺子），
     个数要正整数，模式只认「超过 / 至少」；「恰好等于」那一类在配置侧就拒了，这里不收。
     """
@@ -3319,61 +3349,83 @@ def _basis_suffix(words: list[str], basis: dict[str, str], lang: str = "") -> st
     return f"（依据：{'、'.join(extra)}；单帧只判到画面里有没有该主体，动作本身不参与命中）"
 
 
-def _count_shortfall(ans: dict, targets: list) -> tuple[int, int, str] | None:
-    """模型说命中、但规则写法里的数量没达到时，回 ``(可见个数, 要求个数, 模式)``；达标回 ``None``。
+#: 写法里「带了一个数」的形状判据：数字配量词，或「超过/至少/以上」配数字。
+#: 只判形状（这句里有没有一个数），不判语义（那数说的是人数、画面序号还是时长）——
+#: 语义那一层归模型给的 ``count``，这里只决定「这次没核到个数」那句要不要说。
+_COUNT_HINT_RE = re.compile(
+    r"(?:超过|多于|大于|至少|最少|不少于|以上)\s*[0-9〇一二两三四五六七八九十]+"
+    r"|[0-9〇一二两三四五六七八九十]+\s*(?:个|辆|只|位|台|头|人)")
 
-    为什么必须有这一刀：12-02 放开「至少 N 个」之后真链路量了一张街景十次 —— 十次里有 6 次
-    画面只数到 2~3 个人，模型照样回「超过3个人出现 命中」。正文里那句「按可见个数判」压不住
-    算术，这与 11-24 那条教训同一形状：**语义交给模型判，依据由代码校验**。
-    所以这里不重做语义判断 —— 「这条规则说的是哪一类、要几个」是模型给的
-    （``rule_hits[].count``），代码只按它已经逐目标标好的 ``base`` 数个数、比大小。
+
+def _count_check(ans: dict, targets: list) -> tuple[str, tuple[int, int, str] | None]:
+    """这一条带数量的规则，代码核出来是什么结论。
+
+    ``("ok", None)`` 达标；``("short", (可见, 要求, 模式))`` 没达标，这条不算命中；
+    ``("unverified", None)`` —— **写法里明明有个数，模型却没给 ``count``**：这条照命中发出去，
+    但要说清「数量这一层这次没核到」。为什么不压：漏答时我方手里只剩「有个数」这一条线索，
+    去解析它就得分清那是人数、画面序号还是时长，解析错一次就是**客户配了却不报**，
+    比阈值差一个更难看，而且屏上看不出任何异样。12-02 实测 22 次里 0 次漏答，
+    但这个口子不能靠运气守着。
+
+    为什么必须有这一刀：放开「至少 N 个」之后真链路量了一张街景十次 —— 六次画面只数到
+    2~3 个人，模型照样回「超过3个人出现 命中」。正文里那句「按可见个数判」压不住算术，
+    这与 11-24 那条教训同一形状：**语义交给模型判，依据由代码校验**。
+    「这条规则说的是哪一类、要几个」是模型给的（``rule_hits[].count``），
+    代码只按它已经逐目标标好的 ``base`` 数个数、比大小。
     """
     want = ans.get("count") if isinstance(ans.get("count"), dict) else None
-    if not want or not targets:
-        return None
+    if want is None:
+        return ("unverified", None) if _COUNT_HINT_RE.search(str(ans.get("rule") or "")) \
+            else ("ok", None)
+    if not targets:
+        return "ok", None
     base = str(want.get("base") or "").strip()
     if base not in TARGET_BASE:
-        return None                    # 类别说不出就不压：宁可不压，也不替客户猜
+        return "ok", None                  # 类别说不出就不压：宁可不压，也不替客户猜
     try:
-        need = int(want.get("need"))   # type: ignore[arg-type]
+        need = int(want.get("need"))       # type: ignore[arg-type]
     except (TypeError, ValueError):
-        return None
+        return "ok", None
     if need <= 0:
-        return None
+        return "ok", None
     seen = sum(1 for t in targets if str(t.get("base") or "").strip() == base)
     mode = "超过" if str(want.get("mode") or "").strip() == "超过" else "至少"
     if (seen > need) if mode == "超过" else (seen >= need):
-        return None
-    return seen, need, mode
+        return "ok", None
+    return "short", (seen, need, mode)
 
 
 def _hit_rules(cfg_words: list[str], detected: list[str],
                answered: dict[str, dict], targets: list | None = None,
-               ) -> tuple[list[str], dict[str, str], dict[str, tuple[int, int, str]]]:
+               ) -> tuple[list[str], dict[str, str], dict[str, tuple[int, int, str]], list[str]]:
     """一条规则一条结论：模型答过的按模型，没答过的退回字符串比对。
 
-    返回 ``(命中的规则原话, 规则 -> 依据标签, 规则 -> 数量没达标的账)``。依据只在「命中的原话
-    与依据不是同一个词」时才需要往归因里写，所以原样带出去，由调用方决定怎么说；
-    第三份是带数量的规则被代码压掉的那几条（客户要看得见「为什么没报」）。
+    返回四份：``(命中的规则原话, 规则 -> 依据标签, 规则 -> 数量没达标的账, 数量没核到的规则)``。
+    依据只在「命中的原话与依据不是同一个词」时才需要往归因里写，所以原样带出去，由调用方
+    决定怎么说；第三份是被代码压掉的那几条（客户要看得见「为什么没报」）；
+    第四份是照发了但数量没核到的那几条。
     """
     hit: list[str] = []
     basis: dict[str, str] = {}
     short: dict[str, tuple[int, int, str]] = {}
+    unverified: list[str] = []
     for word in cfg_words:
         got = answered.get(word)
         if got is not None:
             if got["hit"]:
-                miss = _count_shortfall(got, targets or [])
-                if miss:
-                    short[word] = miss
+                state, miss = _count_check(got, targets or [])
+                if state == "short":
+                    short[word] = miss                     # type: ignore[assignment]
                     continue
+                if state == "unverified":
+                    unverified.append(word)
                 hit.append(word)
                 basis[word] = got.get("basis") or word
         elif word in detected:
             # 模型这条没答（漏写、kind 填错、整格没给）：按老判据算，别让它白丢一次命中。
             hit.append(word)
             basis[word] = word
-    return hit, basis, short
+    return hit, basis, short, unverified
 
 
 def bound_blocks(draft: dict) -> list[str]:
@@ -3632,10 +3684,10 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     for kind in ("focus", "mute"):
         answered[kind] = {h["rule"]: h for h in (perception.get("rule_hits") or [])
                           if h.get("kind") == kind}
-    focus_hit, focus_basis, focus_short = _hit_rules(focus_cfg, detected,
-                                                     answered["focus"], targets)
-    mute_hit, mute_basis, _mute_short = _hit_rules(mute_cfg, detected,
-                                                   answered["mute"], targets)
+    focus_hit, focus_basis, focus_short, focus_unverified = _hit_rules(
+        focus_cfg, detected, answered["focus"], targets)
+    mute_hit, mute_basis, _mute_short, _mute_unverified = _hit_rules(
+        mute_cfg, detected, answered["mute"], targets)
     tir = in_time_range(captured_at, cfg.get("time_range"), tz)
     # 关键词要拿**归一前**的原始列表去认：起雾、反光这些写法千奇百怪（「镜头起雾」「有雾」），
     # 归一/过滤后再猜等于永远猜不中，宏视直传的「镜头起雾」会被静默丢掉。
@@ -3660,6 +3712,10 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
         suggest = True
         reason = (reason_text("focus_hit", lang, labels=lsep.join(focus_hit))
                   + _basis_suffix(focus_hit, focus_basis, lang))
+        if focus_unverified:
+            # 照发了，但这一条的数量这次没核到 —— 不说就等于我方悄悄退回了「只判有没有」
+            reason += reason_text("count_unverified", lang,
+                                  labels=lsep.join(focus_unverified))
         if mute_hit:
             reason += reason_text("sep_mute", lang) + mute_text
         if tir is False:

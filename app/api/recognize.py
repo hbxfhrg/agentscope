@@ -158,7 +158,7 @@ def _rules_with_shape(raw: list, field: str) -> list:
     pairs = [(item, []) if not isinstance(item, RuleEvent) else (item.label, item.regions)
              for item in (raw or [])]
     labels = [lab for lab, _ in pairs]
-    kept, bad = core.clean_events(labels)
+    kept, bad, n = core.rule_shape_check(labels)
     if bad:
         raise PydanticCustomError(
             "event_shape",
@@ -168,6 +168,16 @@ def _rules_with_shape(raw: list, field: str) -> list:
             {"bad": "、".join(repr(b) for b in bad),
              "lim": core.EVENT_LABEL_MAX_CHARS,
              "words": core.EVENT_LABEL_MAX_WORDS})
+    # 条数超上限以前是**静默截断**（21 项回 200、最后一条悄悄没了）。同一份入参里
+    # regions 超 8 块、盯查对象超上限都是当场拒，三种超限两种硬拒一种静默，客户无从知道
+    # 少了一条规则。现在三处同一把尺子：超出即拒，句子里点出「要几条、本次几条」。
+    if n > core.EVENT_MAX_COUNT:
+        raise PydanticCustomError(
+            "rule_limit",
+            f"config.{field} 一次最多 {{lim}} 条（本次去重后 {{n}} 条）。"
+            f"多出来的几条我们不会替你丢掉，也不会只配上前 {{lim}} 条 —— "
+            "要更多条请分几次推送，或在你们那一侧合并",
+            {"field": field, "lim": core.EVENT_MAX_COUNT, "n": n})
     scope = {lab: regs for lab, regs in pairs if lab and regs}
     out: list = []
     for lab in kept:
@@ -299,19 +309,21 @@ class AlarmConfig(BaseModel):
 
         为什么不静默截断：这一格的用途是「没出现就是没认出来」，悄悄丢掉最后几条会让人
         把「没问」读成「画面里没有」。
+        这里以前拿**截断后**的 ``len(kept)`` 比上限，那条 ``watch_limit`` 分支永远走不到 ——
+        12-02 实测 25 样报的是「写法不合约定」，客户会去改写法而不是删条数。
         """
-        kept = core.dedupe_labels(v)
-        if len(kept) < len([str(x or "").strip() for x in v if str(x or "").strip()]):
+        kept, bad, n = core.rule_shape_check(v)
+        if bad:
             raise PydanticCustomError(
                 "watch_shape",
                 "watch_objects 每一项是一个对象的说法：汉字不超过 {c} 个字、其他文字不超过 "
                 "{w} 个词，且不能是整句话（要关注的事件请用 focus_events）",
                 {"c": core.EVENT_LABEL_MAX_CHARS, "w": core.EVENT_LABEL_MAX_WORDS})
-        if len(kept) > core.EVENT_MAX_COUNT:
+        if n > core.EVENT_MAX_COUNT:
             raise PydanticCustomError(
                 "watch_limit",
-                "watch_objects 一次最多点 {lim} 样（本次 {n} 样）",
-                {"lim": core.EVENT_MAX_COUNT, "n": len(kept)})
+                "watch_objects 一次最多点 {lim} 样（本次去重后 {n} 样）",
+                {"lim": core.EVENT_MAX_COUNT, "n": n})
         return kept
 
     @field_validator("region", mode="before")

@@ -2006,6 +2006,25 @@ class RuleHitJudgmentTest(_AlarmBase):
              "count": {"base": "行人", "need": 3, "mode": "超过"}}])
         self.assertEqual(d["focus_hit"], ["超过3个人出现"])
 
+    async def test_a_missing_count_is_said_out_loud(self) -> None:
+        """模型漏答 count 那一格时**不压**，但归因要说清「这次没核到个数」。
+
+        为什么不压：漏答时我方手里只剩「写法里有个数」这一条线索，去解析它就得分清那是
+        人数、画面序号还是时长，解析错一次就是**客户配了却不报**，比阈值差一个更难看。
+        但悄悄退回「只判有没有」也不能接受 —— 客户以为自己配的阈值在生效。
+        12-02 他拍的 C：照发，把这一跳说出来。
+        """
+        d = await self._counted(["超过3个人出现"], 2)      # 只有一条不带 count 的回包
+        self.assertEqual(d["focus_hit"], ["超过3个人出现"], "漏答不压：宁可不压也不凭空不报")
+        self.assertTrue(d["suggest_alarm"])
+        self.assertIn("没核到个数", d["business_reason"], "这一跳必须让客户看得见")
+
+    async def test_a_rule_without_a_number_says_nothing_about_counts(self) -> None:
+        """写法里本来就没数，就不许冒出那句「没核到个数」——那是给阈值规则准备的。"""
+        d = await self._counted(["人员出现"], 2)
+        self.assertEqual(d["focus_hit"], ["人员出现"])
+        self.assertNotIn("没核到个数", d["business_reason"])
+
     async def test_explicit_denial_is_not_overridden_by_string_match(self) -> None:
         """模型明确判「不成立」的那条，不能因为清洗后表里还有项就退回字符串比对。
 
@@ -2304,6 +2323,79 @@ class ConfigGateTest(_AlarmBase):
             "config": {"regions": full + [{"name": "多一块", "bbox": box}]}})
         self.assertEqual(over.status_code, 400, over.text)
         self.assertIn("regions", over.json()["error"])
+
+    async def test_more_than_twenty_rules_is_refused_instead_of_quietly_cut(self) -> None:
+        """一条规则里超 20 项：当场拒，不再静默截断。
+
+        12-02 之前是 21 项回 200、只留前 20 项、不带提示；而同一份入参里 regions 超 8 块
+        和盯查对象超上限都是 400。三种超限两种硬拒一种静默，客户无从知道自己少配了一条规则。
+        反向那条同样要紧：正好 20 项必须照收，别把闸门改成 19。
+        """
+        vl = self.script_vl(_perception_json(detected_events=["人员出现"]))
+        over = await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate20.jpg", "event_id": "ev-gate-21",
+            "config": {"focus_events": [f"目标{i}出现" for i in range(21)]}})
+        self.assertEqual(over.status_code, 400, over.text[:200])
+        self.assertEqual(over.json()["code"], ec.FIELD_MISSING)
+        self.assertIn("20", str(over.json()["error"]))
+        self.assertNotIn("{", str(over.json()["error"]),
+                         "槽位没填上就把花括号发给客户了 —— 这句是给人照着改的，不是模板")
+        self.assertEqual(vl.n, 0, "超条数在登记前就该拦下，一次模型都不许打")
+
+        fit = await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate20.jpg", "event_id": "ev-gate-20",
+            "config": {"focus_events": [f"目标{i}出现" for i in range(20)]}})
+        self.assertEqual(fit.status_code, 200, f"正好 20 项该收：{fit.text[:160]}")
+
+    async def test_watch_objects_over_the_limit_names_the_count_not_the_shape(self) -> None:
+        """盯查对象超上限要报「条数超了」，不能报「写法不合约定」。
+
+        这一条是量出来的：以前 ``watch_limit`` 那支拿的是**截断之后**的条数比上限，
+        永远走不到 —— 25 样报的是「汉字不超过 12 个字」，客户会去改写法而不是删条数。
+        """
+        self.script_vl(_perception_json())
+        resp = await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/gate22.jpg", "event_id": "ev-gate-watch",
+            "config": {"focus_events": ["人员出现"],
+                       "watch_objects": [f"对象{i}" for i in range(25)]}})
+        self.assertEqual(resp.status_code, 400, resp.text[:200])
+        err = str(resp.json()["error"])
+        self.assertIn("watch_objects 一次最多点 20 样", err, err)
+        self.assertNotIn("汉字不超过", err, "报错了方向：这条超的是条数，不是写法")
+
+    async def test_the_400_sentence_follows_the_request_language(self) -> None:
+        """入参写错那一句跟着 ``lang`` 走：英文屏不该夹一句中文报错。
+
+        三条一起钉，缺一条就是半吊子：**不带 lang 时逐字节是今天那句中文**（老调用方
+        一行不用改）、``lang=en`` 时是英文那句、而 ``code`` / 状态码 / 信封键集两种语言下
+        完全一样 —— 语言只是给人看的那一半，分支条件从来不是文案。
+        表里没有的自定义校验仍回中文那句：编一句没人校对过的英文是拔高。
+        """
+        self.script_vl(_perception_json())
+        body = {"image_url": "http://img/gate23.jpg", "event_id": "ev-gate-lang",
+                "config": {"focus_events": ["人员出现"],
+                           "time_range": {"start": "25:00", "end": "08:00"}}}
+        zh = (await self.client.post("/api/ai/recognize", json=body)).json()
+        self.assertEqual(zh["error"][:8], "入参不符合约定：", zh["error"])
+        self.assertIn("不合约定", zh["error"])
+
+        en_body = dict(body, event_id="ev-gate-lang-en", lang="en")
+        en = (await self.client.post("/api/ai/recognize", json=en_body)).json()
+        self.assertEqual(en["error"][:15], "Invalid input: ", en["error"])
+        self.assertNotIn("字段", en["error"], "英文报文里不许冒出一句中文")
+        self.assertIn("HH:MM", en["error"], "规则本身要说清，不能只剩「类型不对」")
+
+        # 同一类错在两种语言下：码、状态码、信封键集一个字都不能差
+        self.assertEqual(zh["code"], en["code"])
+        self.assertEqual(set(zh), set(en))
+
+        # 英文句子没带 lang：与业务屏同一把尺子，看这句话本身写的是什么文字。
+        # 这里用「超 200 字」那一种错，是因为它两种语言都要报同一句话（message 本身是合法的）。
+        long_en = {"message": "alert me when a person enters the shop " * 8,
+                   "session_id": "sess-lang-text"}
+        got = (await self.client.post("/api/ai/intent", json=long_en)).json()
+        self.assertIn("Invalid input: ", str(got.get("error") or ""), got.get("error"))
+        self.assertNotIn("字段", str(got.get("error") or ""))
 
     async def test_region_hint_is_capped_because_it_reaches_the_prompt(self) -> None:
         """``region`` 那句提示整段进视觉提示词，字数上限必须在接口上，不能只在文档里。

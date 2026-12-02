@@ -1952,6 +1952,60 @@ class RuleHitJudgmentTest(_AlarmBase):
         self.assertNotIn("rule_hits", q)
         self.assertEqual(len(q), 17, sorted(q))
 
+    async def _counted(self, focus, n_people, hits_extra=None, targets_extra=None):
+        """一张「数得清」的回包：n_people 个 base=人 的目标 + 模型给的 count 那格。"""
+        tg = [{"label": f"人{i}", "base": "人", "bbox": [0.05 * i, 0.1, 0.05 * i + 0.05, 0.5]}
+              for i in range(n_people)]
+        tg += targets_extra or []
+        # 同一条规则只能答一次：清洗按先到那条收，给两遍会把带 count 的那遍丢掉
+        hits = hits_extra or [{"rule": focus[0], "kind": "focus", "hit": True,
+                               "basis": "人员出现"}]
+        self.script_vl(_perception_json(detected_events=["人员出现"], targets=tg,
+                                        rule_hits=hits))
+        body = self.body_of(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img.invalid/x.jpg", "event_id": "cnt-" + focus[0],
+            "captured_at": "2026-12-02T10:00:00+08:00",
+            "config": {"focus_events": focus}}))
+        self.assertTrue(body["ok"], body.get("error"))
+        return body["data"]
+
+    async def test_a_count_rule_below_the_threshold_is_not_matched(self) -> None:
+        """客户配的是「超过3个人」，画面只数到 2 个 —— 不能报，而且要说清为什么没报。
+
+        12-02 放开「至少 N 个」这一层之后真链路量了一张街景十次：六次画面只有 2~3 个人，
+        模型照样回「命中」。**语义交给模型判，算术归代码**：模型只说这条规则讲的是哪一类、
+        要几个（``rule_hits[].count``），个数由代码按它标的 ``base`` 数。
+        """
+        d = await self._counted(["超过3个人出现"], 2, hits_extra=[
+            {"rule": "超过3个人出现", "kind": "focus", "hit": True, "basis": "人员出现",
+             "count": {"base": "人", "need": 3, "mode": "超过"}}])
+        self.assertEqual(d["focus_hit"], [])
+        self.assertFalse(d["suggest_alarm"])
+        self.assertIn("画面里可见 2 个", d["business_reason"])
+        self.assertIn("没达到", d["business_reason"])
+
+    async def test_a_count_rule_that_reaches_the_threshold_is_matched(self) -> None:
+        d = await self._counted(["超过3个人出现"], 4, hits_extra=[
+            {"rule": "超过3个人出现", "kind": "focus", "hit": True, "basis": "人员出现",
+             "count": {"base": "人", "need": 3, "mode": "超过"}}])
+        self.assertEqual(d["focus_hit"], ["超过3个人出现"])
+        self.assertTrue(d["suggest_alarm"])
+
+    async def test_a_missing_count_does_not_invent_a_miss(self) -> None:
+        """模型漏给 count 那一格时**不压**：宁可照今天的行为命中，也不凭空多一条不报警。
+
+        这一条钉的是这刀的边界 —— 压错一次就是「客户配了却没报」，比阈值差一个更难看。
+        """
+        d = await self._counted(["超过3个人出现"], 2)
+        self.assertEqual(d["focus_hit"], ["超过3个人出现"])
+
+    async def test_a_class_outside_the_eight_values_is_not_guessed(self) -> None:
+        """count.base 填了八个类别之外的说法就不压 —— 认不出类别不替客户猜。"""
+        d = await self._counted(["超过3个人出现"], 2, hits_extra=[
+            {"rule": "超过3个人出现", "kind": "focus", "hit": True, "basis": "人员出现",
+             "count": {"base": "行人", "need": 3, "mode": "超过"}}])
+        self.assertEqual(d["focus_hit"], ["超过3个人出现"])
+
     async def test_explicit_denial_is_not_overridden_by_string_match(self) -> None:
         """模型明确判「不成立」的那条，不能因为清洗后表里还有项就退回字符串比对。
 

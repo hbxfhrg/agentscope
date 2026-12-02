@@ -133,8 +133,10 @@ class LangRulesTest(unittest.TestCase):
         # 2bfc2bf0c339/3713 = 12-01 那句改了指向之后的值：草稿快照里从来不带几何块（_prompt_draft
         #   整格摘掉），而 5a 却叫模型「照草稿里 regions 的 name 写」—— 真链路两句连调实测模型
         #   因此一条对象都不给，客户说的「只在那块」全程丢。改成指向正文里那份「客户圈好的块」名单
+        # 77257599fac2/3916 = 12-02 数量那一格收窄之后的值：正文里写清「至少 N 个能设、
+        #   恰好等于某个数与跨帧累计才拒」，客户那句「鱼缸区域有两只猫时提醒我」不再整族被拒
         # （与 alarm_prompts_test 的 intent.system 同一枚）
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "2bfc2bf0c339")
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "77257599fac2")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")
@@ -314,8 +316,9 @@ class RecognizeLangTest(unittest.TestCase):
         # 与 alarm_prompts_test 冻结的 perceive.system 同一枚指纹
         # （11-30 加一格 event_layers（每个事件标「规范」/「自拟」）→ 392d0ce977f4 换
         #  53d355707df2；11-27 那版是给每个目标加基础类别 base；再往前 4a1168779dfe 是
-        #  「不许输出我方内部记法」那一条）
-        self.assertEqual(hashlib.sha1(got.encode("utf-8")).hexdigest()[:12], "53d355707df2")
+        #  「不许输出我方内部记法」那一条；12-02 数量那格先加「按可见个数判」、同日改成
+        #  「个数归代码数、模型只标 base 与给 count」→ 12921072136f）
+        self.assertEqual(hashlib.sha1(got.encode("utf-8")).hexdigest()[:12], "12921072136f")
         self.assertNotIn("补充：summary", got)
 
     def test_perceive_suffix_keeps_labels_chinese(self) -> None:

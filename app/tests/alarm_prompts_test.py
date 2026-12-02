@@ -119,7 +119,12 @@ class PromptBaselineTest(_Clean):
         # 真链路两句连调实测下来一条对象都不给，客户说的「只在那块」全程丢、第二句的区域还停在
         # 第一句那块。改成指向正文里那份「客户在这张画面上圈好的块」名单（有块才注入，
         # 没块时逐字节不变）→ 3681 字变 3713。
-        "intent.system": ("2bfc2bf0c339", 3713),
+        # 12-02 数量那一格从「整族拒」改成「至少 N 能设、恰好 N 与跨帧累计仍拒」：
+        # 客户那句「鱼缸区域有两只猫时提醒我」被拒，而「人员聚集」本来就在按人数判
+        # （ALARM_CROWD_MIN），同一件事一边能设一边拒。意图正文加正向判据（+203 字，
+        # 只进配置链路），感知正文加 6b 数量判据（+244 字，进识别链路 —— 每条 +约 0.24K
+        # token 输入，落点是前缀、命中缓存后按 cached 价，12-02 在样张上量过）。
+        "intent.system": ("77257599fac2", 3916),
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),
         "time.system": ("20ce388b723b", 205),
@@ -135,7 +140,13 @@ class PromptBaselineTest(_Clean):
         # 宏视要「标准标签和大模型识别的标签从字段上分开」，判据交给模型、代码只校验那个键真在
         # detected_events 里 —— 不拿设置中心那份可编辑的常见清单自己比，那种比法会把我方一格
         # 配置变成对方的契约依赖。→ 1766 字变 1990 字、schema 308 变 365。
-        "perceive.system": ("53d355707df2", 1990),
+        # 12-02 加 6b（数量按这一类的可见个数判、写法不算数、阈值线一格内要写依据）：
+        # 「至少 N 个」这一层从「整族拒」挪到「能设」，判据得有出处，否则模型一会儿判够
+        # 一会儿判不够。→ 1990 字变 2234 字。
+        # 同日改成「个数归代码数」：正文里那句「按可见个数判」实测压不住算术（一张街景十次里
+        # 六次人数只有 2~3 却照样判「超过3个人」命中），6b 于是改成要求模型标对 base +
+        # 给 count 那格，判数在 ``_count_shortfall`` → 2234 字变 2192 字（比上一版还短了 42 字）。
+        "perceive.system": ("12921072136f", 2192),
         "perceive.schema": ("c1957ab05958", 365),
         "perceive.user.0": ("79d984b147a2", 10),
         "perceive.user.1": ("df62649d11e1", 36),
@@ -205,6 +216,29 @@ class PromptBaselineTest(_Clean):
         # 「不限于」和「逐字照抄」必须同时在场：只留前者等于回到自由写法，只留后者等于又收成值域
         self.assertIn("不限于", sys_txt)
         self.assertNotIn("供你优先对齐用", sys_txt, "这句软写法是实测落空的来源，不能留在正文里")
+
+    def test_the_count_rule_is_in_both_bodies(self) -> None:
+        """数量这一层的判据必须在两份正文里都有出处，不能只靠一份清单删掉一行。
+
+        来历是 12-02 客户那句「鱼缸区域有两只猫时提醒我」被整族拒掉，而「人员聚集」
+        本来就在按人数判（``ALARM_CROWD_MIN``）—— 同一件事一边能设一边拒。
+        钉三条：配置侧要明说「至少 N 个能设」；拒的那份只留「恰好等于某个数/跨帧累计」，
+        「超过3个人」这类说法不许再出现在拒的清单里；识别侧要有一条按这一类对象
+        的可见个数判、且写法不算数的判据。
+        """
+        intent = ac._intent_system(None, None)
+        perceive = ac._perceive_system()
+        self.assertIn("需求里带了数量不是拒绝理由", intent)
+        self.assertIn("恰好等于某个数", intent)
+        joined = "；".join(ac.unsupported_notes())
+        self.assertIn("恰好等于某个数", joined)
+        self.assertNotIn("超过3个人", joined, "「至少 N 个」不再整族拒；这句留在清单里等于两边说话")
+        # 识别侧那份判据：个数由代码数，模型只负责标类别与给 count
+        self.assertIn("个数不由你数", perceive)
+        self.assertIn("count", perceive)
+        rules = ap.body(R, P_NODE, "rule_hits_note", focus=["超过3个人出现"], mute=[])
+        self.assertIn("\"count\"", rules, "带数量的规则要给哪一类、要几个，代码才有依据可校验")
+        self.assertIn("你不要自己数", rules)
 
     def test_the_language_slots_are_filled_in_both_branches(self):
         """标签量法这两格必须真被填上：槽位没在 spec 里声明时，模型看到的是裸花括号，

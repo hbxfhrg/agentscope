@@ -88,10 +88,15 @@ SUPPORTED_SCENES = [
 #: 对象与事件一律照输出照显示。11-23 按宏视确认的清单删掉三条写错的（穿戴与外观属性、
 #: 具体动作过程、跌倒/聚集/打架这类单帧可判的姿态事件 —— 它们在清单里已经判「能」或
 #: 「有条件能·按疑似」），并把「声音」这一类补进来（此前漏在表外，靠模型自己判断）。
+#: 12-02 把数量那一格**收窄**：原来写「精确人数/车辆数与历史统计（来了几辆车、超过3个人、
+#: 帮我统计）」，把「至少 N 个」和「恰好 N 个」一起拒掉了，而聚集那条（``ALARM_CROWD_MIN``）
+#: 本来就在按人数判 —— 同一件事一边能设一边拒，客户问「超过3个人」拿回的是不支持。
+#: 现在只拒两种真做不到的：**恰好等于某个数**（单帧计数在阈值线附近会漂，12-02 实测：同一张
+#: 街景十次里「人」给出 2/3/4 三种数）与**跨帧累计统计**（我方不按事件累计）。
 UNSUPPORTED_NOTES = [
     "徘徊、逗留、尾随、离群等持续行为的过程与轨迹",
     "主观模糊表达（摸鱼、很热闹、鬼鬼祟祟）",
-    "精确人数/车辆数与历史统计（来了几辆车、超过3个人、帮我统计）",
+    "恰好等于某个数与跨帧累计统计（「正好两只」「来了几辆车」「今天一共来了几个人」）",
     "身份归属（是不是快递员、认出是谁、区分熟人与陌生人，要名单）",
     "声音与音频事件（哭声、敲门声、狗叫）",
 ]
@@ -460,6 +465,12 @@ REASON_TEXTS = {
     "window_out_clause": {
         "zh": "拍摄时间不在检测时间段内（{tr}）",
         "en": "the capture time is outside the monitored window ({tr})",
+    },
+    # 12-02 数量那一层：客户配的是「超过3个人」，这一帧只数到 2 个 —— 不写出来，
+    # 「两人经过没报」在客户眼里就是漏报，而事实是我们按他写的阈值判的。
+    "count_short": {
+        "zh": "；「{label}」这条要{mode}{need}个，画面里可见 {seen} 个，没达到",
+        "en": "; \"{label}\" needs {mode} {need}, this frame shows {seen}, so it is not matched",
     },
     "not_matched": {
         "zh": "未命中任何重点关注事件",
@@ -2668,8 +2679,35 @@ def _clean_rule_hits(raw, detected: list[str]) -> list[dict]:
         if hit and basis not in known:
             # 依据不在这一帧报告过的事件里 —— 这条命中没有事实撑着，退回不命中。
             hit, basis = False, ""
-        out.append({"rule": rule, "kind": kind, "hit": hit, "basis": basis})
+        count = _clean_count(item.get("count"))
+        row = {"rule": rule, "kind": kind, "hit": hit, "basis": basis}
+        if count:
+            row["count"] = count
+        out.append(row)
     return out
+
+
+def _clean_count(raw: Any) -> dict | None:
+    """``rule_hits[].count`` 那份「这一类要几个」：形状不合就当没给。
+
+    这一格必须跟着清洗活下来 —— 12-02 第一版把它在 :func:`_clean_rule_hits` 里重建掉了，
+    于是 ``_count_shortfall`` 在生产链路上一次都没拿到过依据，测线抓出来的正是这个。
+    类别只认那八个 ``base``（值域锁死，与 :func:`target_base_of` 同一把尺子），
+    个数要正整数，模式只认「超过 / 至少」；「恰好等于」那一类在配置侧就拒了，这里不收。
+    """
+    if not isinstance(raw, dict):
+        return None
+    base = str(raw.get("base") or "").strip()
+    if base not in TARGET_BASE:
+        return None
+    try:
+        need = int(raw.get("need"))
+    except (TypeError, ValueError):
+        return None
+    if need <= 0 or need > EVENT_MAX_COUNT * 100:      # 明显不是个阈值的就是乱填
+        return None
+    mode = str(raw.get("mode") or "").strip()
+    return {"base": base, "need": need, "mode": mode if mode in ("超过", "至少") else "至少"}
 
 
 def _clean_targets_attr(raw, allowed: set[str], n_targets: int,
@@ -3281,26 +3319,61 @@ def _basis_suffix(words: list[str], basis: dict[str, str], lang: str = "") -> st
     return f"（依据：{'、'.join(extra)}；单帧只判到画面里有没有该主体，动作本身不参与命中）"
 
 
+def _count_shortfall(ans: dict, targets: list) -> tuple[int, int, str] | None:
+    """模型说命中、但规则写法里的数量没达到时，回 ``(可见个数, 要求个数, 模式)``；达标回 ``None``。
+
+    为什么必须有这一刀：12-02 放开「至少 N 个」之后真链路量了一张街景十次 —— 十次里有 6 次
+    画面只数到 2~3 个人，模型照样回「超过3个人出现 命中」。正文里那句「按可见个数判」压不住
+    算术，这与 11-24 那条教训同一形状：**语义交给模型判，依据由代码校验**。
+    所以这里不重做语义判断 —— 「这条规则说的是哪一类、要几个」是模型给的
+    （``rule_hits[].count``），代码只按它已经逐目标标好的 ``base`` 数个数、比大小。
+    """
+    want = ans.get("count") if isinstance(ans.get("count"), dict) else None
+    if not want or not targets:
+        return None
+    base = str(want.get("base") or "").strip()
+    if base not in TARGET_BASE:
+        return None                    # 类别说不出就不压：宁可不压，也不替客户猜
+    try:
+        need = int(want.get("need"))   # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if need <= 0:
+        return None
+    seen = sum(1 for t in targets if str(t.get("base") or "").strip() == base)
+    mode = "超过" if str(want.get("mode") or "").strip() == "超过" else "至少"
+    if (seen > need) if mode == "超过" else (seen >= need):
+        return None
+    return seen, need, mode
+
+
 def _hit_rules(cfg_words: list[str], detected: list[str],
-               answered: dict[str, dict]) -> tuple[list[str], dict[str, str]]:
+               answered: dict[str, dict], targets: list | None = None,
+               ) -> tuple[list[str], dict[str, str], dict[str, tuple[int, int, str]]]:
     """一条规则一条结论：模型答过的按模型，没答过的退回字符串比对。
 
-    返回 ``(命中的规则原话, 规则 -> 依据标签)``。依据只在「命中的原话与依据不是同一个词」时
-    才需要往归因里写，所以这里原样带出去，由调用方决定怎么说。
+    返回 ``(命中的规则原话, 规则 -> 依据标签, 规则 -> 数量没达标的账)``。依据只在「命中的原话
+    与依据不是同一个词」时才需要往归因里写，所以原样带出去，由调用方决定怎么说；
+    第三份是带数量的规则被代码压掉的那几条（客户要看得见「为什么没报」）。
     """
     hit: list[str] = []
     basis: dict[str, str] = {}
+    short: dict[str, tuple[int, int, str]] = {}
     for word in cfg_words:
         got = answered.get(word)
         if got is not None:
             if got["hit"]:
+                miss = _count_shortfall(got, targets or [])
+                if miss:
+                    short[word] = miss
+                    continue
                 hit.append(word)
                 basis[word] = got.get("basis") or word
         elif word in detected:
             # 模型这条没答（漏写、kind 填错、整格没给）：按老判据算，别让它白丢一次命中。
             hit.append(word)
             basis[word] = word
-    return hit, basis
+    return hit, basis, short
 
 
 def bound_blocks(draft: dict) -> list[str]:
@@ -3559,8 +3632,10 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     for kind in ("focus", "mute"):
         answered[kind] = {h["rule"]: h for h in (perception.get("rule_hits") or [])
                           if h.get("kind") == kind}
-    focus_hit, focus_basis = _hit_rules(focus_cfg, detected, answered["focus"])
-    mute_hit, mute_basis = _hit_rules(mute_cfg, detected, answered["mute"])
+    focus_hit, focus_basis, focus_short = _hit_rules(focus_cfg, detected,
+                                                     answered["focus"], targets)
+    mute_hit, mute_basis, _mute_short = _hit_rules(mute_cfg, detected,
+                                                   answered["mute"], targets)
     tir = in_time_range(captured_at, cfg.get("time_range"), tz)
     # 关键词要拿**归一前**的原始列表去认：起雾、反光这些写法千奇百怪（「镜头起雾」「有雾」），
     # 归一/过滤后再猜等于永远猜不中，宏视直传的「镜头起雾」会被静默丢掉。
@@ -3597,6 +3672,13 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
         suggest, reason = False, mute_text
     elif focus_cfg:
         suggest, reason = False, reason_text("not_matched", lang)
+        if focus_short:
+            # 被数量压掉的每一条都要点名说清：客户配的是「超过3个人」，这一帧数到 2 个，
+            # 不说等于让他以为漏报（12-02 放开这一层之前，这种句子根本进不来）。
+            reason += "".join(
+                reason_text("count_short", lang, label=w, seen=v[0], need=v[1],
+                            mode=("多于" if v[2] == "超过" else "至少"))
+                for w, v in focus_short.items())
     else:
         suggest, reason = True, reason_text("no_focus_cfg", lang)
 

@@ -41,7 +41,7 @@
 <body><div class="wrap">
 
 <h1>AI 值守 · 接口文档</h1>
-<p class="sub">2026-12-01 版，代码口径 <code>e87904e4dc5e</code>（本机与宏视测试 ECS 都是这一枚，H5 标记 <code>2026-12-01 R24</code>）。本版整合同此前四份材料，并改掉两处口径：回包不再附排障编号，坐标只保留 <code>0~1</code> 一种尺度。<b>本文所有报文都是从测试 ECS 现打的原文</b>，未手写、未改键名。</p>
+<p class="sub">2026-12-01 版（12-02 增量：未登记语种的换语言提示进接口一的 <code>data.note</code>、四条已定案收口、成本与配额表换成在跑型号），代码口径 <code>9b595ae8812f</code>（本机与宏视测试 ECS 都是这一枚，H5 标记 <code>2026-12-01 R29</code>）。本版整合同此前四份材料，并改掉两处口径：回包不再附排障编号，坐标只保留 <code>0~1</code> 一种尺度。<b>此前那几份（11-24《两个接口现在怎么对接》、《接口与回调格式核对》、11-23 能力边界答复）只作留档，口径一律以本件为准</b>。<b>本文所有报文都是从测试 ECS 现打的原文</b>，未手写、未改键名。</p>
 
 <div class="toc">
   <div><a href="#s0">0 一共这些口（19+1）</a></div>
@@ -333,7 +333,12 @@
 </ul>
 
 <h3>2.8 外语屏</h3>
-<p>传 <code>lang</code>（如 <code>en</code>、<code>ja</code>、<code>ar</code>、<code>th</code>），<b>整屏都跟着这一门语言</b>：给客户看的话、反问句与候选、确认句、保存回执、做不到的解释。语言码用常见写法即可，最长 8 字符；写法不在我们认的表里时按 <code>cn</code> 出，不报错、也不会出半句中文半句英文，同时回包带一个 <code>note</code> 说明这一档没实测过。</p>
+<p>传 <code>lang</code>（如 <code>en</code>、<code>ja</code>、<code>ar</code>、<code>th</code>），<b>整屏都跟着这一门语言</b>：给客户看的话、反问句与候选、确认句、保存回执、做不到的解释。语言码用常见写法即可，最长 8 字符。写法分三种情况，<b>都不会报错、也不会出半句中文半句英文</b>：</p>
+<ul>
+  <li><b>表内 24 码 + 常见别名</b>（<code>zh</code>/<code>zh-cn</code>→<code>cn</code>、<code>it</code>→<code>ita</code>、<code>da</code>→<code>kd</code> 等）：按那门语言出，回包形状不变、<b>不带额外提示</b>。</li>
+  <li><b>表外但形状像语言码</b>（<code>hi</code>、<code>sw</code>、<code>my</code>、<code>yue</code>）：照样按那一门交给模型出（认不出时模型自己回英文），<b>同时在 <code>data.note</code> 里追加一句「这门语言还没正式上线、上面几句是机器改写的，建议在语言设置里换成已支持的语言」</b>——12-02 按你们清单「四.4」加的，这句也跟着整屏一起改写，不新增字段。<code>data.lang</code> 回的是我们实际按哪门出的那个码（这里就是 <code>hi</code>/<code>sw</code>），你们照抄即可。</li>
+  <li><b>畸形写法</b>（带空格、带指令味的串）：按 <code>cn</code> 出，也不带这句提示——那是 24 万条老报文的现状形状。</li>
+</ul>
 <p>三种情况是设计好的中英混排，不是漏翻（已按你们 11-27 的批注逐条收口）：</p>
 <ul>
   <li><b>候选按钮的存储值不变</b>：<code>clarify.options</code> 仍是规范值（如时段 <code>全天（每天24小时）</code>），显示用的译文在 <code>clarify.options_display</code>，<b>两栏一一对应</b>。<code>options_display</code> 为空数组 = 这一档语言的候选和存值一致（中文屏就是这个形状，见 §2.4 ①）。</li>
@@ -421,7 +426,7 @@
     <tr><td><span class="k">image_url</span></td><td><b>唯一必填</b>（空串、纯空白算没填 → 400）。单张 ≤8 MB。由<b>我方下载后转 base64 内联</b>送模型，所以内网端点（<code>oss-cn-xxx-internal</code>）也可用，前提是部署所在与 bucket 同地域。<b>有效期要够我们取图</b>：预签名 60 分钟够用。取不到就是 <code>IMAGE_UNAVAILABLE</code>（预签名过期、防盗链、跨地域内网不可达都算这一类），<b>不会报成模型调用失败，也不会静默重试</b>（§4.8）。</td></tr>
     <tr><td><span class="k">event_id</span></td><td>幂等键 + 回查键，强烈建议填。<b>同值重推拿到的是同一条任务</b>：实测重推一条已完成的任务 <b>0.1 秒</b>返回第一次那份结果（<code>data.elapsed_ms=4</code>，用量仍是第一次那笔），<b>不再打一次模型、不再计费</b>。所以<b>「重推」不是「重算」</b>——要真的重新识别这一帧（换档位、改规则再看一次），请<b>换一个新 <code>event_id</code></b>（如加 <code>:r2</code> 后缀）。<b>不填</b>则每次都是新事件（我们生成内部键），重推会重复跑一次、重复计费，所以请按你们告警流水号填。幂等跟着任务行走：终态任务保留 30 天（§10.2），期内怎么重推都是那一条。</td></tr>
     <tr><td><span class="k">device_id</span></td><td>设备号，只透传回显，不参与判定。</td></tr>
-    <tr><td><span class="k">captured_at</span></td><td>拍摄时刻，<b>带时区</b>，如 <code>2026-12-01T09:00:00+08:00</code> 或 <code>2026-12-01T01:00:00Z</code>。<b>只用来判「在不在值守时段内」</b>（§5.6），不参与识别，也不用来核对图片水印时间。</td></tr>
+    <tr><td><span class="k">captured_at</span></td><td>拍摄时刻，<b>带时区偏移</b>，如 <code>2026-12-01T09:00:00+08:00</code>。<b>只用来判「在不在值守时段内」</b>（§5.6），不参与识别，也不用来核对图片水印时间。<b>你们现在这种 ISO 8601 写法直接可用，不用加参数、不用换算</b>；我方取这条串自带的那个偏移上的钟点去比客户配的钟点，<b>不做任何时区换算</b>——所以请同一批设备用同一套偏移（带 <code>Z</code> 我们按 UTC 的钟点比，带 <code>+08:00</code> 按北京时间的钟点比）。</td></tr>
     <tr><td><span class="k">config</span></td><td>这条报警适用的那份规则，<b>请整份带上</b>，见 §4.2。不带 = 用默认（全天、无关注/勿扰、无区域），此时 <code>time_in_range</code> 回 <code>null</code>（§5.6）。</td></tr>
     <tr><td><span class="k">callback_url</span> / <span class="k">wait_secs</span></td><td>决定这次是同步还是异步，见 §4.3。</td></tr>
     <tr><td><span class="k">model_tier</span></td><td>这一次用哪一档，由你们按自己的业务定：<code>high/mid/low</code> 各对应我们这一版钉好的一档模型（出参 <code>model</code> 回实际用的那一档模型名）；<b>不传 = 用我们默认的视觉档</b>。大小写和首尾空白我们抹平（<code>"HIGH"</code> 与 <code>"high"</code> 同义），真拼错（如 <code>top</code>）才 400（§3.1 第 5 条）。<b>三档谁跑实时链路我们不做判断，也不会按档位改任何判定口径。</b></td></tr>
@@ -663,15 +668,13 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
     <tr><td><span class="k">mute_abstract</span></td><td>勾了它：<b>只改归因、不改判定</b>。真有人在镜头里，勾了这项也照样提醒——它说的是「画面里没有有价值的目标就别告警」，不是「有目标也压掉」。</td></tr>
   </tbody>
 </table>
-<div class="callout warn"><b>时段这一格要按你们给的 <code>captured_at</code> 走，注意时区。</b>我们比的是<b>墙上时刻</b>：本例 <code>captured_at = 2026-11-30T17:20:00+08:00</code> 落在 <code>00:00~23:59</code> → <code>true</code>。<br>
-<b>这条对国内设备是对的，对海外设备不一定对。</b>如果你们那边统一给 UTC（如 <code>2026-12-01T01:00:00Z</code>），我们按 <code>Z</code> 认、换算成北京时间去比窗，国内设备没问题；但如果给的是「设备当地墙上时刻 + 当地时区」，而你们配的是<b>北京时间</b>的钟点，海外摄像头就会整段偏——实测过：同一批图，时刻按当地墙上钟取是 100% 对，硬换算成北京时后海外摄像头只剩 34.5%。<b>所以下面三问请你们定一条</b>：<br>
-① <code>captured_at</code> 给的是<b>UTC</b>，还是<b>设备所在时区的墙上时刻</b>？<br>
-② 客户的值守时段（如「22:00~08:00」）按<b>北京时间</b>还是<b>设备当地时区</b>理解？<br>
-③ 若是「设备当地」，我们这边这一格是可配的（按你们定的口径），把设备时区随请求给一个字段即可（不必每台都配）。<br>
-<b>今天的行为</b>：这一格留空时按时间戳自带的偏移取小时——所以「时间戳是设备当地时间 + 时段按当地时间配」这一种组合不用改任何东西；「统一给 UTC + 时段按北京时间」也不用改。<b>只有「给的是别的时区的墙上时刻，而时段按北京时间配」这一种会偏，需要你们回一句。</b></div>
+<div class="callout warn"><b>时段这一格按你们给的 <code>captured_at</code> 走，格式已定案（2026-12-02）。</b>我们比的是<b>墙上时刻</b>：本例 <code>captured_at = 2026-11-30T17:20:00+08:00</code> 落在 <code>00:00~23:59</code> → <code>true</code>。<br>
+<b>你们现在这种写法直接可用，一个参数都不用加。</b><code>2026-11-16T14:32:05+08:00</code> 是 ISO 8601 / RFC 3339 的标准写法，我方解析器原生认；带 <code>Z</code>（UTC）、只到分钟、带毫秒、<code>+0800</code> 这类也认。<br>
+<b>「按哪个时区判」那一问整条撤了，我方不做时区换算。</b>取时间戳自带的时分去比客户配的那个钟点，所以客户在设置页填的「22:00~08:00」按<b>设备那个时区的墙上钟点</b>理解——国内设备就是北京时间，海外设备就是当地时间。你们只需保持现在这个形状：<b>写设备上显示的那个时刻，偏移带那个时区的偏移</b>。<br>
+<b>写法不合约定时不猜。</b>只给日期不给时刻、Unix 秒、纯时刻（<code>14:32:05</code>）、个位数小时偏移（<code>+8:00</code>）这几类按「没带时间」处理，<code>time_in_range</code> 回 <code>null</code> 而不是 <code>false</code>——宁可回 <code>null</code> 让你们看出来，也不会悄悄判成「不在时段内所以别报」。</div>
 
 <h3>5.7 识别结果的语言</h3>
-<p><code>lang</code> 收你们系统里那 <b>24 个码</b>（<code>cn</code>、<code>cht</code>、<code>en</code>、<code>ja</code>、<code>ko</code>、<code>de</code>、<code>fr</code>、<code>ita</code>、<code>es</code>、<code>pt</code>、<code>ru</code>、<code>ar</code>、<code>th</code>、<code>vi</code>、<code>fa</code>、<code>tr</code>、<code>hu</code>、<code>ro</code>、<code>id</code>、<code>cs</code>、<code>sk</code>、<code>uk</code>、<code>pl</code>、<code>kd</code>），另接受常见别名（<code>zh</code>/<code>zh-cn</code>→<code>cn</code>、<code>zh-tw</code>/<code>zh-hant</code>→<code>cht</code>、<code>it</code>→<code>ita</code>、<code>in</code>→<code>id</code>、<code>pt-br</code>→<code>pt</code>、<code>es-mx</code>→<code>es</code>、<code>da</code>→<code>kd</code>）。<b>不传或不认 = 按中文走</b>，不会因为一个文案参数把整条识别判成入参错误。</p>
+<p><code>lang</code> 收你们系统里那 <b>24 个码</b>（<code>cn</code>、<code>cht</code>、<code>en</code>、<code>ja</code>、<code>ko</code>、<code>de</code>、<code>fr</code>、<code>ita</code>、<code>es</code>、<code>pt</code>、<code>ru</code>、<code>ar</code>、<code>th</code>、<code>vi</code>、<code>fa</code>、<code>tr</code>、<code>hu</code>、<code>ro</code>、<code>id</code>、<code>cs</code>、<code>sk</code>、<code>uk</code>、<code>pl</code>、<code>kd</code>），另接受常见别名（<code>zh</code>/<code>zh-cn</code>→<code>cn</code>、<code>zh-tw</code>/<code>zh-hant</code>→<code>cht</code>、<code>it</code>→<code>ita</code>、<code>in</code>→<code>id</code>、<code>pt-br</code>→<code>pt</code>、<code>es-mx</code>→<code>es</code>、<code>da</code>→<code>kd</code>）。<b>不传、或写法畸形（带空格、带指令味）= 按中文走</b>，不会因为一个文案参数把整条识别判成入参错误。<b>表外但形状像语言码的（<code>hi</code>、<code>sw</code>、<code>yue</code>）照收，按那一门出</b>，认不出时模型回英文——和接口一同一张码表、同一条判据。<b>接口二故意不带接口一那句「这门语言还没正式上线，建议换语言」</b>：这一口的读者是你们的服务器，画面里没有人可以去换语言，加了只是你们日志里的噪声（§2.8）。</p>
 <ul>
   <li><b>带 <code>lang</code> 时，给人看的字都用那一门语言</b>：<code>summary</code>、<code>rationale</code>、<code>business_reason</code>、<code>custom_events</code>（模型自拟的细节写法，跟着语言出）、<code>targets[].label</code>（目标描述，如 <code>Woman in plaid shirt</code>），以及<b>非规范层的事件标签</b>。</li>
   <li><b>永远不动</b>：<code>code</code>、坐标、时刻、<b>规范层四个事件词</b>（人员出现 / 车辆出现 / 宠物出现 / 包裹出现仍是中文原词）、场景码值、<code>base_code</code>。存和回传照中文规范值，界面要显示那一门语言时读多出来的 <code>display</code> 分组（逐字段）。</li>
@@ -1117,7 +1120,7 @@ X-Task-Signature = hex( HMAC-SHA256( 共享密钥, 待签字符串 ) )</pre>
     <tr><td><span class="k">confirm_text</span></td><td>出参</td><td>「你希望设置为：…」那一句</td><td>未到确认屏为 <code>null</code></td></tr>
     <tr><td><span class="k">alternatives</span></td><td>出参</td><td>做不到的近似候选：<code>{note, options, options_display}</code></td><td>只在 <code>unsupported</code> 且有候选时出现</td></tr>
     <tr><td><span class="k">display</span></td><td>出参</td><td>规范值的显示名（带 <code>lang</code> 时）</td><td>不带 <code>lang</code>、或这一轮没改规范值时整组不出现</td></tr>
-    <tr><td><span class="k">note</span></td><td>出参</td><td>给客户的一条提示（如「未能识别时间段，已默认全天」、「这个名字有不止一块在用，保存时只认第一块」）</td><td>没有要提示的就没有这格</td></tr>
+    <tr><td><span class="k">note</span></td><td>出参</td><td>给客户的一条提示（如「未能识别时间段，已默认全天」、「这个名字有不止一块在用，保存时只认第一块」、<b>请求带的语言不在我们 24 码表里时那句「这门语言还没正式上线，建议换成已支持的语言」</b>，§2.8）</td><td>没有要提示的就没有这格</td></tr>
     <tr><td><span class="k">task_id</span> / <span class="k">elapsed_ms</span> / <span class="k">lang</span></td><td>出参</td><td>本轮任务号 / 本轮等了多久（毫秒）/ 本次实际按哪门语言出</td><td>不花钱的出口（400）没有后两格</td></tr>
   </tbody>
 </table>
@@ -1211,7 +1214,7 @@ X-Task-Signature = hex( HMAC-SHA256( 共享密钥, 待签字符串 ) )</pre>
 <h3>10.2 并发、排队与限流</h3>
 <ul>
   <li><b>排队不丢单</b>：任务登记即进队列，worker 空了自动捡。你们只管 POST。</li>
-  <li><b>容量由两处一起决定</b>：这台自测机同时跑 3 条（出参 <code>worker_slots</code>），单条 7~13 秒，所以吞吐 ≈ <code>worker_slots ÷ 单条耗时</code>；生产要顶住你们给的量（QPM 8~9k、每台日均 100 条、需满足 150 QPS），<b>真正卡的是模型侧并发配额而不是机器数</b>，需要按供应商工单申请提额。</li>
+  <li><b>容量由两处一起决定</b>：这台自测机同时跑 3 条（出参 <code>worker_slots</code>），单条 7~13 秒，所以吞吐 ≈ <code>worker_slots ÷ 单条耗时</code>；生产要顶住你们给的量（QPM 8~9k、每台日均 100 条、需满足 150 QPS），<b>真正卡的是模型侧并发配额而不是机器数</b>——按单条 7~13 秒折算，150 QPS 同一时刻要 ≈1,100~2,000 路在线调用，需要按供应商工单把每分钟次数与并发两样一起申请提额。</li>
   <li><b>这一版没有按次限流</b>：三个对客口都不会回 429，也不会静默丢单。拥塞只通过 <code>throttle</code> 那三格告诉你们：<b>待跑 + 在跑 ≥ 阈值</b>（这台按默认 20 条）时 <code>throttle=true</code>，<b>语义是「建议你们慢一点」，不是这次失败</b>。你们收到 <code>throttle:true</code> 时降速（降推送速率、或改走异步 + 队列）。</li>
   <li>worker 全占满、队列暂时为空时也照样报 <code>throttle</code>——那正是同步等待要整片超时的时刻；两个数分开给，你们想自己算等待时长也算得出来。</li>
   <li><b>排队信号只在 HTTP 出口上</b>（同步成功、异步回执、等超时那三种回包都带），回调体里不带。</li>
@@ -1930,21 +1933,19 @@ func post2Confirm(sessionID string, cfg *AlarmConfig) (*IntentData, string, erro
     <tr><td>探活</td><td><code>/api/whoami</code> 已下线（不在放行名单里，回 404）。就绪探针用 <code>GET /healthz</code> → <code>{"status":"ok"}</code>，不需要钥匙；这台也没有 <code>/docs</code> / <code>/openapi.json</code>（§1）。</td><td>探针地址换掉。</td></tr>
   </tbody>
 </table>
-<p class="legend">新增的出参（不影响你们已有解析，认不出来就忽略）：<code>pixel_bbox</code>、<code>standard_events</code> / <code>custom_events</code>、<code>watch_targets</code>、<code>targets[].in_region</code> / <code>in_region_names</code>、<code>events_in_region</code> / <code>events_outside_region</code>、<code>region_check.events_by_block</code> / <code>rule_regions</code>、<code>measured_size</code>、<code>image_width</code> / <code>image_height</code>、外语屏的 <code>display</code> / <code>options_display</code> / <code>alternatives</code>。<b>回包里不再附我方排障编号</b>，只有三种兜底情况会在五键之外多一个顶层 <code>request_id</code>（§1）。</p>
+<p class="legend">新增的出参（不影响你们已有解析，认不出来就忽略）：<code>pixel_bbox</code>、<code>standard_events</code> / <code>custom_events</code>、<code>watch_targets</code>、<code>targets[].in_region</code> / <code>in_region_names</code>、<code>events_in_region</code> / <code>events_outside_region</code>、<code>region_check.events_by_block</code> / <code>rule_regions</code>、<code>measured_size</code>、<code>image_width</code> / <code>image_height</code>、外语屏的 <code>display</code> / <code>options_display</code> / <code>alternatives</code>。<b>回包里不再附我方排障编号</b>，只有三种兜底情况会在五键之外多一个顶层 <code>request_id</code>（§1）。<b>12-02 一处增量</b>：请求带的语言不在我们那 24 码表里时，接口一的 <code>data.note</code> 多一句「这门语言还没正式上线，建议换成已支持的语言」（§2.8）——<b>没新增字段，你们不用改代码</b>；接口二不带这一句。</p>
 
 <h3>13.2 请你们定的（按「不回我们就往下走不动」排）</h3>
+<div class="callout"><b>12-02 已定案、不再等贵方回复的四件</b>：<b>① 抓图地址</b>——由你们随请求带（预签名地址即可），我方下载后转成模型输入，取不到图当场回 <code>IMAGE_UNAVAILABLE</code>、不静默重试（§4.7）；<b>② 回调地址</b>——你们 11-30 已给可用域名，我方按它投递，验签密钥随本文单独交付（§7.3），请你们对<b>收到的那一投回 <code>2xx</code></b>，否则按失败重投；<b>③ 规则存哪一方</b>——存你们那一侧，配完我方把整份规则回给你们，每次识别由你们带进来，我方按带进来的那一份算、不跨请求保存（§4.2）；<b>④ <code>captured_at</code> 的时区口径</b>——按你们现在这种 ISO 8601 带偏移写法传即可，我方默认不做换算，你们那边一个参数都不用加（§5.6）。</div>
 <table>
   <thead><tr><th style="width:30px">#</th><th style="width:150px">事项</th><th>要你们回什么</th><th style="width:150px">不回会怎样</th></tr></thead>
   <tbody>
-    <tr><td>1</td><td>时段按哪个时区判</td><td>三选一：<b>①</b> 你们把 <code>captured_at</code> 统一换成北京时间（我们不用改）；<b>②</b> 保持设备当地时间 + 当地时区，你们按设备/分组告诉我们该按哪个时区判；<b>③</b> 你们给 UTC、钟点也按 UTC 配。实测：墙上钟取法 100% 对，硬换算成北京时后海外摄像头只剩 <b>34.5%</b>（§5.6）。</td><td>有海外设备的批次 <code>time_in_range</code> 不可用，我们也不改默认。</td></tr>
-    <tr><td>2</td><td>一条有效抓图地址</td><td>给一条能匿名 GET 的预签名地址（有效期 60 分钟够不够也一并说），我们用它跑端到端。内网端点我们已经能走公网端点同签名取图，不需要开桶（§4.7）。</td><td>端到端只能继续用我们的样例图，真实抓图链路的耗时与尺寸核对做不了。</td></tr>
-    <tr><td>3</td><td>回调接收端与时间窗</td><td>给一个我们能投到的 URL（生产要 HTTPS）+ 你们联调排期。密钥已随本文单独交付，不在这份文档里（§7.3）。你们那边回 2xx 我们才算投成功。</td><td>异步这条你们只能靠查询口轮询，实时性差一档。</td></tr>
-    <tr><td>4</td><td>换档与重试的写法</td><td>确认你们的重试逻辑改成「<b>换新 <code>event_id</code></b> + 带 <code>model_tier</code>」（同值重推不会重跑，§4.6）。以及一次告警你们最多重试几档，我们据此看是否要提供批量重算口。</td><td>失败帧永远拿不到第二次结果，你们以为「重推了没变化」。</td></tr>
-    <tr><td>5</td><td>拼接图口径</td><td>确认双目/三目/四目<b>整张按一张算一次</b>、坐标按整张图归一化（不是按子画面），以及是否需要把目标归属到某一路（<code>frame_layout</code> 现在只原样存档、不参与处理，§5.8）。</td><td>验收时按子画面核对坐标会全部对不上。</td></tr>
-    <tr><td>6</td><td>这一格从哪一页配给客户</td><td>「这条规则只在这几块里算」接口两侧入参都支持，我们挂在 <code>/h5</code> 那份设置页也已经能配出来：客户圈了块之后，每条事件下面多出一排「全部区域 / 各块名」芯片，勾了块才发对象写法，一个都不勾仍是裸字符串（回包与不带这一格的旧版逐字一致，§2.6）。所以要你们定的只有一件：<b>客户自助配置走我们这份 H5，还是走你们 APP 自己的设置页</b>。走前者你们前端不用动；走后者，这一格要你们那一页也放出来，否则从你们页面存回的规则永远是整张图那种。</td><td>客户自助配不出「只在这几块里算」，按块报与不报的差异就只能靠调用方在 <code>config</code> 里手工写。</td></tr>
-    <tr><td>7</td><td>块名以哪边为准</td><td>H5 上的块名是客户自己输入的说法，原样进 <code>config.regions[].name</code>；接口二的 <code>config.regions</code> 每次推送自带、<b>我们不跨请求存</b>（§2.6）。请确认<b>你们推送时带的那批块名就是客户在设置页起的名字</b>。这一格不匹配时<b>不静默</b>：当场 <b>HTTP 400 + <code>FIELD_MISSING</code></b>，原文是「<code>config.focus_events[0].regions 里的「门口」在 config.regions 里没有这块…</code>」（§3.1、§5.3）。若你们内部另有一套区域 ID，请说清以哪边为准、由谁做映射。</td><td>客户改完块名、你们仍按旧名推，这一批请求全部 400，表面看像接口挂了。</td></tr>
-    <tr><td>8</td><td>夜间 / 蒸汽样张</td><td>这两类各给十几张真图（11-28 那份 40 条维度核对里唯一还缺样的两类），我们补准确率数字进验收稿。</td><td>验收标准里这两项仍只能标「未测」。</td></tr>
-    <tr><td>9</td><td>事件词表收不收</td><td>现在值域是放开的（只校长度形状，11-23 起），客户写「叉车进场」也收。要不要收回成固定清单，请给一句结论。</td><td>我们维持放开；你们下游若按枚举校验会撞上词表外的值。</td></tr>
+    <tr><td>1</td><td>换档与重试的写法</td><td>确认你们的重试逻辑改成「<b>换新 <code>event_id</code></b> + 带 <code>model_tier</code>」（同值重推不会重跑，§4.6）。以及一次告警你们最多重试几档，我们据此看是否要提供批量重算口。</td><td>失败帧永远拿不到第二次结果，你们以为「重推了没变化」。</td></tr>
+    <tr><td>2</td><td>拼接图口径与「第几格」的格序</td><td>先确认<b>双目 / 三目 / 四目整张按一张算一次</b>、坐标按整张图归一化（不按子画面）——验收时若按子画面核对坐标会全部对不上（§5.8）。<b>再给一句格序</b>：你们口头说的「第 1 格 / 第 2 格」怎么排（主镜头在上还是在下、三目从左到右还是从上到下）。格号 → 框这一层我方按请求里的 <code>frame_layout</code> 行×列等分算得出来，也已用你们真样张的像素尺寸验过（640×720 = 上下两格各 360、640×1080 = 三格各 360，余数归最后一片），<b>不需要按目切图，处理量与费用都不按目数翻倍</b>。你们若本来就用圈选区域表达「某一路」，这半句可忽略。</td><td>「第几格」这类说法接不成区域，验收时子画面与整张图的坐标口径也对不上。</td></tr>
+    <tr><td>3</td><td>这一格从哪一页配给客户</td><td>「这条规则只在这几块里算」接口两侧入参都支持，我们挂在 <code>/h5</code> 那份设置页也已经能配出来：客户圈了块之后，每条事件下面多出一排「全部区域 / 各块名」芯片，勾了块才发对象写法，一个都不勾仍是裸字符串（回包与不带这一格的旧版逐字一致，§2.6）。所以要你们定的只有一件：<b>客户自助配置走我们这份 H5，还是走你们 APP 自己的设置页</b>。走前者你们前端不用动；走后者，这一格要你们那一页也放出来，否则从你们页面存回的规则永远是整张图那种。</td><td>客户自助配不出「只在这几块里算」，按块报与不报的差异就只能靠调用方在 <code>config</code> 里手工写。</td></tr>
+    <tr><td>4</td><td>块名以哪边为准</td><td>H5 上的块名是客户自己输入的说法，原样进 <code>config.regions[].name</code>；接口二的 <code>config.regions</code> 每次推送自带、<b>我们不跨请求存</b>（§2.6）。请确认<b>你们推送时带的那批块名就是客户在设置页起的名字</b>。这一格不匹配时<b>不静默</b>：当场 <b>HTTP 400 + <code>FIELD_MISSING</code></b>，原文是「<code>config.focus_events[0].regions 里的「门口」在 config.regions 里没有这块…</code>」（§3.1、§5.3）。若你们内部另有一套区域 ID，请说清以哪边为准、由谁做映射。</td><td>客户改完块名、你们仍按旧名推，这一批请求全部 400，表面看像接口挂了。</td></tr>
+    <tr><td>5</td><td>夜间 / 蒸汽样张</td><td>这两类各给十几张真图（11-28 那份 40 条维度核对里唯一还缺样的两类），我们补准确率数字进验收稿。</td><td>验收标准里这两项仍只能标「未测」。</td></tr>
+    <tr><td>6</td><td>事件词表收不收</td><td>现在值域是放开的（只校长度形状，11-23 起），客户写「叉车进场」也收。要不要收回成固定清单，请给一句结论。</td><td>我们维持放开；你们下游若按枚举校验会撞上词表外的值。</td></tr>
   </tbody>
 </table>
 
@@ -1954,6 +1955,6 @@ func post2Confirm(sessionID string, cfg *AlarmConfig) (*IntentData, string, erro
   <li><b>一条规则里事件超过 20 项时静默截断</b>：现在回 200、落库只留前 20 项、不带提示（§3.2），而同样的超限在盯查对象和区域两格是硬拒。我们改成「超出即报」或「截断并回一句 <code>note</code>」，两选一，改完告知。<b>在那之前请你们界面按 20 条拦一条。</b></li>
 </ul>
 
-<p class="sub" style="margin-top:26px">本文贴的每一段报文都是从宏视测试 ECS 现打的（示例专用钥匙 <code>qk-eb83e5a5</code>…，明文只在文档与你们手上、库里存哈希）。代码口径本机与 ECS 的磁盘、进程三处都是 <code>e87904e4dc5e</code>（104 个文件），H5 标记 <code>2026-12-01 R24</code>，12-01 用发布脚本比对过。对接中任何一段回包和本文对不上，请把 HTTP 状态码、整份回包、<code>event_id</code> 或 <code>session_id</code> 与时间点发我们。</p>
+<p class="sub" style="margin-top:26px">本文贴的每一段报文都是从宏视测试 ECS 现打的（示例专用钥匙 <code>qk-eb83e5a5</code>…，明文只在文档与你们手上、库里存哈希）。代码口径本机与 ECS 的磁盘、进程三处都是 <code>9b595ae8812f</code>（104 个文件），H5 标记 <code>2026-12-01 R29</code>，12-02 用发布脚本比对过。对接中任何一段回包和本文对不上，请把 HTTP 状态码、整份回包、<code>event_id</code> 或 <code>session_id</code> 与时间点发我们。</p>
 </div></body>
 </html>

@@ -101,8 +101,9 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:6px 0 0}
     <span>代码口径 c41753f3717b（2026-11-26 12:24 现算，已提交，本机与宏视测试 ECS 同一枚）；上一版 fc19cd7a36d4（11-24 上午），再上一版 f286bf8e52dc（11-20 那两节能力口径）</span>
     <span>报文为 2026-11-18 本机实跑原文</span>
     <span>接口二的识别报文这次是<b>真打模型</b>跑出来的（产生了调用费，也带回了 token 读数）；接口一的对话报文仍是打桩链</span>
-    <span>要你们今天定的：5 件</span>
+    <span>要你们今天定的：5 件 <b>→ 这 5 件到 12-02 已全部定案或作废，见下面那条</b></span>
   </div>
+  <div class="callout bad"><b>本件只作留档，请以 2026-12-01 那份《AI 值守 · 接口文档》为准。</b>本件列的「要你们定的 5 件」和几处形状，在 11-29 ~ 12-02 之间已经收口：<b>规则存在你们那一侧</b>（每次识别随请求带整份过来，我方不跨请求保存）；<b>图片由你们给地址、我方下载后内联给模型</b>，取不到当场回 <code>IMAGE_UNAVAILABLE</code>；<b>回调地址你们 11-30 已给</b>，投递已实测 20/20 送达；<code>captured_at</code> <b>按你们现在这种 ISO 8601 带偏移写法传即可，我方不做时区换算</b>；<b>事件值域放开</b>、不收回固定清单。入参错误那一路是 <b>HTTP 400 + <code>FIELD_MISSING</code></b>，不是本件写的 422；坐标只有 <code>0~1</code> 一种尺度；<code>image_width</code>/<code>image_height</code> 已从入参移到出参。</div>
 </header>
 
 <nav class="toc">

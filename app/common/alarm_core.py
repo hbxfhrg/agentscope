@@ -264,6 +264,17 @@ def lang_of(lang: str | None) -> str:
     return head if _LANG_TOKEN_RE.match(head) else "en"
 
 
+def lang_unregistered(code: str) -> bool:
+    """这一条服务的是不是「我们没登记的那门语言」。
+
+    传进来的必须是 :func:`lang_of` 已经收过的值：空（没带）和 ``en``（畸形、带指令味的兜底）
+    都不算未登记 —— 前者是现状基线不能动，后者我们本来就在用英文服务，提示一句「换语言」是空话。
+    表外但成形状的码（``hi`` / ``my`` / ``km`` / ``yue``）才算：模型认得它，我们却连它该用哪套
+    文字都没校对过，那一屏的质量没人签字。
+    """
+    return bool(code) and code not in LANG_LABELS
+
+
 def base_lang(code: str) -> str:
     """程序自己写的那批文案先用哪一版：中文系用 ``zh``，其余一律 ``en``。
 
@@ -386,6 +397,17 @@ UI_TEXTS = {
               "要改成别的直说，或把这段时间单独设成勿扰）。",
         "en": "Time window set to the complement of \"{word}\" — alerts only outside it "
               "({window}). Say the exact range if you meant something else.",
+    },
+    # 宏视清单四.4「不支持的语种要明确提示用户切换语言」（12-02 他拍：要提示）。
+    # 这一句只挂在**没登记的码**上：登记过的 24 码走的是有文字尺子那条路，没带 lang 的
+    # 更不能提示（那是 24 万条老报文的现状）。仍照常按那门语言回（11-25「大模型认得就
+    # 不存在限制」），只是把「这一屏我们没校对过」说出来，让他们知道该换一门。
+    "lang_note": {
+        "zh": "这门语言还没正式上线，上面这几句是机器改写的，用词可能不准；"
+              "建议在语言设置里换成已支持的语言。",
+        "en": "This language is not officially supported yet — the wording above is "
+              "machine-rewritten and may be off. Switch to a supported language in your "
+              "language settings.",
     },
 }
 

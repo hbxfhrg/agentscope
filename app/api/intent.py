@@ -203,7 +203,14 @@ async def _ok(data: dict, lang: str = "") -> dict:
     note、候选显示名都是到这儿才齐的），而流程那两步只管取值 —— 取值必须留中文规范词，
     一翻就成了第二份事实（他 11-24 定的边界）。中英不占这次调用：中文是现状基线，
     英文那 8 句是校对过的常量。任何一句校验不过就留中英模板，不会因为这一步把请求搞坏。
+
+    未登记的语种先在这一格留一句提示（宏视清单四.4，12-02 定「要提示客户换语言」）：挂在
+    ``note`` 上而不是新开一格 —— 这一格本来就是「我方替用户补的话」，且四个出口同源；
+    登记过的码和没带 ``lang`` 的一条都不加，老报文逐字节不变。提示在本地化**之前**拼进去，
+    所以它会跟这一屏其余句子一起改写成那门语言，改写不过就留英文底稿。
     """
+    if core.lang_unregistered(lang):
+        data["note"] = f"{data.get('note') or ''} {core.ui_text('lang_note', lang)}".strip()
     if core.needs_localize(lang):
         from common import node_runtime as nr
 

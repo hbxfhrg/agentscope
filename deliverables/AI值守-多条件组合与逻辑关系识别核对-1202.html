@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 值守 · 多条件组合与逻辑关系识别核对（2026-12-02）</title>
+<style>
+  :root{
+    --ink:#16212e; --ink2:#4a5a6a; --mute:#7b8a99; --line:#e2e6ec; --bg:#f6f8fa;
+    --card:#ffffff; --ok:#0f7b6c; --okbg:#e9f6f3; --part:#8a6d1f; --partbg:#fdf6e3;
+    --none:#a8443a; --nonebg:#fdeeea; --ask:#2f5fa8; --askbg:#eef4fc;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;
+    line-height:1.72;font-size:15px}
+  .wrap{max-width:1180px;margin:0 auto;padding:34px 22px 80px}
+  h1{font-size:27px;margin:0 0 6px;letter-spacing:.3px}
+  .sub{color:var(--ink2);font-size:14px;margin-bottom:22px}
+  h2{font-size:20px;margin:40px 0 12px;padding-bottom:8px;border-bottom:2px solid var(--line)}
+  h3{font-size:16.5px;margin:24px 0 8px}
+  p{margin:8px 0}
+  ul,ol{margin:8px 0 8px 22px;padding:0}
+  li{margin:5px 0}
+  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:var(--card)}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top;
+    overflow-wrap:anywhere}
+  th{background:#f0f3f7;font-weight:600}
+  code{background:#eef1f5;border-radius:4px;padding:1px 5px;
+    font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+  pre.json{background:#10161d;color:#dbe4ee;border-radius:10px;padding:12px 14px;overflow:auto;
+    font-family:ui-monospace,Consolas,monospace;font-size:12.5px;line-height:1.6;margin:10px 0}
+  .tag{display:inline-block;font-size:12px;font-weight:700;border-radius:5px;
+    padding:2px 8px;white-space:nowrap}
+  .t-ok{background:var(--okbg);color:var(--ok)}
+  .t-part{background:var(--partbg);color:var(--part)}
+  .t-none{background:var(--nonebg);color:var(--none)}
+  .t-ask{background:var(--askbg);color:var(--ask)}
+  .legend{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0;font-size:13px}
+  .legend div{padding:5px 10px;border-radius:7px;border:1px solid var(--line);background:var(--card)}
+  .warn{background:var(--card);border-left:3px solid var(--part);padding:8px 12px;margin:10px 0;
+    font-size:14px}
+  .num{background:var(--card);border-left:3px solid var(--ok);padding:8px 12px;margin:10px 0;
+    font-size:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>多条件组合与逻辑关系识别 · 逐条核对</h1>
+<p class="sub">2026-12-02 · 对应贵方给的「多条件组合及逻辑关系识别」表（11 行）·
+分工按贵方表里的两列：<b>识别与输出归我方模型，逻辑组合判断归贵方规则引擎</b>。
+本稿只核对<b>我方那一列能不能兑现</b>，不再评价逻辑本身。
+核对方式：接口一对 11 句示例各调用一次；接口二用同一张真实街景样张与一张空场样张，
+档位 <code>low</code>；关系那一节另做了一轮直接实验（两张样张各连打六次，共十二次）。表里「实际出不出得到」一列全部是接口原样返回的值。
+版本指纹 <code>59999dc752ae</code>（本机与测试 ECS 一致）。</p>
+
+<div class="legend">
+  <div><span class="tag t-ok">能兑现</span> 我方该出的那一列出得到</div>
+  <div><span class="tag t-part">部分</span> 拆分能出，其中某一项出不到</div>
+  <div><span class="tag t-none">兑现不了</span> 那一列要求的东西我方结构上没有</div>
+  <div><span class="tag t-ask">需统一</span> 两边标注不一致，要定一种做法</div>
+</div>
+
+<h2>一、逐条核对</h2>
+<table>
+  <thead><tr>
+    <th style="width:104px">识别类型</th>
+    <th style="width:170px">贵方示例</th>
+    <th style="width:210px">贵方要求我方模型出什么</th>
+    <th>实际出不出得到（接口原文）</th>
+    <th style="width:78px">结论</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td>OR</td>
+      <td>有人或者有包裹出现时提醒我</td>
+      <td>分别识别人、包裹，输出独立标签</td>
+      <td>出得到。规则落成 <code>["人员出现","包裹出现"]</code>，画面事实按标签独立给：
+          <code>detected_events=["人员出现","车辆出现","人员行走",…]</code></td>
+      <td><span class="tag t-ok">能兑现</span></td>
+    </tr>
+    <tr>
+      <td>AND</td>
+      <td>有人且有包裹时提醒我</td>
+      <td>分别识别人、包裹，输出独立标签</td>
+      <td>出得到，与 OR 同一份输出。逻辑交集在贵方侧，我方不判</td>
+      <td><span class="tag t-ok">能兑现</span></td>
+    </tr>
+    <tr>
+      <td>嵌套逻辑</td>
+      <td>有人且有包裹或者行李箱时提醒我</td>
+      <td>分别识别人、包裹、行李箱，输出独立标签</td>
+      <td>出得到：规则落成三条独立标签
+          <code>["人员出现","包裹出现","行李箱出现"]</code>，事实各自给</td>
+      <td><span class="tag t-ok">能兑现</span></td>
+    </tr>
+    <tr>
+      <td>NOT（否定条件）</td>
+      <td>没有人时提醒我</td>
+      <td>识别人物目标，输出检测结果及有效检测状态</td>
+      <td>出得到。空场样张实测
+          <code>detected_events=[]</code>、<code>targets=[]</code>、<code>has_valuable_target=false</code>
+          —— 这两格就是贵方判「无人」的依据</td>
+      <td><span class="tag t-ok">能兑现</span></td>
+    </tr>
+    <tr>
+      <td>AND + NOT</td>
+      <td>有人但没有包裹时提醒我</td>
+      <td>分别识别人物和包裹，输出独立标签</td>
+      <td>出得到：这一帧里「人员出现」在事实列表内、「包裹出现」不在，
+          贵方按「在 / 不在」判即可，我方不需要输出「未出现」这种断言</td>
+      <td><span class="tag t-ok">能兑现</span></td>
+    </tr>
+    <tr>
+      <td>OR + NOT</td>
+      <td>有人或者有车辆，但不能有宠物时提醒我</td>
+      <td>分别识别人物、车辆、宠物，输出独立标签</td>
+      <td>出得到：三项各自独立成标签。
+          <b>但我方会把「宠物出现」落成勿扰清单</b>，而勿扰在回包里是并列信息、不是压制条件，
+          逻辑既然归贵方判，这一格请贵方按同一套「在 / 不在」处理</td>
+      <td><span class="tag t-ok">能兑现</span></td>
+    </tr>
+    <tr>
+      <td>持续时间</td>
+      <td>有人在门口停留超过5分钟时提醒我</td>
+      <td>不支持</td>
+      <td>与贵方一致：回 <code>NOT_SUPPORTED</code>，并给出可设的替代标签
+          （「人员出现」「人员进入」「人员离开」），差在持续行为要跟踪这一层</td>
+      <td><span class="tag t-ok">能兑现</span></td>
+    </tr>
+    <tr>
+      <td>时间顺序</td>
+      <td>有人进入房间后放下包裹时提醒我</td>
+      <td>不支持</td>
+      <td><b>不一致</b>：我方现在不拒，把它降级成 <code>["人员进入","包裹出现"]</code> 两条独立事件收下。
+          按贵方这一行标的「不支持」，应改成拒并给替代说法</td>
+      <td><span class="tag t-ask">需统一</span></td>
+    </tr>
+    <tr>
+      <td>复合事件</td>
+      <td>有黄色衣服的人放下包裹时提醒我</td>
+      <td>直接识别完整复合事件：人物、服装颜色、放下动作、包裹，以及主体与动作、客体之间的关联关系，输出完整事件识别结果</td>
+      <td><b>做不到</b>。四项里能出的是「人物」和「服装颜色」（单属性实测能命中）；
+          <b>「放下」这个动作完成一次都没出过</b>——直接要求模型输出关系时，两张样张共十二次里
+          零次给出「放下」，因为单帧看不出动作的完成，这与「停留超过 5 分钟」是同一类限制，
+          需要连续帧。关系那一项见下一行</td>
+      <td><span class="tag t-none">兑现不了</span></td>
+    </tr>
+    <tr>
+      <td>主体关联</td>
+      <td>有人拿着包裹时提醒我</td>
+      <td>识别人物、包裹及拿取动作，判断并输出人物与包裹之间的关联关系</td>
+      <td><b>输出形状能做，当告警开关现在做不到</b>。直接要求模型输出
+          <code>relations=[{subject, predicate, object}]</code> 时十二次全部按格式给出、不拒答，
+          但同一帧的结论不可复现：街景六次里<b>四次答「没有关系」</b>、两次答「人-靠近-车」；
+          仓库六次给出<b>五种不同组合</b>，谓词还漂出一个不在允许列表里的「拉着」。
+          另外<b>客体类别现在不可用</b>：手推车、托盘在八个基础类别里没有归属只能落「无」，
+          三元组右端于是常是「人-推着-无」，同一物体换高档又判成「车」</td>
+      <td><span class="tag t-none">兑现不了</span></td>
+    </tr>
+    <tr>
+      <td>复合事件 + OR</td>
+      <td>有人拿着包裹，或者有车辆经过时提醒我</td>
+      <td>分别识别「人物拿包裹」和「车辆经过」两个完整事件，输出事件识别结果</td>
+      <td>一半出得到：「车辆经过」这类主体 + 状态能独立成标签并命中；
+          「人物拿包裹」卡在上一行那三处（结论不可复现、客体类别无归属、动作完成看不出）</td>
+      <td><span class="tag t-part">部分</span></td>
+    </tr>
+  </tbody>
+</table>
+
+<p class="num">按「逻辑归贵方判」这个分工重算：<b>能兑现 7 行，部分 1 行，兑现不了 2 行，需统一 1 行</b>。
+比按「逻辑也由我方判」的口径多出 4 行——那 4 行（AND、嵌套、AND+NOT、OR+NOT）不是我方识别能力变强了，
+而是判断职责挪到贵方之后，我方只需要把独立标签和画面事实出全即可。</p>
+
+<h2>二、原因说明</h2>
+
+<h3>1．独立标签这一列，我方一直是按这个形状出的</h3>
+<p>一份规则能存的内容是：关注哪些事件、勿扰哪些事件、时段、区域。事件之间<b>没有</b>「与 / 或 / 非 /
+嵌套」这层结构，回包 25 个字段里也没有任何一格记录它是与还是或。
+逻辑既然由贵方判，这一点就不再是缺口——贵方拿到的是<b>按标签独立成立的事实列表</b>，
+自己组合即可。示例（同一张街景，规则分别写「与」和「或」）：</p>
+<pre class="json">// 两句话，回包里的 config 完全相同；交集、并集由贵方规则引擎判
+"有人且有包裹时提醒我"        → "focus_events": ["人员出现", "包裹出现"]
+"有人或者有包裹出现时提醒我"    → "focus_events": ["人员出现", "包裹出现"]
+
+// 同一帧的画面事实（独立标签，未做任何组合判断）
+"detected_events": ["人员出现", "车辆出现", "人员行走", "路边停车", "电动车停放"]</pre>
+
+<h3>2．NOT 类：贵方的依据是「某标签不在事实列表里」，这个约定要写死</h3>
+<p>我方<b>不输出「未出现」这种断言</b>——事实列表只列看到了什么。所以贵方判 NOT 的方式是
+「该标签不在 <code>detected_events</code> 里」。这一条必须双方认下来，因为它有一个已知代价：
+<b>「没报」和「没看到」在单帧里分不开</b>。目标被遮挡、距离远、夜间红外下目标很小，
+都可能实际存在却没进列表，NOT 类规则会因此误报。
+要压这个风险，NOT 类规则建议配成「不在列表 + 有其它目标在画面里」这种组合，
+而不是单纯依赖「没有」。这一条不需要改接口，需要的是把它写进验收标准里。</p>
+
+<h3>3．「没有人」这一行：我方给的是两格事实，不是结论</h3>
+<p>贵方要求的是「识别人物目标，输出检测结果及有效检测状态」，我方对应的是
+<code>detected_events</code> / <code>targets</code>（检测结果）与 <code>has_valuable_target</code>
+（有效检测状态）三格，实测空场样张：
+<code>detected_events=[]</code>、<code>targets=[]</code>、<code>has_valuable_target=false</code>。
+<b>要提醒一处</b>：我方回包里 <code>suggest_alarm</code> 在这种情况固定是 <code>false</code>
+（归因「画面无有价值目标或有效事件」）。这一格是我方给的建议值，按新分工它不该被贵方当成结论用——
+否则「没有人时提醒」这类规则永远走不到告警。这一格怎么处置列在第三节里。</p>
+
+<h3>4．复合事件与主体关联：形状能出，结论现在不可复现</h3>
+<p>这一行不是「模型认不出人和包裹」——两个目标我方分别认得出来，服装颜色也认得出来
+（同一张街景配「穿白色衣服的人出现」实测 <code>focus_hit=["穿白色衣服的人出现"]</code>）。
+卡住的是<b>把「谁作用于谁」交成一个可依赖的结论</b>。为了确认这一点，我方直接要求模型按
+<code>relations=[{subject, predicate, object}]</code> 输出关系，谓词限定在
+「拿着 / 搬运 / 放下 / 驾驶 / 推着 / 靠近」六个之内，两张真实样张各连打六次：</p>
+<pre class="json">// 仓库样张（画面里有人、有手推车、有托盘货物），六次的关系结论
+1) 人-推着-无、人-靠近-无
+2) 人-推着-无、无-搬运-包裹
+3) （空数组：模型说这一帧看不到关系依据）
+4) 人-推着-无、人-靠近-无×2、人-靠近-车
+5) 人-推着-无
+6) 人-拉着-无、无-搬运-包裹        // 「拉着」不在允许的六个谓词里
+
+// 街景样张（有人、有三轮车），六次
+1)、2)、5)、6) 都是（空数组）
+3)、4) 是 人-靠近-车 ×2</pre>
+<p>三件事从这十二次里读出来：<b>一是格式听话</b>，十二次全部按要求的 JSON 给出、不拒答，
+所以「加一格关系输出」在工程上落得下去；<b>二是结论不可复现</b>，同一帧六次给出五种组合、
+街景六次里四次说没有关系，这种抖动直接进告警就是「同一画面时报时不报」；
+<b>三是客体类别现在没有可用归属</b>——手推车、托盘在八个基础类别里只能落「无」，
+三元组右端于是常是「人-推着-无」，同一物体换高档又判成「车」。
+另外「放下」这个动作完成十二次一次都没出现：单帧看不出动作的完成，
+这一项与「停留超过 5 分钟」是同一类限制，需要连续帧。</p>
+<p>所以这两行本稿记为<b>兑现不了</b>：不是识别能力不够，是<b>当前给不出可依赖的结论</b>。
+在补齐之前，关系可以作为<b>说明性信息</b>回给贵方（哪两个目标被判定有关），
+但不参与「是否推送」的判断——把它当开关用，贵方看到的就会是同一画面时 report 时不 report。</p>
+
+<h3>5．「放下」「进入后」与「停留 5 分钟」是同一类限制</h3>
+<p>单帧能判的是「画面里有没有这个主体、它此刻是什么状态」；「放下包裹」是一个动作的完成，
+「进入后放下」是两个动作的先后，「停留超过 5 分钟」是跨帧计时——都需要连续帧。
+贵方表里对这三行标的都是不支持，我方对后两类一致（明确拒并给替代），
+对「时间顺序」这一句目前不拒、降级收下，这是本稿唯一一处两边标注不一致的地方。</p>
+
+<h2>三、需要贵方确认或定的三件</h2>
+<ol>
+  <li><b><code>suggest_alarm</code> 在逻辑归贵方之后怎么用。</b>这一格现在按「任一关注事件命中」给结论，
+      多事件规则下它给的是「或」的答案。两个选择：贵方忽略这一格、完全按 <code>detected_events</code>
+      自己判（我方不改接口）；或我方在规则含多条事件时不再给建议值、归因写明「按贵方逻辑判断」。
+      建议后者，因为留着它就会被当成结论用。</li>
+  <li><b>NOT 的依据约定。</b>确认「标签不在 <code>detected_events</code> 里 = 该事件未检测到」，
+      并接受这一判据的误报来源：目标被遮挡、距离远、夜间红外下很小，都可能实际存在却没进列表。
+      这条要落到验收标准里，否则 NOT 类规则一上线就会按「漏报」来对账。</li>
+  <li><b>「时间顺序」这类句子，拒还是降级。</b>贵方标不支持，我方现在是降级成两条独立事件。
+      按贵方这张表应改成拒并给替代说法——我方可以直接改，改完回包从 <code>clarify</code>
+      变 <code>NOT_SUPPORTED</code>，属于行为变更，先跟贵方对齐再动。</li>
+</ol>
+
+<h2>四、要让这两行变可靠，前置三件</h2>
+<ol>
+  <li><b>基础类别要有一类能装下「工具 / 载具」</b>。现在八值是 人 / 车 / 宠 / 包裹 / 车牌 / 火焰 /
+      烟雾 / 无，手推车、托盘、搬运车只能落「无」，关系三元组的右端就永远是「无」，
+      「人推着车」这句话在现有类别下表达不出来。这一件是<b>值域变更</b>，
+      会影响按类别画框的那一格，需要与贵方一起定加哪几个值。</li>
+  <li><b>谓词收成受控枚举并由代码校验</b>。实测模型会自造「拉着」这种不在允许列表里的谓词，
+      所以这一格不能靠提示词约束，必须我方按枚举丢弃不合项——这条是我方内部改动，不动接口。</li>
+  <li><b>结论要能复现，需要多次投票或多帧确认</b>。同一帧六次五种结果，单次调用给不出可依赖的开关。
+      取 N 次一致才算成立，意味着这一类的调用量与时延按 N 倍算——
+      在 150 QPS 那条口径下这笔账要先算给贵方看，再决定 N 取几。</li>
+</ol>
+<p>这三件里第二件我方能自己做完；第一件要贵方定值域，第三件要贵方先接受成本。
+补齐之前，这两行维持「兑现不了」的结论，我方不会在验收里按能兑现报。</p>
+
+<h2>五、我方另外要补的一件</h2>
+<ol>
+  <li><b>把「时间顺序」这类句子改成拒并给替代说法</b>——等贵方定了拒还是降级之后一起做。</li>
+</ol>
+
+<p class="sub" style="margin-top:26px">本文所有报文与配置值都是从测试环境现打的原文，未手写、未改键名；
+样张为贵方提供的真实监控画面，同一形状最多连打六次（关系那一节共十二次）。
+有对不上的地方，请把 <code>event_id</code> 或 <code>session_id</code> 与时间点发我们。</p>
+
+</div>
+</body>
+</html>

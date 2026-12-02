@@ -456,6 +456,41 @@ class IntentContractTest(_AlarmBase):
         self.assertIsNone(data["config"]["time_range"])
         self.assertNotIn("note", data, "没套默认值就不该有那一格（老形状零变化）")
 
+    async def test_a_counting_question_offers_a_settable_alternative(self) -> None:
+        """「数一下有多少辆车」仍按问句答（不存配置），但要给一句能照着说的替代。
+
+        宏视语料 #14 的期望是「部分可做·降级设+说明」。以前这一句只解释了做不到，
+        客户这一轮什么都配不上；「只答不存」那条口径不动，补的是后半句。
+        一次模型都不打 —— 这一步在抽取之前就分岔了。
+        """
+        chat = self.script_chat(_intent_json())
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "数一下有多少辆车", "session_id": "cnt-ask"}))
+        self.assertEqual(data["status"], "clarify")
+        self.assertIn("有车辆出现就提醒我", data["reply"])
+        self.assertEqual(chat.n, 0, "问句那一条不该花钱")
+
+    async def test_a_panel_number_that_is_not_wired_up_is_said_in_the_note(self) -> None:
+        """「第2个画面」这半句还没接上：规则照落，但要当场说出来，不能静默丢掉。
+
+        钉两件事：那半句被**说出来了**（``data.note``），以及**剩下的部分照常落** ——
+        不能因为接不上就把整句判成不支持，也不能默默按整张图配了还回一句「已设置」。
+        格序本身等宏视定（对客稿 §13.2 第 2 条），这一条只保证不骗人。
+        """
+        chat = self.script_chat(_intent_json(focus_events=["人员出现"]))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "第2个画面有人就提醒", "session_id": "panel-1"}))
+        self.assertEqual((data.get("config") or {}).get("focus_events"), ["人员出现"])
+        self.assertIn("第2个画面", data["note"])
+        self.assertIn("还没接上", data["note"])
+        self.assertEqual(chat.n, 1)
+
+        # 反向：没提画面序号的句子不该冒出这一格（老形状逐字节不变）
+        self.script_chat(_intent_json(focus_events=["人员出现"]))
+        plain = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "晚上10点以后有人出现提醒我", "session_id": "panel-2"}))
+        self.assertNotIn("还没接上", str(plain.get("note") or ""), plain.get("note"))
+
     async def test_a_negated_window_is_inverted_before_the_model_gets_to_keep_it(self) -> None:
         """「8-10不要提醒」：模型填的 08:00~10:00 必须被程序换成补集，note 跟着出去。
 
@@ -2025,6 +2060,28 @@ class RuleHitJudgmentTest(_AlarmBase):
         self.assertEqual(d["focus_hit"], ["人员出现"])
         self.assertNotIn("没核到个数", d["business_reason"])
 
+    async def test_a_range_rule_says_which_bound_it_judges(self) -> None:
+        """规则写的是区间（「3到5个人」）：按下限判，但要说清判的是哪一头。
+
+        宏视语料 #20 的期望是「有条件能·追问后设（区间要拆成两条规则）」。我方不拆两条、
+        也不为它新加一问（一次运行只问一个歧义是 11-26 定的），但**不能什么都不说** ——
+        客户会以为「超过 5 个」也算在这条里。
+        """
+        tg = [{"label": f"人{i}", "base": "人", "bbox": [0.05 * i, 0.1, 0.05 * i + 0.05, 0.5]}
+              for i in range(4)]
+        self.script_vl(_perception_json(detected_events=["人员出现"], targets=tg,
+                                        rule_hits=[{"rule": "3到5个人出现", "kind": "focus",
+                                                    "hit": True, "basis": "人员出现",
+                                                    "count": {"base": "人", "need": 3,
+                                                              "mode": "至少"}}]))
+        d = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img.invalid/x.jpg", "event_id": "rng-1",
+            "captured_at": "2026-12-02T10:00:00+08:00",
+            "config": {"focus_events": ["3到5个人出现"]}}))
+        self.assertEqual(d["focus_hit"], ["3到5个人出现"], "下限达到就算命中")
+        self.assertIn("按下限判", d["business_reason"])
+        self.assertIn("上限不参与", d["business_reason"])
+
     async def test_explicit_denial_is_not_overridden_by_string_match(self) -> None:
         """模型明确判「不成立」的那条，不能因为清洗后表里还有项就退回字符串比对。
 
@@ -2594,6 +2651,32 @@ class RuleRulerTest(unittest.TestCase):
         for a in ("有人进店就提醒我", "能看到有人就提醒我，好吗", "货架下面有人就别吵我",
                   "打烊后有人进店提醒我", ""):
             self.assertFalse(core.is_capability_question(a), repr(a))
+
+    def test_count_and_panel_shapes_are_told_apart(self) -> None:
+        """三句「说出来」的话各有各的形状判据，正反都要钉。
+
+        这三条都是形状判据（这句里有没有一个数、有没有指画面序号、是不是要一个累计数），
+        不是语义判据 —— 语义那一层归模型给的 ``count``。之所以不能合成一条：
+        「3到5个人」要的是「按下限判」那句，「数一下有多少辆车」要的是「换个说法能配上」那句，
+        「第2个画面」要的是「这层还没接上」那句，混用就会在客户没问的时候插一句废话。
+        """
+        for s in ("门口3到5个人时提醒我", "鱼缸里两到三只猫出现提醒我"):
+            self.assertTrue(core.mentions_count_range(s), s)
+        for s in ("门口超过3个人提醒我", "有人出现就提醒我", ""):
+            self.assertFalse(core.mentions_count_range(s), repr(s))
+
+        for s in ("第2个画面有人就提醒", "第四个镜头有人提醒我", "第3格来人了告诉我"):
+            self.assertTrue(core.mentions_frame_order(s), s)
+        self.assertEqual(core.frame_order_said("第2个画面有人就提醒"), "第2个画面")
+        # 「第3辆车」「第二个包裹」说的是对象顺序，不是画面顺序，不许误判成画面
+        for s in ("第3辆车出现提醒我", "第二个包裹送达提醒我", "有人出现就提醒我"):
+            self.assertFalse(core.mentions_frame_order(s), repr(s))
+
+        for s in ("数一下有多少辆车", "今天一共来了几个人", "统计一下访客"):
+            self.assertTrue(core.mentions_count_request(s), s)
+        # 带阈值的规则不是「要一个数」，那句替代话术不该插进去
+        for s in ("门口超过3个人提醒我", "有人出现就提醒我"):
+            self.assertFalse(core.mentions_count_request(s), repr(s))
 
     def test_crowd_threshold_has_exactly_one_source(self) -> None:
         """「几个人算聚集」只有设置项一个来源，正文里那句跟着它变，不写死第二份。"""

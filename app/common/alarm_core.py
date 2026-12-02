@@ -418,6 +418,28 @@ UI_TEXTS = {
               "as uncertain. To set a rule, say what to watch for, e.g. 'alert me when "
               "someone enters the yard'.",
     },
+    # 语料 #14「数一下有多少辆车」期望是「部分可做·降级设+说明」。这句仍按问句答
+    # （「问句只答不存」是 11-24 定的口径，不动），但光解释做不到、不给下一步，
+    # 客户这一轮还是什么都配不上 —— 补一句能照着说的替代。
+    # 句子里**不替客户挑对象**：原来写死「有车辆出现就提醒我」，实测「今天一共来了几个人」
+    # 也被套上车的说法。给两种写法让他照着换，比我方猜一个对象诚实。
+    "capability_count_tail": {
+        "zh": "要是想盯的是「出现就提醒」这件事，直接说一句「有人出现就提醒我」"
+              "「有车辆出现就提醒我」这样的一句就能配上；累计多少个这种数，一张画面推不出来。",
+        "en": "If what you want is an alert when something shows up, say it as a rule - e.g. "
+              "\"alert me when a person appears\" or \"alert me when a vehicle appears\" - and "
+              "it can be set. A running total cannot come from one frame.",
+    },
+    # 「第2个画面有人就提醒」里那半句我方到今天没接上（拼接图「第几格」怎么数还等宏视定，
+    # 对客稿 §13.2 第 2 条）。以前它被静默丢掉、只落下「人员出现」，客户以为按画面配好了，
+    # 实际配的是整张图 —— 这一句把丢掉了哪半段说出来，也给出等谁回话。
+    "frame_order_note": {
+        "zh": "「{said}」这一层还没接上：要先和你们约定拼接图里「第几格」怎么数，"
+              "这次配的是整张画面。格序定了再说一句，就能只按那一格配。",
+        "en": "The \"{said}\" part is not wired up yet: we first need the panel order of a "
+              "stitched frame agreed with you, so this rule covers the whole frame. Once that "
+              "is agreed, say it again and it can be bound to that panel alone.",
+    },
     # 「8-10不要提醒」这类被排除的时段：我方取的是补集，必须把这一跳说出来。
     # 不说就等于把用户的意思在我们手里翻了个面，他还以为设的是自己说的那两小时。
     "time_negated_window": {
@@ -440,16 +462,20 @@ UI_TEXTS = {
 }
 
 
-def ui_text(key: str, lang: str = "") -> str:
+def ui_text(key: str, lang: str = "", **fmt) -> str:
     """程序写死的那句展示文案，按 lang 取。
 
     11-25 改了兜底那一版：清单外的语言以前落到中文，外语客户读到的是整句汉字；现在底稿落
     英文（``base_lang``），再由 :func:`localize_screen` 改写成本屏那门语言 —— 改写没成时
     留下一句英文，比留下一句汉字更容易被读懂，也不会出乱码。
+
+    ``fmt`` 是给带槽位的那几条用的（如「{said}」念客户自己的说法），与
+    :func:`reason_text` 同一写法：不传就原样回模板，传了就填。
     """
     row = UI_TEXTS[key]
     code = lang_of(lang)
-    return row.get(code) or row[base_lang(code)] or row["zh"]
+    tpl = row.get(code) or row[base_lang(code)] or row["zh"]
+    return tpl.format(**fmt) if fmt else tpl
 
 
 #: 归因句（``business_reason``）的句子表。这一格是客户在推送和手机上直接读的那句话，
@@ -501,6 +527,16 @@ REASON_TEXTS = {
         "zh": "；「{labels}」写了数量，但这一帧没核到个数，这次按有没有出现判的",
         "en": "; \"{labels}\" mentions a count, but the number could not be verified in this "
              "frame, so it was matched on presence only",
+    },
+    # 语料 #20「3-5 个人」的期望是「有条件能·追问后设（区间要拆两条）」。我方不拆、
+    # 也不为它新加一问（一次运行只问一个歧义是 11-26 定的），落下来按下限判 ——
+    # 但必须说清判的是哪一头，否则客户以为「超过上限」也算在这条里。
+    "count_range": {
+        "zh": "；「{labels}」写的是一档区间，这次按下限判（达到下限就算命中，上限不参与）；"
+              "要「超过上限才算」请另说一句",
+        "en": "; \"{labels}\" gives a range, judged here against the lower bound (meeting it "
+             "counts as a match; the upper bound plays no part) - state the upper bound "
+             "separately if you need it",
     },
     "not_matched": {
         "zh": "未命中任何重点关注事件",
@@ -3357,6 +3393,49 @@ _COUNT_HINT_RE = re.compile(
     r"|[0-9〇一二两三四五六七八九十]+\s*(?:个|辆|只|位|台|头|人)")
 
 
+#: 「第 N 个画面 / 第 N 路 / 第 N 格」这一类说法的形状。
+#: 只判形状，不判语义 —— 它要说的是「客户指到了画面序号这一层」，而我方到今天没有这一层
+#: （格序还在宏视那一格待定，见对客稿 §13.2 第 2 条）。以前这种句子会静默丢掉那半句、
+#: 只落下「人员出现」，客户以为配好了，实际整张图都在报。
+_FRAME_ORDER_RE = re.compile(
+    r"第\s*[0-9〇一二两三四五六七八九十]+\s*(?:个|路|屏)?\s*(?:画面|镜头|通道|通道画面|格)")
+
+#: 数量区间那一档的形状（「3到5个人」「两三个」这种两头都写了数）。
+#: 宏视语料 #20 的期望是「有条件能·追问后设（区间要拆成两条规则）」—— 我方不拆、也不新加一问
+#: （一次运行只问一个歧义是 11-26 定的），落下来按下限判，但把这一跳跳给了哪一头说出来。
+_RANGE_COUNT_RE = re.compile(
+    r"[0-9〇一二两三四五六七八九十]+\s*(?:到|至|~|-|—|以上|以内)\s*[0-9〇一二两三四五六七八九十]+")
+
+#: 要的是「一个数」而不是「一个阈值」的那几种说法（多少辆、几个、数一下、统计、一共、累计）。
+#: 这种句子走的是「问句只答不存」那条出口，出路话术要跟着换一句（语料 #14）。
+_COUNT_ASK_RE = re.compile(r"(?:多少|几)\s*[辆个只位台头]|数[一一]?下|统计|一共|总共|累计")
+
+
+def mentions_frame_order(text: str) -> bool:
+    """这句话有没有指到「第几个画面」这一层。"""
+    return bool(_FRAME_ORDER_RE.search(str(text or "")))
+
+
+def frame_order_said(text: str) -> str:
+    """把客户那句里的「第2个画面」原样摘出来，note 里念他自己的说法。"""
+    m = _FRAME_ORDER_RE.search(str(text or ""))
+    return m.group(0).strip() if m else ""
+
+
+def mentions_count_request(text: str) -> bool:
+    """这句是不是在要一个**数**（多少辆、几辆车、数一下、统计、一共、累计）。
+
+    与 :data:`_COUNT_HINT_RE` 的分工：那条认「规则里带了一个阈值」（有具体数字），
+    这条认「问的是数量本身」（没有数字、要的是累计）—— 出路话术要给哪一种，靠这个分开。
+    """
+    return bool(_COUNT_ASK_RE.search(str(text or "")))
+
+
+def mentions_count_range(text: str) -> bool:
+    """这条规则写的是不是一档区间（而不是「超过 N」那种单头阈值）。"""
+    return bool(_RANGE_COUNT_RE.search(str(text or "")))
+
+
 def _count_check(ans: dict, targets: list) -> tuple[str, tuple[int, int, str] | None]:
     """这一条带数量的规则，代码核出来是什么结论。
 
@@ -3716,6 +3795,9 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
             # 照发了，但这一条的数量这次没核到 —— 不说就等于我方悄悄退回了「只判有没有」
             reason += reason_text("count_unverified", lang,
                                   labels=lsep.join(focus_unverified))
+        ranges = [w for w in focus_hit if mentions_count_range(w)]
+        if ranges:
+            reason += reason_text("count_range", lang, labels=lsep.join(ranges))
         if mute_hit:
             reason += reason_text("sep_mute", lang) + mute_text
         if tir is False:

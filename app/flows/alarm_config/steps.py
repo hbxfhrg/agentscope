@@ -86,7 +86,12 @@ async def understand(ctx: dict) -> StepResult:
         stopped = _stop_asking(ctx)
         if stopped is not None:
             return stopped
-        raise FlowSuspend(core.ui_text("ask_capability", lang), options=[core.NO_QUESTION])
+        # 「数一下有多少辆车」这一类也是问句，但它缺的不是「能不能看」而是「能不能给一个数」：
+        # 光答做不到，客户这一轮还是什么都配不上，所以补一句能照着说的替代（语料 #14）。
+        ask = core.ui_text("ask_capability", lang)
+        if core.mentions_count_request(text):
+            ask += core.ui_text("capability_count_tail", lang)
+        raise FlowSuspend(ask, options=[core.NO_QUESTION])
     # 确认屏上说的「修改」句子会带着上一份草稿重跑这一步（路由在 ``api/intent.py``）。
     # 没有这一格就是新会话，草稿从默认值起；seed 先过一遍 merge_draft，顺手把老库里
     # 的 "8:00" 补成 "08:00"（:func:`common.alarm_core.norm_tr`），改完存回去的是规整那份。

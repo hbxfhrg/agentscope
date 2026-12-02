@@ -150,16 +150,18 @@ def _strip_engine_prefix(msg: str) -> str:
     return msg.split("仍失败: ", 1)[1] if "仍失败: " in msg else msg
 
 
-def _note(result: dict, lang: str = "", dups: list[str] | None = None) -> dict:
+def _note(result: dict, lang: str = "", dups: list[str] | None = None,
+          frame_said: str = "") -> dict:
     """步骤要补给用户的那一句（代称套了默认值、时间段抽不出来兜了全天）。
 
     这一格以前一直写在步骤输出里，但回包从不带它出去 —— 于是「我方替用户填了全天」和
     「用户自己说了全天」在客户端一模一样。11-23 代称默认值上线后这句常态非空，再不发
     出去就是替用户填了个钟点还不告诉他。没有可补的时候整个键不给，老形状零变化。
 
-    ``dups`` 那一句和上面两句不同源：它来自**入参** ``current.regions`` 里重名的块，而草稿
-    在进流程之前就被 :func:`common.alarm_core.validate_regions` 按名去重了 —— 步骤里看不到
-    「曾经有两块同名」这件事，只能在这一层（唯一还拿着没去重那份的地方）补。
+    ``dups`` 与 ``frame_said`` 这两句和上面那句不同源：它们来自**入参本身**——
+    ``dups`` 是 ``current.regions`` 里重名的块（草稿进流程前已被按名去重，步骤里看不到
+    「曾经有两块同名」），``frame_said`` 是这句话里的「第2个画面」（我方还没这一层，
+    格序等宏视定）。两句都只能在这一层数得出来，也只在唯一还拿着原始入参的这一层补。
     """
     parts: list[str] = []
     for step in ("clarify_time", "clarify_scope"):
@@ -169,6 +171,8 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None) -> dict:
             break
     if dups:
         parts.append(core.dup_block_note(dups, lang))
+    if frame_said:
+        parts.append(core.ui_text("frame_order_note", lang, said=frame_said))
     return {"note": " ".join(parts).strip()} if parts else {}
 
 
@@ -317,6 +321,9 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
     # 只覆盖「这一句没提到的部分照它来」，合并规则仍是 merge_draft：事件追加、标量覆盖、
     # regions 没在这句里被说动就原样留着。
     dups: list[str] = []
+    # 「第2个画面有人就提醒」这种说法里，画面序号那一层我方还没接上（格序等宏视定）。
+    # 以前那半句被静默丢掉、只落下「人员出现」，客户以为按画面配好了 —— 现在当场说出来。
+    frame_said = core.frame_order_said(req.message)
     if req.current is not None:
         cur = req.current.model_dump()
         # 重名的块在这份入参里还是两块，进草稿就会被按名并成一块 —— 要提醒只能在这一层数
@@ -400,7 +407,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
                 "confirm_text": None,
                 "lang": lang or "cn",
                 **({"display": _display(draft, lang)} if _display(draft, lang) else {}),
-                **_note(result, lang, dups),
+                **_note(result, lang, dups, frame_said),
             }
         else:  # confirm_save
             cfg = (result.get("clarify_time") or {}).get("draft") or core.draft_default()
@@ -411,7 +418,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
                 "clarify": None, "confirm_text": text,
                 "lang": lang or "cn",
                 **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
-                **_note(result, lang, dups),
+                **_note(result, lang, dups, frame_said),
             }
         return await _ok({
             "session_id": sid, "task_id": result.get("_fid"),
@@ -427,6 +434,6 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
         "lang": lang or "cn",
         **({"display": _display(final.get("config"), lang)}
            if _display(final.get("config"), lang) else {}),
-        **_note(result, lang, dups),
+        **_note(result, lang, dups, frame_said),
         "elapsed_ms": elapsed,
     }, lang)

@@ -508,6 +508,14 @@ SPEC: dict[str, dict[str, Any]] = {
                 "模型据此判 supported=false 并给修改建议。把边界写成数据而不是提示词里的散文，"
                 "宏视确认能做了就删掉对应一条，不用改代码、不用重新对齐两份文案。",
     },
+    "ALARM_CAVEAT_EVENTS": {
+        "label": "按推断识别的事件（先降预期那几类）", "group": "AI值守", "kind": "text",
+        "default": "", "hot": True,
+        "desc": "顿号或逗号分隔，留空 = 用代码默认（吸烟、钱箱、牲畜倒地）。命中的事件在"
+                "**确认屏与识别归因里各挂一句**「这一类是按姿态和位置推断的，单帧会误判，"
+                "建议当线索用」——与「疑似」不同：那句说这一帧没看清（看把握度），"
+                "这句说这一类本来就靠推断（不看把握度）。加一类场景改这一格即可，不用发版。",
+    },
 }
 
 # 允许写进 DB 的 key（其余只读展示，改了也没人读）。
@@ -535,8 +543,9 @@ TENANT_KEYS: tuple[str, ...] = (
     "ALARM_MAX_FRAME_PIXELS",
     # 判据：多密算聚集、多虚算可疑、对话多少轮、时段按哪个钟
     "ALARM_CROWD_MIN", "ALARM_SUSPECT_CONFIDENCE", "ALARM_TURNS_MAX", "ALARM_TIMEZONE",
-    # 清单：这一家认哪些场景/事件、哪些明确不做、标签怎么说
-    "ALARM_SCENES", "ALARM_EVENTS", "ALARM_UNSUPPORTED", "ALARM_LABEL_I18N",
+    # 清单：这一家认哪些场景/事件、哪些明确不做、哪几类是推断的、标签怎么说
+    "ALARM_SCENES", "ALARM_EVENTS", "ALARM_UNSUPPORTED", "ALARM_CAVEAT_EVENTS",
+    "ALARM_LABEL_I18N",
 )
 
 

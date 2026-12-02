@@ -105,8 +105,10 @@ class ChainTest(ScopeBase):
                             "API_KEY", "FLOW_TASK_RETENTION_DAYS", "CALLBACK_POLL_INTERVAL",
                             "ALARM_QUEUE_WARN"):
             self.assertNotIn(machine_key, allowed, f"{machine_key} 是这台机器怎么跑的")
-        # 24 格：一屏分组读得完，第二批再加（ASR / 标签提取）之前先让宏视用这一批
-        self.assertEqual(len(allowed), 24)
+        # 25 格：原来 24 格，12-02 加了「哪几类是按推断识别的」这一格（ALARM_CAVEAT_EVENTS）
+        # —— 它和 ALARM_EVENTS / ALARM_UNSUPPORTED 同组，是一家认哪些场景的事。
+        # 第二批（ASR / 标签提取）再加之前先让宏视用这一批
+        self.assertEqual(len(allowed), 25)
 
     async def test_blank_value_undoes_the_override(self) -> None:
         """留空 = 撤掉这一格（删行），不是「存了个空值」。"""

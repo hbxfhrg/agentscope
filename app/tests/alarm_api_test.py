@@ -4735,5 +4735,59 @@ class RuleRegionBindingTest(_AlarmBase):
         self.assertIn("门口", resp.text, "拒的原因没把那个错名字说出来")
 
 
+class CaveatNoteTest(_AlarmBase):
+    """「这一类是按推断识别的」那句：不看把握度、只看名单，配置与识别两侧各说一次。
+
+    12-02 他拍的预期管理。与「疑似」分开钉是重点：那句的条件是这一帧最确定的目标置信度
+    低于阈值，这句的条件是这一类本来就靠姿态与位置推——高把握度的推断事件照样要挂，
+    否则客户看到 0.9 的把握就把「吸烟」当直接认出的事实推送了。
+    """
+
+    async def test_the_confirm_screen_says_it_before_the_customer_saves(self) -> None:
+        """客户把推断类存成规则那一刻，确认屏的 note 就要说，不等第一次识别。"""
+        self.script_chat(_intent_json(focus_events=["吸烟出现"]))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人吸烟就提醒我", "session_id": "cav-1"}))
+        self.assertEqual(data["status"], "pending_confirm")
+        self.assertIn("姿态和位置推断", data["note"], data.get("note"))
+        self.assertIn("单帧会误判", data["note"])
+
+        # 反向：普通事件不该多出这一格（老形状逐字节不变）
+        self.script_chat(_intent_json(focus_events=["人员出现"]))
+        plain = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人出现就提醒我", "session_id": "cav-2"}))
+        self.assertNotIn("姿态和位置推断", str(plain.get("note") or ""), plain.get("note"))
+
+    async def test_the_recognize_reason_says_it_even_at_high_confidence(self) -> None:
+        """识别侧那句挂在归因里，而且**不靠低置信**——0.9 的推断照样要说。"""
+        self.script_vl(_perception_json(
+            detected_events=["吸烟出现"],
+            targets=[{"label": "吸烟的人", "bbox": [0.1, 0.2, 0.3, 0.6], "confidence": 0.9}],
+            rule_hits=[{"rule": "吸烟出现", "kind": "focus", "hit": True,
+                        "basis": "吸烟出现"}]))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/cav.jpg", "event_id": "ev-cav-1",
+            "captured_at": "2026-12-02T10:00:00+08:00",
+            "config": {"focus_events": ["吸烟出现"]}}))
+        self.assertTrue(data["suggest_alarm"], data["business_reason"])
+        self.assertIn("姿态和位置推断", data["business_reason"])
+        self.assertNotIn("疑似", data["business_reason"],
+                         "0.9 的把握不该被写成「这一帧没看清」，那是另一件事")
+
+    async def test_the_list_is_editable_and_blank_falls_back_to_code_default(self) -> None:
+        """名单是设置中心一格：改了就跟着改，留空回落代码默认——宏视加一类不用等发版。"""
+        from common import settings
+        try:
+            await settings.set_many({"ALARM_CAVEAT_EVENTS": "钱箱"})
+            self.assertEqual(core.caveat_matched(["吸烟出现"]), [],
+                             "名单被显式改掉后旧默认不再挂")
+            self.assertEqual(core.caveat_matched(["钱箱被打开"]), ["钱箱"])
+            await settings.set_many({"ALARM_CAVEAT_EVENTS": ""})
+            self.assertEqual(core.caveat_matched(["吸烟出现"]), ["吸烟"],
+                             "留空要回落代码默认清单")
+        finally:
+            await settings.set_many({"ALARM_CAVEAT_EVENTS": ""})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

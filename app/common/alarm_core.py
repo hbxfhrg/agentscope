@@ -134,6 +134,61 @@ def supported_events() -> list[str]:
     return _boundary_list("ALARM_EVENTS", SUPPORTED_EVENTS)
 
 
+#: 「按姿态、位置推出来的事件」那几类：单帧判它们本来就比「看到一个人」容易出错。
+#: 12-02 他拍的：这类不管把握度多高都先说一句「这是推测」，把客户预期在**用之前**降下来 ——
+#: 与「疑似」是两件事（那句说的是这一帧没看清，这句说的是这一类本来就靠推断），
+#: 混用同一个词客户会读成同一件事。名单做成设置中心一格，宏视加一类不用等我们发版。
+CAVEAT_EVENTS = ["吸烟", "钱箱", "牲畜倒地"]
+
+
+def caveat_events() -> list[str]:
+    return _boundary_list("ALARM_CAVEAT_EVENTS", CAVEAT_EVENTS)
+
+
+def caveat_matched(words) -> list[str]:
+    """这批写法里有哪些落在「推断类」名单上。
+
+    比对按写法做子串（双向），不建第二份语义表、也不让模型每帧多标一格：
+    名单是我们自己配的，比对对象也是事件标签写法，够确定；
+    「抽烟的人出现」对上名单里的「吸烟」判不出，那是**该往名单里补一条**，
+    不是把判据交给一次额外的模型调用。
+    """
+    names = caveat_events()
+    out: list[str] = []
+    for word in words or []:
+        s = norm_label(word)
+        if not s:
+            continue
+        for name in names:
+            if name in s or s in name:
+                if name not in out:
+                    out.append(name)
+    return out
+
+
+def caveat_note(words, lang: str = "") -> str:
+    """该不该补那句「这一类是推测出来的」；没命中名单回空串，句子一个字不变。
+
+    配置侧（确认屏的 ``note``）与识别侧（归因句）用的是同一句文案 ——
+    两处说两样话，客户就会问到底哪个算。
+    """
+    hit = caveat_matched(words)
+    if not hit:
+        return ""
+    return reason_text("event_caveat", lang, labels="、".join(hit))
+
+
+def caveat_for_draft(draft: dict | None, lang: str = "") -> str:
+    """确认屏那句：客户正要存的规则里含不含推断类。
+
+    放在确认屏而不是追问屏 —— 配置那一刻把预期降下来才是「提前」，
+    每轮追问都教育一遍就成了噪音。句子与识别侧同一份（:func:`caveat_note`）。
+    """
+    d = draft or {}
+    return caveat_note(rule_labels(d.get("focus_events") or [])
+                       + rule_labels(d.get("mute_events") or []), lang)
+
+
 #: 基础物体类别（宏视 11-27 给的清单：人/车/宠/包裹/车牌/火焰/烟雾/无）。
 #: 这一层和事件标签那两层不一样：**值域收回**，只有这八个 —— 它不是给人读的说法，
 #: 而是下游按类别决定画不画框的开关；开关有两套写法就等于没有开关。
@@ -537,6 +592,15 @@ REASON_TEXTS = {
         "en": "; \"{labels}\" gives a range, judged here against the lower bound (meeting it "
              "counts as a match; the upper bound plays no part) - state the upper bound "
              "separately if you need it",
+    },
+    # 12-02 他拍的预期管理：这几类是按姿态与位置推出来的，单帧本来就易错，
+    # 不管把握度多高都先说一句。措辞要给依据和用法，不写「可能不准请谅解」那种话。
+    "event_caveat": {
+        "zh": "「{labels}」这类是按画面里的姿态和位置推断出来的，不是直接认出的动作或物件，"
+              "单帧会误判；建议当作线索用，配合人工复核再定",
+        "en": "\"{labels}\" are inferred from posture and position in the frame rather than "
+              "directly observed, and a single frame can misjudge them - treat them as a lead "
+              "and confirm manually before acting",
     },
     "not_matched": {
         "zh": "未命中任何重点关注事件",
@@ -3896,6 +3960,10 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     # 不能把结论写成确定结论。疑似那半句只在我方建议推送时追加 —— 判不提醒的时候结论本来
     # 就是「不推」，再挂一个不确定反而让人以为在等我们下决心。
     reason += suspect_note(perception, suggest, lang)
+    # 推断类那句与「疑似」并列但不同条件：它不看把握度，只看这一帧报出来的事件里
+    # 有没有落在名单上；本次不提醒也照说 —— 那句讲的是"这一类可靠吗"，与这次推不推无关。
+    reason += ("；" + caveat_note(list(dict.fromkeys(detected + focus_hit)), lang)
+                  if caveat_matched(detected + focus_hit) else "")
 
     # 区域位置：只在配了几何区域时才给，且只报事实不做过滤（判据与理由见 in_regions）。
     # 复制一份 targets 而不是原地改 perception —— 替身路径、回灌重试和测线都拿同一个 dict

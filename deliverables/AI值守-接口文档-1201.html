@@ -401,10 +401,20 @@
 {"ok": false, "valuetype": "json", "data": null,
  "error": "入参不符合约定：字段 model_tier 只能填 high / mid / low（本次 'top'）", "code": "FIELD_MISSING"}</pre>
 <div class="callout">每一句都点明<b>哪一格、要什么形状、实给了什么</b>，照着改就能过；不会出现只给一个字段名、要你们回去翻代码那种。<b>这条路上没有 422</b>：11-24 那版文档写的「HTTP 422 + <code>RULE_*</code> 码」已经收进这一格（原因文字保留，状态码与 <code>code</code> 变了）。</div>
-<div class="callout warn"><b>一处我们没做到位</b>：这一层的文案<b>不跟 <code>lang</code></b>——同一份入参加 <code>lang=en</code>，实测回的还是上面那句中文（而接口本身的成功屏是干净的英文）。这条列在 §13.3 由我们改，改完只影响这一层文案的语言，形状不动，你们不用改代码。</div>
+<div class="callout"><b>这一层的文案跟着 <code>lang</code> 走（12-02 起）</b>：同一份入参带 <code>lang=en</code>，400 那句回的是英文，不再在英文报文里夹一句中文。<b>不带 <code>lang</code> 时逐字节是上面那几句中文</b>，<code>code</code>、状态码与信封键集两种语言下完全一样 —— 语言只换给人看的那一半，分支条件从来不是文案。没带 <code>lang</code> 而这句话本身是英文时，也按英文报（与业务屏同一把尺子）。实测原文（同一台机器、同一把钥匙）：
+<pre class="json">// 时段写错 + lang=en
+{"ok": false, "valuetype": "json", "data": null,
+ "error": "Invalid input: Field config.time_range.start is not in the agreed format (time must be 24-hour HH:MM (e.g. 22:00, 08:00), two digits for hour and minute; this one: '25:00'. For a window past midnight write start &gt; end, e.g. 22:00~08:00)",
+ "code": "FIELD_MISSING"}</pre>
+我方另有 12 条自定义校验也在这张表里，都给了英文写法；将来新加的一条若还没配英文，会先回中文那句——那种情况我们在本文里说明，不会让你们猜。</div>
 
 <h3>3.2 一个不报错的边界，请按文字处理</h3>
-<p>一条规则里的关注/忽略<b>事件条数超过 20</b> 时，实测<b>不当场拒</b>：回 200 正常进对话，落库的那一条只保留前 20 项，回包不带提示。你们界面上自己收口（我们这份 H5 那一排事件行由服务端下发的清单渲染、没有自由添写入口，天然到不了 20 条；若你们那一页允许客户自己写事件名，请在提交前按 20 条拦）。这一条也列在 §13.3 待我们改成「超出即报」或「截断并带 <code>note</code>」——<b>在那之前请按 20 条上限自己校验</b>。</p>
+<p>一条规则里的关注/勿扰<b>事件条数超过 20</b> 时，现在<b>当场 400</b>，不再静默留前 20 项（12-02 改的）。改这一条的原因：同一份入参里区域块数超 8、盯查对象超上限都是硬拒，三种超限两种拒一种悄悄丢——少配的那几条规则在报文上看不出任何痕迹，客户以为自己配全了。<b>你们不用改代码</b>：正常配置到不了 20 条（我们这份 H5 那一排事件行由服务端下发的清单渲染，天然到不了），真撞上时照下面这句改就行。</p>
+<pre class="json">// focus_events 给了 21 项（去重后仍 21 项）
+{"ok": false, "valuetype": "json", "data": null,
+ "error": "入参不符合约定：字段 config.focus_events 不合约定（config.focus_events 一次最多 20 条（本次去重后 21 条）。多出来的几条我们不会替你丢掉，也不会只配上前 20 条 —— 要更多条请分几次推送，或在你们那一侧合并）",
+ "code": "FIELD_MISSING"}</pre>
+<p>同一条路上 <code>watch_objects</code> 也修了一处：超条数以前报的是「写法不合约定」（那条「最多 20 样」的分支实际走不到），现在报的是条数，改的人不用回头数。</p>
 <h2 id="s4"><span class="no">4</span>接口二 · 报警识别</h2>
 <p>一条地址：<code>POST /api/ai/recognize</code>。推一帧抓图 + 那份规则，拿回「看到了什么 / 命中哪条 / 建议不建议推」。</p>
 
@@ -667,7 +677,7 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
     <tr><td>跨天时段</td><td><code>start&gt;end</code> 即跨天（<code>22:00~08:00</code> 是夜窗），归因句里写「当天 22:00 至次日 08:00」。回包里 <code>time_range.cross_day</code> 是<b>派生值</b>：你们原样回传我们按多余键忽略，判定只认钟点。</td></tr>
     <tr><td>多段时段</td><td>配置只有<b>一格</b>时段。一句话提到多个时段时取<b>首个</b>，其余按「一句配置一件事」丢掉，并把整句原文显示给客户。<b>要多个时段请分几次配</b>（§13）。</td></tr>
     <tr><td><span class="k">mute_abstract</span></td><td>勾了它：<b>只改归因、不改判定</b>。真有人在镜头里，勾了这项也照样提醒——它说的是「画面里没有有价值的目标就别告警」，不是「有目标也压掉」。</td></tr>
-    <tr><td>规则里写了数量</td><td>如 <code>focus_events=["超过3个人出现"]</code>：命中与否按<b>这一类对象在这一帧的可见个数</b>判。类别和阈值由模型说，<b>个数由我们按目标清单数、比大小</b>；没达到就不报，并在 <code>business_reason</code> 里点名写清「这条要多于 3 个，画面里可见 2 个，没达到」。<b>边界要说在前面</b>：同一帧里同一类的个数本身会漂（12-02 实测一张街景十次数到 3~6 人），所以阈值正好卡在画面实际个数附近时结论会跟着漂；把阈值定在明显低于或明显高于常见个数的位置更稳。等值（「正好两只」）与跨帧累计（「来了几辆车」）不在这一格里，配的时候就拒（§2.7）。</td></tr>
+    <tr><td>规则里写了数量</td><td>如 <code>focus_events=["超过3个人出现"]</code>：命中与否按<b>这一类对象在这一帧的可见个数</b>判。类别和阈值由模型说，<b>个数由我们按目标清单数、比大小</b>；没达到就不报，并在 <code>business_reason</code> 里点名写清「这条要多于 3 个，画面里可见 2 个，没达到」。<b>边界要说在前面</b>：同一帧里同一类的个数本身会漂（12-02 实测一张街景十次数到 3~6 人），所以阈值正好卡在画面实际个数附近时结论会跟着漂；把阈值定在明显低于或明显高于常见个数的位置更稳。等值（「正好两只」）与跨帧累计（「来了几辆车」）不在这一格里，配的时候就拒（§2.7）。<b>还有一种情况我们不压：</b>这一帧里模型没能给出「这一类要几个」的依据时，这条照报，但 <code>business_reason</code> 会写明「写了数量，但这一帧没核到个数，这次按有没有出现判的」——我们不替你们猜一个阈值，也不悄悄退回「只判有没有」。</td></tr>
   </tbody>
 </table>
 <div class="callout warn"><b>时段这一格按你们给的 <code>captured_at</code> 走，格式已定案（2026-12-02）。</b>我们比的是<b>墙上时刻</b>：本例 <code>captured_at = 2026-11-30T17:20:00+08:00</code> 落在 <code>00:00~23:59</code> → <code>true</code>。<br>
@@ -1920,13 +1930,14 @@ func post2Confirm(sessionID string, cfg *AlarmConfig) (*IntentData, string, erro
 <p class="legend">三格别自己拼：确认屏显示 <code>confirm_text</code>、反问屏显示 <code>reply</code> + <code>clarify.options</code>、落库判据用 <code>status=="saved"</code>。下一句请带上我们回的那份 <code>config</code>（整格回传，§2.2）——我们只读这一格，不会去翻这个会话以前说过什么。</p>
 
 <h2 id="s13"><span class="no">13</span>本版改动与待你们确认</h2>
-<h3>13.1 会动到你们代码的九处（相对 11-24 那份）</h3>
+<h3>13.1 会动到你们代码的十处（相对 11-24 那份）</h3>
 <table>
   <thead><tr><th style="width:190px">位置</th><th>现在是这样</th><th style="width:230px">你们要改什么</th></tr></thead>
   <tbody>
     <tr><td>入参 <code>image_width</code> / <code>image_height</code></td><td><b>已从接口二的入参里去掉</b>（图是我们下载的，尺寸我们自己量，量到的值 <code>measured_size</code> 连同 <code>image_width</code> / <code>image_height</code> 放回<b>出参</b>）。多传不报错——实测带上这两格照样正常受理（HTTP 200、任务照跑），我们只是不采信。<b>这条对你们影响面我们数过</b>：测试 ECS 上最近 200 条识别任务里有 <b>147 条</b>带过这两格，所以请把它们从请求体里摘掉、改读出参。</td><td>停止传这两格；要尺寸读得出参。</td></tr>
     <tr><td>坐标尺度</td><td>全文只有 <code>0~1</code> 一种。入参越界（如写成 1400）当场 400，<b>不做「看量级换算」</b>。</td><td>demo 那套 <code>round(x × W / 1000)</code> 改成 <code>round(x × W)</code>；或直接取每个目标自带的 <code>pixel_bbox</code>（§5.2）。</td></tr>
     <tr><td>入参错误的状态码</td><td><b>HTTP 400 + <code>code:"FIELD_MISSING"</code>，一次模型都不打</b>。11-24 那份写的「422 + <code>RULE_REGION_UNKNOWN</code> 等八个码」已经收进这一格，原因文字保留、状态码与 <code>code</code> 变了（§3.1）。</td><td>删掉按 422 与那八个码分支的代码，改读 <code>code</code>。</td></tr>
+    <tr><td>一条规则里事件超 20 项</td><td><b>从「静默留前 20 项、回 200」改成当场 HTTP 400</b>（12-02），句子里点出「要几条、本次几条」；<code>lang=en</code> 时这句也是英文（§3.1、§3.2）。</td><td>不用改代码——正常配置到不了 20 条。若你们那一页允许客户自己写事件名，撞上时照 §3.2 那句提示改，别按 200 处理。</td></tr>
     <tr><td>接口一的业务结论</td><td><b>一律 HTTP 200</b>：<code>ok:true</code> + 非 <code>SUCCESS</code> 的 <code>code</code> + <code>error:null</code>，给人看的那句在 <code>data.reply</code>。这个口不会再出现 404 / 409 / 422 / 5xx（§2.3）。</td><td>分支条件从状态码换成 <code>code</code>。</td></tr>
     <tr><td>异步回执</td><td>给 <code>callback_url</code> 就<b>强制异步</b>（此时 <code>wait_secs</code> 忽略、这条连接里没有结果）；状态码是 <b>200 不是 202</b>。<b>两份回执键集不同</b>：立即回执 9 格（含 <code>event_id</code> / <code>accepted_at</code> / <code>result_url</code>），同步等到超时那份 7 格（含 <code>message</code>、<b>不含</b> <code>event_id</code> / <code>result_url</code>）；两份都<b>不带 <code>usage</code></b>（§4.3 有两条原文）。</td><td>用 <code>data.async</code> 判回执、别用状态码；回执解析里去掉 <code>usage</code>；<code>event_id</code> 在超时那份取不到，请自己留住推送时用的那个值。</td></tr>
     <tr><td>幂等</td><td>同 <code>event_id</code> 重推只回第一次那条（<b>已失败的也一样</b>，0.1 秒返回原错），<b>重推不是重算</b>；要重跑请换新键（§4.1、§4.6）。</td><td>重试 / 换档 / 改规则再看一次这三处，都要<b>换一个新 <code>event_id</code></b>（如加 <code>:r2</code>）。回调没到改用 §6.1 的查询口补查。</td></tr>
@@ -1951,10 +1962,10 @@ func post2Confirm(sessionID string, cfg *AlarmConfig) (*IntentData, string, erro
   </tbody>
 </table>
 
-<h3>13.3 我们这边两条待改</h3>
+<h3>13.3 我们这边两条已改（12-02）</h3>
 <ul>
-  <li><b>入参错误那一层的文案不按 <code>lang</code></b>：<code>lang=en</code> 时业务屏是干净英文，但 HTTP 400 那句仍是中文（§3.1 实测原文）。改完只换这一层文案的语言，形状与状态码都不动，<b>你们不用改代码</b>。</li>
-  <li><b>一条规则里事件超过 20 项时静默截断</b>：现在回 200、落库只留前 20 项、不带提示（§3.2），而同样的超限在盯查对象和区域两格是硬拒。我们改成「超出即报」或「截断并回一句 <code>note</code>」，两选一，改完告知。<b>在那之前请你们界面按 20 条拦一条。</b></li>
+  <li><b>入参错误那一层的文案现在跟 <code>lang</code> 走了</b>：<code>lang=en</code> 时 HTTP 400 那句回英文，<b>不带 <code>lang</code> 时逐字节还是原来那句中文</b>，<code>code</code> 与状态码两种语言下完全一样（原文见 §3.1）。你们不用改代码。</li>
+  <li><b>一条规则里事件超过 20 项不再静默截断</b>：改成当场 400，句子里点出「要几条、本次几条」（原文见 §3.2），与盯查对象、区域块数两格同一把尺子。顺带修了 <code>watch_objects</code> 那条报错的文案（超条数以前报「写法不合约定」）。<b>这一条是行为变更</b>：以前这种报文回 200，现在回 400，列进 §13.1。</li>
 </ul>
 
 <p class="sub" style="margin-top:26px">本文贴的每一段报文都是从宏视测试 ECS 现打的（示例专用钥匙 <code>qk-eb83e5a5</code>…，明文只在文档与你们手上、库里存哈希）。代码口径本机与 ECS 的磁盘、进程三处都是 <code>9b595ae8812f</code>（104 个文件），H5 标记 <code>2026-12-01 R29</code>，12-02 用发布脚本比对过。对接中任何一段回包和本文对不上，请把 HTTP 状态码、整份回包、<code>event_id</code> 或 <code>session_id</code> 与时间点发我们。</p>

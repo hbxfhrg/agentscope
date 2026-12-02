@@ -135,8 +135,10 @@ class LangRulesTest(unittest.TestCase):
         #   因此一条对象都不给，客户说的「只在那块」全程丢。改成指向正文里那份「客户圈好的块」名单
         # 77257599fac2/3916 = 12-02 数量那一格收窄之后的值：正文里写清「至少 N 个能设、
         #   恰好等于某个数与跨帧累计才拒」，客户那句「鱼缸区域有两只猫时提醒我」不再整族被拒
+        # b1999d025091/4093 = 同日再加一句「第几个画面不是拒绝理由」——ECS 实测同一句
+        #   「第2个画面有人就提醒」本机 clarify、ECS unsupported，整句被吞掉了
         # （与 alarm_prompts_test 的 intent.system 同一枚）
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "77257599fac2")
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "b1999d025091")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")

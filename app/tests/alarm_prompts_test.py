@@ -124,7 +124,11 @@ class PromptBaselineTest(_Clean):
         # （ALARM_CROWD_MIN），同一件事一边能设一边拒。意图正文加正向判据（+203 字，
         # 只进配置链路），感知正文加 6b 数量判据（+244 字，进识别链路 —— 每条 +约 0.24K
         # token 输入，落点是前缀、命中缓存后按 cached 价，12-02 在样张上量过）。
-        "intent.system": ("77257599fac2", 3916),
+        # 同日再加一句：「第几个画面/第几路」不是拒绝理由。ECS 真链路实测同一句
+        # 「第2个画面有人就提醒」本机回 clarify（note 说那半句没接上）、ECS 回
+        # unsupported —— 同一句话两种结论，差的就是模型那一次有没有把整句判死。
+        # 事件那半句本来是完整可设的，序号那一层由程序在 note 里说，不该由 unsupported 吞掉整句。
+        "intent.system": ("b1999d025091", 4093),
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),
         "time.system": ("20ce388b723b", 205),
@@ -229,6 +233,10 @@ class PromptBaselineTest(_Clean):
         intent = ac._intent_system(None, None)
         perceive = ac._perceive_system()
         self.assertIn("需求里带了数量不是拒绝理由", intent)
+        # 「第2个画面」那半句没接上，不能把整句判死：事件那半句是可设的，
+        # 序号那一层由程序在 note 里说（ECS 实测过整句被吞成 unsupported）
+        self.assertIn("第几个画面", intent)
+        self.assertIn("不是拒绝理由", intent)
         self.assertIn("恰好等于某个数", intent)
         joined = "；".join(ac.unsupported_notes())
         self.assertIn("恰好等于某个数", joined)

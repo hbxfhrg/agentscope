@@ -2413,6 +2413,13 @@ class RuleRulerTest(unittest.TestCase):
             # 代称被否定跟着：默认窗来自宏视那张表，补集同样是查表算
             "白天不用管，其他时间都要报": ({"start": "18:00", "end": "08:00"}, "白天"),
             "晚上不要提醒": ({"start": "22:00", "end": "18:00"}, "晚上"),
+            # 12-01 客户在 H5 上撞的两种写法：排除线索在钟点**前面**或紧跟「以外」。
+            # 原来这组只看钟点后面八个字，「除了」在头里 → 时段被判成没说，回一句
+            # 「是否需要设置特定时间段」，用户刚说过的话等于白说。
+            "除了9点到18点，其他时候有人就提醒": ({"start": "18:00", "end": "09:00"}, "9点到18点"),
+            "除9点到18点，别的时间有人提醒我": ({"start": "18:00", "end": "09:00"}, "9点到18点"),
+            "9点到18点以外的时间有人提醒": ({"start": "18:00", "end": "09:00"}, "9点到18点"),
+            "除了白天，其他时候有人提醒我": ({"start": "18:00", "end": "08:00"}, "白天"),
         }
         for s, (want, word) in cases.items():
             got = core.negated_window(s)
@@ -2422,6 +2429,12 @@ class RuleRulerTest(unittest.TestCase):
         # 正向的句子一律不动：否定线索之前已经出现「提醒」，那句否定归后半句
         self.assertEqual(core.negated_window("8点-10点提醒我")[:2], (None, ""))
         self.assertEqual(core.negated_window("8-10提醒，晚上不要")[1], "晚上")
+        # 「其他时间都不要提醒」里被排除的是**别的时间**，8-10 正是用户要推的那段：
+        # 这一句取反就是把意思整个翻面，比不填更坏（用户看不出）。
+        self.assertEqual(core.negated_window("8点到10点其他时间都不要提醒")[:2], (None, ""))
+        self.assertEqual(core.negated_window("9点到18点，其他时候不要提醒")[:2], (None, ""))
+        # 「删除/去除」里那个「除」不是排除时段，别被单字判据骗进去
+        self.assertEqual(core.negated_window("删除9点到18点的提醒")[:2], (None, ""))
         # 判不准的三种：多段 / 全天 / 两点相同
         self.assertEqual(core.negated_window("8点到10点不要提醒，14点到16点也不要提醒")[2], "多段")
         self.assertEqual(core.negated_window("00:00到24:00不要提醒")[2], "全天")

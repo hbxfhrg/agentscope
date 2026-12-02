@@ -1191,17 +1191,56 @@ _CLOCK_RE = re.compile(r"\d{1,2}\s*[点时]|[0-2]?\d:[0-5]\d")
 _NEGATED_AFTER = ("不用", "不要", "不需", "不必", "别", "不提醒", "不通知", "不推送",
                   "不报", "不算", "忽略", "除外")
 
+#: 排除线索写在钟点**前面**的那几种说法。12-01 客户在 H5 上实测「除了9点到18点，其他时候
+#: 有人就提醒」整条没接住：上面那组只看钟点后面八个字，而「除了」在头里 —— 于是时段被判成
+#: 「没说」，回头追问一句「是否需要设置特定时间段」，用户刚说过的话等于白说。
+_NEGATED_BEFORE = ("除了", "除开", "不包括", "不含", "排除", "不计")
+
+#: 钟点后面紧跟「以外/之外」= 这段不算（「9点到18点以外的时间有人提醒」）。
+_OUTSIDE_TIGHT = ("以外", "之外")
+
+#: 「其他/其余/剩下/别的」跟着的**那句是正向**时，指的也是「这段时间之外」（12-01 那半句）。
+_OTHER_WORDS = ("其他", "其余", "剩下", "别的")
+
+
+def _excluded_before(s: str, start: int) -> bool:
+    """钟点前面那截有没有把这段排除掉。"""
+    head = s[max(0, start - 6):start]
+    if any(w in head for w in _NEGATED_BEFORE):
+        return True
+    # 「除9点到18点」那种单字说法只认紧贴钟点的那个「除」：前面是「删/去/解/免」的都是别的词，
+    # 那种句子里没有任何排除的意思，误判会把用户要的窗整个翻面。
+    return head.endswith("除") and not head[:-1].endswith(("删", "去", "解", "免", "情", "身"))
+
+
+def _excluded_after(s: str, end: int) -> bool:
+    """钟点后面紧跟「以外/之外」，或跟着一个**正向**的「其他/其余/剩下」。
+
+    「8点到10点其他时间都不要提醒」里「其他」后面是**否定** —— 那句要的是「只推 8-10」，
+    在这里把 8-10 取反正好弄反，所以那种写法不放行（交回原来那条判据，它自己会说「多段」或追问）。
+    """
+    tail = s[end:end + 12].lstrip("，, 、的")
+    if tail.startswith(_OUTSIDE_TIGHT):
+        return True
+    for word in _OTHER_WORDS:
+        i = tail.find(word)
+        if i >= 0:
+            return not any(n in tail[i + len(word): i + len(word) + 6] for n in _NEGATED_AFTER)
+    return False
+
 
 def _alias_is_negated(text: str, word: str) -> bool:
     """「白天不用管」里白天是勿扰段：填成检测窗就把用户的意思整个反过来。
 
     实测这一句模型自己给的是 ``time_range=null``（没乱猜，是对的），而我方查表会填成
-    08:00~18:00 —— 那就是把「白天不推、其余都推」变成「只推白天」。所以代称后面八个字以内
-    出现否定线索时一律不填，交回追问。
+    08:00~18:00 —— 那就是「白天不推、其余都推」变成「只推白天」。所以代称后面八个字以内
+    出现否定线索、或代称前面写着「除了」时，一律不填，交回追问。
     """
     i = text.find(word)
     if i < 0:
         return False
+    if _excluded_before(text, i):
+        return True
     tail = text[i + len(word): i + len(word) + 8]
     return any(n in tail for n in _NEGATED_AFTER)
 
@@ -1276,7 +1315,11 @@ def complement_tr(tr: dict) -> dict | None:
 
 
 def negated_window(text: str) -> tuple[dict | None, str, str]:
-    """「8-10不要提醒」这种**被排除的时段** → 返回该设的检测窗（补集）与那句原话。
+    """「8-10不要提醒」「除了9点到18点，其他时候…」这种**被排除的时段** → 该设的检测窗（补集）与那段原话。
+
+    排除线索在钟点**两侧都可能出现**：后面跟着「不要提醒/不用管」（今天最早接住的那类）、
+    前面写着「除了/不包括」、紧跟「以外的时间」（12-01 客户在 H5 上撞的两类）。判据见
+    :func:`_after_negation` 与 :func:`_excluded_before` / :func:`_excluded_after`。
 
     为什么必须有这一条：契约里 ``time_range`` 是**提醒窗**，而用户说的是「这段时间不要提醒」，
     意思正好相反。11-24 实测模型自己填的是 ``08:00~10:00`` —— 用户要静音的那两小时，
@@ -1291,7 +1334,9 @@ def negated_window(text: str) -> tuple[dict | None, str, str]:
     句子里有**两个及以上**被排除的时段；排除的是全天；两个钟点写成同一个。
     """
     s = str(text or "")
-    hits = [m for m in _RANGE_RE.finditer(s) if _after_negation(s, m.end())]
+    hits = [m for m in _RANGE_RE.finditer(s)
+            if _after_negation(s, m.end()) or _excluded_before(s, m.start())
+            or _excluded_after(s, m.end())]
     if len(hits) > 1:
         return None, "", "多段"
     if hits:
@@ -1329,7 +1374,12 @@ def _after_negation(s: str, end: int) -> bool:
         i = tail.find(token)
         if i < 0:
             continue
-        if any(p in tail[:i] for p in _POSITIVE_BEFORE):
+        before = tail[:i]
+        if any(p in before for p in _POSITIVE_BEFORE):
+            return False
+        # 否定前面先出现「其他/其余/剩下」：那句否定的是**别的时间**，这段正是用户要推的那段
+        # （「8点到10点其他时间都不要提醒」= 只推 8-10）。在这里取反正好把意思弄反。
+        if any(w in before for w in _OTHER_WORDS):
             return False
         return True
     return False

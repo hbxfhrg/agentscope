@@ -1,6 +1,6 @@
 // AI 值守「模拟实际操作」：把 APP 侧那条链在这里跑一遍完整闭环 ——
 // 用自然语言配告警（真打 /api/ai/intent 的五态）→ 看清落成的一份 AlarmConfig →
-// 推一条设备报警（真登记 alarm_recognize 任务）→ 读回建议告警与否。
+// 推一条设备报警（真登记 alarm_recognize 任务）→ 读回这一帧识别到的对象与事件。
 //
 // 三个屏共用的是一条真实链路，不是演示脚本：配置那一屏会真的在 flow_tasks 里留下一条
 // alarm_config 任务（挂起态、确认态都能在任务运维中心查到同一条），报警那一屏留下的就是
@@ -700,18 +700,12 @@ function ResultPane({ push, detail, err, onOpenRun }) {
       </div>
     );
   }
-  const yes = m.suggest_alarm === true;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-        <span
-          style={{
-            fontSize: 15, fontWeight: 600, padding: "4px 12px", borderRadius: 6,
-            color: "#fff", background: yes ? C.red : C.green,
-          }}
-        >
-          {yes ? "建议推送告警" : "不建议告警"}
-        </span>
+        {/* 这里原来有一枚「建议推送告警 / 不建议告警」的红绿牌。拿掉了：推不推是贵方规则引擎
+            按逻辑组合判的事，demo 上摆一个我方给的建议色，看的人就把它当成结论用了。
+            这一屏只发识别到的对象与事件；接口里的 suggest_alarm 暂时照旧带着。 */}
         <Badge color={C.amber}>
           {push.local ? "感知：本地上传图 + 模型" : "感知：公网真图 + 模型"}
         </Badge>

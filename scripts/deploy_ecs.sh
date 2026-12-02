@@ -114,8 +114,21 @@ report() {
   # 比字节而不是只比那个构建号：H5 改了内容却忘写新号，光看号会以为已经发过去了
   [ -n "$LOCAL_H5SHA" ] && [ "$h5sha" = "$LOCAL_H5SHA" ] || GAP="$GAP H5 文件内容"
   case "$contract" in *"fields_ok=True object_rules_ok=True pixel_bbox_ok=True"*) ;; *) GAP="$GAP 契约字段" ;; esac
+  # 第四格：对客稿里写着「代码口径 XXXX」那枚号。它跟着每次发布都要换，
+  # 而这一步以前全靠人记得去改 —— 12-02 一天就漏了两次，客户照稿子核对会发现我们连
+  # 自己发的版本都对不上。现在由这里报出来：号不一致就是稿子没跟上这次发布。
+  docbad=""
+  for d in "$ROOT_WIN/deliverables/AI值守-接口文档-1201.html" \
+           "$ROOT_WIN/deliverables/AI值守-已实现功能说明与待确认清单-1129.html"; do
+    [ -f "$d" ] || continue
+    found="$(grep -oE '(代码口径|三处都是|对应服务版本).{0,40}' "$d" \
+             | grep -oE '[0-9a-f]{12}' | sort -u)"
+    [ -n "$found" ] || continue
+    [ "$found" = "${LOCAL_CODE%% *}" ] || docbad="$docbad $(basename "$d")"
+  done
+  [ -z "$docbad" ] || GAP="$GAP 对客稿指纹（$docbad）"
   if [ -z "$GAP" ]; then
-    printf '  => 三样全部对上\n'
+    printf '  => 三样全部对上，对客稿那枚号也跟上\n'
   else
     printf '  => 不一致：%s\n' "$GAP"
   fi

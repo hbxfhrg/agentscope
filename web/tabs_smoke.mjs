@@ -18,7 +18,8 @@ import { debugActions, followTarget, isRealContent, isTerminal, writeContent } f
 import { effectNote, promptTabLabel, tabView } from "./src/mainTabs.js";
 import { CUSTOM, modelHint, modelOptions, optionLabel } from "./src/modelOptions.js";
 import {
-  alarmConfigPayload, clearTimeRange, configSummary, hostEvent, mergeTimeRange, shownTimeRange,
+  alarmConfigPayload, clearTimeRange, configSummary, hostEvent, mergeTimeRange, ruleText,
+  shownTimeRange,
 } from "./src/alarmPush.js";
 
 const cases = [];
@@ -487,6 +488,22 @@ check("界面那句「带出去的配置」把五项都说出来，且跟着勾�
   assert.match(off, /区域 （不限）/);
   // 语义翻正以后这句不许再回到「有目标也压掉」的说法
   assert.equal(/整类不提醒|只记录不报警/.test(on + off), false);
+});
+
+check("规则是对象写法（{label, regions}）时，那句里不许出现 [object Object]", () => {
+  // 11-30 起规则可以是对象写法，而这里以前直接 join —— 用户在自己屏幕上看到的
+  // 不是他配的那条规则，是一个类型名。上面那条断言只喂了字符串写法，所以没抓到。
+  const obj = configSummary({
+    focus_events: [{ label: "两只猫出现", regions: ["门口"] }, "人员出现"],
+    mute_events: [{ label: "车辆出现", regions: [] }],
+  });
+  assert.match(obj, /重点关注 两只猫出现（仅 门口）、人员出现/);
+  assert.match(obj, /勿扰 车辆出现/);
+  assert.doesNotMatch(obj, /\[object/, "拼出来的那句必须是人话");
+  assert.equal(ruleText({ label: "人员出现", regions: ["门口", "车道"] }),
+               "人员出现（仅 门口、车道）");
+  assert.equal(ruleText("人员出现"), "人员出现");
+  assert.equal(ruleText({ regions: ["门口"] }), "", "没有写法就不编一个");
 });
 
 check("时间段只填一边：值留在屏幕上，配置仍是没设时段", () => {

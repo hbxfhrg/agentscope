@@ -63,9 +63,26 @@ export function clearTimeRange(config) {
   return { ...config, time_range: null };
 }
 
+/** 一条规则的显示写法。
+ *
+ * 规则有两种形状：字符串，和 11-30 起的对象写法 ``{label, regions:[块名]}``。
+ * 以前这里直接 ``join``，对象那一份拼进模板字符串就是 ``[object Object]`` ——
+ * 用户在自己屏幕上看到的不是他配的规则，而是一个类型名。漏掉的原因很实在：
+ * ``tabs_smoke`` 当时只喂了字符串写法。
+ */
+export function ruleText(item) {
+  if (item && typeof item === "object") {
+    const label = String(item.label || "").trim();
+    if (!label) return "";          // 没有写法就不编一个，别只显示「（仅 门口）」
+    const scope = (item.regions || []).filter(Boolean);
+    return `${label}${scope.length ? `（仅 ${scope.join("、")}）` : ""}`;
+  }
+  return String(item || "");
+}
+
 export function configSummary(config) {
   const c = alarmConfigPayload(config);
-  const list = (a) => (a.length ? a.join("、") : "（空）");
+  const list = (a) => (a.length ? a.map(ruleText).join("、") : "（空）");
   return `带出去的配置：重点关注 ${list(c.focus_events)}；勿扰 ${list(c.mute_events)}；`
     + `环境类干扰 ${c.mute_abstract ? "无有效目标时不提醒" : "不额外压"}；`
     + `时间段 ${timeText(c.time_range)}；`

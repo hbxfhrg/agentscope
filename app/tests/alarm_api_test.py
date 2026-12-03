@@ -4823,6 +4823,10 @@ class CaveatNoteTest(_AlarmBase):
                          ("门口有人聚集", "聚集"), ("画面无人", "无人"),
                          ("孩子一个人在客厅", "孩子")):
             self.assertIn(fam, core.caveat_matched([say]), say)
+        # 同一族的不同写法都要盖住：这句实测两次分别落成「人员聚集」和「多人出现」
+        self.assertIn("聚集", core.caveat_matched(["人员聚集"]))
+        self.assertIn("多人", core.caveat_matched(["多人出现"]),
+                      "只写「聚集」就漏掉「多人出现」，而这正是最需要降预期的那次")
         # 两族故意不放进名单：带运动的说法归因里已有那句单帧说明；主观模糊本来就被拒
         self.assertEqual(core.caveat_matched(["人员离开"]), [])
         self.assertEqual(core.caveat_matched(["有人在摸鱼"]), [])

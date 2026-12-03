@@ -449,15 +449,16 @@ function ConfigPane({ catalog, config, setConfig, saved, receipt }) {
         </div>
       </Field>
 
-      <Field label="值守区域">
+      <Field label="值守区域（注意力提示，不过滤任何东西）">
         <input
           value={config.region || ""}
           onChange={(e) => setConfig({ ...config, region: e.target.value || null })}
-          placeholder="留空表示不限定区域"
+          placeholder="留空表示不给模型任何指向"
           style={{ ...inputStyle, width: "100%" }}
         />
         <div style={hint}>
-          这一格只让模型优先看这儿，不过滤任何东西。几何块在下面列出来。
+          这一格只让模型优先看这儿，<b>不参与算命中</b>；要「只在这几块里才算」，
+          得把规则绑到块上（在 ① 那台手机上说一句「只在××那块…」）。几何块在下面列出来。
         </div>
 
         {/* 圈好的框必须在这栏看得见：以前只有一句「已选 N 块」写在旁话里，
@@ -672,6 +673,29 @@ function ResultPane({ push, detail, err, onOpenRun }) {
     );
   }
   const m = push.match_rules;
+  // 区域归属这一层（12-03 客户照出来的「店门口约束无效」）：回包本来就给了账 ——
+  // 每条事件落在哪几块在 region_check.events_by_block，落在所有框外在 events_outside_region，
+  // 几何判不了在 events_unknown。以前这一屏一个都不显示，客户只能看到「照样建议告警」，
+  // 于是判定成「约束没生效」。实际是那条规则没绑块（绑法写在发出去的 config 里）。
+  const rc = m.region_check || {};
+  const byBlock = rc.events_by_block || {};
+  const outside = new Set(m.events_outside_region || []);
+  const unknown = new Set(rc.events_unknown || []);
+  const areaOf = (ev) => {
+    const blocks = Object.keys(byBlock).filter((n) => (byBlock[n] || []).includes(ev));
+    if (blocks.length) return `在 ${blocks.join("、")}`;
+    if (outside.has(ev)) return "在所有框外";
+    if (unknown.has(ev)) return "落在哪块判不了";
+    return "";
+  };
+  const boundOf = (label) => {
+    const items = [...((push.sentConfig || {}).focus_events || []),
+                   ...((push.sentConfig || {}).mute_events || [])];
+    const hit = items.find((it) => (typeof it === "string" ? it : (it || {}).label) === label);
+    const regs = hit && typeof hit !== "string" ? hit.regions || [] : [];
+    return regs.length ? `只在 ${regs.join("、")} 里算` : "这条没绑块，整张图都算";
+  };
+  const areas = (m.detected_events || []).map(areaOf).filter(Boolean);
   if (push.error && !m) {
     // 失败也得把 task_id 和「看运算过程」留着：停在这儿的人要的是「哪一步红的」，
     // 而那句话写在任务详情里，不在这条错误文案里。
@@ -719,23 +743,50 @@ function ResultPane({ push, detail, err, onOpenRun }) {
       <div style={{ fontSize: 12 }}>
         <span style={{ color: C.mute }}>识别到：</span>
         {(m.detected_events || []).length
-          ? (m.detected_events || []).map((e) => <Chip key={e} text={e} />)
+          ? (m.detected_events || []).map((e) => (
+            <span key={e} style={{ marginRight: 6, whiteSpace: "nowrap" }}>
+              <Chip text={e} />
+              {areaOf(e) && <span style={sub}>{areaOf(e)}</span>}
+            </span>
+          ))
           : <span style={sub}>（没有任何可确认事件）</span>}
+        {!areas.length && (m.detected_events || []).length
+          && <span style={sub}> 这条没圈几何区域，归属无账可核</span>}
       </div>
       <div style={{ fontSize: 12 }}>
         <span style={{ color: C.mute }}>命中：</span>
-        {(m.focus_hit || []).map((e) => <Chip key={`h-${e}`} text={`关注 ${e}`} on tone={C.green} />)}
-        {(m.mute_hit || []).map((e) => <Chip key={`u-${e}`} text={`勿扰 ${e}`} on tone={C.red} />)}
+        {(m.focus_hit || []).map((e) => (
+          <span key={`h-${e}`} style={{ marginRight: 6, whiteSpace: "nowrap" }}>
+            <Chip text={`关注 ${e}`} on tone={C.green} />
+            <span style={sub}>{boundOf(e)}</span>
+          </span>
+        ))}
+        {(m.mute_hit || []).map((e) => (
+          <span key={`u-${e}`} style={{ marginRight: 6, whiteSpace: "nowrap" }}>
+            <Chip text={`勿扰 ${e}`} on tone={C.red} />
+            <span style={sub}>{boundOf(e)}</span>
+          </span>
+        ))}
         {!(m.focus_hit || []).length && !(m.mute_hit || []).length && (
           <span style={sub}>都没命中</span>
         )}
         {/* 命中是按语义判的：这里显示的是你配置里写的那条原话，不是画面报告的那个词。
             依据（画面里认出的那个事件）在上一行那句归因里。 */}
-        <span style={sub}> 按你写的原话回；依据写在上面那句归因里</span>
+        <span style={sub}> 按你写的原话回；依据写在上面那句归因里。
+          要让它只在某几块里算，在 ① 那台手机上说一句「只在××那块…」或把这条规则绑到那块</span>
       </div>
       <KV k="画面摘要" v={m.summary} />
       <KV k="目标框" v={`${(m.targets || []).length} 个${
         (m.targets || []).length ? ` · ${JSON.stringify(m.targets[0].bbox)}` : ""}`} mono />
+      {/* 每个目标落在哪块：核对「区域约束」靠的就是这一行，光看框坐标对不上画面。 */}
+      {(m.targets || []).map((t, i) => (
+        <div key={`t-${i}`} style={{ ...sub, fontSize: 11.5, marginLeft: 12 }}>
+          {`${i + 1}. ${t.label || t.base || "?"} · ${JSON.stringify(t.bbox)} · ${
+            (t.in_region_names || []).length
+              ? `在 ${(t.in_region_names || []).join("、")}`
+              : t.in_region === false ? "在所有框外" : "落在哪块判不了"}`}
+        </div>
+      ))}
       {/* 模型名与 token 账都不在对外契约里（那是记账），从感知那一步的全文读；替身这一条要
           照实说「没打过」，否则这屏会把没花的那次调用记成花了。 */}
       <KV k="用的模型" v={push.model || "-"} mono />
@@ -935,6 +986,8 @@ export default function AlarmSim() {
         biz_key: payload.event_id, async: form.async, ms: d.elapsed_ms,
         captured_at: payload.captured_at,
         match_rules: m,
+        // 规则绑没绑块，只有发出去的那份 config 知道（回包给的是判定，不是配置）
+        sentConfig: JSON.parse(JSON.stringify(config || {})),
         local,
         model: p?.model || null,
         usage: p?.usage || null,

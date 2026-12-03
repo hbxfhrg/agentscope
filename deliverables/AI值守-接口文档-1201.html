@@ -41,7 +41,7 @@
 <body><div class="wrap">
 
 <h1>AI 值守 · 接口文档</h1>
-<p class="sub">2026-12-03 版，代码口径 <code>460643a924e2</code>（本机与宏视测试 ECS 三处一致，H5 标记 <code>2026-12-01 R29</code>）。相对 11-24 那份的改动分三批：<b>12-02</b>——换语言提示进接口一的 <code>data.note</code>、「超过 N 个」这类数量需求可设并按可见个数判、入参错误那句跟着 <code>lang</code> 走、一条规则超 20 项从静默截断改成当场 400；<b>12-03 上午</b>——按家限流（§8.1，新增 <code>RATE_LIMITED</code>，仍不出 429）、欠费与额度那一类不再自动重投（§8 码不变）、回调投递加抢占（§7.5 状态多一个 <code>sending</code>）；<b>12-03 下午</b>——对客文字统一成一个方向（主格中文底稿、<code>xxx_display</code> 是这一屏读的那一版，§2.8 与 §5.7；不带 <code>lang</code> 时老报文逐字节不变），外语句子也能触发时段取反、代称默认窗、问句只答不存、格序说明、推断类提示这五道兜底。此前四份材料，并改掉两处口径：回包不再附排障编号，坐标只保留 <code>0~1</code> 一种尺度。<b>此前那几份（11-24《两个接口现在怎么对接》、《接口与回调格式核对》、11-23 能力边界答复）只作留档，口径一律以本件为准</b>。<b>本文所有报文都是从测试 ECS 现打的原文</b>，未手写、未改键名。</p>
+<p class="sub">2026-12-03 版，代码口径 <code>2052a70bbd0b</code>（本机与宏视测试 ECS 三处一致，H5 标记 <code>2026-12-01 R29</code>）。相对 11-24 那份的改动分三批：<b>12-02</b>——换语言提示进接口一的 <code>data.note</code>、「超过 N 个」这类数量需求可设并按可见个数判、入参错误那句跟着 <code>lang</code> 走、一条规则超 20 项从静默截断改成当场 400；<b>12-03 上午</b>——按家限流（§8.1，新增 <code>RATE_LIMITED</code>，仍不出 429）、欠费与额度那一类不再自动重投（§8 码不变）、回调投递加抢占（§7.5 状态多一个 <code>sending</code>）；<b>12-03 下午</b>——对客文字统一成一个方向（主格中文底稿、<code>xxx_display</code> 是这一屏读的那一版，§2.8 与 §5.7；不带 <code>lang</code> 时老报文逐字节不变），外语句子也能触发时段取反、代称默认窗、问句只答不存、格序说明、推断类提示这五道兜底。此前四份材料，并改掉两处口径：回包不再附排障编号，坐标只保留 <code>0~1</code> 一种尺度。<b>此前那几份（11-24《两个接口现在怎么对接》、《接口与回调格式核对》、11-23 能力边界答复）只作留档，口径一律以本件为准</b>。<b>本文所有报文都是从测试 ECS 现打的原文</b>，未手写、未改键名。</p>
 
 <div class="toc">
   <div><a href="#s0">0 一共这些口（19+1）</a></div>
@@ -682,7 +682,7 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
 <p class="legend"><b>三格的关系与缺格条件</b>：① <code>detected_events</code> = <code>standard_events</code> ∪ <code>custom_events</code>，<b>合起来与它完全一致</b>（实测，无截断、无折算）。② 这两格<b>只在模型当场做了分层标注时才出</b>；没分层时整格省略（不填空数组），那种情况只读 <code>detected_events</code> 即可，你们不会因为缺这两格误判「画面里没东西」。③ 空数组有两种读法，请按 <code>business_reason</code> 那一句分清：规则配了但一条都没命中（归因写「没匹配上」）；配置本身为空（归因写「未配置关注事件」，此时 <code>suggest_alarm</code> 仍可能为 true）。④ 「有目标但事件为空」（只有人没有事件）也是合法形状。</p>
 
 <h3>5.6 建议、时段与勿扰</h3>
-<p><code>suggest_alarm</code> 的判据（按代码分支列，只有四种情形会压成 <code>false</code>）：</p>
+<p><code>suggest_alarm</code> 的判据（按代码分支列，只有五种情形会压成 <code>false</code>）：</p>
 <table>
   <thead><tr><th style="width:300px">条件（按此顺序判）</th><th style="width:130px"><span class="k">suggest_alarm</span></th><th>说明</th></tr></thead>
   <tbody>
@@ -692,6 +692,7 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
     <tr><td>没命中关注，且不在时段内</td><td><b>false</b></td><td>归因句给的是时段窗。</td></tr>
     <tr><td>没命中关注，但命中勿扰</td><td><b>false</b></td><td>归因句给的是被哪条勿扰压掉。</td></tr>
     <tr><td>配了关注、一条都没命中</td><td><b>false</b></td><td>归因句是「没匹配上」。</td></tr>
+    <tr><td>命中了，但那条规则绑了检测区域、支撑目标全在块外</td><td><b>false</b></td><td><b>12-03 修的一处</b>：这一条不计入 <code>focus_hit</code>，建议位与归因句跟着一起翻（以前是命中摘掉了、<code>suggest_alarm</code> 还留着 true，屏上自相矛盾）。<b>没绑块、或这一帧没带几何块（判不了）都不压</b>——宁可多推一条让人看一眼。</td></tr>
   </tbody>
 </table>
 <p class="legend"><b>「命中」是语义判定，不是字符串相等</b>：你们配「经过」，画面说「进入」，这算命中（你们 11-24 举的「人员经过」就是这个例子）。所以 <code>focus_hit</code> / <code>mute_hit</code> 里存的是<b>你们配的那条原话</b>，画面说法只在 <code>business_reason</code> 里出现。<code>focus_hit ⊆ detected_events</code> 是按<b>语义</b>成立的，按<b>文本</b>比会看出差（比如 <code>focus_hit</code> 里有「人员经过」而 <code>detected_events</code> 里只有「人员出现」）——这也是上一节说「别求交集」的原因。想核对支撑关系，用事件级那三格（<code>events_in_region</code> / <code>events_outside_region</code> / <code>events_unknown</code>）。</p>
@@ -2043,6 +2044,6 @@ func post2Confirm(sessionID string, cfg *AlarmConfig) (*IntentData, string, erro
   <li><b>一条规则里事件超过 20 项不再静默截断</b>：改成当场 400，句子里点出「要几条、本次几条」（原文见 §3.2），与盯查对象、区域块数两格同一把尺子。顺带修了 <code>watch_objects</code> 那条报错的文案（超条数以前报「写法不合约定」）。<b>这一条是行为变更</b>：以前这种报文回 200，现在回 400，列进 §13.1。</li>
 </ul>
 
-<p class="sub" style="margin-top:26px">本文贴的每一段报文都是从宏视测试 ECS 现打的（示例专用钥匙 <code>qk-eb83e5a5</code>…，明文只在文档与你们手上、库里存哈希）。代码口径本机与 ECS 的磁盘、进程三处都是 <code>460643a924e2</code>（105 个文件），H5 标记 <code>2026-12-01 R29</code>，12-03 用发布脚本比对过。对接中任何一段回包和本文对不上，请把 HTTP 状态码、整份回包、<code>event_id</code> 或 <code>session_id</code> 与时间点发我们。</p>
+<p class="sub" style="margin-top:26px">本文贴的每一段报文都是从宏视测试 ECS 现打的（示例专用钥匙 <code>qk-eb83e5a5</code>…，明文只在文档与你们手上、库里存哈希）。代码口径本机与 ECS 的磁盘、进程三处都是 <code>2052a70bbd0b</code>（105 个文件），H5 标记 <code>2026-12-01 R29</code>，12-03 用发布脚本比对过。对接中任何一段回包和本文对不上，请把 HTTP 状态码、整份回包、<code>event_id</code> 或 <code>session_id</code> 与时间点发我们。</p>
 </div></body>
 </html>

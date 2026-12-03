@@ -4104,7 +4104,15 @@ def rule_regions(raw_rules: Any) -> dict[str, list[str]]:
 
 
 def _event_blocks(word: str, attributed: dict, targets: list[dict]) -> list[str] | None:
-    """这一条事件落在哪几块：``None`` = 判不了（模型没给支撑目标，或给的下标全不合法）。"""
+    """这一条事件落在哪几块：``None`` = 判不了（模型没给支撑目标，或给的下标全不合法）。
+
+    第三种「判不了」也一起算 ``None``：**这一帧根本没带几何块**（``targets`` 里没有
+    ``in_region_names`` 那一格）。把它当「落在所有块外」会把命中摘掉 —— 一条绑了名字、
+    而这帧没画框的规则就会永远不报。接口上这种请求进不来（``rule_region_unknown`` 当场 400），
+    但 ``match`` 也被测线与内部路径直接调，判据得自己站得住。
+    """
+    if targets and not any("in_region_names" in t for t in targets):
+        return None
     idx = (attributed or {}).get(word)
     if not isinstance(idx, list) or not idx:
         return None
@@ -4202,6 +4210,21 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     lsep = reason_text("list_sep", lang)
     window = reason_text("window_out", lang, tr=tr_text(tr, lang))
     window_clause = reason_text("window_out_clause", lang, tr=tr_text(tr, lang))
+    # 区域这两刀必须在**算建议之前**：几何归属先落到每个目标上，再按规则的绑定收命中，
+    # 最后才拼 suggest/reason。顺序反了就会出现 12-03 客户照出来的那种自相矛盾——
+    # focus_hit 已经因为「人在块外」被摘空，屏上却还写着「命中重点关注事件」并建议推送。
+    regions = regions_of(cfg)
+    if regions:
+        for one in targets:
+            hit = in_regions(one.get("bbox"), regions)
+            one["in_region"] = bool(hit)
+            one["in_region_names"] = hit
+    attributed = perception.get("event_targets") or {}
+    focus_hit, focus_region_status = _restrict_hits_by_regions(
+        focus_hit, focus_scope, attributed, targets)
+    mute_hit, mute_region_status = _restrict_hits_by_regions(
+        mute_hit, mute_scope, attributed, targets)
+    # 勿扰那句在摘完之后才拼：摘之前拼会把已经不成立的那条勿扰念进归因
     mute_text = (reason_text("mute_hit", lang, labels=lsep.join(mute_hit))
                  + _basis_suffix(mute_hit, mute_basis, lang))
 
@@ -4259,28 +4282,8 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     reason += ("；" + caveat_note(caveat_words, lang)
                if caveat_matched(caveat_words) else "")
 
-    # 区域位置：只在配了几何区域时才给，且只报事实不做过滤（判据与理由见 in_regions）。
-    # 复制一份 targets 而不是原地改 perception —— 替身路径、回灌重试和测线都拿同一个 dict
-    # 比过，往里塞键会让「这次跑看到了什么」和「这次配了哪些区域」两件事混在一起。
-    regions = regions_of(cfg)
-    region_check = None
-    # 几何先算：每个目标落在哪几块是后面两件事共同的依据（归属那一刀、区域那三格账目）。
-    # 复制一份 targets 而不是原地改 perception —— 替身路径、回灌重试和测线都拿同一个 dict
-    # 比过，往里塞键会让「这次跑看到了什么」和「这次配了哪些区域」两件事混在一起。
-    if regions:
-        for one in targets:
-            hit = in_regions(one.get("bbox"), regions)
-            one["in_region"] = bool(hit)
-            one["in_region_names"] = hit
-
-    # 规则的区域归属（宏视在问题记录里提的「多个区域」）：**必须在算建议之前**收这一刀，
-    # 否则归因句先写完才发现「这条命中其实落在它绑定的块外面」，屏上就是一句自相矛盾的话。
-    # 没带 regions 的请求这里 scope 全空、一次都不进，行为与今天逐字一致。
-    attributed = perception.get("event_targets") or {}
-    focus_hit, focus_region_status = _restrict_hits_by_regions(
-        focus_hit, focus_scope, attributed, targets)
-    mute_hit, mute_region_status = _restrict_hits_by_regions(
-        mute_hit, mute_scope, attributed, targets)
+    # 区域账目：几何归属与「按绑定收命中」两刀已经在算建议之前做过了（见上面那段），
+    # 这里只补那三格事实账目（targets_in/out、events_by_block），只报事实不做过滤。
     region_check = None
     if regions:
         # 事件级标识不上（11-25 实测：要它就得让模型把每条事件对应到目标下标，

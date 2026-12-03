@@ -2205,10 +2205,10 @@ class RegionEventMarkerTest(_AlarmBase):
 
     REGIONS = [{"name": "店门口", "bbox": [0.0, 0.2, 0.5, 0.6]}]
 
-    async def _push(self, events, targets, attr, with_regions=True):
+    async def _push(self, events, targets, attr, with_regions=True, focus=None):
         # 开关写成布尔而不是「传 None 表示不传」：第一版用 None 当哨兵，结果 None 又被
         # 当成「用默认区域」，那条本该验证「没配区域不多字段」的用例反而配上了区域。
-        cfg = {"focus_events": ["人员出现"]}
+        cfg = {"focus_events": focus if focus is not None else ["人员出现"]}
         if with_regions:
             cfg["regions"] = self.REGIONS
         self.script_vl(_perception_json(detected_events=events, targets=targets,
@@ -2235,6 +2235,44 @@ class RegionEventMarkerTest(_AlarmBase):
         self.assertFalse(rc["all_outside"])
         # 建议位不因区域改变：推送判定在宏视规则引擎那边（docx §5.4.1）
         self.assertTrue(d["suggest_alarm"])
+
+    async def test_a_region_pressed_hit_also_stops_the_suggestion(self) -> None:
+        """绑了块、支撑目标全在块外：命中摘掉之后，**建议位与归因句必须跟着翻**。
+
+        12-03 客户在编排台上照出来的：「店门口」那条约束看着没生效 —— 回包
+        ``focus_hit`` 已经空了，``suggest_alarm`` 却还是 true、归因还以「命中重点关注事件」
+        开头。根因是顺序：那一刀当时写在建议与归因**之后**（代码注释本来就写着
+        「必须在算建议之前」，实现漂了）。现在钉住三件事一起对。
+        """
+        d = await self._push(
+            ["人员出现"],
+            [{"label": "行人", "bbox": [0.8, 0.1, 0.95, 0.3], "confidence": 0.9}],
+            {"人员出现": [0]},
+            focus=[{"label": "人员出现", "regions": ["店门口"]}])
+        self.assertEqual(d["focus_hit"], [], "人在块外，命中该被摘掉")
+        self.assertFalse(d["suggest_alarm"],
+                         "命中摘空了还建议推送 = 屏上两个字段互相打脸")
+        self.assertNotIn("命中重点关注事件", d["business_reason"])
+        self.assertIn("不计入", d["business_reason"], "要说破是区域这一层把它挡掉的")
+
+    async def test_a_bound_rule_without_geometry_is_not_pressed(self) -> None:
+        """绑了块名、但这一帧没带几何块 = 判不了，不许当成「在块外」把命中摘掉。
+
+        接口上这种请求进不来（``rule_region_unknown`` 当场 400），但 ``match`` 也被内部
+        路径与测线直接调 —— 判据自己得站得住：把「没依据」当「有依据且为否」，那条规则
+        就永远不报了。
+        """
+        d = core.match(
+            {"scene": "商铺/门店", "has_valuable_target": True,
+             "detected_events": ["人员出现"],
+             "targets": [{"label": "行人", "bbox": [0.8, 0.1, 0.95, 0.3], "confidence": 0.9}],
+             "summary": "x", "rationale": "y", "event_targets": {"人员出现": [0]}},
+            {"focus_events": [{"label": "人员出现", "regions": ["店门口"]}],
+             "mute_events": [], "mute_abstract": False,
+             "time_range": None, "region": None, "regions": []})
+        self.assertEqual(d["focus_hit"], ["人员出现"], "判不了不该压掉命中")
+        self.assertTrue(d["suggest_alarm"])
+        self.assertIsNone(d.get("region_check"), "没带几何块时那三格一概不出现")
 
     async def test_unattributed_event_is_never_reported_as_outside(self) -> None:
         """模型没给归属的那条：两个列表都不出现 = 判不了，不许写成「区域外」。

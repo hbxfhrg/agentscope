@@ -356,6 +356,15 @@
   <li><b>底稿不是翻出来的</b>：它是同一张文案表按中文再取一遍，所以和屏上那句永远同源、不会漂；也不为此多打一次模型、不多花一分钱、不多耗一秒。例外是「做不到」那一屏——那句解释出自模型、只写了那一门语言，中文那份从来没存在过，所以那种回包<b>没有</b> <code>reply_zh</code>（其余几句仍按上条规则给）。</li>
 </ul>
 <p>用法建议：你们要留档、对账、或在我们改写质量存疑时核对，读 <code>xxx_zh</code>；界面渲染照旧读 <code>xxx</code>。</p>
+<pre class="json">// 12-03 从测试 ECS 现打（lang=en，一句英文需求、要素说全前的那一问），节选这几格
+"status": "clarify",
+"reply": "Do you want a specific time window? Pick one of the options below, or answer in one sentence.",
+"reply_zh": "是否需要设置特定时间段？可点选下方选项，或直接输入回答",
+"clarify": {"question": "Do you want a specific time window? Pick one of the options below, or answer in one sentence.",
+            "question_zh": "是否需要设置特定时间段？可点选下方选项，或直接输入回答",
+            "options": ["全天（每天24小时）", "晚上10点到早上8点"], "options_display": ["All day (24 hours)", "10 PM to 8 AM"]},
+"config": {"focus_events": ["人员进入"]}</pre>
+<p class="legend">这一屏 <code>options</code> 仍是回传键（不翻译），<code>question</code> 与 <code>question_zh</code> 是同一句问话的两个版本。<b>同一次调用、没有多打模型</b>：底稿是文案表按中文再取一遍。<b>12-03 在测试 ECS 上按 <code>lang=th</code> 现验过</b>：同一条句子屏上是泰文（<code>คุณต้องการกำหนดช่วงเวลาเฉพาะหรือไม่? …</code>）、底稿仍是那句中文且<b>没被混进泰文</b>（用时 13.6 秒，含这一屏的整屏改写那一次）——改写那一步只碰本屏要显示的字，不碰底稿（测线同样钉着这一条）。</p>
 <p>外语屏要显示给客户的规范词（场景名、事件清单词）在回包多一个 <code>display</code> 分组（逐字段，<b>原字段仍是规范值，照常存和回传</b>）：</p>
 <pre class="json">// lang=en，客户说「店铺门口有人出现提醒我」，图上已圈三块（块名是中文自造名）
 "config": { …规范值原样，focus_events: [{"label": "人员出现", "regions": ["店铺门口"]}] … },
@@ -718,6 +727,11 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
 }</pre>
 <p class="legend">这条样例把三件事演全了：<b>规范层四词照旧中文</b>（存与匹配用它）；<b>细节层跟着语言</b>（这一门语言的写法，<code>detected_events</code> 与 <code>custom_events</code> 里同一条逐字一致）；<b>只有规范值需要显示译名时才出 <code>display</code></b>——这里 <code>scene</code> 与两条规范事件有译名，细节层那条原样在 <code>detected_events</code> 里、<b>不在 <code>display</code> 里重复</b>。这一屏给客户看就读 <code>display</code> 里那几项，其余照原文显示。另外这条也是 §5.6 那一行的实例：<b>命中了关注但不在时段内 → <code>time_in_range:false</code> 而 <code>suggest_alarm</code> 仍为 true</b>，归因句里写了「推不推由宏视规则引擎判」。</p>
 <p class="legend">接口一的整屏语言见 §2.8。你们 24 个码里 <b>14 个</b>我们已按「用什么文字」补齐了口径（汉字、拉丁、西里尔、阿拉伯、天城、泰、韩各一支），屏面文案跟着那一支文字走（阿拉伯语输出从右往左读，这是语言本身的性质）。<b>表外的码会回包带一句提示并照出</b>，不会硬翻成中文，也不会报错。</p>
+<pre class="json">// 12-03 从测试 ECS 现打（lang=en，一张门店真机样张，规则=关注「人员进入」+ 时段 22:00~08:00，未带 captured_at 所以 time_in_range 为 null；用时 8.5 秒）——节选判定那几格
+"business_reason": "Matched watch events: 人员进入 (basis: 人员出现; a single frame only confirms that this subject is in view — the action itself is not part of the match)",
+"business_reason_zh": "命中重点关注事件：人员进入（依据：人员出现；单帧只判到画面里有没有该主体，动作本身不参与命中）",
+"focus_hit": ["人员进入"], "time_in_range": null, "suggest_alarm": true</pre>
+<p class="legend">这两格是<b>同一份判定的两个语言版本</b>：句子换语言，取值（<code>人员进入</code> / <code>人员出现</code>）在两版里逐字相同。<code>business_reason_zh</code> 是查表算出来的，<b>没有为它多打一次模型</b>——这一条与不带 <code>lang</code> 的那次实测同档（8.5 秒 / 低档基线中位 8.1 秒）。界面渲染读 <code>business_reason</code>，留档与核对读 <code>business_reason_zh</code>；不带 <code>lang</code> 或传 <code>cn</code>/<code>cht</code> 时这格不存在。</p>
 
 <h3>5.8 拼接图：整张按一张算</h3>
 <p><b>双目 / 三目 / 四目都不拆片</b>，整图一次视觉调用。这是定死的口径，理由三条：</p>

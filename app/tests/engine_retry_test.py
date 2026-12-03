@@ -15,6 +15,8 @@
    引擎不许再第二处写 ``if code == ...``。
 3. 不该被这次改动碰坏的：纯异常的组照旧可重投；纯业务失败的组照旧直接落终态；
    带抖动码（``AI_PARSE_FAILED`` 那类）的业务失败混在异常里时仍然重投。
+4. 12-03 补的额度判据：``PROVIDER_ERROR`` 里「账号欠费/额度用尽」那一路既不进步骤重试、
+   也不交队列重投，而 503/429 这类瞬时故障照旧 —— 同一个码，两种原文，两种处理。
 """
 import os
 import sys
@@ -126,6 +128,62 @@ class GroupRetryableTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(e.retryable)
 
 
+class QuotaVetoTest(unittest.IsolatedAsyncioTestCase):
+    """账号没额度：一次都不许多打 —— 钱是真烧，结果还是同一句。
+
+    12-03 那条盘点对上的账：欠费期间一条报警要连打三遍才落终态（llm 层 3 遍 +
+    引擎步骤重试 + 队列重投），客户等到的是同一句失败。这一类没有抖动成分。
+    """
+
+    async def test_a_serial_step_stops_retrying_on_arrears(self) -> None:
+        calls: list[int] = []
+
+        @step(desc="甲")
+        async def a(ctx: dict):
+            calls.append(1)
+            raise ec.AlarmError(
+                ec.PROVIDER_ERROR,
+                '模型网关返回 HTTP 400: {"code":"Arrearage","message":"Account is in arrears"}',
+            )
+
+        with self.assertRaises(FlowFailure) as cm:
+            await Flow("欠费").add(a, max_attempts=3).run({}, MockStore(), "t1")
+        self.assertEqual(len(calls), 1, "额度类失败不许进步骤重试")
+        self.assertFalse(cm.exception.retryable, "也别交给队列再重投三轮")
+
+    async def test_a_jittery_provider_error_still_retries(self) -> None:
+        """同一个码、另一种原文：503 是瞬时故障，照旧打满三次。"""
+        calls: list[int] = []
+
+        @step(desc="甲")
+        async def a(ctx: dict):
+            calls.append(1)
+            raise ec.AlarmError(ec.PROVIDER_ERROR, "模型网关返回 HTTP 503: Service Unavailable")
+
+        with self.assertRaises(FlowFailure) as cm:
+            await Flow("抖动").add(a, max_attempts=3).run({}, MockStore(), "t1")
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(cm.exception.retryable)
+
+    async def test_a_group_with_an_arrears_sibling_is_permanent(self) -> None:
+        """并行组里躺着一条欠费：整组重投也不会变绿。"""
+        @step(desc="甲")
+        async def a(ctx: dict):
+            raise ConnectionResetError("网关连接被重置")
+
+        @step(desc="乙")
+        async def b(ctx: dict):
+            raise ec.AlarmError(
+                ec.PROVIDER_ERROR,
+                '模型网关返回 HTTP 429: {"code":"Throttling.AllocationQuota",'
+                '"message":"Free allocated quota exceeded"}',
+            )
+
+        with self.assertRaises(FlowFailure) as cm:
+            await Flow("组-欠费").add_parallel([a, b], name="组").run({}, MockStore(), "t1")
+        self.assertFalse(cm.exception.retryable)
+
+
 class IsTransientTest(unittest.TestCase):
     """判据本身：码表里那一格是唯一的读处。"""
 
@@ -148,6 +206,22 @@ class IsTransientTest(unittest.TestCase):
         self.assertFalse(ec.is_transient(text))
         self.assertTrue(ec.is_transient(
             "步骤[乙]重试 1 次仍失败: MODEL_TIMEOUT: 等满超时也没回"))
+
+    def test_the_same_code_splits_by_what_the_gateway_said(self) -> None:
+        """``PROVIDER_ERROR`` 一个码盖了两种相反的答案，只有原文分得开。"""
+        busy = f"{ec.PROVIDER_ERROR}: 模型网关返回 HTTP 500: Internal Error"
+        self.assertTrue(ec.is_transient(busy), "网关自己坏了：稍后再试有意义")
+        for raw in ('{"code":"Arrearage","message":"Account is in arrears"}',
+                    '{"error":{"code":"insufficient_quota"}}',
+                    "Allocated quota exceeded, please increase your quota limit",
+                    "阿里云返回：账户欠费，请先充值",
+                    "额度不足，请提额后重试"):
+            self.assertFalse(ec.is_transient(f"{ec.PROVIDER_ERROR}: {raw}"), raw)
+
+    def test_429_alone_does_not_mean_out_of_quota(self) -> None:
+        """429 这个数不能当判据：那一类多半是「刚才那一瞬间被限流」，重投就好。"""
+        self.assertTrue(ec.is_transient(
+            f"{ec.PROVIDER_ERROR}: 模型网关返回 HTTP 429: Requests throttling triggered"))
 
     def test_the_whitelist_agrees_with_the_fallback_hints(self) -> None:
         """漂移护栏：码表里说「不重推」的那几条，绝不能同时出现在可重投白名单里。

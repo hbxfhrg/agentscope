@@ -15,11 +15,12 @@
 """
 import time
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 from typing import Optional
 
 from ._auth import require_identified
+from . import _rate as rate
 from common import alarm_core as core
 from common import error_codes as ec
 from common import uploads
@@ -42,7 +43,7 @@ class RegionsRequest(BaseModel):
 
 
 @router.post("/api/ai/regions", dependencies=[Depends(require_identified)])
-async def ai_regions(req: RegionsRequest) -> dict:
+async def ai_regions(request: Request, req: RegionsRequest) -> dict:
     """一张上传的抓图 → 候选区域清单（``name`` + 0~1 归一化 ``bbox`` + 像素 ``pixel_bbox``）。
 
     坐标口径与识别接口的目标框**同一把尺子**：归一值 0~1（``common.alarm_core.bbox_to_unit``）
@@ -52,6 +53,9 @@ async def ai_regions(req: RegionsRequest) -> dict:
     量不出尺寸（文件坏、非图）时这一格和 ``image_width/height`` 都不凭空给。
     """
     start = time.time()
+    blocked = rate.guard(request, "config", {"lang": req.lang})
+    if blocked is not None:
+        return blocked
     usage: dict = {}          # 上面两个出口在打模型之前，那两次的回参里就没有 usage
     try:
         src = await uploads.image_data_url(req.file_id)

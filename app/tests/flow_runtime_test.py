@@ -784,6 +784,51 @@ class FlowRuntimeTest(IsolatedAsyncioTestCase):
 
         self.assertEqual(await self.dispatcher.tick(), 0, "已送达的不再投一次")
 
+    async def test_a_claimed_callback_is_not_delivered_twice(self) -> None:
+        """一行只能被一条径占住：第二个投递器读到的是 sending，不会再发一遍。
+
+        多实例部署（生产申请清单里是 3 台 ECS）时，两台各跑一个投递器；上一版只按
+        ``pending`` 过滤，同一行会被两边各读一次、各发一次，宏视收到两条一样的报警。
+        """
+        self.fake.codes = [200]
+        row, _ = await task_repo.submit(
+            "demo_linear", input={"text": "twice"},
+            callback_url="https://example.invalid/hook",
+        )
+        await self.wait_for(lambda: _is_terminal(row.task_id), what="终态")
+
+        mine = await task_repo.claim_callback_batch(5, lease_secs=60)
+        self.assertEqual([t.task_id for t in mine], [row.task_id])
+        self.assertEqual((await _row(row.task_id)).callback_status,
+                         task_db.CALLBACK_SENDING)
+        self.assertEqual(await task_repo.claim_callback_batch(5, lease_secs=60), [],
+                         "同一行不许被两条投递径各占一次")
+
+    async def test_a_dead_claim_expires_and_the_row_is_retried(self) -> None:
+        """占住之后进程死了：租约到期这一行回到可抢，不会永久卡在 sending。"""
+        self.fake.codes = [200]
+        row, _ = await task_repo.submit(
+            "demo_linear", input={"text": "dead"},
+            callback_url="https://example.invalid/hook",
+        )
+        await self.wait_for(lambda: _is_terminal(row.task_id), what="终态")
+        await task_repo.claim_callback_batch(5, lease_secs=600)
+
+        # 租约没到 → 投递器这一轮什么都不做（也不会把已经占住的行重复发一遍）
+        self.assertEqual(await self.dispatcher.tick(), 0)
+
+        async with task_db.session() as s:
+            await s.execute(
+                update(FlowTaskRow)
+                .where(FlowTaskRow.task_id == row.task_id)
+                .values(callback_next_at=task_db.utcnow() - timedelta(seconds=1))
+            )
+            await s.commit()
+
+        self.assertEqual(await self.dispatcher.tick(), 1, "过期租约要能被重抢")
+        self.assertEqual((await _row(row.task_id)).callback_status,
+                         task_db.CALLBACK_SUCCEEDED)
+
     async def test_poll_interval_follows_the_settings_center(self) -> None:
         """页面上「回调投递轮询间隔」那一格要对投递器有效。
 

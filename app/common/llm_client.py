@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional
 
 import httpx
 
+from common import error_codes as ec
 from common import models, settings
 
 # 端点与模型名均来自环境变量，缺省为 DashScope 兼容模式 / qwen-max。
@@ -524,6 +525,10 @@ async def chat_with_retry(
             )
         except Exception as exc:
             last_error = _describe_call_failure(exc, time.perf_counter() - started)
+            # 额度用尽：原样再打两遍还是这句，钱照烧、并发照占（判据只有一处，
+            # 见 :func:`common.error_codes.is_out_of_quota`）。这一遍之外不再试。
+            if ec.is_out_of_quota(str(exc)):
+                break
             if attempt < max_retries:
                 # 原样重发，不动 user；给瞬时故障留个间隔
                 await asyncio.sleep(min(_RETRY_BACKOFF * attempt, 5.0))

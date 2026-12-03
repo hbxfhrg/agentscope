@@ -524,7 +524,9 @@ class Flow:
                         break
                     # 未通过：记录一次失败尝试，决定是否重试
                     last_err = sr.error or ("校验未通过" if sr.ok else "执行失败")
-                    if attempt < max_a:
+                    # 额度用尽那一类不进步骤重试：账号没钱，再打一遍还是同一句，
+                    # 而每一遍都真记账（判据在 :func:`common.error_codes.is_out_of_quota`）。
+                    if attempt < max_a and not ec.is_out_of_quota(last_err):
                         trace.append({"step": name, "status": "retry",
                                       "attempt": attempt, "error": last_err,
                                       "duration_ms": dur})
@@ -554,7 +556,7 @@ class Flow:
                     # 才可能是抖动/超时，交给任务层按退避表重试。
                     raise FlowFailure(
                         f"步骤[{name}]重试 {attempt} 次仍失败: {last_err}",
-                        retryable=last_from_exc,
+                        retryable=last_from_exc and not ec.is_out_of_quota(last_err),
                     )
                 if ctx.get("_suspended"):
                     break  # 跳出 for 主循环，保留已完成步骤等待 resume
@@ -642,10 +644,14 @@ class Flow:
                         # 而每次重投都会把没命中的子步再喂一遍模型。一个打不通 + 一个答不上
                         # 那种混着failed 的组，钱全花在「答不上」那步的三遍重试上。
                         # 判据只在 :func:`common.error_codes.is_transient` 那一格。
+                        # 抛异常那一路也要过一遍额度判据：欠费的子步抛的是 PROVIDER_ERROR，
+                        # 它不在 ``business_errors`` 里（那一份只收「自己返回失败」），
+                        # 只看那份就等于「组里有人欠费，整组照样重投三轮」。
                         raise FlowFailure(
                             _group_failure_msg(failures),
                             retryable=group_from_exc
-                            and all(ec.is_transient(e) for e in business_errors),
+                            and all(ec.is_transient(e) for e in business_errors)
+                            and not any(ec.is_out_of_quota(msg) for _, msg in failures),
                         )
                     for gtr in group_trace:
                         trace.append(dict(gtr))

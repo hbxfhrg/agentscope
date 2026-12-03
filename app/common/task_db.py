@@ -80,6 +80,8 @@ TERMINAL = frozenset({SUCCEEDED, FAILED, CANCELED})
 ACTIVE = frozenset({PENDING, RUNNING, AWAITING, CANCELING})  # 非终态：仍可被推进
 
 CALLBACK_PENDING = "pending"
+#: 某台投递器正拿着这一条（带租约，见 ``task_repo.claim_callback_batch``）。
+CALLBACK_SENDING = "sending"
 CALLBACK_SUCCEEDED = "succeeded"
 CALLBACK_FAILED = "failed"
 CALLBACK_SKIPPED = "skipped"  # 任务没带 callback_url

@@ -12,14 +12,15 @@
   6 模型返回结果不符合标准   RESULT_INVALID      是 JSON、字段齐，但值不合约定
   7 第三方模型服务异常       PROVIDER_ERROR      网关自己返回异常状态（限流、模型名不存在、鉴权）
 
-七类之外另有四行 + 一行成功，是历史任务里真出过、但 §5.4.4.5 没覆盖的返回（175 行实测
+七类之外另有五行 + 一行成功，是历史任务里真出过、但 §5.4.4.5 没覆盖的返回（175 行实测
 有 4 条失败摘不出码，其中 2 条是业务结论、2 条是取消）：
 
   8 需求超出当前能力边界   NOT_SUPPORTED  模型答完判不支持（徘徊这类连续行为）
   9 需求信息不足           NEED_MORE_INFO 追问一轮还是没落上任何事件
   10 任务已取消            CANCELED       有人取消，或租约过期被回收兜底落终态
   11 记录不存在            NOT_FOUND      按 event_id 查得太早，或那个键没推过
-  12 成功                  SUCCESS        ``ok=true``，全部返回都带这一格
+  12 频率超出本服务限额    RATE_LIMITED   这一家这一分钟用完额度，被我们自己挡在门外
+  13 成功                  SUCCESS        ``ok=true``，全部返回都带这一格
 
 为什么码和文案要分两半
 --------------------
@@ -66,8 +67,15 @@ NEED_MORE_INFO = "NEED_MORE_INFO"
 CANCELED = "CANCELED"
 NOT_FOUND = "NOT_FOUND"
 
+#: 12-03 补的第 12 行：**本服务**自己把这条挡在门外（这家这一分钟已用完额度）。
+#: 为什么不复用 ``PROVIDER_ERROR``：那一行说的是「第三方模型服务异常」，宏视按它做的兜底
+#: 是「看网关状态、恢复后重推」，甚至可能顺带告警我们网关出问题了 —— 而这一条从头到尾
+#: 没碰过模型、没烧钱，需要的动作只是「慢一点再推」。两条混在一格，排障方向就错了。
+#: 挡在哪几条口、阈值怎么算，见 :mod:`api._rate`。
+RATE_LIMITED = "RATE_LIMITED"
+
 #: 码 → 文档里的异常名称。**顺序**即交付文档那张码表的顺序：先七类（宏视文档 §5.4.4.5
-#: 的列举顺序），再上面那三类，最后成功。文档按这份生成，不要再抄一份清单出去。
+#: 的列举顺序），再上面那五行，最后成功。文档按这份生成，不要再抄一份清单出去。
 CODES: Mapping[str, str] = {
     MODEL_CALL_FAILED: "模型调用失败",
     MODEL_TIMEOUT: "模型响应超时",
@@ -80,6 +88,7 @@ CODES: Mapping[str, str] = {
     NEED_MORE_INFO: "需求信息不足",
     CANCELED: "任务已取消",
     NOT_FOUND: "记录不存在",
+    RATE_LIMITED: "调用频率超出本服务限额",
 }
 
 #: 宏视侧兜底建议：这条码该重推、降级还是直接放过。写死在这里是为了让「按码分支」这件事
@@ -91,12 +100,15 @@ FALLBACK_HINT: Mapping[str, str] = {
     AI_PARSE_FAILED: "已回灌重试过，仍失败按场景化保底降级",
     FIELD_MISSING: "不重推；改入参再推一次",
     RESULT_INVALID: "不重推；按场景化保底降级，并留样本给阿里侧调提示词",
-    PROVIDER_ERROR: "看网关状态/配额，恢复后重推",
+    PROVIDER_ERROR: "看网关状态/配额，恢复后重推；原文里是欠费/额度用尽那种，重推也治不了，"
+                    "先充值或提额（我方对这一类不会自动重投）",
     NOT_SUPPORTED: "不重推；给的那句提示（``reply`` 或 ``error``）含替代建议，直接显示给用户",
     NEED_MORE_INFO: "不重推；把 ``reply`` 那句问回用户，等他补一句",
     CANCELED: "不重推；这条是有人主动取消或超时回收，重推等于替用户改主意",
     NOT_FOUND: "不重推；这条来自查询口，说的是「这个 event_id 我们没跑过」，稍后再查一次即可，"
                "重推识别只是白烧一次调用费",
+    RATE_LIMITED: "退避后再推（``data.retry_after`` 是还要等几秒）；这一条是本服务挡的，"
+                  "没跑模型也没计费，与网关状态无关",
 }
 
 #: §5.4.4.5 原文那七类，按文档列举顺序。单列一份是因为交付文档要「七类」和「我方补的
@@ -117,7 +129,31 @@ SYSTEM_CLASSES: tuple[str, ...] = (
 #: 引擎的 ``retryable`` 都从这里读，别再第二处写 ``if code == ...``。
 RETRY_MAY_HELP: frozenset[str] = frozenset({
     MODEL_CALL_FAILED, MODEL_TIMEOUT, IMAGE_UNAVAILABLE, AI_PARSE_FAILED, PROVIDER_ERROR,
+    RATE_LIMITED,
 })
+
+
+#: 网关回「这个账号没钱了 / 额度用尽」的原文特征（百炼 ``Arrearage``、
+#: ``Throttling.AllocationQuota``、OpenAI 兼容模式的 ``insufficient_quota`` 都在这儿）。
+#: 为什么单独判：这一类**换模型治不了、重投也治不了** —— 没额度的账号打一百遍还是同一句，
+#: 而每一遍都真占并发、真记账。上一版它和「网关自己 503」共用 ``PROVIDER_ERROR`` 的
+#: 「可重推」判定，于是欠费期间一条报警要连打三遍才落终态（``llm_client`` 那 3 遍 +
+#: 引擎的步骤重试 + 队列重投），客户等到的是同一句失败，账单按倍数走。
+#: 只认这些字面特征，不认 429 这个数：429 里「刚才那一瞬间被限流」占大多数，那种重投有意义。
+_QUOTA_RE = re.compile(
+    r"arrearage|insufficient[_\s-]*(?:quota|balance)|allocationquota"
+    r"|quota[_\s-]*(?:exceeded|exhausted|not\s*enough)|exceeded[_\s-]*quota"
+    r"|free[_\s-]*allocated[_\s-]*quota|欠费|额度(?:不足|用尽|耗尽|已用完)",
+    re.IGNORECASE,
+)
+
+
+def is_out_of_quota(text: str | None) -> bool:
+    """这次失败是不是「账号没钱/没额度」这类 —— 只有原文说话，码本身说不出来。
+
+    收的是任务表 ``error`` 那一列的原样（带 ``PROVIDER_ERROR: `` 前缀也行，正则只看内容）。
+    """
+    return bool(_QUOTA_RE.search(text or ""))
 
 
 def is_transient(text: str | None) -> bool:
@@ -125,8 +161,13 @@ def is_transient(text: str | None) -> bool:
 
     没码的按确定性算：业务结论（需求超出能力边界、基线不属于本租户那类）本来就是
     「这句输入就是这么个答案」，重投改不了；``RETRY_MAY_HELP`` 里那五类才会。
+
+    ``PROVIDER_ERROR`` 再按原文过一道 :func:`is_out_of_quota`：网关 503 值得重投，
+    「这个账号没额度了」不值得 —— 同一个码，两种答案，只有原文分得开。
     """
-    code, _ = split(text)
+    code, detail = split(text)
+    if code == PROVIDER_ERROR and is_out_of_quota(detail):
+        return False
     return code in RETRY_MAY_HELP
 
 

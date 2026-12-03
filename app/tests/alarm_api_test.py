@@ -4874,5 +4874,115 @@ class CaveatNoteTest(_AlarmBase):
             await settings.set_many({"ALARM_CAVEAT_EVENTS": ""})
 
 
+class RateLimitTest(_AlarmBase):
+    """12-03 补的那道门：除登录之外，全平台原本一条限流都没有。
+
+    钉住五件事：挡在哪一路、挡下来的形状、这一条没烧钱、按家分开、填 0 就是关掉。
+    判据与桶名在 :mod:`api._rate`，阈值在设置中心「限流」那一组。
+    """
+
+    async def _bucket(self, value: str) -> None:
+        from api import _rate as rate
+
+        rate.reset()
+        self.addCleanup(rate.reset)
+        await settings.set_many({"RATE_LIMIT_RECOGNIZE_PER_MIN": value})
+        self.addAsyncCleanup(self._restore)
+
+    @staticmethod
+    async def _restore() -> None:
+        await settings.set_many({"RATE_LIMIT_RECOGNIZE_PER_MIN": ""})
+
+    async def _push(self, idx: int, **over):
+        body = {"image_url": "http://img/rl.jpg", "event_id": f"ev-rl-{idx}",
+                "config": {"focus_events": ["人员进入"]}}
+        body.update(over)
+        return await self.client.post("/api/ai/recognize", json=body)
+
+    async def test_the_push_over_the_cap_is_blocked_with_a_code(self) -> None:
+        await self._bucket("3")
+        self.script_vl(_perception_json())
+        codes = [(await self._push(i)).json()["code"] for i in range(4)]
+        self.assertEqual(codes, [ec.SUCCESS, ec.SUCCESS, ec.SUCCESS, ec.RATE_LIMITED])
+
+        env = (await self._push(9)).json()
+        self.assertFalse(env["ok"])
+        self.assertGreaterEqual(env["data"]["retry_after"], 1)
+        self.assertEqual(env["data"]["limit_per_min"], 3)
+        self.assertIn("本服务自己挡的", env["error"])
+        # 形状不变：还是那五键，HTTP 也不新开 429（同步口一直是 200 + 信封）
+        self.assertEqual(set(env), {"ok", "valuetype", "data", "error", "code"})
+
+    async def test_a_blocked_push_reaches_neither_the_queue_nor_the_model(self) -> None:
+        """挡在登记任务之前：这一条没入队、没打模型，也就没有「跑一半才发现没额度」。"""
+        await self._bucket("1")
+        vl = self.script_vl(_perception_json())
+        first = (await self._push(0)).json()
+        self.assertEqual(first["code"], ec.SUCCESS)
+        model_calls = vl.n
+        second = await self._push(1)
+        self.assertEqual(second.json()["code"], ec.RATE_LIMITED)
+        self.assertEqual(vl.n, model_calls, "被拦的这条一次模型都没打")
+        got = (await self.client.get(f"/api/ai/recognize/ev-rl-1")).json()
+        self.assertEqual(got["code"], ec.NOT_FOUND, "被拦的这条根本没登记成任务")
+
+    async def test_the_cap_is_per_account(self) -> None:
+        from api import _rate as rate
+
+        await settings.set_many({"RATE_LIMIT_RECOGNIZE_PER_MIN": "2"})
+        self.addAsyncCleanup(self._restore)
+        rate.reset()
+        self.addCleanup(rate.reset)
+        self.assertEqual([rate.admit("recognize", "t-A")[0] for _ in range(2)], [0, 0])
+        wait = rate.admit("recognize", "t-A")[0]
+        self.assertGreaterEqual(wait, 1, "第三次要等")
+        self.assertLessEqual(wait, 60, "等的是「最早那笔滚出窗口」，不是一整分钟以上")
+        self.assertEqual(rate.admit("recognize", "t-B")[0], 0, "别家不该跟着挨限")
+
+    async def test_zero_means_the_bucket_is_open(self) -> None:
+        await self._bucket("0")
+        self.script_vl(_perception_json())
+        codes = {(await self._push(i)).json()["code"] for i in range(5)}
+        self.assertEqual(codes, {ec.SUCCESS})
+
+    async def test_the_refusal_sentence_follows_lang(self) -> None:
+        """被挡的那句和 400 同一把尺子：``lang=en`` 就整句英文，别中英夹着说。"""
+        await self._bucket("1")
+        self.script_vl(_perception_json())
+        await self._push(0)
+        env = (await self._push(1, lang="en")).json()
+        self.assertEqual(env["code"], ec.RATE_LIMITED)
+        self.assertFalse(any("\u4e00" <= ch <= "\u9fff" for ch in env["error"]), env["error"])
+        self.assertIn("Rate limit", env["error"])
+
+
+class GateMessageShapeTest(_AlarmBase):
+    """每条 400 都得是填好的句子（与限流无关，同属「出口形状」这一类钉子）。"""
+
+    async def test_no_gate_message_ships_an_unfilled_placeholder(self) -> None:
+        """回包里不许带模板花括号。
+
+        12-03 打注入时撞见的现形案：同一条 ``event_shape`` 文案分两段字面量拼，前一段是
+        f-string、后一段忘了加 ``f``，``{{lim}}`` 原样发给客户，回包读起来是「汉字不超过
+        {12} 个字」。逐条钉住而不是只钉那一条：以后再加闸门，句子从这条用例路过。
+        """
+        cases = [
+            {"focus_events": ["这是一个明显超过十二个汉字的很长很长的标签写法"]},
+            {"watch_objects": ["这是一整句话而不是一个对象说法，用来撞形状闸门"]},
+            {"regions": [{"name": "这是一个明显超过三十个字符的候选区域名称写法用来撞长度闸门",
+                          "bbox": [0.1, 0.1, 0.6, 0.6]}]},
+            {"regions": [{"name": "门口", "bbox": [0.9, 0.1, 0.1, 0.6]}]},
+        ]
+        refused = 0
+        for i, cfg in enumerate(cases):
+            r = await self.client.post("/api/ai/recognize", json={
+                "image_url": "http://img/ph.jpg", "event_id": f"ev-ph-{i}", "config": cfg})
+            if r.status_code == 400:
+                refused += 1
+                self.assertNotIn("{", str(r.json()["error"]), r.text[:240])
+                self.assertNotIn("}", str(r.json()["error"]), r.text[:240])
+        self.assertGreaterEqual(refused, 3, f"这几条本该 400，只拦住 {refused} 条")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

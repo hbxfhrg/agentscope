@@ -56,6 +56,7 @@ from common import task_db, task_repo
 from common.flow_runner import FlowTimeout, run_flow
 
 from ._auth import require_feature, tenant_id_of
+from . import _rate as rate
 
 router = APIRouter()
 
@@ -264,6 +265,10 @@ async def _pending_draft(row) -> dict:
 
 @router.post("/api/ai/intent", dependencies=[Depends(require_feature("sim"))])
 async def ai_intent(request: Request, req: IntentRequest) -> dict:
+    # 先问额度：这一条被打掉时连任务都没登记，也就没有「跑了一半才发现没额度」那种半成品。
+    blocked = rate.guard(request, "config", {"lang": req.lang, "message": req.message})
+    if blocked is not None:
+        return blocked
     start = time.time()
     # 归属按请求携带的密钥记，body 里没有这个字段，也不许有
     who = tenant_id_of(request)

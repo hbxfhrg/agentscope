@@ -7,9 +7,12 @@
 成功的业务结果连带标记成失败；没有投递记录，第三方说「我没收到」时无从查起。
 这里把「投递」做成独立状态机，挂在 ``flow_tasks`` 的 ``callback_*`` 列上：
 
-    任务到终态 -> callback_status=pending -> 投递协程扫描 -> 2xx 则 succeeded
-                                                      \\-> 非 2xx 指数退避重投
+    任务到终态 -> callback_status=pending -> 投递协程抢占成 sending -> 2xx 则 succeeded
+                                                              \\-> 非 2xx 指数退避重投
                                      次数用尽 -> failed（**任务状态不变**）
+
+抢占那一手（``task_repo.claim_callback_batch``）是为多实例准备的：只按 ``pending`` 读，
+两台机器各跑一个投递器就会把同一行各发一遍。占住后进程被杀，租约到期自动回到待发。
 
 关键取舍：**投递失败绝不回滚任务状态**。业务结果已经落库了，回调只是通知通道；
 两者耦合会让一次网络抖动毁掉一个跑了几分钟的流程。
@@ -250,7 +253,11 @@ class CallbackDispatcher:
         """跑一轮投递，返回处理条数。单独拆出来便于测试直接驱动。"""
         from common import settings
 
-        due = await task_repo.load_callback_due(self.batch)
+        # 先抢再投：只 ``load_callback_due`` 的话，两条投递径同时读到同一批 pending 行
+        # 就会各发一遍，宏视收到两条一样的结果。租约按「三次投递都还没回」给下限，
+        # 免得正常慢一点就被别人重抢。
+        lease = max(3 * _int_env("CALLBACK_TIMEOUT", 10), 60)
+        due = await task_repo.claim_callback_batch(self.batch, lease_secs=lease)
         for task in due:
             # 投的是哪一家，就先把自己算成哪一家：签名密钥、超时、退避表、重试上限这四格
             # 全在下面的调用里现读作用域，不在这儿绑就等于「租户参数页摆了格子、投递器不吃」。

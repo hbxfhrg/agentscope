@@ -27,9 +27,10 @@ import asyncio
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
 
 from ._auth import require_feature, require_identified
+from . import _rate as rate
 from common import uploads
 from common.result import ok_envelope, fail_envelope
 
@@ -59,7 +60,11 @@ def _refuse_suffix(suffix: str) -> str | None:
 
 @router.post("/api/upload", dependencies=[Depends(require_feature("sim")),
                                           Depends(require_identified)])
-async def upload(file: UploadFile = File(...)) -> dict:
+async def upload(request: Request, file: UploadFile = File(...)) -> dict:
+    # 先问额度：一张图最高 50 MB，挡在落盘之前才省得下盘和之后的模型调用。
+    blocked = rate.guard(request, "config")
+    if blocked is not None:
+        return blocked
     uploads.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
     # 不信任客户端文件名：uuid 重命名，仅保留安全扩展名

@@ -32,6 +32,7 @@ from common.flow_runner import FlowFailed, FlowTimeout, run_flow
 from common.result import billed
 
 from ._auth import require_feature, tenant_id_of, tenant_of
+from . import _rate as rate
 
 router = APIRouter()
 
@@ -163,7 +164,7 @@ def _rules_with_shape(raw: list, field: str) -> list:
         raise PydanticCustomError(
             "event_shape",
             f"{field} 里有没法比对的写法：{{bad}}。事件标签要是一个短说法 —— 汉字不超过"
-            " {{lim}} 个字、其他文字不超过 {{words}} 个词（如「人员进入」「person entering」），"
+            f" {{lim}} 个字、其他文字不超过 {{words}} 个词（如「人员进入」「person entering」），"
             "不限死在常见清单里",
             {"bad": "、".join(repr(b) for b in bad),
              "lim": core.EVENT_LABEL_MAX_CHARS,
@@ -528,6 +529,10 @@ async def _receipt(row) -> dict:
 @router.post("/api/ai/recognize", dependencies=[Depends(require_feature("sim"))])
 async def ai_recognize(request: Request, req: RecognizeRequest) -> dict:
     """报警图片识别：登记任务 → worker 执行；可同步等结果，也可回调通知。"""
+    # 第一句先问额度：挡在登记任务之前，被拦的这条不入队、不烧模型。
+    blocked = rate.guard(request, "recognize", {"lang": req.lang})
+    if blocked is not None:
+        return blocked
     await runtime.ensure_runtime()
     start = time.time()
     # 归属按请求携带的密钥记，body 里没有这个字段，也不许有

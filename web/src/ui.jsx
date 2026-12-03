@@ -58,6 +58,7 @@ export const STATUS_META = {
 // 「待投」而不是「投递中」—— 界面上说「正在投」而库里写着 pending，排障时会对不上号。
 export const CALLBACK_META = {
   pending: "待投",
+  sending: "投递中",
   succeeded: "已送达",
   failed: "投递失败",
   skipped: "无需回调",

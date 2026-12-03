@@ -22,6 +22,7 @@ from common.task_db import (
     ACTIVE,
     AWAITING,
     CALLBACK_PENDING,
+    CALLBACK_SENDING,
     CALLBACK_SKIPPED,
     CALLBACK_FAILED,
     CALLBACK_SUCCEEDED,
@@ -893,6 +894,29 @@ async def sweep_expired_leases() -> dict[str, int]:
 # 回调投递（outbox）
 # ---------------------------------------------------------------------------
 
+def _callback_due_clause(now: datetime) -> Any:
+    """这一条现在该不该投：等着投（到点或没排期），或上一台拿它的进程已经没影了。
+
+    ``sending`` 那半个条件是崩溃回收：投递器占住一条后就死了，那一行不会自己回到
+    ``pending``。按租约到期重抢，和 worker 那边 ``sweep_expired_leases`` 同一个道理，
+    只是这里不用另起一个清理器 —— 租约时刻本来就写在 ``callback_next_at`` 上。
+    """
+    return or_(
+        and_(
+            FlowTaskRow.callback_status == CALLBACK_PENDING,
+            or_(
+                FlowTaskRow.callback_next_at.is_(None),
+                FlowTaskRow.callback_next_at <= now,
+            ),
+        ),
+        and_(
+            FlowTaskRow.callback_status == CALLBACK_SENDING,
+            FlowTaskRow.callback_next_at.is_not(None),
+            FlowTaskRow.callback_next_at <= now,
+        ),
+    )
+
+
 async def load_callback_due(limit: int = 20) -> list[FlowTaskRow]:
     now = utcnow()
     async with session() as s:
@@ -902,12 +926,8 @@ async def load_callback_due(limit: int = 20) -> list[FlowTaskRow]:
                     select(FlowTaskRow)
                     .where(
                         and_(
-                            FlowTaskRow.callback_status == CALLBACK_PENDING,
+                            _callback_due_clause(now),
                             FlowTaskRow.callback_url.is_not(None),
-                            or_(
-                                FlowTaskRow.callback_next_at.is_(None),
-                                FlowTaskRow.callback_next_at <= now,
-                            ),
                         )
                     )
                     .order_by(FlowTaskRow.callback_next_at)
@@ -915,6 +935,52 @@ async def load_callback_due(limit: int = 20) -> list[FlowTaskRow]:
                 )
             ).all()
         )
+
+
+async def claim_callback_batch(
+    limit: int = 20, *, lease_secs: int = 60,
+) -> list[FlowTaskRow]:
+    """抢一批待投回调并占成 ``sending``，抢到的才归本轮投。
+
+    为什么不能只 ``load_callback_due`` 就读：两条投递径（多实例部署、后台手动重投撞上
+    轮询、同一进程里多起一个投递器）同时读到同一批 ``pending`` 行，就会各发一遍，宏视
+    收到两条一模一样的结果。提交侧那把 ``event_id`` 幂等挡不住它 —— 那条管的是「同一件
+    事别跑两遍模型」，不管「同一个结果别发两遍通知」。
+
+    判据照 :func:`claim_next`：候选先读，再逐条按条件 UPDATE 看 ``rowcount``，不加新列
+    （``callback_next_at`` 兼作租约到期时刻，MySQL 与 SQLite 同一条语句都跑得通）。
+    租约只管「别两个人同时投」，不保证一条只发一次：占住之后、落账之前进程被杀，那一行
+    到期后会被重抢，宏视仍可能收到第二条 —— 所以他们对账按 ``task_id`` 幂等那一句还是要留。
+    """
+    now = utcnow()
+    due = [row.task_id for row in await load_callback_due(limit)]
+    claimed: list[str] = []
+    async with session() as s:
+        for task_id in due:
+            res = await s.execute(
+                update(FlowTaskRow)
+                .where(
+                    and_(
+                        FlowTaskRow.task_id == task_id,
+                        _callback_due_clause(now),
+                    )
+                )
+                .values(
+                    callback_status=CALLBACK_SENDING,
+                    callback_next_at=_plus(now, max(1, int(lease_secs))),
+                    updated_at=now,
+                )
+            )
+            if res.rowcount == 1:
+                claimed.append(task_id)
+        await s.commit()
+        rows = []
+        for task_id in claimed:
+            row = await s.get(FlowTaskRow, task_id)
+            if row is not None:
+                await s.refresh(row)
+                rows.append(row)
+    return rows
 
 
 async def mark_callback_sent(

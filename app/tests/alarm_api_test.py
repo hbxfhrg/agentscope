@@ -4810,6 +4810,19 @@ class CaveatNoteTest(_AlarmBase):
         finally:
             await settings.set_many({"ALARM_CAVEAT_EVENTS": ""})
 
+    async def test_the_list_matches_on_keywords_not_full_event_names(self) -> None:
+        """名单条目按关键词命中：客户说「牛倒地」也要落进「倒地」这一类。
+
+        默认名单第一版写的是「牲畜倒地」，实测「有牛倒地就提醒我」落成写法「牛倒地」，
+        两个词互不包含 → 那句预期提示没出来，而这正是最需要它的一句。
+        改成写关键词，就不必再建一张同义词表、也不必让模型每帧多标一格。
+        """
+        self.assertEqual(core.caveat_matched(["牛倒地"]), ["倒地"])
+        self.assertEqual(core.caveat_matched(["羊群卧地不动"]), [])   # 没写进关键词就不硬凑
+        self.assertEqual(core.caveat_matched(["有人吸烟"]), ["吸烟"])
+        # 那句提醒只在用得上时出现：普通事件一个字节都不该多
+        self.assertEqual(core.caveat_note(["人员出现", "车辆出现"], ""), "")
+
     async def test_the_list_is_editable_and_blank_falls_back_to_code_default(self) -> None:
         """名单是设置中心一格：改了就跟着改，留空回落代码默认——宏视加一类不用等发版。"""
         from common import settings

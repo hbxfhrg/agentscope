@@ -4811,16 +4811,22 @@ class CaveatNoteTest(_AlarmBase):
             await settings.set_many({"ALARM_CAVEAT_EVENTS": ""})
 
     async def test_the_list_matches_on_keywords_not_full_event_names(self) -> None:
-        """名单条目按关键词命中：客户说「牛倒地」也要落进「倒地」这一类。
+        """名单按关键词命中，且族是从语料归出来的——不是照客户举的三个例子抄。
 
-        默认名单第一版写的是「牲畜倒地」，实测「有牛倒地就提醒我」落成写法「牛倒地」，
-        两个词互不包含 → 那句预期提示没出来，而这正是最需要它的一句。
-        改成写关键词，就不必再建一张同义词表、也不必让模型每帧多标一格。
+        默认那份第一版写成「牲畜倒地」，实测「有牛倒地就提醒我」落成写法「牛倒地」，
+        两个词互不包含 → 那句没出来，而这正是最需要它的一句。改成写关键词后，
+        一族盖住多个说法；族本身来自 11-24 语料里 35 行「有条件能·按疑似」的判定依据。
         """
-        self.assertEqual(core.caveat_matched(["牛倒地"]), ["倒地"])
-        self.assertEqual(core.caveat_matched(["羊群卧地不动"]), [])   # 没写进关键词就不硬凑
-        self.assertEqual(core.caveat_matched(["有人吸烟"]), ["吸烟"])
-        # 那句提醒只在用得上时出现：普通事件一个字节都不该多
+        # 每一族抽一个真说法：姿态、出界、细动作、携带、人数、属性
+        for say, fam in (("牛倒地", "倒地"), ("老人摔倒", "摔倒"), ("牛跑出围栏", "跑出"),
+                         ("钱箱被打开", "钱箱"), ("有人拿着包裹", "拿着"), ("有人吸烟", "吸烟"),
+                         ("门口有人聚集", "聚集"), ("画面无人", "无人"),
+                         ("孩子一个人在客厅", "孩子")):
+            self.assertIn(fam, core.caveat_matched([say]), say)
+        # 两族故意不放进名单：带运动的说法归因里已有那句单帧说明；主观模糊本来就被拒
+        self.assertEqual(core.caveat_matched(["人员离开"]), [])
+        self.assertEqual(core.caveat_matched(["有人在摸鱼"]), [])
+        # 普通对象不挂：一个字节都不该多
         self.assertEqual(core.caveat_note(["人员出现", "车辆出现"], ""), "")
 
     async def test_the_list_is_editable_and_blank_falls_back_to_code_default(self) -> None:

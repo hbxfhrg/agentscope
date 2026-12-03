@@ -35,7 +35,8 @@ from common import prompt_overrides as po  # noqa: E402
 from common import runtime, task_db  # noqa: E402
 
 API_KEY = "***"
-LANG_LINE = "8. 输出语言"
+# 编号接在正文任务清单（1~9）之后；以前这一条写的是 8.，与正文第 8 条重号（12-03 改）
+LANG_LINE = "10. 输出语言"
 
 
 def _intent_json(**over) -> str:
@@ -139,7 +140,9 @@ class LangRulesTest(unittest.TestCase):
         #   「第2个画面有人就提醒」本机 clarify、ECS unsupported，整句被吞掉了
         # （与 alarm_prompts_test 的 intent.system 同一枚）
         # 09fcef1e47b4/4223 = 12-02 晚：等值与唯一性从「拒」挪到「能设」，只有跨帧累计还拒
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "09fcef1e47b4")
+        # 1f0810f3679d/5551 = 12-03：正文加了第 9 条那六格判定（外语句子也判得出时段方向、
+        #   代称、推断类、格序），中文线索退成先判的快路径与回落（与 prompts 测线同一枚）
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "1f0810f3679d")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")
@@ -705,6 +708,100 @@ class RecognizeDisplayApiTest(IsolatedAsyncioTestCase):
         th = (await self._call({**base, "event_id": "twin-2", "lang": "th"}))["data"]
         self.assertEqual(th["business_reason_zh"], en["business_reason_zh"],
                          "底稿与屏上那句各走各的，改写那一步不该顺手把它也翻了")
+
+
+class ModelSignalTest(unittest.TestCase):
+    """12-03 那六格判定：模型按**意思**判，代码只核形状，缺格时回落中文尺子。
+
+    钉的是「外语句子也能触发那六道兜底」这件事本身。回落那一路必须一起钉：意图正文在编排台
+    上可整份覆盖，业务把第 9 条删掉时六格永远不会出现，那时行为要退回今天这套，不能变成
+    「什么都判不出」。
+    """
+
+    def test_exclusion_comes_from_the_model_when_the_cues_miss(self) -> None:
+        foreign = "no alerts between 9 and 18, notify me otherwise"
+        # 中文尺子在这句上量不出任何东西（回落路径本身没得判）
+        self.assertIsNone(core.negated_window(foreign)[0])
+        sig = core.signals({"time_scope": "exclude"})
+        comp, word = core.excluded_window(sig, {"start": "09:00", "end": "18:00"})
+        self.assertEqual(comp, {"start": "18:00", "end": "09:00"}, "补集仍由代码算")
+        self.assertEqual(word, "09:00~18:00", "note 里念的是用户说的那一段")
+        # include / 没给 / 给了个表外词：一律不翻面
+        self.assertEqual(core.excluded_window(core.signals({"time_scope": "include"}),
+                                              {"start": "09:00", "end": "18:00"}),
+                         (None, ""))
+        self.assertEqual(core.excluded_window({}, {"start": "09:00", "end": "18:00"}), (None, ""))
+        self.assertEqual(core.excluded_window({"time_scope": "maybe"},
+                                              {"start": "09:00", "end": "18:00"}), (None, ""))
+
+    def test_chinese_cue_still_wins_and_model_adds_nothing(self) -> None:
+        """中文那句今天就能算出来，加了信号也不会算两遍。"""
+        neg, word, ambiguous = core.negated_window("除了9点到18点，其他时候有人就提醒")
+        self.assertIsNotNone(neg)
+        self.assertEqual(word, "9点到18点")
+        self.assertEqual(ambiguous, "")
+
+    def test_alias_word_only_accepts_the_table(self) -> None:
+        self.assertEqual(core.alias_word({"time_alias": "打烊"}), "打烊后")
+        # 「下班」同时挨着「下班以后」「下班时间」，两行默认窗一样 → 认第一个
+        self.assertEqual(core.alias_word({"time_alias": "下班"}), "下班以后")
+        self.assertEqual(core.alias_word({"time_alias": "晚间时段"}), "", "表外的说法当没给")
+        self.assertEqual(core.alias_word({"time_alias": "after closing"}), "")
+        tr, word, _note = core.alias_from_model({"time_alias": "打烊"})
+        self.assertEqual((tr, word), ({"start": "22:00", "end": "08:00"}, "打烊后"),
+                         "钟点从表里出，模型从不被允许自己填时间")
+
+    def test_a_question_is_a_question_in_any_language(self) -> None:
+        self.assertTrue(core.capability_ask(None, "货架下面人能看到吗"))      # 中文尺子（零调用）
+        self.assertTrue(core.capability_ask({"intent_kind": "ask"},
+                                            "can you see behind the shelf?"))
+        self.assertFalse(core.capability_ask({"intent_kind": "set"},
+                                             "notify me when someone enters"))
+        self.assertFalse(core.capability_ask(None, "notify me when someone enters"),
+                         "外语句子没带那一格时不该凭空当成问句")
+        # 「能看到就提醒我，行吗？」带问号但说的是要设规则 —— 今天也按设规则走，这次改动不许把它翻过来
+        self.assertFalse(core.capability_ask({"intent_kind": "ask"}, "能看到就提醒我，行吗？"),
+                         "动作词压过问句线索这一条是老口径，信号只补外语那一路")
+
+    def test_count_and_frame_phrases_fall_back_to_the_cues(self) -> None:
+        self.assertTrue(core.count_requested(None, "今天一共来了几辆车"))
+        self.assertTrue(core.count_requested({"asks_count": True}, "how many cars came today"))
+        self.assertFalse(core.count_requested({"asks_count": False},
+                                              "how many cars came today, more than 3"))
+        self.assertEqual(core.frame_phrase({}, "第2个画面有人就提醒"), "第2个画面")
+        self.assertEqual(core.frame_phrase({"frame_said": "the 2nd camera"},
+                                           "notify me on the 2nd camera"), "the 2nd camera")
+        self.assertEqual(core.frame_phrase({}, "notify me on the 2nd camera"), "",
+                         "两样都没有 = 这句没指格，note 不出")
+        self.assertEqual(core.frame_phrase({"frame_said": "x" * 40}, ""), "x" * 24,
+                         "那一格是让客户认自己说过什么，不是让他重读一遍需求")
+
+    def test_inferred_labels_are_filtered_to_what_was_saved(self) -> None:
+        labels = ["a person smoking", "人员出现"]
+        self.assertEqual(core.inferred_events({"inferred_events":
+                                               ["a person smoking", "钱箱被打开"]}, labels),
+                         ["a person smoking"], "模型多列一个屏上没有的说法就当没给")
+        note = core.caveat_for_draft({"focus_events": ["a person smoking"]}, "en",
+                                     "", ["a person smoking"])
+        self.assertIn("a person smoking", note,
+                      "外语标签也能挂上那句降预期的话（中文表里没这个词）")
+        self.assertEqual(core.caveat_for_draft({"focus_events": ["a person smoking"]},
+                                               "en", "", []), "",
+                         "没那一格、中文表又量不出时，句子不给（不硬造）")
+
+    def test_signals_clean_every_six_keys(self) -> None:
+        got = core.signals({"intent_kind": "ASK", "time_scope": 3, "asks_count": "yes",
+                            "time_alias": "打烊", "frame_said": " 2nd panel ",
+                            "inferred_events": "吸烟"})
+        self.assertEqual(got["intent_kind"], "ask")
+        self.assertEqual(got["time_scope"], "", "非字符串的值不当数")
+        self.assertIsNone(got["asks_count"], "把 \"yes\" 当 true 是把判据交给运气")
+        self.assertEqual(got["time_alias"], "打烊后")
+        self.assertEqual(got["frame_said"], "2nd panel")
+        self.assertEqual(got["inferred_events"], [], "不是数组就不收")
+        self.assertEqual(core.signals(None), {"intent_kind": "", "time_scope": "",
+                                              "asks_count": None, "frame_said": "",
+                                              "time_alias": "", "inferred_events": []})
 
 
 if __name__ == "__main__":

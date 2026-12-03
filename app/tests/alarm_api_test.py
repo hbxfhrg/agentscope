@@ -517,6 +517,57 @@ class IntentContractTest(_AlarmBase):
         self.assertIsNone((got.get("config") or {}).get("time_range"),
                           "多段否定里留着模型挑的那一段，等于替用户决定了另一段")
 
+    async def test_a_foreign_exclusion_is_still_inverted(self) -> None:
+        """外语那句「no alerts between 9 and 18」中文尺子一个字都量不出来 —— 模型那一格接上。
+
+        上一轮盘多语时列的第一条：六道中文关键词兜底在外语会话里静默失效，其中最贵的就是
+        这一条（客户要夜间、存成只推白天，而屏上看着完全合理）。取反的算术仍在代码这边。
+        """
+        chat = self.script_chat(_intent_json(time_range={"start": "09:00", "end": "18:00"},
+                                             time_scope="exclude"))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "no alerts between 9 and 18, notify me otherwise",
+            "session_id": "sess-neg-en", "lang": "en"}))
+        self.assertEqual(data["config"]["time_range"],
+                         {"start": "18:00", "end": "09:00", "cross_day": True},
+                         f"模型说了方向、程序没算补集：{data['config']['time_range']}")
+        self.assertIn("09:00~18:00", data.get("note") or "", "note 要念用户说的那一段")
+        self.assertIn("取反", data.get("note_zh") or "", "中文底稿同屏给")
+        self.assertEqual(chat.n, 1, "补集是查表算的，不该为它多打一次模型")
+
+    async def test_a_foreign_question_is_answered_not_saved(self) -> None:
+        """「can you see behind the shelf?」是在问能力：只答不存，别把客户的问话存成规则。"""
+        self.script_chat(_intent_json(intent_kind="ask", focus_events=[], mute_events=[]))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "can you see behind the shelf?", "session_id": "sess-ask-en",
+            "lang": "en"}))
+        self.assertEqual(data["status"], "clarify", data["status"])
+        self.assertIn("can", (data["reply"] or "").lower(), data["reply"])
+        self.assertEqual((data.get("config") or {}).get("focus_events") or [], [],
+                         "这句被当成规则存下来了")
+        self.assertEqual(data["clarify"]["options"], [core.NO_QUESTION],
+                         "那一屏只给一个「不设了」的出口")
+
+    async def test_a_foreign_rule_carries_the_inference_and_panel_notes(self) -> None:
+        """外语规则也能挂上「这一类是推断的」与「第几格还没接上」那两句（12-03）。"""
+        self.script_chat(_intent_json(focus_events=["a person smoking"],
+                                      inferred_events=["a person smoking"],
+                                      frame_said="the 2nd camera"))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "notify me when a person is smoking on the 2nd camera",
+            "session_id": "sess-note-en", "lang": "en"}))
+        note = data.get("note") or ""
+        self.assertIn("a person smoking", note, f"推断类那句没挂上：{note}")
+        self.assertIn("the 2nd camera", note, f"格序那句没念回客户自己的说法：{note}")
+        # 两版念的是同一个标签（规范值不换语言），换的只是那句话本身 —— 底稿里出现客户自己
+        # 写的那个英文词是对的，把它硬翻成「吸烟」等于我方替客户改了他存的规则名
+        self.assertIn("推断", data.get("note_zh") or "",
+                      f"底稿该是那句中文提示：{data.get('note_zh')}")
+        self.assertEqual([x for x in (note, data.get("note_zh") or "") if "a person smoking" in x],
+                         [note, data.get("note_zh") or ""], "两版都念同一个存储值")
+        self.assertEqual(data["config"]["focus_events"], ["a person smoking"],
+                         "标签一格都没因为多了提示而变")
+
     async def test_the_table_beats_a_window_the_model_guessed(self) -> None:
         """模型自己编了窗口时也按宏视那张表填，并且 note 照样发出去。
 

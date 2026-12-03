@@ -152,21 +152,23 @@ def _strip_engine_prefix(msg: str) -> str:
 
 
 def _note(result: dict, lang: str = "", dups: list[str] | None = None,
-          frame_said: str = "", draft: dict | None = None,
-          text: str = "") -> dict:
+          draft: dict | None = None, text: str = "") -> dict:
     """步骤要补给用户的那一句（代称套了默认值、时间段抽不出来兜了全天）。
 
     这一格以前一直写在步骤输出里，但回包从不带它出去 —— 于是「我方替用户填了全天」和
     「用户自己说了全天」在客户端一模一样。11-23 代称默认值上线后这句常态非空，再不发
     出去就是替用户填了个钟点还不告诉他。没有可补的时候整个键不给，老形状零变化。
 
-    ``dups``、``frame_said`` 与 ``draft`` 这三句都不同源，它们来自**入参与草稿本身**：
+    ``dups`` 与 ``draft`` 这两句不同源，它们来自**入参与草稿本身**：
     ``dups`` 是 ``current.regions`` 里重名的块（草稿进流程前已被按名去重，步骤里看不到
-    「曾经有两块同名」），``frame_said`` 是这句话里的「第2个画面」（我方还没这一层，
-    格序等宏视定），``draft`` 那份规则里若含推断类事件（吸烟、钱箱、牲畜倒地…），
+    「曾经有两块同名」）；``draft`` 那份规则里若含推断类事件（吸烟、钱箱、牲畜倒地…），
     确认屏当场就把「这一类是推测出来的」说在前面 —— 12-02 他拍的预期管理。
     这一句同时看**客户这句原话**：模型常把「正好两只猫」归一成「两只猫出现」，
     只比归一后的写法就把等值这一族漏掉了，而那恰恰最需要降预期。
+
+    格序那句（「第2个画面」）和推断类名单都从 ``understand`` 带下来的**模型判定**里取
+    （12-03）：中文尺子量不出「the 2nd camera」「a person smoking」，那些句子今天既不会
+    提醒也不会说明，客户以为按那一格配好了、实际配的是整张图。
     """
     parts: list[str] = []
     parts_zh: list[str] = []
@@ -176,6 +178,8 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
             parts.append(note)
             parts_zh.append(str(((result.get(step) or {}).get("note_zh")) or "").strip())
             break
+    signals = (result.get("understand") or {}).get("signals") or {}
+    frame_said = core.frame_phrase(signals, text)
     if dups:
         parts.append(core.dup_block_note(dups, lang))
         parts_zh.append(core.dup_block_note(dups, "cn"))
@@ -183,8 +187,11 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         parts.append(core.ui_text("frame_order_note", lang, said=frame_said))
         parts_zh.append(core.ui_text("frame_order_note", "cn", said=frame_said))
     if draft is not None:
-        parts.append(core.caveat_for_draft(draft, lang, text))
-        parts_zh.append(core.caveat_for_draft(draft, "cn", text))
+        labels = core.rule_labels(draft.get("focus_events") or []) + \
+            core.rule_labels(draft.get("mute_events") or [])
+        inferred = core.inferred_events(signals, labels)
+        parts.append(core.caveat_for_draft(draft, lang, text, inferred))
+        parts_zh.append(core.caveat_for_draft(draft, "cn", text, inferred))
     if core.lang_unregistered(lang):
         # 未登记语种那句提示（_ok 里拼进 note）也有中文底稿，两版永远成对
         parts_zh.append(core.ui_text("lang_note", "cn"))
@@ -368,7 +375,6 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
     dups: list[str] = []
     # 「第2个画面有人就提醒」这种说法里，画面序号那一层我方还没接上（格序等宏视定）。
     # 以前那半句被静默丢掉、只落下「人员出现」，客户以为按画面配好了 —— 现在当场说出来。
-    frame_said = core.frame_order_said(req.message)
     if req.current is not None:
         cur = req.current.model_dump()
         # 重名的块在这份入参里还是两块，进草稿就会被按名并成一块 —— 要提醒只能在这一层数
@@ -452,7 +458,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
                 "confirm_text": None,
                 "lang": lang or "cn",
                 **({"display": _display(draft, lang)} if _display(draft, lang) else {}),
-                **_note(result, lang, dups, frame_said, draft, req.message),
+                **_note(result, lang, dups, draft, req.message),
             }
             # 问话的中文底稿由挂起那一步随句带下来（同一张表算的两版，不是回炉翻的）
             zh = str(result.get("_suspend_reason_zh") or "")
@@ -468,7 +474,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
                 "clarify": None, "confirm_text": text,
                 "lang": lang or "cn",
                 **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
-                **_note(result, lang, dups, frame_said, cfg, req.message),
+                **_note(result, lang, dups, cfg, req.message),
             }
             _twins(payload, lang, reply=core.confirm_text(cfg, "cn"),
                    confirm_text=core.confirm_text(cfg, "cn"))
@@ -486,7 +492,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
         "lang": lang or "cn",
         **({"display": _display(final.get("config"), lang)}
            if _display(final.get("config"), lang) else {}),
-        **_note(result, lang, dups, frame_said, final.get("config"), req.message),
+        **_note(result, lang, dups, final.get("config"), req.message),
         "elapsed_ms": elapsed,
     }
     # 复述句按当轮 lang 落进步骤正文（历史那条查回来还是当时那门语言），底稿从这份 config

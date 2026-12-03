@@ -257,6 +257,29 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
    `gap` = 差在哪一层，几个字说清（如「连续行为要跟踪」「要有人员名单」「画面里没有声音」）；
    supported=true 时 nearest 给空数组、gap 给空串。
    这两格只是给人看的出路，不参与任何判定：不许借 nearest 把本来做不到的事写成做得到。
+9. 下面六格是**给程序用的判定**：客户读不到它们，但程序按它们行动。每一格都按这句话的
+   **意思**判，不按语言判 —— 英文、泰文、拼音、混着说都照样要给（12-03 之前程序只认中文关键词，
+   于是「除了9点到18点别吵我」的中文纠偏在外语会话里一声不响地不触发）。
+   `intent_kind`：这句是在**设/改规则**给 ``"set"``；只是问我们看不看得到、做不做得到这种
+   **能力**（「货架下面人能看到吗」「can you see behind the shelf」）给 ``"ask"``。
+   拿不准一律 ``"set"`` —— 宁可照常抽取，也不要把客户真说的需求吞掉。
+   `asks_count`：这句要的是一个**数**或累计统计（「今天一共来了几辆车」「how many cars came today」）
+   给 true；那需要历史帧，属于上面「跨帧累计」那类做不到。
+   `time_scope`：用户给的那段（有 time_range 时）是**要提醒的窗口**给 ``"include"``，是
+   **不要提醒的窗口**给 ``"exclude"``（「除了9点到18点其他时候提醒我」「9点到18点别吵我」
+   「no alerts between 9 and 18」）。写 exclude 时 **time_range 照用户说的那一段原样给**，
+   取反由程序算，你不要自己换成另一串钟点。没给时间时这格写 ``"include"``。
+   `time_alias`：用户用说法而不是钟点指时间时，把那个说法归成一个词，只从
+   打烊、开门、上班、下班、夜里、白天、周末 里挑（「after closing」归「打烊」，
+   「at night」归「夜里」）；都不沾给空串。给了这一格时 time_range 给 null，
+   默认窗由程序查表填 —— 别自己编钟点。
+   `inferred_events`：你给的事件里，哪些**不是画面直接认出的动作或物件**、而是按姿态/位置/
+   场景推断出来的（摔倒、吸烟、打电话、睡觉、钱箱被打开、牲畜倒地…），照那一格的写法原样列出；
+   没有给空数组。程序据此在确认屏说一句「这一类单帧会误判」，**不影响能不能设**。
+   `frame_said`：这句指了拼接图里的第几格/第几路时（「第二个画面有人就提醒」
+   「motion on the 2nd camera」），把用户**自己的那个说法**原样摘进来（不超过 12 个字，
+   外文说法也照抄原字）；没指到就给空串。我方还没接上格序这一层，程序会把这句话念回
+   给客户说明白；事件仍照第 6 条给全，不要因为指不出是哪一路就判不支持。
 
 【当前会话状态】
 已确认草稿配置：{draft}
@@ -272,7 +295,9 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
   "scene": "{scene_enum}|未提及",
   "focus_events": ["事件写法；这一条只在某几块检测区域里算时写成 {{\"label\": \"事件写法\", \"regions\": [\"检测区域名\"]}}"],
   "mute_events": [同上两种写法都行],
-  "mute_abstract": false, "time_range": null, "region": null, "region_scope": "add|replace",{region_pick} "summary": ""}}
+  "mute_abstract": false, "time_range": null, "region": null, "region_scope": "add|replace",
+  "intent_kind": "set|ask", "asks_count": false, "time_scope": "include|exclude",
+  "time_alias": "", "inferred_events": [], "frame_said": "",{region_pick} "summary": ""}}
 time_range 结构：{{"start": "HH:MM", "end": "HH:MM"}} 或 null。
 
 【输出写法】""" + NO_PLACEHOLDER_RULE + """
@@ -421,6 +446,10 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
                        "「按检测区域设」那两格：草稿里画了框才填得进东西（挑哪几块的说明句 +"
                        " 输出 Schema 里的 region_choice 那一行），没画框时两处都是空串 —— "
                        "删掉这两个花括号，带框会话的追问和输出形状会一起漂。"
+                       "第 9 条那六格（intent_kind / asks_count / time_scope / time_alias / "
+                       "inferred_events / frame_said）是**程序判据**：外语会话里「时段取反、"
+                       "代称套默认窗、问句只答不存、格序说明、推断类降预期」全靠它们，"
+                       "删掉正文这一段不会报错，但那五道兜底在外语句子上会退回只认中文关键词的老路。"
                        "要输出字面花括号写两个。"),
             _part("user", "用户消息（整份）", _TEMPLATE, "user",
                   INTENT_USER, whole=True, max_chars=2000,

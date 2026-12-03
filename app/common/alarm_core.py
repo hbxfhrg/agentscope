@@ -213,7 +213,8 @@ def caveat_note(words, lang: str = "") -> str:
     return reason_text("event_caveat", lang, labels="、".join(hit))
 
 
-def caveat_for_draft(draft: dict | None, lang: str = "", text: str = "") -> str:
+def caveat_for_draft(draft: dict | None, lang: str = "", text: str = "",
+                     inferred: list | None = None) -> str:
     """确认屏那句：客户正要存的规则里含不含推断类。
 
     放在确认屏而不是追问屏 —— 配置那一刻把预期降下来才是「提前」，
@@ -222,10 +223,24 @@ def caveat_for_draft(draft: dict | None, lang: str = "", text: str = "") -> str:
     **配置侧要比客户原话，不能只比归一后的事件写法**：实测「正好两只猫出现才提醒我」
     落成写法是「两只猫出现」——「正好」被模型归一吃掉了，只看标签就漏挂，
     而等值恰恰是这次最需要降预期的那一类。识别侧仍按画面事实判（那边没有原话可看）。
+
+    ``inferred`` 是模型给的「这些事件是按姿态/位置推断的」那份名单（提示词第 9 条，12-03 加）：
+    中文表里能对上的仍用表里的名字（两句提示语说的是同一族事），对不上的（外语写法）就念
+    客户自己那个词 —— 少了这一路，外语规则永远挂不上这句降预期的话。
     """
     d = draft or {}
     words = rule_labels(d.get("focus_events") or []) + rule_labels(d.get("mute_events") or [])
-    return caveat_note(list(dict.fromkeys(words + [str(text or "")])), lang)
+    hit = caveat_matched(list(dict.fromkeys(words + [str(text or "")])))
+    named = set(hit)
+    for one in inferred or ():
+        got = caveat_matched([str(one or "")])
+        name = got[0] if got else norm_label(one)
+        if name and name not in named:
+            hit.append(name)
+            named.add(name)
+    if not hit:
+        return ""
+    return reason_text("event_caveat", lang, labels="、".join(hit))
 
 
 #: 基础物体类别（宏视 11-27 给的清单：人/车/宠/包裹/车牌/火焰/烟雾/无）。
@@ -444,8 +459,10 @@ def lang_rule(lang: str | None) -> str:
     if not code or base_lang(code) == "zh":
         return ""
     label = lang_label(code)
+    # 编号接在正文那份任务清单（1~9）之后。以前这里写的是 ``8.``，与正文第 8 条重号 ——
+    # 两条「8.」会让后一条被读成前一条的补充，「输出语言」这一句就变轻了。
     return (
-        f"\n8. 输出语言：给人看的文字（summary、unsupported_reason、追问的问题与说明、"
+        f"\n10. 输出语言：给人看的文字（summary、unsupported_reason、追问的问题与说明、"
         f"确认文案）一律用 {label} 写；"
         f"但有两格不受这一条影响：scene 仍然只能用上面中文清单里的原词，"
         f"追问给出的候选答案也保持中文原词 —— 那些值同时是回传时要精确比对的键，"
@@ -1990,19 +2007,193 @@ _ACTION_HINT = ("提醒", "通知", "告警", "报警", "告诉我", "叫我", "
                 "盯着", "别吵", "屏蔽", "不用报", "不要报", "不算", "忽略", "别推")
 
 
+def _zh_capability_clue(text: str) -> bool | None:
+    """中文这把尺子对这句话有没有说法：``True`` 问句 / ``False`` 明确是设规则 / ``None`` 没线索。
+
+    三态是必需的：只有「是/否」两态时，外语句子（尺子一个字都没命中）会和「带『提醒』的祈使句」
+    落进同一个 False，那模型那一格就再也插不进来 —— 要么中文口径被翻掉（「能看到就提醒我，行吗？」
+    本来是设规则），要么外语问句永远判不出。
+    """
+    s = str(text or "").strip()
+    if not s:
+        return None
+    if any(w in s for w in _ACTION_HINT):
+        return False
+    if s.endswith(_QUESTION_TAIL) or any(w in s for w in _QUESTION_HINT):
+        return True
+    return None
+
+
 def is_capability_question(text: str) -> bool:
     """这句是在问「看不看得到 / 认不认得出」，还是在设规则。
 
     判据只看句子本身，不打模型 —— 问句走模型就要先花一次调用才知道它是问句，而这类句子
     我们根本不打算存成规则。带「提醒/通知/别吵」这一类的祈使句一律按设规则处理，哪怕句尾
     带问号（「能看到就提醒我，行吗？」这种写法今天也照样存下来）。
+    外语句子这里是 ``False``（没线索），那条路交给 :func:`capability_ask`。
     """
-    s = str(text or "").strip()
-    if not s:
-        return False
-    if any(w in s for w in _ACTION_HINT):
-        return False
-    return s.endswith(_QUESTION_TAIL) or any(w in s for w in _QUESTION_HINT)
+    return _zh_capability_clue(text) is True
+
+
+# ---------------------------------------------------------------------------
+# 模型给的判定信号（12-03）：外语会话里中文线索命不中，改由模型按**意思**判
+# ---------------------------------------------------------------------------
+#
+# 上面那批 ``_QUESTION_HINT`` / ``_NEGATED_BEFORE`` / ``TIME_ALIASES`` / ``_COUNT_HINT_RE`` /
+# ``_FRAME_ORDER_RE`` / ``CAVEAT_EVENTS`` 都是**中文关键词**尺子：中文句子量得准，
+# 「no alerts between 9 and 18」「after closing」「how many cars came today」一律量不出来，
+# 于是那些兜底（时段取反、代称默认窗、按可见个数判、格序说明、推断类降预期）在外语屏上
+# 一声不响地不触发。这一层把判据交给模型（提示词第 9 条那六格），**代码只核形状**：
+# 值不在值域里、代称不在表里、推断标签没出现在草稿里 —— 一律当模型没给，回落中文尺子。
+# 回落这一手不是保险丝而是必需：意图正文是编排台上可整份覆盖的，业务把第 9 条删掉时
+# 六格就永远不会出现，那时行为必须退回今天这套，而不是变成「什么都判不出」。
+
+#: 六格的值域与形状（提示词第 9 条那一组）。核形状的函数与测线都从这一处读。
+_SIGNAL_WORDS = {"intent_kind": ("set", "ask"), "time_scope": ("include", "exclude")}
+
+
+def _word_signal(ext: dict | None, key: str) -> str:
+    """模型给的是「值域里的一个词」才算数，别的（漏答、编一个词、给成对象）都当没给。"""
+    raw = (ext or {}).get(key)
+    if not isinstance(raw, str):
+        return ""
+    val = raw.strip().lower()
+    return val if val in _SIGNAL_WORDS[key] else ""
+
+
+def _bool_signal(ext: dict | None, key: str) -> bool | None:
+    raw = (ext or {}).get(key)
+    return raw if isinstance(raw, bool) else None
+
+
+def capability_ask(ext: dict | None, text: str) -> bool:
+    """这句是在问能力、还是在设规则。
+
+    顺序是有讲究的：中文尺子**有说法**时以它为准（命中问句 = 零调用当场答；带「提醒/通知」
+    的祈使句 = 明确不是问句），它一个字都没命中时才吃模型那一格 —— 外语句子正是这一类。
+    """
+    clue = _zh_capability_clue(text)
+    if clue is not None:
+        return clue
+    return _word_signal(ext, "intent_kind") == "ask"
+
+
+def count_requested(ext: dict | None, text: str) -> bool:
+    """这句要的是「一个数」而不是「一个阈值」（跨帧累计那一类，出路话术跟着换）。"""
+    if mentions_count_request(text):
+        return True
+    return _bool_signal(ext, "asks_count") is True
+
+
+def time_excluded(ext: dict | None, text: str) -> bool:
+    """用户给的这段（若有）是「不要提醒」的窗口，不是「要提醒」的窗口。
+
+    中文那把尺子先判：:func:`negated_window` 认得「除了…其他」「…以外」并能区分多段那种
+    判不准的情况；认不出（外语句子）才吃模型那一格。**取反的算术始终在代码这边** ——
+    模型只说方向，钟点不许它自己换。
+    """
+    if negated_window(text)[0]:
+        return True
+    return _word_signal(ext, "time_scope") == "exclude"
+
+
+def alias_word(ext: dict | None) -> str:
+    """模型归出来的时间代称，只认 ``TIME_ALIASES`` 表里那几个词。
+
+    模型给的多半是**词根**（「打烊」），表里是完整说法（「打烊后」），所以按互相包含找；
+    撞出多个候选时，只有它们**默认窗完全一样**才算数（「下班」同时挨着「下班以后」与
+    「下班时间」，两者都是 18:00~09:00，取哪个都一样）。都对不上就当没给 ——
+    这一格接下来要查表出一个钟点，认错代称等于替客户编时间。
+    """
+    raw = str((ext or {}).get("time_alias") or "").strip()
+    if not raw:
+        return ""
+    rows = [item for item in TIME_ALIASES if item["word"] == raw]
+    if not rows:
+        rows = [item for item in TIME_ALIASES if raw in item["word"] or item["word"] in raw]
+    if not rows:
+        return ""
+    if len(rows) == 1:
+        return rows[0]["word"]
+    windows = {(item.get("start"), item.get("end"), item.get("kind")) for item in rows}
+    return rows[0]["word"] if len(windows) == 1 else ""
+
+
+def alias_from_model(sig: dict | None) -> tuple[dict | None, str, str]:
+    """模型归出的代称 → 表里那条默认窗，返回形状与 :func:`alias_tr` 一致。
+
+    外语句子（"after closing"）中文尺子查不到代称，这一路让模型先把说法归到表里那个词，
+    **钟点仍然由表出**：模型从不被允许自己填时间（「模型随口填的钟点」是这条链路反复防的事）。
+    """
+    word = alias_word(sig)
+    if not word:
+        return None, "", ""
+    item = next((i for i in TIME_ALIASES if i["word"] == word), None)
+    if item is None:
+        return None, "", ""
+    if item.get("kind") != "range":
+        return None, word, item.get("note", "")
+    return {"start": item["start"], "end": item["end"]}, word, item.get("note", "")
+
+
+def excluded_window(sig: dict | None, given: dict | None) -> tuple[dict | None, str]:
+    """模型说「用户给的那段是**不要提醒**的时间」时，补集由代码算。
+
+    只判方向、不算术：模型给的 ``time_range`` 就是用户说的那一段，取反这一步走
+    :func:`complement_tr`（跨天、24 点这类减法模型一会儿对一会儿错，且错在屏上看不出来）。
+    取不出补集（全天、两钟点相同）时回 ``None``，交回追问，不替用户猜。
+    """
+    if _word_signal(sig, "time_scope") != "exclude" or not given:
+        return None, ""
+    comp = complement_tr(given)
+    return (comp, tr_text(given)) if comp else (None, "")
+
+
+def inferred_events(ext: dict | None, labels: list | None) -> list[str]:
+    """模型标的「推断类」事件，只留**真在这批标签里**的那几个。
+
+    不直接信它给的全表：这一格拼进确认屏那句提示，模型多列一个客户没设过的说法，
+    那句话就会念出一个屏上根本不存在的事件名。
+    """
+    given = (ext or {}).get("inferred_events")
+    if not isinstance(given, list) or not labels:
+        return []
+    have = {norm_label(x) for x in labels}
+    return [str(given[i]).strip() for i in range(len(given))
+            if isinstance(given[i], str) and norm_label(given[i]) in have]
+
+
+def frame_phrase(ext: dict | None, text: str) -> str:
+    """客户那句里指到「第几格」的说法，note 要原样念回他的字。
+
+    先按中文尺子摘（``第2个画面`` 这种，摘到就是他的原字）；量不出来再吃模型那一格
+    （外文的也照抄，「the 2nd camera」）。两样都没有 → 空串 = 这句没指格，note 不出。
+    截到 24 字：那一格是给客户认自己说过什么用的，不是让他重读一遍需求。
+    """
+    said = frame_order_said(text)
+    if said:
+        return said[:24]
+    raw = str((ext or {}).get("frame_said") or "").strip()
+    return raw[:24]
+
+
+def signals(ext: dict | None) -> dict:
+    """把提示词第 9 条那六格洗成程序用的形状，随 ``understand`` 的正文带下去。
+
+    后面几步（``clarify_time`` 取反窗、代称默认窗，出口的格序说明与推断类提示）读的是这一份，
+    不是模型原样那个 dict —— 值域外的写法在这里就变成「没给」，一处收口，
+    免得每个读的人各自再判一遍类型。键名与模型给的一致，所以 ``capability_ask`` 那批
+    函数对「原始 ext」和「洗过的 signals」两种输入都行。
+    """
+    inferred = (ext or {}).get("inferred_events")
+    return {"intent_kind": _word_signal(ext, "intent_kind"),
+            "time_scope": _word_signal(ext, "time_scope"),
+            "asks_count": _bool_signal(ext, "asks_count"),
+            "frame_said": frame_phrase(ext, ""),
+            "time_alias": alias_word(ext),
+            "inferred_events": [str(x).strip() for x in inferred
+                                if isinstance(x, str) and str(x).strip()]
+            if isinstance(inferred, list) else []}
 
 
 #: 场景清单里不当区域候选的那几个：「家庭」说的是这摄像头在谁家里，不是画面里哪一块。

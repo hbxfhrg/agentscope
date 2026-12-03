@@ -79,6 +79,28 @@ def _keep_spoken_region(ext: dict, text: str, draft: dict) -> dict:
     return {**ext, "region": phrase, "region_choice": []}
 
 
+def _capability_answer(ctx: dict, lang: str, text: str, ext: dict | None = None) -> None:
+    """「这句只是在问我们能不能看」那一屏：把答案问回去、一步都不存。
+    到轮次上限要收口时回一个 ``StepResult``，否则当场抛 ``FlowSuspend``。
+
+    两个调用点共用这一个出口（12-03 起）：
+    ① 中文线索当场认出（今天的路，**一次模型都不打**）；
+    ② 外语句子过不了中文尺子，由模型第 9 条那一格认（这一次调用已经花了，
+       但比「把客户的问话存成一条规则」便宜得多）。
+    「数一下有多少辆车」这一类补的那句替代说法也同源：中文尺子先判，再吃模型那一格。
+    """
+    stopped = _stop_asking(ctx)
+    if stopped is not None:
+        return stopped
+    asks_count = core.count_requested(ext, text)
+    ask = core.ui_text("ask_capability", lang)
+    if asks_count:
+        ask += core.ui_text("capability_count_tail", lang)
+    zh = core.ui_text("ask_capability", "cn") + (
+        core.ui_text("capability_count_tail", "cn") if asks_count else "")
+    raise FlowSuspend(ask, options=[core.NO_QUESTION], zh=_twin(zh, lang))
+
+
 @step(desc="意图理解：问句先答不存 + 能力边界判断 + 结构化抽取")
 async def understand(ctx: dict) -> StepResult:
     text = (ctx.get("text") or "").strip()
@@ -97,18 +119,9 @@ async def understand(ctx: dict) -> StepResult:
         # 「货架下面有人能看到吗」这类句子问的是能力，不是在设规则。以前它会被抽成
         # focus_events=[] 然后一路走到「未识别到事件」那句兜底，或者更糟：被复述成
         # 「已设置：货架下面有人能看到时提醒您」。这里当场把答案回出去、一步模型都不打。
-        stopped = _stop_asking(ctx)
-        if stopped is not None:
-            return stopped
-        # 「数一下有多少辆车」这一类也是问句，但它缺的不是「能不能看」而是「能不能给一个数」：
-        # 光答做不到，客户这一轮还是什么都配不上，所以补一句能照着说的替代（语料 #14）。
-        ask = core.ui_text("ask_capability", lang)
-        if core.mentions_count_request(text):
-            ask += core.ui_text("capability_count_tail", lang)
-        raise FlowSuspend(ask, options=[core.NO_QUESTION],
-                          zh=_twin(core.ui_text("ask_capability", "cn")
-                                   + (core.ui_text("capability_count_tail", "cn")
-                                      if core.mentions_count_request(text) else ""), lang))
+        out = _capability_answer(ctx, lang, text)
+        if out is not None:
+            return out
     # 确认屏上说的「修改」句子会带着上一份草稿重跑这一步（路由在 ``api/intent.py``）。
     # 没有这一格就是新会话，草稿从默认值起；seed 先过一遍 merge_draft，顺手把老库里
     # 的 "8:00" 补成 "08:00"（:func:`common.alarm_core.norm_tr`），改完存回去的是规整那份。
@@ -128,6 +141,13 @@ async def understand(ctx: dict) -> StepResult:
         # 按 §5.4.4.5 归一类出去，宏视才分得清「这句需求不支持」和「这次调用挂了」。
         return StepResult.fail(ec.classify_exc(e).as_text(),
                                valuetype="json", data=billed(usage))
+    if core.capability_ask(ext, text):
+        # 外语句子（"can you see behind the shelf?"）中文尺子量不出来，由模型那一格认。
+        # 认成问句就按「只答不存」那一屏走 —— 比把它抽成一条规则存下去便宜得多：
+        # 客户本意是问一句，配置却被改掉，而下一屏的复述句看着完全合理，没人会发现。
+        out = _capability_answer(ctx, lang, text, ext)
+        if out is not None:
+            return out
     if not ext.get("understood") or not ext.get("supported"):
         # 「这句不支持」是模型答完才判的，那一次调用的钱照样花出去了 —— 语料里三成输入
         # 走的就是这条出口，不带上账就成了「越多人问不支持，越说不清烧了多少」。
@@ -168,6 +188,9 @@ async def understand(ctx: dict) -> StepResult:
     if core.negated_window(ctx.get("text") or "")[2]:
         draft = dict(draft, time_range=None)
     return StepResult.success({"draft": draft, "summary": ext.get("summary", ""),
+                               # 模型判的那六格（时段方向、代称、推断类…）随正文带下去，
+                               # clarify_time 与出口都读这一份，不各自再问一遍模型
+                               "signals": core.signals(ext),
                                "usage": usage}, valuetype="json")
 
 
@@ -257,6 +280,9 @@ async def clarify_time(ctx: dict) -> StepResult:
     # 反过来，句子里有钟点（8点、19:30）时 alias_tr 一律回 None，那条路仍归模型：
     # 「晚上10点后」不能被"晚上"两个字拽成 18:00~22:00。
     tr, word, inote = core.alias_tr(ctx.get("text") or "")
+    if not tr and not word:
+        # 中文尺子没查到代称（外语句子），再吃模型归的那一格；钟点仍从表里出。
+        tr, word, inote = core.alias_from_model((ctx.get("understand") or {}).get("signals"))
     if tr:
         return StepResult.success(
             {"draft": dict(draft, time_range=tr), "clarified": True, "alias": word,
@@ -274,6 +300,17 @@ async def clarify_time(ctx: dict) -> StepResult:
             {"draft": dict(draft, time_range=neg), "clarified": True, "alias": neg_word,
              "negated": True, "note": core.negated_note(neg_word, neg, lang),
              "note_zh": _twin(core.negated_note(neg_word, neg, "cn"), lang),
+             "answer": "", "usage": {"calls": 0}}, valuetype="json")
+    # 「no alerts between 9 and 18」这种外语写法，中文那把尺子（除了/以外/别吵…）一个字都
+    # 量不出来 —— 于是模型填的正是被排除的那一段，而我们照存，客户要夜间、存成只推白天。
+    # 这一跳由模型判方向（提示词第 9 条 time_scope），补集仍旧查表算，两处都不猜。
+    sig = (ctx.get("understand") or {}).get("signals") or {}
+    neg2, neg2_word = core.excluded_window(sig, draft.get("time_range"))
+    if neg2:
+        return StepResult.success(
+            {"draft": dict(draft, time_range=neg2), "clarified": True, "alias": neg2_word,
+             "negated": True, "note": core.negated_note(neg2_word, neg2, lang),
+             "note_zh": _twin(core.negated_note(neg2_word, neg2, "cn"), lang),
              "answer": "", "usage": {"calls": 0}}, valuetype="json")
     if draft.get("time_range"):
         # 用户第一句就把时间说了，这一步没惊动模型：写 0 次而不是不给这格，

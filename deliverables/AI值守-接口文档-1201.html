@@ -41,7 +41,7 @@
 <body><div class="wrap">
 
 <h1>AI 值守 · 接口文档</h1>
-<p class="sub">2026-12-01 版（12-02 增量：未登记语种的换语言提示进接口一的 <code>data.note</code>、四条已定案收口、成本与配额表换成在跑型号；同日再加三条——「超过 N 个」这类数量需求改为可设并按可见个数判、入参错误那句跟着 <code>lang</code> 走、一条规则超 20 项从静默截断改成当场 400；<b>12-03 增量</b>：加按家限流（§8.1，新增 <code>RATE_LIMITED</code>，仍不出 429）、原文是欠费/额度那一路不再自动重投（§8，码不变）、回调投递加抢占（§7.5 投递状态多一个 <code>sending</code>）、外语屏那几句程序写的对客文字多带一格中文底稿 <code>xxx_zh</code>（§2.8、§5.7，中文屏一概不带），代码口径 <code>771351d03292</code>（本机与宏视测试 ECS 都是这一枚，H5 标记 <code>2026-12-01 R29</code>）。本版整合同此前四份材料，并改掉两处口径：回包不再附排障编号，坐标只保留 <code>0~1</code> 一种尺度。<b>此前那几份（11-24《两个接口现在怎么对接》、《接口与回调格式核对》、11-23 能力边界答复）只作留档，口径一律以本件为准</b>。<b>本文所有报文都是从测试 ECS 现打的原文</b>，未手写、未改键名。</p>
+<p class="sub">2026-12-01 版（12-02 增量：未登记语种的换语言提示进接口一的 <code>data.note</code>、四条已定案收口、成本与配额表换成在跑型号；同日再加三条——「超过 N 个」这类数量需求改为可设并按可见个数判、入参错误那句跟着 <code>lang</code> 走、一条规则超 20 项从静默截断改成当场 400；<b>12-03 增量</b>：加按家限流（§8.1，新增 <code>RATE_LIMITED</code>，仍不出 429）、原文是欠费/额度那一路不再自动重投（§8，码不变）、回调投递加抢占（§7.5 投递状态多一个 <code>sending</code>）、外语屏那几句程序写的对客文字多带一格中文底稿 <code>xxx_zh</code>（§2.8、§5.7，中文屏一概不带）、外语句子也能触发时段取反/代称默认窗/问句只答不存/格序说明/推断类提示这五道兜底（判据交给模型按意思判，钟点与补集仍由代码算），代码口径 <code>ab8c85d542cb</code>（本机与宏视测试 ECS 都是这一枚，H5 标记 <code>2026-12-01 R29</code>）。本版整合同此前四份材料，并改掉两处口径：回包不再附排障编号，坐标只保留 <code>0~1</code> 一种尺度。<b>此前那几份（11-24《两个接口现在怎么对接》、《接口与回调格式核对》、11-23 能力边界答复）只作留档，口径一律以本件为准</b>。<b>本文所有报文都是从测试 ECS 现打的原文</b>，未手写、未改键名。</p>
 
 <div class="toc">
   <div><a href="#s0">0 一共这些口（19+1）</a></div>
@@ -173,7 +173,7 @@
     <tr><td><span class="k">message</span></td><td>是</td><td>用户这句话。1~200 字（去掉首尾空白后算），空串与纯空白都算没填 → 400。</td></tr>
     <tr><td><span class="k">session_id</span></td><td>建议</td><td>同一段对话保持不变。不传则每次都是全新会话，前一句攒的条件接不上。回包里的 <code>session_id</code> 请以此为准继续带（新会话时是我们生成的）。挂起 3 天没等到回答即过期。</td></tr>
     <tr><td><span class="k">current</span></td><td>建议</td><td>已保存的配置 + 界面上已画但没说过的检测区域，<b>整格回传</b>，见 §2.2。</td></tr>
-    <tr><td><span class="k">action</span></td><td>否</td><td><code>confirm</code>=把当前这条落库（§2.9）；<code>reset</code>=清空重来，<b>已保存的配置不动</b>；不传=正常对话。<b>带了 <code>action</code> 也要带 <code>message</code></b>：这一格是必填，实测只发 <code>{"session_id":…, "action":"confirm"}</code> 回 HTTP 400 + <code>FIELD_MISSING</code>（「缺少必要字段 message」）。客户点「可以」那一下，<code>message</code> 填「确认」即可（我们同时认 <code>action</code> 和这句话）。</td></tr>
+    <tr><td><span class="k">action</span></td><td>否</td><td><code>confirm</code>=把当前这条落库（§2.9）；<code>reset</code>=清空重来，<b>已保存的配置不动</b>；不传=正常对话。<b>带了 <code>action</code> 也要带 <code>message</code></b>：这一格是必填，实测只发 <code>{"session_id":…, "action":"confirm"}</code> 回 HTTP 400 + <code>FIELD_MISSING</code>（「缺少必要字段 message」）。客户点「可以」那一下，<code>message</code> 填「确认」即可（我们同时认 <code>action</code> 和这句话）。<b>但请优先用 <code>action</code></b>：自由文本那一兜只认一份中英白名单（确认/保存/好/是、<code>ok</code>/<code>yes</code>），<b>泰语、阿语、俄语这类「好」不在里面</b>——那种句子会被当成「客户在改规则」而不是确认，回的是「请点确认或驳回」，白等一轮。按钮回传 <code>action</code> 就没这个问题。</td></tr>
     <tr><td><span class="k">wait_secs</span></td><td>否</td><td>这一轮最多同步等多久（1~120，默认 60）。超时不报失败：回 <code>status=running</code> + <code>task_id</code>，任务在后台跑完，到终态走回调（§7）。</td></tr>
     <tr><td><span class="k">lang</span></td><td>否</td><td>见 §2.8，默认 <code>cn</code>；整屏跟随，最长 8 字符。</td></tr>
   </tbody>
@@ -870,7 +870,7 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
 <pre class="json">// 原文（对一条已成功的任务打）
 {"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
  "data": {"task_id": "cbb2310db5de4977bbe7e9b01041df9c", "status": "succeeded"}}</pre>
-<p class="legend">取消是协作式的：正在跑的那一步跑完才落 <code>canceled</code>，实测检查点约 40 秒。<code>awaiting_input</code>（等人回答）的一撤即终态。同一 <code>event_id</code> 撤过之后再推不会重跑（§1 幂等），要重算换新键。</p>
+<p class="legend">取消是协作式的：正在跑的那一步跑完才落 <code>canceled</code>。<b>每两步之间都查一次取消，所以通常几秒内就停</b>；「约 40 秒」是<b>最坏情况</b>（正好卡在一次最慢的模型调用中间，那一档的等待上限），不是每次都要等这么久。<code>awaiting_input</code>（等人回答）的一撤即终态。同一 <code>event_id</code> 撤过之后再推不会重跑（§1 幂等），要重算换新键。</p>
 
 <h3>6.8 <code>GET /api/tenant/me</code>：这把钥匙是谁家的 + 全部时间的账</h3>
 <pre class="json">// 原文（flows 与 usage_means 之外都在下面这份里）
@@ -2022,6 +2022,6 @@ func post2Confirm(sessionID string, cfg *AlarmConfig) (*IntentData, string, erro
   <li><b>一条规则里事件超过 20 项不再静默截断</b>：改成当场 400，句子里点出「要几条、本次几条」（原文见 §3.2），与盯查对象、区域块数两格同一把尺子。顺带修了 <code>watch_objects</code> 那条报错的文案（超条数以前报「写法不合约定」）。<b>这一条是行为变更</b>：以前这种报文回 200，现在回 400，列进 §13.1。</li>
 </ul>
 
-<p class="sub" style="margin-top:26px">本文贴的每一段报文都是从宏视测试 ECS 现打的（示例专用钥匙 <code>qk-eb83e5a5</code>…，明文只在文档与你们手上、库里存哈希）。代码口径本机与 ECS 的磁盘、进程三处都是 <code>771351d03292</code>（105 个文件），H5 标记 <code>2026-12-01 R29</code>，12-03 用发布脚本比对过。对接中任何一段回包和本文对不上，请把 HTTP 状态码、整份回包、<code>event_id</code> 或 <code>session_id</code> 与时间点发我们。</p>
+<p class="sub" style="margin-top:26px">本文贴的每一段报文都是从宏视测试 ECS 现打的（示例专用钥匙 <code>qk-eb83e5a5</code>…，明文只在文档与你们手上、库里存哈希）。代码口径本机与 ECS 的磁盘、进程三处都是 <code>ab8c85d542cb</code>（105 个文件），H5 标记 <code>2026-12-01 R29</code>，12-03 用发布脚本比对过。对接中任何一段回包和本文对不上，请把 HTTP 状态码、整份回包、<code>event_id</code> 或 <code>session_id</code> 与时间点发我们。</p>
 </div></body>
 </html>

@@ -170,35 +170,32 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
     （12-03）：中文尺子量不出「the 2nd camera」「a person smoking」，那些句子今天既不会
     提醒也不会说明，客户以为按那一格配好了、实际配的是整张图。
     """
-    parts: list[str] = []
-    parts_zh: list[str] = []
+    parts: list[str] = []          # 中文底稿（对外那格 ``note``）
+    parts_disp: list[str] = []     # 这一屏读的那一版（对外那格 ``note_display``）
     for step in ("clarify_time", "clarify_scope"):
         note = str(((result.get(step) or {}).get("note")) or "").strip()
         if note:
             parts.append(note)
-            parts_zh.append(str(((result.get(step) or {}).get("note_zh")) or "").strip())
+            parts_disp.append(str(((result.get(step) or {}).get("note_display")) or "").strip())
             break
     signals = (result.get("understand") or {}).get("signals") or {}
     frame_said = core.frame_phrase(signals, text)
     if dups:
-        parts.append(core.dup_block_note(dups, lang))
-        parts_zh.append(core.dup_block_note(dups, "cn"))
+        parts.append(core.dup_block_note(dups, "cn"))
+        parts_disp.append(core.dup_block_note(dups, lang))
     if frame_said:
-        parts.append(core.ui_text("frame_order_note", lang, said=frame_said))
-        parts_zh.append(core.ui_text("frame_order_note", "cn", said=frame_said))
+        parts.append(core.ui_text("frame_order_note", "cn", said=frame_said))
+        parts_disp.append(core.ui_text("frame_order_note", lang, said=frame_said))
     if draft is not None:
         labels = core.rule_labels(draft.get("focus_events") or []) + \
             core.rule_labels(draft.get("mute_events") or [])
         inferred = core.inferred_events(signals, labels)
-        parts.append(core.caveat_for_draft(draft, lang, text, inferred))
-        parts_zh.append(core.caveat_for_draft(draft, "cn", text, inferred))
-    if core.lang_unregistered(lang):
-        # 未登记语种那句提示（_ok 里拼进 note）也有中文底稿，两版永远成对
-        parts_zh.append(core.ui_text("lang_note", "cn"))
+        parts.append(core.caveat_for_draft(draft, "cn", text, inferred))
+        parts_disp.append(core.caveat_for_draft(draft, lang, text, inferred))
     out = {"note": " ".join(p for p in parts if p).strip()} if any(
         p.strip() for p in parts) else {}
-    if out and core.wants_zh_twin(lang):
-        out["note_zh"] = " ".join(p for p in parts_zh if p).strip()
+    if out and core.wants_display(lang):
+        out["note_display"] = " ".join(p for p in parts_disp if p).strip()
     return out
 
 
@@ -220,13 +217,14 @@ def _alternatives(ctx: dict, lang: str) -> dict | None:
         if not isinstance(alt, dict) and isinstance(blk, dict):
             alt = (blk.get("data") or {}).get("alternatives")
         if isinstance(alt, dict) and alt.get("options"):
-            out = {"note": str(alt.get("note") or ""),
+            out = {"note": str(alt.get("note") or ""),        # 中文底稿
                    "options": [str(x) for x in alt["options"]],
                    "options_display": _options_display(alt["options"], lang)}
-            # 中文底稿只换那格说明：候选词两版逐字相同（点选回传的就是它，见 §2.8 那一条）
-            zh = blk.get("alternatives_zh") or (blk.get("data") or {}).get("alternatives_zh")
-            if isinstance(zh, dict) and core.wants_zh_twin(lang):
-                out["note_zh"] = str(zh.get("note") or "")
+            # 只换那句说明：候选词两版逐字相同（点选回传的就是它，见 §2.8 那一条）
+            disp = blk.get("alternatives_screen_note") or (blk.get("data") or {}).get(
+                "alternatives_screen_note")
+            if disp and core.wants_display(lang):
+                out["note_display"] = str(disp)
             return out
     return None
 
@@ -245,9 +243,9 @@ async def _ok(data: dict, lang: str = "") -> dict:
     所以它会跟这一屏其余句子一起改写成那门语言，改写不过就留英文底稿。
     """
     if core.lang_unregistered(lang):
-        data["note"] = f"{data.get('note') or ''} {core.ui_text('lang_note', lang)}".strip()
-        if data.get("note_zh") is not None:
-            data["note_zh"] = f"{data['note_zh']} {core.ui_text('lang_note', 'cn')}".strip()
+        # 未登记语种那句提示两版成对拼进（本地化那一步只会动 _display 那格）
+        data["note_display"] = f"{data.get('note_display') or ''} "             f"{core.ui_text('lang_note', lang)}".strip() if core.wants_display(lang) else data.get("note_display")
+        data["note"] = f"{data.get('note') or ''} {core.ui_text('lang_note', 'cn')}".strip()
     if core.needs_localize(lang):
         from common import node_runtime as nr
 
@@ -272,18 +270,18 @@ async def _ok(data: dict, lang: str = "") -> dict:
     return ec.ok_envelope(core.scrub_outward(data), valuetype="json")
 
 
-def _twins(data: dict, lang: str, **zh: str) -> dict:
-    """把中文底稿那几格并进对外数据（12-03 方案甲）。
+def _disps(data: dict, lang: str, **disp: str) -> dict:
+    """把「这一屏读的那一版」并进对外数据（12-03 统一方向）。
 
-    两重门禁：① 只在这屏不是中文系时并（中文屏两格一模一样，纯浪费）；② 底稿为空不并
-    （比如「做不到」那屏给人看的那句出自模型，中文那份从来没存在过 —— 不为它编一句）。
-    并进去的是 ``<原名>_zh``，原格语义一个字不动。
+    两重门禁：① 只在这屏不是中文系时并（中文屏两格一模一样，纯浪费）；② 那一版为空不并。
+    并进去的是 ``<原名>_display``；原格是中文底稿 —— 方向与 ``options`` / ``options_display``
+    一致，客户只要记一句「要显示就读带 _display 的那格，取不到就用原格」。
     """
-    if not core.wants_zh_twin(lang):
+    if not core.wants_display(lang):
         return data
-    for key, val in zh.items():
+    for key, val in disp.items():
         if str(val or "").strip():
-            data[f"{key}_zh"] = str(val)
+            data[f"{key}_display"] = str(val)
     return data
 
 
@@ -335,15 +333,20 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
         if sess is not None and sess.status == task_db.AWAITING:
             await task_repo.request_cancel(sess.task_id)
         sid = uuid.uuid4().hex[:12]
-        reply = core.ui_text("ask_reset", lang)
-        return await _ok({
+        reply_cn = core.ui_text("ask_reset", "cn")
+        payload = {
             "session_id": sid, "task_id": None,
             "elapsed_ms": int((time.time() - start) * 1000),
-            "status": "clarify", "reply": reply,
+            "status": "clarify", "reply": reply_cn,
             "config": core.outward_config(core.draft_default()),
-            "clarify": {"question": reply, "options": [], "options_display": []},
+            "clarify": {"question": reply_cn, "options": [], "options_display": []},
             "confirm_text": None, "lang": lang or "cn",
-        }, lang)
+        }
+        # 这一句也是程序文案：两版同一张表出，外语屏那格随后还会被整屏改写一次
+        _disps(payload, lang, reply=core.ui_text("ask_reset", lang))
+        if payload.get("reply_display"):
+            payload["clarify"]["question_display"] = payload["reply_display"]
+        return await _ok(payload, lang)
 
     is_confirm = req.action == "confirm" or core.is_confirm_word(req.message)
     decision = req.message if resume else None
@@ -399,7 +402,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
     except FlowTimeout as e:
         return await _ok({
             "session_id": sid, "status": "running", "task_id": e.task_id,
-            "reply": core.ui_text("running", lang),
+            "reply": core.ui_text("running", "cn"),
             "config": core.outward_config(ctx.get("draft") or core.draft_default()),
             "clarify": None, "confirm_text": None,
             "lang": lang or "cn",
@@ -460,24 +463,25 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
                 **({"display": _display(draft, lang)} if _display(draft, lang) else {}),
                 **_note(result, lang, dups, draft, req.message),
             }
-            # 问话的中文底稿由挂起那一步随句带下来（同一张表算的两版，不是回炉翻的）
-            zh = str(result.get("_suspend_reason_zh") or "")
-            if zh and core.wants_zh_twin(lang):
-                payload["reply_zh"] = zh
-                payload["clarify"]["question_zh"] = zh
+            # 问话的两版由挂起那一步一起带下来（同一张表算的两版，不是回炉翻的）
+            disp = str(result.get("_suspend_reason_display") or "")
+            if disp and core.wants_display(lang):
+                payload["reply_display"] = disp
+                payload["clarify"]["question_display"] = disp
         else:  # confirm_save
             cfg = (result.get("clarify_time") or {}).get("draft") or core.draft_default()
-            text = core.confirm_text(cfg, lang)
             payload = {
-                "status": "pending_confirm", "reply": text,
+                "status": "pending_confirm",
+                "reply": core.confirm_text(cfg, "cn"),
                 "config": core.outward_config(cfg),
-                "clarify": None, "confirm_text": text,
+                "clarify": None, "confirm_text": core.confirm_text(cfg, "cn"),
                 "lang": lang or "cn",
                 **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
                 **_note(result, lang, dups, cfg, req.message),
             }
-            _twins(payload, lang, reply=core.confirm_text(cfg, "cn"),
-                   confirm_text=core.confirm_text(cfg, "cn"))
+            _disps(payload, lang,
+                   reply=core.confirm_text(cfg, lang),
+                   confirm_text=core.confirm_text(cfg, lang))
         return await _ok({
             "session_id": sid, "task_id": result.get("_fid"),
             "elapsed_ms": elapsed, **payload,
@@ -486,8 +490,9 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
     final = result.get("confirm_save") or {}
     payload = {
         "session_id": sid, "task_id": result.get("_fid"), "status": "saved",
-        "reply": core.ui_text("saved", lang),
+        "reply": core.ui_text("saved", "cn"),
         "config": core.outward_config(final.get("config")), "clarify": None,
+        # 步骤正文存的就是中文底稿（12-03 起），这一格原样回
         "confirm_text": final.get("confirm_text"),
         "lang": lang or "cn",
         **({"display": _display(final.get("config"), lang)}
@@ -495,8 +500,8 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
         **_note(result, lang, dups, final.get("config"), req.message),
         "elapsed_ms": elapsed,
     }
-    # 复述句按当轮 lang 落进步骤正文（历史那条查回来还是当时那门语言），底稿从这份 config
-    # 现算 —— 同一份事实、同一套查表，不重跑任何一步、一次模型都不打。
-    _twins(payload, lang, reply=core.ui_text("saved", "cn"),
-           confirm_text=core.confirm_text(final["config"], "cn") if final.get("config") else "")
+    # 这一屏读的那一版从同一份 config 现算 —— 同一套查表，不重跑任何一步、一次模型都不打
+    _disps(payload, lang, reply=core.ui_text("saved", lang),
+           confirm_text=core.confirm_text(final["config"], lang)
+           if final.get("config") else "")
     return await _ok(payload, lang)

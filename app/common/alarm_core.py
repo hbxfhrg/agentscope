@@ -422,15 +422,15 @@ def base_lang(code: str) -> str:
     return "zh" if code in ("", LANG_DEFAULT, "cht") else "en"
 
 
-def wants_zh_twin(lang: str | None) -> bool:
-    """这一屏是不是「非中文系」——决定要不要随包多带一格中文底稿（``xxx_zh``）。
+def wants_display(lang: str | None) -> bool:
+    """这一屏是不是「非中文系」——决定要不要随包多带一格 ``xxx_display``。
 
-    12-03 定的方案甲：``xxx`` 这一格**语义一个字不改**（还是客户在他屏上看到的那句），
-    新增的 ``xxx_zh`` 是同一件事的中文底稿。之所以只在非中文系出现：中文屏上 ``xxx`` 本来
-    就是中文，多发一份同内容的格子只是把报文撑大一圈；而外语屏上那格底稿是**我方唯一能
-    给的确定文本**（外语那句是程序查表 + 模型改写出来的，中文那份才是原始事实）。
+    12-03 定下来的对客文字形状是**一套方向**：``xxx`` 恒中文底稿，``xxx_display`` 恒这一屏
+    的语言（不带 ``lang``、``cn``、``cht`` 时那一格整个不给，中文屏本来就只有一份）。
+    这与早就在跑的 ``options`` / ``options_display``、``display`` 同一个方向 —— 客户只需记一句
+    「要显示就读带 _display 的那格，取不到就用原格」。
 
-    繁中不算：``base_lang("cht") == "zh"``，那一屏的取值本来就是汉字，两格会一模一样。
+    繁中不算：``base_lang("cht") == "zh"``，那一屏的文案本来就是汉字，两格会一模一样。
     """
     code = lang_of(lang)
     return bool(code) and base_lang(code) == "en"
@@ -498,6 +498,12 @@ UI_TEXTS = {
         "zh": "是否需要设置特定时间段？可点选下方选项，或直接输入回答",
         "en": "Do you want a specific time window? Pick one of the options below, "
               "or answer in one sentence.",
+    },
+    # 「没能识别出时间段，按全天兜」那句：以前是硬编在步骤里的中文字面量（外语屏靠出口补翻，
+    # 于是中文底稿那一格和屏上那句不同源）。12-03 起进表，两版同一处出。
+    "time_unrecognized": {
+        "zh": "未能识别时间段，已默认全天",
+        "en": "No time window was recognised, so alerts run all day.",
     },
     "ask_confirm": {
         "zh": "请确认是否保存该告警配置？（看板点确认保存 / 驳回取消）",
@@ -962,6 +968,13 @@ def _program_texts() -> set[str]:
     return {x for x in out if len(x) > 6}
 
 
+#: 本地化那一步的内部名 → 报文里那一格的名字。12-03 起对客只有一个方向：
+#: ``xxx`` 恒中文底稿、``xxx_display`` 恒这一屏的语言，所以改写只往 ``_display`` 那格落，
+#: 中文底稿永远原样（它同时也是我方核查「翻译有没有说错钟点」的那份依据）。
+SCREEN_FIELDS = {"note": "note_display", "confirm_text": "confirm_text_display",
+                 "business_reason": "business_reason_display", "reply": "reply_display"}
+
+
 def _screen_lines(payload: dict) -> dict[str, Any]:
     """这一屏里由程序写的、客户直接读的那几格。
 
@@ -970,19 +983,21 @@ def _screen_lines(payload: dict) -> dict[str, Any]:
     ``config``、``clarify.options``（回传键）、``display`` 的规范值都不在这份里。
     """
     out: dict[str, Any] = {}
-    for key in ("note", "confirm_text", "business_reason"):
-        if payload.get(key):
-            out[key] = str(payload[key])
+    for key, field in SCREEN_FIELDS.items():
+        if key == "reply":
+            continue          # reply 在下面单独判（它可能与复述句同文）
+        if payload.get(field):
+            out[key] = str(payload[field])
     cl = payload.get("clarify") or {}
-    if cl.get("question"):
-        out["question"] = str(cl["question"])
+    if cl.get("question_display"):
+        out["question"] = str(cl["question_display"])
     if cl.get("options"):
         out["options"] = [str(x) for x in cl["options"]]
     # 「做不到」那一屏的可点选项带的那句解释（差在哪一层）：它是程序拼的，不是模型写的，
     # 所以跟 note / 追问句一样要跟着本屏走（11-30 加 alternatives 那一格时一并接上）。
     alt = payload.get("alternatives") or {}
-    if alt.get("note"):
-        out["alt_note"] = str(alt["note"])
+    if alt.get("note_display"):
+        out["alt_note"] = str(alt["note_display"])
     # ``display`` 是把 config 的规范值配一份显示名，客户界面拿它渲染 —— 整屏都翻了、
     # 这一格还留着中文，就是同一屏两种语言（11-25 首次实测就漏在这一格）。
     seen: list[str] = []
@@ -996,7 +1011,7 @@ def _screen_lines(payload: dict) -> dict[str, Any]:
     names = seen
     if names:
         out["names"] = names
-    reply = str(payload.get("reply") or "").strip()
+    reply = str(payload.get("reply_display") or "").strip()
     if reply:
         same = {str(out.get("confirm_text") or "").strip(),
                 str(out.get("question") or "").strip()}
@@ -1052,7 +1067,10 @@ async def localize_screen(payload: dict, lang: str, *, usage_out: dict | None = 
     dropped: list[str] = []
     prev: dict | None = None
     # 确认屏那一路 reply 与 confirm_text 是同一句程序文案，本地化之后要一起走
-    reply_was_confirm = bool(lines.get("confirm_text")) and str(payload.get("reply") or "").strip() == str(lines.get("confirm_text") or "").strip()
+    # （比的是**这一屏那一版**：主格现在是中文底稿，两者永远不相等）
+    reply_was_confirm = bool(lines.get("confirm_text")) and str(
+        payload.get(SCREEN_FIELDS["reply"]) or "").strip() == str(
+        lines.get("confirm_text") or "").strip()
 
     for attempt in (1, 2):
         body = {
@@ -1110,6 +1128,7 @@ def _apply_lines(out: dict, got: dict, lines: dict, code: str,
         src = lines.get(key)
         if src is None:
             continue
+        field = SCREEN_FIELDS[key]
         # 归因句里念的是用户自己写的规则原文，允许那一截是汉字（判据见 :func:`_line_ok`）
         why = _line_ok(got.get(key), code, want, src,
                        quote=(key == "business_reason"),
@@ -1117,14 +1136,14 @@ def _apply_lines(out: dict, got: dict, lines: dict, code: str,
         if why:
             dropped.append(f"{key}:{why}")
         else:
-            out[key] = got[key]
+            out[field] = got[key]      # 只动这一屏语言那格，中文底稿原样留着
     cl = dict(out.get("clarify") or {})
     if lines.get("question"):
         why = _line_ok(got.get("question"), code, want, lines["question"])
         if why:
             dropped.append(f"question:{why}")
         else:
-            cl["question"] = got["question"]
+            cl["question_display"] = got["question"]
     if lines.get("options"):
         vals = got.get("options_display")
         n = len(lines["options"])
@@ -1145,7 +1164,7 @@ def _apply_lines(out: dict, got: dict, lines: dict, code: str,
         if why:
             dropped.append(f"alt_note:{why}")
         else:
-            alts["note"] = got["alt_note"]
+            alts["note_display"] = got["alt_note"]
             out["alternatives"] = alts
     if lines.get("names"):
         vals = got.get("names_display")
@@ -1179,10 +1198,11 @@ def _apply_lines(out: dict, got: dict, lines: dict, code: str,
         if why:
             dropped.append(f"reply:{why}")
         else:
-            out["reply"] = val
-    elif out.get("reply") and out.get("confirm_text") and \
-            str(payload_reply(out, lines)) == str(lines.get("confirm_text")):
-        out["reply"] = out["confirm_text"]      # 确认屏那一路 reply 就是复述句，跟着走
+            out["reply_display"] = val
+    elif out.get("reply_display") and out.get("confirm_text_display") and \
+            str(lines.get("reply")) == str(lines.get("confirm_text")):
+        # 确认屏那一路 reply 就是复述句，跟着走
+        out["reply_display"] = out["confirm_text_display"]
     return out, dropped
 
 

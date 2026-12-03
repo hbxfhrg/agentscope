@@ -48,9 +48,9 @@ FLOW_META = {
             # 11-30 起 ``image_width`` / ``image_height`` 就是这一格的两个数拆开摆（不再是入参）。
             "measured_size",
             "summary", "rationale", "business_reason",
-            # 同理，只在「这一屏不是中文系」时出现（12-03 方案甲）：``business_reason`` 的
-            # 中文底稿，同一件事的原文，不参与任何判定。中文屏与繁中屏没这一格，老调用方形状不变。
-            "business_reason_zh",
+            # 同理，只在「这一屏不是中文系」时出现（12-03 统一方向）：这一屏读的那一版判定依据。
+            # 主格 ``business_reason`` 恒中文底稿，与 options / options_display 同一个方向。
+            "business_reason_display",
             "time_in_range", "suggest_alarm",
             "image_width", "image_height",
             "model", "display",

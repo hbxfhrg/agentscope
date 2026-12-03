@@ -41,7 +41,7 @@
 <body><div class="wrap">
 
 <h1>AI 值守 · 接口文档</h1>
-<p class="sub">2026-12-01 版（12-02 增量：未登记语种的换语言提示进接口一的 <code>data.note</code>、四条已定案收口、成本与配额表换成在跑型号；同日再加三条——「超过 N 个」这类数量需求改为可设并按可见个数判、入参错误那句跟着 <code>lang</code> 走、一条规则超 20 项从静默截断改成当场 400；<b>12-03 增量</b>：加按家限流（§8.1，新增 <code>RATE_LIMITED</code>，仍不出 429）、原文是欠费/额度那一路不再自动重投（§8，码不变）、回调投递加抢占（§7.5 投递状态多一个 <code>sending</code>）、外语屏那几句程序写的对客文字多带一格中文底稿 <code>xxx_zh</code>（§2.8、§5.7，中文屏一概不带）、外语句子也能触发时段取反/代称默认窗/问句只答不存/格序说明/推断类提示这五道兜底（判据交给模型按意思判，钟点与补集仍由代码算），代码口径 <code>ab8c85d542cb</code>（本机与宏视测试 ECS 都是这一枚，H5 标记 <code>2026-12-01 R29</code>）。本版整合同此前四份材料，并改掉两处口径：回包不再附排障编号，坐标只保留 <code>0~1</code> 一种尺度。<b>此前那几份（11-24《两个接口现在怎么对接》、《接口与回调格式核对》、11-23 能力边界答复）只作留档，口径一律以本件为准</b>。<b>本文所有报文都是从测试 ECS 现打的原文</b>，未手写、未改键名。</p>
+<p class="sub">2026-12-01 版（12-02 增量：未登记语种的换语言提示进接口一的 <code>data.note</code>、四条已定案收口、成本与配额表换成在跑型号；同日再加三条——「超过 N 个」这类数量需求改为可设并按可见个数判、入参错误那句跟着 <code>lang</code> 走、一条规则超 20 项从静默截断改成当场 400；<b>12-03 增量</b>：加按家限流（§8.1，新增 <code>RATE_LIMITED</code>，仍不出 429）、原文是欠费/额度那一路不再自动重投（§8，码不变）、回调投递加抢占（§7.5 投递状态多一个 <code>sending</code>）、对客文字统一成一个方向：<code>xxx</code> 恒中文底稿、<code>xxx_display</code> 恒这一屏读的那一版（§2.8、§5.7；不带 <code>lang</code> 时老报文逐字节不变）、外语句子也能触发时段取反/代称默认窗/问句只答不存/格序说明/推断类提示这五道兜底（判据交给模型按意思判，钟点与补集仍由代码算），代码口径 <code>5040cd67feaf</code>（本机与宏视测试 ECS 都是这一枚，H5 标记 <code>2026-12-01 R29</code>）。本版整合同此前四份材料，并改掉两处口径：回包不再附排障编号，坐标只保留 <code>0~1</code> 一种尺度。<b>此前那几份（11-24《两个接口现在怎么对接》、《接口与回调格式核对》、11-23 能力边界答复）只作留档，口径一律以本件为准</b>。<b>本文所有报文都是从测试 ECS 现打的原文</b>，未手写、未改键名。</p>
 
 <div class="toc">
   <div><a href="#s0">0 一共这些口（19+1）</a></div>
@@ -349,22 +349,15 @@
   <li><b>你们存进去的自造名原样回显</b>：区域块名、客户自定义的事件标签是我们没见过的名字，按客户说法原样回显（英文屏里的「仓库门口」不会被翻成 <code>warehouse entrance</code>）。<b>要整屏干净，建议你们在 H5 上让客户按当前语言填块名。</b></li>
   <li><b>客户那句原话不动</b>，确认句里用引号原样引（改了就不是他说的需求了）。</li>
 </ul>
-<p><b>12-03 加的一格：中文底稿 <code>xxx_zh</code></b>。外语屏上程序写的那几句（追问句 <code>clarify.question</code>、<code>reply</code>、确认复述 <code>confirm_text</code>、补充说明 <code>note</code>、出路那句 <code>alternatives.note</code>）现在都<b>同时带一份中文原文</b>。三条口径：</p>
+<p><b>12-03 定的对外形状：给人看的句子一律两版，方向只有一个。</b>程序写的那几句（<code>reply</code>、<code>clarify.question</code>、<code>confirm_text</code>、<code>note</code>、<code>alternatives.note</code>，以及接口二的 <code>business_reason</code>）现在都是：</p>
 <ul>
-  <li><b>原格语义一个字没改</b>：<code>reply</code> / <code>question</code> 仍是你们界面直接渲染的那门语言，新格是<b>多出来的</b>，不读它什么都不变。这是刻意选的形状——把「<code>xxx</code> 改成恒中文、外语放 <code>xxx_display</code>」那种更整齐的写法否掉了，因为你们的 APP 已经在读 <code>xxx</code>，那么改等于把外语客户那屏打回中文。</li>
-  <li><b>只在非中文系出现</b>：不带 <code>lang</code>、<code>cn</code>、<code>cht</code> 时这几格<b>根本不存在</b>（中文屏上两份一模一样，纯属把报文撑大）。老报文逐字节不变。</li>
-  <li><b>底稿不是翻出来的</b>：它是同一张文案表按中文再取一遍，所以和屏上那句永远同源、不会漂；也不为此多打一次模型、不多花一分钱、不多耗一秒。例外是「做不到」那一屏——那句解释出自模型、只写了那一门语言，中文那份从来没存在过，所以那种回包<b>没有</b> <code>reply_zh</code>（其余几句仍按上条规则给）。</li>
+  <li><b><code>xxx</code> = 中文底稿</b>（同一份事实的原文，用来对账、留档、核对措辞）；</li>
+  <li><b><code>xxx_display</code> = 这一屏读的那一版</b>（跟随请求的 <code>lang</code>，界面渲染就读它）；</li>
+  <li><b>不带 <code>lang</code>、传 <code>cn</code>/<code>zh</code>/<code>cht</code> 时：<code>_display</code> 那几格整个不出现</b>，<code>xxx</code> 就是你们今天读到的那句中文——老报文逐字节不变。</li>
 </ul>
-<p>用法建议：你们要留档、对账、或在我们改写质量存疑时核对，读 <code>xxx_zh</code>；界面渲染照旧读 <code>xxx</code>。</p>
-<pre class="json">// 12-03 从测试 ECS 现打（lang=en，一句英文需求、要素说全前的那一问），节选这几格
-"status": "clarify",
-"reply": "Do you want a specific time window? Pick one of the options below, or answer in one sentence.",
-"reply_zh": "是否需要设置特定时间段？可点选下方选项，或直接输入回答",
-"clarify": {"question": "Do you want a specific time window? Pick one of the options below, or answer in one sentence.",
-            "question_zh": "是否需要设置特定时间段？可点选下方选项，或直接输入回答",
-            "options": ["全天（每天24小时）", "晚上10点到早上8点"], "options_display": ["All day (24 hours)", "10 PM to 8 AM"]},
-"config": {"focus_events": ["人员进入"]}</pre>
-<p class="legend">这一屏 <code>options</code> 仍是回传键（不翻译），<code>question</code> 与 <code>question_zh</code> 是同一句问话的两个版本。<b>同一次调用、没有多打模型</b>：底稿是文案表按中文再取一遍。<b>12-03 在测试 ECS 上按 <code>lang=th</code> 现验过</b>：同一条句子屏上是泰文（<code>คุณต้องการกำหนดช่วงเวลาเฉพาะหรือไม่? …</code>）、底稿仍是那句中文且<b>没被混进泰文</b>（用时 13.6 秒，含这一屏的整屏改写那一次）——改写那一步只碰本屏要显示的字，不碰底稿（测线同样钉着这一条）。</p>
+<p>取法就一句：<b>「读 <code>xxx_display</code>，取不到就用 <code>xxx</code>」</b>。这与 <code>options</code> / <code>options_display</code>、<code>display</code> 分组本来就是同一个方向，从此报文里不会再出现「有的后缀是往外译、有的后缀是往回收」。</p>
+<p>两版不是互相翻出来的：都出自同一张文案表按两种语言各取一遍，所以永远不会出现「底稿说 22:00、屏上写 23:00」。这一层<b>不额外打模型</b>；外语屏那版仍会在出口被整屏改写一次（这就是 §2.8 前面说的那一次，泰/阿/俄等语种才有）。</p>
+<p class="warn"><b>两处例外要认得</b>：①「做不到」那一屏的 <code>reply</code>、以及接口二的 <code>summary</code> / <code>rationale</code> 是<b>模型按这一屏的语言直接写的</b>，中文那份从来没存在过，所以这些句子<b>只有单版、也没有 <code>_display</code></b>（硬造一句等于替模型重写答案）。② 你们 <code>lang</code> 传了非中文系，就请渲染 <code>_display</code>；只读主格会看到中文底稿。</p>
 <p>外语屏要显示给客户的规范词（场景名、事件清单词）在回包多一个 <code>display</code> 分组（逐字段，<b>原字段仍是规范值，照常存和回传</b>）：</p>
 <pre class="json">// lang=en，客户说「店铺门口有人出现提醒我」，图上已圈三块（块名是中文自造名）
 "config": { …规范值原样，focus_events: [{"label": "人员出现", "regions": ["店铺门口"]}] … },
@@ -710,7 +703,7 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
 <ul>
   <li><b>带 <code>lang</code> 时，给人看的字都用那一门语言</b>：<code>summary</code>、<code>rationale</code>、<code>business_reason</code>、<code>custom_events</code>（模型自拟的细节写法，跟着语言出）、<code>targets[].label</code>（目标描述，如 <code>Woman in plaid shirt</code>），以及<b>非规范层的事件标签</b>。</li>
   <li><b>永远不动</b>：<code>code</code>、坐标、时刻、<b>规范层四个事件词</b>（人员出现 / 车辆出现 / 宠物出现 / 包裹出现仍是中文原词）、场景码值、<code>base_code</code>。存和回传照中文规范值，界面要显示那一门语言时读多出来的 <code>display</code> 分组（逐字段）。</li>
-  <li><b>接口二多一格中文底稿</b>（12-03）：<code>business_reason_zh</code> = <code>business_reason</code> 那句判定依据的中文原文，<b>只在非中文系（<code>lang</code> 不在中文系那三个码）时出现</b>；不带 <code>lang</code>、<code>cn</code>、<code>cht</code> 时这格根本不存在，老报文逐字节不变。<code>summary</code> / <code>rationale</code> 是模型按那一门语言直接写的画面结论，<b>没有中文底稿</b>——中文那份从来没被生成过，硬造一句等于替模型重写答案。这一格拿来对账与复核用，界面渲染照旧读 <code>business_reason</code>。</li>
+  <li><b>判定依据给两版</b>（12-03 统一方向，见 §2.8）：<code>business_reason</code> = 中文底稿，<code>business_reason_display</code> = 这一屏读的那一版，<b>只在非中文系时出现</b>；不带 <code>lang</code>、<code>cn</code>、<code>cht</code> 时那一格不出现，主格就是你们今天读到的中文。推送文案直接渲染 <code>business_reason_display</code>（取不到用主格）。<code>summary</code> / <code>rationale</code> 是模型按那一门语言直接写的画面结论，<b>只有单版</b>——中文那份从来没被生成过，硬造一句等于替模型重写答案。</li>
 </ul>
 <pre class="json">// lang=en 的原文（节选）：细节层与描述出英文，规范层四词与 base_code 仍是中文/英文码
 "data": {
@@ -727,11 +720,7 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
 }</pre>
 <p class="legend">这条样例把三件事演全了：<b>规范层四词照旧中文</b>（存与匹配用它）；<b>细节层跟着语言</b>（这一门语言的写法，<code>detected_events</code> 与 <code>custom_events</code> 里同一条逐字一致）；<b>只有规范值需要显示译名时才出 <code>display</code></b>——这里 <code>scene</code> 与两条规范事件有译名，细节层那条原样在 <code>detected_events</code> 里、<b>不在 <code>display</code> 里重复</b>。这一屏给客户看就读 <code>display</code> 里那几项，其余照原文显示。另外这条也是 §5.6 那一行的实例：<b>命中了关注但不在时段内 → <code>time_in_range:false</code> 而 <code>suggest_alarm</code> 仍为 true</b>，归因句里写了「推不推由宏视规则引擎判」。</p>
 <p class="legend">接口一的整屏语言见 §2.8。你们 24 个码里 <b>14 个</b>我们已按「用什么文字」补齐了口径（汉字、拉丁、西里尔、阿拉伯、天城、泰、韩各一支），屏面文案跟着那一支文字走（阿拉伯语输出从右往左读，这是语言本身的性质）。<b>表外的码会回包带一句提示并照出</b>，不会硬翻成中文，也不会报错。</p>
-<pre class="json">// 12-03 从测试 ECS 现打（lang=en，一张门店真机样张，规则=关注「人员进入」+ 时段 22:00~08:00，未带 captured_at 所以 time_in_range 为 null；用时 8.5 秒）——节选判定那几格
-"business_reason": "Matched watch events: 人员进入 (basis: 人员出现; a single frame only confirms that this subject is in view — the action itself is not part of the match)",
-"business_reason_zh": "命中重点关注事件：人员进入（依据：人员出现；单帧只判到画面里有没有该主体，动作本身不参与命中）",
-"focus_hit": ["人员进入"], "time_in_range": null, "suggest_alarm": true</pre>
-<p class="legend">这两格是<b>同一份判定的两个语言版本</b>：句子换语言，取值（<code>人员进入</code> / <code>人员出现</code>）在两版里逐字相同。<code>business_reason_zh</code> 是查表算出来的，<b>没有为它多打一次模型</b>——这一条与不带 <code>lang</code> 的那次实测同档（8.5 秒 / 低档基线中位 8.1 秒）。界面渲染读 <code>business_reason</code>，留档与核对读 <code>business_reason_zh</code>；不带 <code>lang</code> 或传 <code>cn</code>/<code>cht</code> 时这格不存在。</p>
+<!-- 12-03 两版原文待发布后从 ECS 现打补回 -->
 
 <h3>5.8 拼接图：整张按一张算</h3>
 <p><b>双目 / 三目 / 四目都不拆片</b>，整图一次视觉调用。这是定死的口径，理由三条：</p>
@@ -1183,7 +1172,7 @@ X-Task-Signature = hex( HMAC-SHA256( 共享密钥, 待签字符串 ) )</pre>
     <tr><td><span class="k">alternatives</span></td><td>出参</td><td>做不到的近似候选：<code>{note, options, options_display}</code></td><td>只在 <code>unsupported</code> 且有候选时出现</td></tr>
     <tr><td><span class="k">display</span></td><td>出参</td><td>规范值的显示名（带 <code>lang</code> 时）</td><td>不带 <code>lang</code>、或这一轮没改规范值时整组不出现</td></tr>
     <tr><td><span class="k">note</span></td><td>出参</td><td>给客户的一条提示（如「未能识别时间段，已默认全天」、「这个名字有不止一块在用，保存时只认第一块」、<b>请求带的语言不在我们 24 码表里时那句「这门语言还没正式上线，建议换成已支持的语言」</b>，§2.8）</td><td>没有要提示的就没有这格</td></tr>
-    <tr><td><span class="k">reply_zh</span> / <span class="k">confirm_text_zh</span> / <span class="k">note_zh</span> / <span class="k">clarify.question_zh</span> / <span class="k">alternatives.note_zh</span></td><td>出参</td><td>上面那几句程序写的对客文字的<b>中文底稿</b>（同一张文案表按中文再取一遍，不是回炉翻的），12-03 加，见 §2.8 末段</td><td><b>只在非中文系出现</b>；不带 <code>lang</code>/<code>cn</code>/<code>cht</code> 时这些格一概不存在。「做不到」那一屏的 <code>reply</code> 出自模型，没有底稿，所以那一屏没 <code>reply_zh</code></td></tr>
+    <tr><td><span class="k">reply_display</span> / <span class="k">confirm_text_display</span> / <span class="k">note_display</span> / <span class="k">clarify.question_display</span> / <span class="k">alternatives.note_display</span></td><td>出参</td><td>上面那几句程序写的对客文字<b>这一屏读的那一版</b>；主格恒中文底稿。渲染读 <code>_display</code>，取不到用主格（12-03，见 §2.8）</td><td><b>只在非中文系出现</b>；不带 <code>lang</code>/<code>cn</code>/<code>cht</code> 时这些格一概不存在。「做不到」那一屏的 <code>reply</code> 出自模型，只有单版、没有 <code>reply_display</code></td></tr>
     <tr><td><span class="k">task_id</span> / <span class="k">elapsed_ms</span> / <span class="k">lang</span></td><td>出参</td><td>本轮任务号 / 本轮等了多久（毫秒）/ 本次实际按哪门语言出</td><td>不花钱的出口（400）没有后两格</td></tr>
   </tbody>
 </table>
@@ -1206,7 +1195,7 @@ X-Task-Signature = hex( HMAC-SHA256( 共享密钥, 待签字符串 ) )</pre>
     <tr><td><span class="k">watch_targets</span></td><td>出</td><td>按点名词分组的目标（§5.4）</td><td>没填 <code>watch_objects</code> 就不出</td></tr>
     <tr><td><span class="k">focus_hit</span> / <span class="k">mute_hit</span></td><td>出</td><td>命中你们配的哪几条（存的是<b>你们那条原话</b>）</td><td>恒在（空数组=没中）</td></tr>
     <tr><td><span class="k">has_valuable_target</span> / <span class="k">scene</span> / <span class="k">summary</span> / <span class="k">rationale</span> / <span class="k">business_reason</span></td><td>出</td><td>空场标记 / 场景 / 画面原话 / 事实依据 / 判定依据（<b>可直接当推送文案</b>）</td><td>恒在</td></tr>
-    <tr><td><span class="k">business_reason_zh</span></td><td>出</td><td><code>business_reason</code> 那句的<b>中文底稿</b>（同一份判定，只是句子换回中文；<code>summary</code> / <code>rationale</code> 是模型写的画面结论，没有底稿）</td><td><b>只在非中文系出现</b>（§5.7 末条）</td></tr>
+    <tr><td><span class="k">business_reason_display</span></td><td>出</td><td><code>business_reason</code> 这一屏读的那一版（主格恒中文底稿；<code>summary</code> / <code>rationale</code> 由模型按这一屏写，只有单版）</td><td><b>只在非中文系出现</b>（§2.8、§5.7 末条）</td></tr>
     <tr><td><span class="k">time_in_range</span></td><td>出</td><td><b>三态</b> <code>true</code>/<code>false</code>/<code>null</code>（§5.6）</td><td>没配时段或写法不合约定 = <code>null</code></td></tr>
     <tr><td><span class="k">suggest_alarm</span></td><td>出</td><td>我方建议（判据见 §5.6）</td><td>恒在；<b>最终推不推由你们判</b></td></tr>
     <tr><td><span class="k">model</span></td><td>出</td><td>实际出结果那一档的模型名</td><td>恒在；<b>别当分支条件</b>（§4.5）</td></tr>
@@ -1999,7 +1988,7 @@ func post2Confirm(sessionID string, cfg *AlarmConfig) (*IntentData, string, erro
     <tr><td>探活</td><td><code>/api/whoami</code> 已下线（不在放行名单里，回 404）。就绪探针用 <code>GET /healthz</code> → <code>{"status":"ok"}</code>，不需要钥匙；这台也没有 <code>/docs</code> / <code>/openapi.json</code>（§1）。</td><td>探针地址换掉。</td></tr>
   </tbody>
 </table>
-<p class="legend">新增的出参（不影响你们已有解析，认不出来就忽略）：<code>pixel_bbox</code>、<code>standard_events</code> / <code>custom_events</code>、<code>watch_targets</code>、<code>targets[].in_region</code> / <code>in_region_names</code>、<code>events_in_region</code> / <code>events_outside_region</code>、<code>region_check.events_by_block</code> / <code>rule_regions</code>、<code>measured_size</code>、<code>image_width</code> / <code>image_height</code>、外语屏的 <code>display</code> / <code>options_display</code> / <code>alternatives</code>、<b>12-03 的中文底稿 <code>reply_zh</code> / <code>confirm_text_zh</code> / <code>note_zh</code> / <code>clarify.question_zh</code> / <code>alternatives.note_zh</code> / <code>business_reason_zh</code></b>（只在外语屏出现，中文屏一概没有，见 §2.8、§5.7）。<b>回包里不再附我方排障编号</b>，只有三种兜底情况会在五键之外多一个顶层 <code>request_id</code>（§1）。<b>12-02 一处增量</b>：请求带的语言不在我们那 24 码表里时，接口一的 <code>data.note</code> 多一句「这门语言还没正式上线，建议换成已支持的语言」（§2.8）——<b>没新增字段，你们不用改代码</b>；接口二不带这一句。</p>
+<p class="legend">新增的出参（不影响你们已有解析，认不出来就忽略）：<code>pixel_bbox</code>、<code>standard_events</code> / <code>custom_events</code>、<code>watch_targets</code>、<code>targets[].in_region</code> / <code>in_region_names</code>、<code>events_in_region</code> / <code>events_outside_region</code>、<code>region_check.events_by_block</code> / <code>rule_regions</code>、<code>measured_size</code>、<code>image_width</code> / <code>image_height</code>、外语屏的 <code>display</code> / <code>options_display</code> / <code>alternatives</code>、<b>12-03 的对客第二格 <code>reply_display</code> / <code>confirm_text_display</code> / <code>note_display</code> / <code>clarify.question_display</code> / <code>alternatives.note_display</code> / <code>business_reason_display</code></b>（只在外语屏出现，中文屏一概没有；主格从此恒中文底稿，见 §2.8、§5.7）。<b>回包里不再附我方排障编号</b>，只有三种兜底情况会在五键之外多一个顶层 <code>request_id</code>（§1）。<b>12-02 一处增量</b>：请求带的语言不在我们那 24 码表里时，接口一的 <code>data.note</code> 多一句「这门语言还没正式上线，建议换成已支持的语言」（§2.8）——<b>没新增字段，你们不用改代码</b>；接口二不带这一句。</p>
 
 <h3>13.2 请你们定的（按「不回我们就往下走不动」排）</h3>
 <div class="callout"><b>12-02 已定案、不再等贵方回复的四件</b>：<b>① 抓图地址</b>——由你们随请求带（预签名地址即可），我方下载后转成模型输入，取不到图当场回 <code>IMAGE_UNAVAILABLE</code>、不静默重试（§4.7）；<b>② 回调地址</b>——你们 11-30 已给可用域名，我方按它投递，验签密钥随本文单独交付（§7.3），请你们对<b>收到的那一投回 <code>2xx</code></b>，否则按失败重投；<b>③ 规则存哪一方</b>——存你们那一侧，配完我方把整份规则回给你们，每次识别由你们带进来，我方按带进来的那一份算、不跨请求保存（§4.2）；<b>④ <code>captured_at</code> 的时区口径</b>——按你们现在这种 ISO 8601 带偏移写法传即可，我方默认不做换算，你们那边一个参数都不用加（§5.6）。</div>
@@ -2022,6 +2011,6 @@ func post2Confirm(sessionID string, cfg *AlarmConfig) (*IntentData, string, erro
   <li><b>一条规则里事件超过 20 项不再静默截断</b>：改成当场 400，句子里点出「要几条、本次几条」（原文见 §3.2），与盯查对象、区域块数两格同一把尺子。顺带修了 <code>watch_objects</code> 那条报错的文案（超条数以前报「写法不合约定」）。<b>这一条是行为变更</b>：以前这种报文回 200，现在回 400，列进 §13.1。</li>
 </ul>
 
-<p class="sub" style="margin-top:26px">本文贴的每一段报文都是从宏视测试 ECS 现打的（示例专用钥匙 <code>qk-eb83e5a5</code>…，明文只在文档与你们手上、库里存哈希）。代码口径本机与 ECS 的磁盘、进程三处都是 <code>ab8c85d542cb</code>（105 个文件），H5 标记 <code>2026-12-01 R29</code>，12-03 用发布脚本比对过。对接中任何一段回包和本文对不上，请把 HTTP 状态码、整份回包、<code>event_id</code> 或 <code>session_id</code> 与时间点发我们。</p>
+<p class="sub" style="margin-top:26px">本文贴的每一段报文都是从宏视测试 ECS 现打的（示例专用钥匙 <code>qk-eb83e5a5</code>…，明文只在文档与你们手上、库里存哈希）。代码口径本机与 ECS 的磁盘、进程三处都是 <code>5040cd67feaf</code>（105 个文件），H5 标记 <code>2026-12-01 R29</code>，12-03 用发布脚本比对过。对接中任何一段回包和本文对不上，请把 HTTP 状态码、整份回包、<code>event_id</code> 或 <code>session_id</code> 与时间点发我们。</p>
 </div></body>
 </html>

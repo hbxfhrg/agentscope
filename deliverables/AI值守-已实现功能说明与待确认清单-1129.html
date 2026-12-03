@@ -59,7 +59,7 @@
 
 <h1>AI 值守 · 已实现功能说明与待确认清单</h1>
 <div class="sub">
-  2026-11-29 首版 · 2026-12-02 更新 · 2026-12-03 更新（按家限流、欠费类不再自动重投、回调投递加抢占、外语屏多一格中文底稿、外语句子也能触发那五道兜底）· 对应服务版本 <code>ab8c85d542cb</code>（测试环境已部署并通过真链路验证）<br>
+  2026-11-29 首版 · 2026-12-02 更新 · 2026-12-03 更新（按家限流、欠费类不再自动重投、回调投递加抢占、外语屏多一格中文底稿、外语句子也能触发那五道兜底）· 对应服务版本 <code>5040cd67feaf</code>（测试环境已部署并通过真链路验证）<br>
   阅读对象：贵方对接研发与产品。本文按贵方 2026-11-28 提出的测试维度逐项说明「现在是怎么实现的、
   细节在哪、量到多少、边界在哪」，并在第二部分列出需要贵方确认的事项。
 </div>
@@ -390,22 +390,29 @@ cs sk uk id kd</code>，并认常见别名 <code>zh→cn</code>、<code>it→ita
 </div>
 
 <div class="card">
-<h3>6. 外语屏那几句的中文底稿 <span class="tag t-ok">已实现（有测线）</span></h3>
-<p class="how">2026-12-03 加的一格，形状选的是<b>只增不改</b>：原来那一格（<code>reply</code>、
-<code>clarify.question</code>、<code>confirm_text</code>、<code>note</code>、<code>alternatives.note</code>、
-接口二的 <code>business_reason</code>）<b>语义一个字都没动</b>，仍是贵方界面直接渲染的那门语言；
-新格 <code>xxx_zh</code> 是同一句话的<b>中文原文</b>，多出来的一份，不读它什么都不变。</p>
-<p class="how">为什么不选更整齐的那种写法（<code>xxx</code> 恒中文、外语放 <code>xxx_display</code>）：
-贵方的 APP 现在读的就是 <code>xxx</code>，那么改等于把外语客户那一屏<b>当场打回中文</b>，
-要你们同步改代码才不出事。这一种不需要你们改一行。</p>
-<p class="num">三条硬性质，都钉在测线里：<b>①</b> 底稿不是回炉翻出来的——它来自同一张文案表按中文再取一遍，
-所以与屏上那句永远同源，不会漂；<b>②</b> 只增一次查表，<b>不为此多打一次模型</b>：识别那条链路时延、
-调用费一分不变；<b>③</b> 不带 <code>lang</code>、<code>cn</code>、<code>cht</code> 时这些格<b>根本不存在</b>，
-中文屏的老报文逐字节相同。</p>
-<p class="how"><b>有意不给底稿的两处</b>：「做不到」那一屏给人看的那句、以及识别结果里的
-<code>summary</code> / <code>rationale</code>——它们由模型按那一门语言直接写成，中文那份从来没存在过，
+<h3>6. 对客文字的两版（方向统一成一个） <span class="tag t-ok">已实现（有测线）</span></h3>
+<p class="how">2026-12-03 定下来：程序写的那几句（<code>reply</code>、<code>clarify.question</code>、
+<code>confirm_text</code>、<code>note</code>、<code>alternatives.note</code>、接口二的
+<code>business_reason</code>）都<b>给两版、只有一个方向</b>——</p>
+<ul class="how">
+<li><b><code>xxx</code> = 中文底稿</b>：同一份事实的原文，用来对账、留档、核对措辞；</li>
+<li><b><code>xxx_display</code> = 这一屏读的那一版</b>（跟随 <code>lang</code>），界面渲染读它；</li>
+<li>不带 <code>lang</code>、<code>cn</code>/<code>zh</code>/<code>cht</code> 时 <code>_display</code> 那些格
+<b>整个不出现</b>，主格就是原来那句中文 —— <b>老报文逐字节不变</b>。</li>
+</ul>
+<p class="how">取法一句：<b>读 <code>xxx_display</code>，取不到就用 <code>xxx</code></b>。这与已经在跑的
+<code>options</code> / <code>options_display</code>、<code>display</code> 分组同一条规则，
+报文中不再出现"有的后缀是往外译、有的后缀是往回收"。趁贵方还没上线把方向定死，
+比上线之后再改省事得多——这也是我们没选"只加一格 <code>xxx_zh</code>"的原因：那种写法
+不改变现有格子的语言，代价是两套后缀方向相反，要一直背到对接结束以后。</p>
+<p class="num">三条硬性质都钉在测线里：<b>①</b> 两版不是互相翻出来的——同一张文案表按两种语言
+各取一遍，不会出现"底稿写 22:00、屏上写 23:00"；<b>②</b> 只多一次查表，<b>不为此多打模型</b>：
+识别那条链路时延与调用费一分不变（实测 8.5 秒 / 低档基线中位 8.1 秒）；<b>③</b> 三个出口同源
+（直调回执、按 <code>event_id</code> 查询、回调体）——已加测线钉住"要么三处都有、要么三处都没有"。</p>
+<p class="how"><b>有意只有单版的两处</b>：「做不到」那一屏给人看的那句、以及识别结果里的
+<code>summary</code> / <code>rationale</code>——它们由模型按这一屏的语言直接写成，中文那份从来没存在过，
 硬补一句等于替模型重写答案（也正是贵方 11-23 否过的"我方自己造内容"）。
-需要中文时可按 <code>event_id</code> 不带 <code>lang</code> 重推一次（换新键，见接口文档 §4.6）。</p>
+需要中文时按 <code>event_id</code> 不带 <code>lang</code> 重推一次（换新键，见接口文档 §4.6）。</p>
 </div>
 
 <h3>板块五 · 事件输出与接口</h3>

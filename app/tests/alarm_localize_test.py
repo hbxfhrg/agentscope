@@ -40,19 +40,29 @@ TH_OK = {"note": "เวลาตามค่าเริ่มต้นคื�
          "question": "ต้องการกำหนดช่วงเวลาหรือไม่?",
          "options_display": ["ตลอดทั้งวัน (24 ชม.)", "22:00 ถึง 08:00 ของวันถัดไป"]}
 
+# 12-03 统一方向后的形状：``xxx`` 是中文底稿（本地化一步都不碰它），``xxx_display`` 是
+# 这一屏读的那一版 —— 送进来的时候是中英底稿里的英文，本地化把它改成泰文/繁中/阿语。
 CONFIRM = {
     "status": "pending_confirm",
     "reply": "你希望设置为：当天 22:00 至次日 08:00，重点关注：人员进入。",
+    "reply_display": "Set as: 22:00 today to 08:00 next day; watch for: 人员进入.",
     "confirm_text": "你希望设置为：当天 22:00 至次日 08:00，重点关注：人员进入。",
+    "confirm_text_display": "Set as: 22:00 today to 08:00 next day; watch for: 人员进入.",
     "note": "时间按「打烊后」默认取 当天 22:00 至次日 08:00（要改的话直接说）。",
+    "note_display": 'Time window defaulted to 22:00-08:00 next day for "打烊后" '
+                    "(say the exact range to change it).",
     "config": {"time_range": {"start": "22:00", "end": "08:00", "cross_day": True},
                "focus_events": ["人员进入"], "mute_events": [], "scene": "商铺/门店"},
     "clarify": None, "lang": "th",
 }
 ASK = {
     "status": "clarify", "reply": "是否需要设置特定时间段？可点选下方选项，或直接输入回答",
+    "reply_display": "Do you want a specific time window? Pick one of the options below, "
+                     "or answer in one sentence.",
     "config": {"time_range": None, "focus_events": ["人员出现"]},
     "clarify": {"question": "是否需要设置特定时间段？可点选下方选项，或直接输入回答",
+                "question_display": "Do you want a specific time window? Pick one of the "
+                                    "options below, or answer in one sentence.",
                 "options": ["全天（每天24小时）", "晚上10点到早上8点"], "options_display": []},
     "confirm_text": None, "note": None, "lang": "th",
 }
@@ -154,6 +164,8 @@ class LocalizeScreenTest(unittest.IsolatedAsyncioTestCase):
             out, calls = await self._run(dict(CONFIRM), lang, [json.dumps(TH_OK)])
             self.assertEqual(calls, [], f"{lang} 不该发调用")
             self.assertEqual(out["confirm_text"], CONFIRM["confirm_text"])
+            self.assertEqual(out.get("confirm_text_display", CONFIRM["confirm_text_display"]),
+                             CONFIRM["confirm_text_display"], "没调用就不该动任何一格")
 
     async def test_traditional_chinese_gets_the_one_rewrite(self):
         """11-25 起 ``cht`` 也改写：模板只有中英，以前传繁中屏上是简体字。"""
@@ -161,16 +173,20 @@ class LocalizeScreenTest(unittest.IsolatedAsyncioTestCase):
             {"note": "預設時間 22:00 至 08:00", "confirm_text": "設定為：22:00 至 08:00"},
             ensure_ascii=False)])
         self.assertEqual(len(calls), 1)
-        self.assertEqual(out["confirm_text"], "設定為：22:00 至 08:00")
+        self.assertEqual(out["confirm_text_display"], "設定為：22:00 至 08:00")
+        self.assertEqual(out["confirm_text"], CONFIRM["confirm_text"],
+                         "繁中屏改的是 _display 那格，中文底稿原样留着")
 
     async def test_thai_replaces_the_three_lines_and_keeps_the_values(self):
         out, calls = await self._run(json.loads(json.dumps(CONFIRM)), "th",
                                      [json.dumps(TH_OK, ensure_ascii=False)])
         self.assertEqual(len(calls), 1)
-        self.assertEqual(out["note"], TH_OK["note"])
-        self.assertEqual(out["confirm_text"], TH_OK["confirm_text"])
+        self.assertEqual(out["note_display"], TH_OK["note"])
+        self.assertEqual(out["confirm_text_display"], TH_OK["confirm_text"])
+        self.assertEqual(out["note"], CONFIRM["note"], "中文底稿被改了")
         self.assertEqual(out["config"], CONFIRM["config"], "落库取值被本地化改了")
-        self.assertEqual(out["reply"], out["confirm_text"], "确认屏那一路 reply 跟着复述句走")
+        self.assertEqual(out["reply_display"], out["confirm_text_display"],
+                         "确认屏那一路 reply_display 跟着复述句走")
 
     async def test_the_options_we_send_back_stay_chinese(self):
         replies = json.dumps(TH_OK, ensure_ascii=False)
@@ -186,20 +202,23 @@ class LocalizeScreenTest(unittest.IsolatedAsyncioTestCase):
         out, calls = await self._run(json.loads(json.dumps(CONFIRM)), "th", [bad, good])
         self.assertEqual(len(calls), 2, "没回灌")
         self.assertIn("note", calls[1]["user"], "回灌那句要带上不合格的那一格")
-        self.assertEqual(out["confirm_text"], TH_OK["confirm_text"])
+        self.assertEqual(out["confirm_text_display"], TH_OK["confirm_text"])
 
     async def test_second_bad_answer_keeps_the_template_instead_of_losing_the_screen(self):
         bad = json.dumps({"note": "时间 23:00 开始", "confirm_text": "设置 22:00"}, ensure_ascii=False)
         out, calls = await self._run(json.loads(json.dumps(CONFIRM)), "th", [bad, bad])
         self.assertEqual(len(calls), 2)
-        self.assertEqual(out["note"], CONFIRM["note"], "钟点漂了的那句不能发出去")
-        self.assertEqual(out["confirm_text"], CONFIRM["confirm_text"])
+        self.assertEqual(out["note_display"], CONFIRM["note_display"],
+                         "钟点漂了的那句不能发出去，回落的是这一屏那一格")
+        self.assertEqual(out["confirm_text_display"], CONFIRM["confirm_text_display"])
+        self.assertEqual(out["note"], CONFIRM["note"], "中文底稿任何情况下都不动")
 
     async def test_a_wrong_item_count_drops_only_the_display_column(self):
         short = json.dumps({**TH_OK, "options_display": ["ตลอดทั้งวัน"]}, ensure_ascii=False)
         out, _ = await self._run(json.loads(json.dumps(ASK)), "th", [short])
         self.assertEqual(out["clarify"]["options_display"], [], "条数不对还落一半")
-        self.assertEqual(out["clarify"]["question"], TH_OK["question"], "别格该照常本地化")
+        self.assertEqual(out["clarify"]["question_display"], TH_OK["question"],
+                         "别格该照常本地化")
 
     async def test_model_failure_leaves_the_screen_untouched(self):
         async def boom(system, user, **k):
@@ -207,10 +226,13 @@ class LocalizeScreenTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(core, "chat_completion", new=boom):
             out = await core.localize_screen(json.loads(json.dumps(CONFIRM)), "th")
         self.assertEqual(out["confirm_text"], CONFIRM["confirm_text"])
+        self.assertEqual(out["confirm_text_display"], CONFIRM["confirm_text_display"],
+                         "调用没成就留英文底稿，不能空着")
 
     async def test_a_non_json_answer_leaves_the_screen_untouched(self):
         out, _ = await self._run(json.loads(json.dumps(CONFIRM)), "th", ["这不是 JSON"])
         self.assertEqual(out["confirm_text"], CONFIRM["confirm_text"])
+        self.assertEqual(out["confirm_text_display"], CONFIRM["confirm_text_display"])
 
     async def test_display_values_get_localized_too(self):
         """整屏都翻了、display 留中文 = 同一屏两种语言（11-25 首次实测漏在这一格）。"""
@@ -287,13 +309,15 @@ class UnlistedLangTest(unittest.IsolatedAsyncioTestCase):
         out = await self._run("my", json.dumps(
             {**TH_OK, "confirm_text": "သင်သတ်မှတ်လိုသည်: 22:00 မှ 08:00",
              "note": "ပုံနdefault: 22:00 - 08:00"}, ensure_ascii=False))
-        self.assertEqual(out["confirm_text"], "သင်သတ်မှတ်လိုသည်: 22:00 မှ 08:00")
+        self.assertEqual(out["confirm_text_display"], "သင်သတ်မှတ်လိုသည်: 22:00 မှ 08:00")
+        self.assertEqual(out["confirm_text"], CONFIRM["confirm_text"], "中文底稿不动")
 
     async def test_a_chinese_answer_for_an_unlisted_code_still_falls_back(self):
         out = await self._run("my", json.dumps(
             {"note": "默认时间 22:00 至 08:00", "confirm_text": "设置 22:00 至 08:00"},
             ensure_ascii=False))
-        self.assertEqual(out["note"], CONFIRM["note"], "整句汉字不能发出去")
+        self.assertEqual(out["note_display"], CONFIRM["note_display"], "整句汉字不能发出去")
+        self.assertEqual(out["note"], CONFIRM["note"], "中文底稿任何情况都不动")
 
     async def test_a_hostile_lang_value_is_not_a_language(self):
         """带空格句点的长串不是语言码：落英文兜底，原始入参一个字都不进提示词。"""

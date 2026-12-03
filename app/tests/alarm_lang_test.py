@@ -474,8 +474,10 @@ class LangApiTest(IsolatedAsyncioTestCase):
         self.script(_intent_json())
         data = (await self._intent("alert me when someone enters", lang="hi"))["data"]
         self.assertEqual(data["lang"], "hi")
-        self.assertIn("not officially supported", data.get("note") or "",
-                      f"没登记的语言要带换语言提示，实际 note={data.get('note')!r}")
+        self.assertIn("not officially supported", data.get("note_display") or "",
+                      f"没登记的语言要带换语言提示，实际 note={data.get('note_display')!r}")
+        self.assertIn("还没正式上线", data.get("note") or "",
+                      "中文底稿同一句都要给")
 
     async def test_registered_and_absent_lang_get_no_hint(self) -> None:
         """登记内（泰语）与没带 ``lang`` 两条：``note`` 整格不给，报文形状是现状。"""
@@ -498,8 +500,10 @@ class LangApiTest(IsolatedAsyncioTestCase):
                                    session_id="lang-time-1", lang="en"))["data"]
         self.assertEqual(data["status"], "clarify")
         self.assertEqual(data["lang"], "en")
-        self.assertTrue(data["reply"].startswith("Do you want a specific time window"),
-                        f"时间那一问该是英文：{data['reply'][:60]}")
+        self.assertIn("时间段", data["reply"], "主格恒中文底稿（12-03 统一方向）")
+        self.assertTrue((data.get("reply_display") or "").startswith(
+                            "Do you want a specific time window"),
+                        f"这一屏读的那一版该是英文：{data.get('reply_display', '')[:60]}")
         self.assertIn("全天（每天24小时）", data["clarify"]["options"],
                       "候选值不跟着语言走，它是回传键")
 
@@ -513,20 +517,22 @@ class LangApiTest(IsolatedAsyncioTestCase):
         en = (await self._intent("alert me when someone enters the shop",
                                  session_id="twin-en", lang="en"))["data"]
         self.assertEqual(en["status"], "clarify")
-        self.assertTrue(en["reply"].startswith("Do you want a specific time window"),
-                        "原格照旧是这一屏读到的那句")
-        self.assertEqual(en.get("reply_zh"), en["clarify"].get("question_zh"),
-                         "同一句问话的两个版本必须同一份")
-        self.assertIn("时间段", en["reply_zh"], f"底稿该是中文那句：{en.get('reply_zh')}")
+        self.assertIn("时间段", en["reply"], f"主格恒中文底稿：{en.get('reply')}")
+        self.assertEqual(en.get("reply"), en["clarify"].get("question"),
+                         "同一句问话在两格里必须是同一份")
+        self.assertTrue((en.get("reply_display") or "").startswith("Do you want a specific time window"),
+                        f"这一屏读的那一版：{en.get('reply_display')}")
+        self.assertEqual(en["reply_display"], en["clarify"].get("question_display"),
+                         "问话的两个版本必须同值")
 
     async def test_the_chinese_screen_carries_no_second_copy(self) -> None:
         """中文屏不该出现两格一样的句子 —— 那只是把报文撑大一圈。"""
         self.script(_intent_json(time_range=None))
         plain = (await self._intent("有人进店提醒我", session_id="twin-zh"))["data"]
-        for key in ("reply_zh", "confirm_text_zh", "note_zh"):
+        for key in ("reply_display", "confirm_text_display", "note_display"):
             self.assertNotIn(key, plain, f"{key} 只在非中文系那屏出现")
         if plain.get("clarify"):
-            self.assertNotIn("question_zh", plain["clarify"])
+            self.assertNotIn("question_display", plain["clarify"])
 
     async def test_the_confirm_screen_twin_matches_the_saved_config(self) -> None:
         """确认屏那格底稿必须念的是同一份规则 —— 两版说的不是同一件事就白给。"""
@@ -535,7 +541,7 @@ class LangApiTest(IsolatedAsyncioTestCase):
                                  session_id="twin-cfg", lang="en"))["data"]
         self.assertEqual(en["status"], "pending_confirm",
                          f"要素说全了才到确认屏：{en.get('status')} / {en.get('reply')}")
-        zh = en["confirm_text_zh"]
+        zh = en["confirm_text"]
         self.assertIn("22:00", zh)
         self.assertIn("人员进入", zh, f"底稿要念规范值本身：{zh}")
         self.assertEqual(en["config"]["focus_events"], ["人员进入"],
@@ -588,9 +594,9 @@ class LangApiTest(IsolatedAsyncioTestCase):
                                     session_id=sid, lang="en"))["data"]
         self.assertEqual(first["status"], "clarify", "这一轮该挂在追问上")
         self.assertEqual(first["lang"], "en")
-        self.assertTrue(first["clarify"]["question"].startswith("I could not tell")
-                        or first["clarify"]["question"].startswith("This request"),
-                      f"追问句该是英文：{first['clarify']['question'][:60]}")
+        self.assertTrue((first["clarify"].get("question_display") or "").startswith(
+                            ("I could not tell", "This request")),
+                        f"这一屏读的那一版该是英文：{first['clarify'].get('question_display', '')[:60]}")
 
         second = (await self._intent("就盯着人进来", session_id=sid))["data"]
         self.assertEqual(second["lang"], "en", "第二轮没带 lang，生效值必须从上一行取回来")
@@ -679,7 +685,7 @@ class RecognizeDisplayApiTest(IsolatedAsyncioTestCase):
 
         plain = (await self._call({**base, "event_id": "disp-2"}))["data"]
         self.assertNotIn("display", plain, "不带 lang 时这格不出现，老调用方形状零变化")
-        self.assertNotIn("business_reason_zh", plain, "中文屏同样不给第二格")
+        self.assertNotIn("business_reason_display", plain, "中文屏同样不给第二格")
 
     async def test_the_chinese_twin_says_the_same_verdict(self) -> None:
         """接口二的中文底稿（12-03 方案甲）：两版说的是同一件事，且底稿不会被改写那一步动过。
@@ -691,14 +697,15 @@ class RecognizeDisplayApiTest(IsolatedAsyncioTestCase):
         base = {"image_url": "http://img/2.jpg", "event_id": "twin-1", "wait_secs": 60,
                 "config": {"focus_events": ["人员进入"]}}
         en = (await self._call({**base, "lang": "en"}))["data"]
-        self.assertIn("business_reason_zh", en)
-        self.assertIn("人员进入", en["business_reason_zh"],
-                      f"底稿念的是规范值本身：{en['business_reason_zh']}")
+        self.assertIn("business_reason_display", en)
         self.assertIn("人员进入", en["business_reason"],
+                      f"主格恒中文底稿：{en['business_reason']}")
+        self.assertIn("人员进入", en["business_reason_display"],
                       "两版共用的取值必须一模一样（同一份事实，只是句子换了语言）")
-        self.assertTrue(any("\u4e00" <= ch <= "\u9fff" for ch in en["business_reason_zh"]))
+        self.assertNotIn("Matched", en["business_reason"],
+                         "屏语言那一版在 _display 里，主格不该混着英文句子")
 
-        # 泰语屏：整屏改写那一步不许碰 ``*_zh`` 那几格（否则底稿就变成第三门语言）
+        # 泰语屏：整屏改写只往 ``*_display`` 落，中文底稿原样（否则它就变成第三门语言）
         async def no_rewrite(system, user, **kwargs):  # noqa: ARG001 - 原样回 = 一句都不改
             return "{}"
 
@@ -706,8 +713,8 @@ class RecognizeDisplayApiTest(IsolatedAsyncioTestCase):
         p.start()
         self._patches.append(p)
         th = (await self._call({**base, "event_id": "twin-2", "lang": "th"}))["data"]
-        self.assertEqual(th["business_reason_zh"], en["business_reason_zh"],
-                         "底稿与屏上那句各走各的，改写那一步不该顺手把它也翻了")
+        self.assertEqual(th["business_reason"], en["business_reason"],
+                         "中文底稿跟哪一屏都无关，改写那一步不该碰它")
 
 
 class ModelSignalTest(unittest.TestCase):

@@ -531,8 +531,10 @@ class IntentContractTest(_AlarmBase):
         self.assertEqual(data["config"]["time_range"],
                          {"start": "18:00", "end": "09:00", "cross_day": True},
                          f"模型说了方向、程序没算补集：{data['config']['time_range']}")
-        self.assertIn("09:00~18:00", data.get("note") or "", "note 要念用户说的那一段")
-        self.assertIn("取反", data.get("note_zh") or "", "中文底稿同屏给")
+        self.assertIn("09:00~18:00", data.get("note") or "", "中文底稿要念用户说的那一段")
+        self.assertIn("取反", data.get("note") or "")
+        self.assertIn("complement", data.get("note_display") or "",
+                      "这一屏读的那一版也在")
         self.assertEqual(chat.n, 1, "补集是查表算的，不该为它多打一次模型")
 
     async def test_a_foreign_question_is_answered_not_saved(self) -> None:
@@ -542,7 +544,7 @@ class IntentContractTest(_AlarmBase):
             "message": "can you see behind the shelf?", "session_id": "sess-ask-en",
             "lang": "en"}))
         self.assertEqual(data["status"], "clarify", data["status"])
-        self.assertIn("can", (data["reply"] or "").lower(), data["reply"])
+        self.assertIn("can", (data.get("reply_display") or "").lower(), str(data))
         self.assertEqual((data.get("config") or {}).get("focus_events") or [], [],
                          "这句被当成规则存下来了")
         self.assertEqual(data["clarify"]["options"], [core.NO_QUESTION],
@@ -557,14 +559,13 @@ class IntentContractTest(_AlarmBase):
             "message": "notify me when a person is smoking on the 2nd camera",
             "session_id": "sess-note-en", "lang": "en"}))
         note = data.get("note") or ""
+        # 底稿里出现客户自己写的那个英文词是对的：那是他存的规则名，硬翻成「吸烟」等于
+        # 我方替客户改了配置；换的只是句子本身
+        self.assertIn("推断", note, f"底稿该是那句中文提示：{note}")
         self.assertIn("a person smoking", note, f"推断类那句没挂上：{note}")
         self.assertIn("the 2nd camera", note, f"格序那句没念回客户自己的说法：{note}")
-        # 两版念的是同一个标签（规范值不换语言），换的只是那句话本身 —— 底稿里出现客户自己
-        # 写的那个英文词是对的，把它硬翻成「吸烟」等于我方替客户改了他存的规则名
-        self.assertIn("推断", data.get("note_zh") or "",
-                      f"底稿该是那句中文提示：{data.get('note_zh')}")
-        self.assertEqual([x for x in (note, data.get("note_zh") or "") if "a person smoking" in x],
-                         [note, data.get("note_zh") or ""], "两版都念同一个存储值")
+        self.assertIn("inferred", (data.get("note_display") or "").lower(),
+                      "这一屏读的那一版也在")
         self.assertEqual(data["config"]["focus_events"], ["a person smoking"],
                          "标签一格都没因为多了提示而变")
 
@@ -815,12 +816,12 @@ class RecognizeContractTest(_AlarmBase):
         # 凑齐的那一格会让下游以为「有这格、值是空」，而事实是「这次没配」。
         conditional = {"display", "events_in_region", "events_outside_region",
                        "region_check", "watch_targets", "standard_events", "custom_events",
-                       "measured_size", "business_reason_zh"}
+                       "measured_size", "business_reason_display"}
         base = declared - conditional
         self.assertEqual(set(data), base | {"task_id", "elapsed_ms", "usage",
                                            "queue_pending", "queue_running", "throttle"})
         self.assertNotIn("display", data, "不带 lang 时这格不该出现（老调用方形状零变化）")
-        self.assertNotIn("business_reason_zh", data,
+        self.assertNotIn("business_reason_display", data,
                          "中文底稿同一条规矩：这屏本来就是中文时不给第二格（12-03 方案甲）")
         self.assertEqual(data["captured_at"], "2026-11-05T23:00:00+08:00")
 
@@ -856,15 +857,15 @@ class RecognizeContractTest(_AlarmBase):
         data = self.data(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img/twin.jpg", "event_id": "ev-twin-3", "lang": "en",
             "config": {"focus_events": ["人员进入"]}}))
-        twin = data["business_reason_zh"]
+        twin = data["business_reason_display"]
         self.assertIn("人员进入", twin, f"底稿念的是规范值：{twin}")
 
         got = self.data(await self.client.get("/api/ai/recognize/ev-twin-3"))
-        self.assertEqual(got["result"]["business_reason_zh"], twin, "查询口同值")
+        self.assertEqual(got["result"]["business_reason_display"], twin, "查询口同值")
 
         row = await task_repo.get(data["task_id"])
         payload = callback.build_payload(row, result=await outward.public_result(row))
-        self.assertEqual(payload["result"]["business_reason_zh"], twin, "回调体同值")
+        self.assertEqual(payload["result"]["business_reason_display"], twin, "回调体同值")
         self.assertEqual(set(payload["result"]), set(got["result"]),
                          "带 lang 时三出口的键集仍然一格不差（底稿不该只在一个出口出现）")
 
@@ -3853,8 +3854,9 @@ class LocalizeGateTest(_AlarmBase):
             "/api/ai/intent", json={"message": "打烊后有人进店提醒我", "lang": "th",
                                     "session_id": "loc-th"}))
         self.assertEqual(chat.n, 2, "除 understand 那一次，本地化该正好多发一次")
-        self.assertIn("ตั้งค่า", data["confirm_text"])
-        self.assertNotIn("你希望设置为", str(data["reply"]))
+        self.assertIn("ตั้งค่า", data["confirm_text_display"])
+        self.assertIn("你希望设置为", str(data["reply"]), "主格是中文底稿")
+        self.assertNotIn("你希望设置为", str(data["reply_display"]))
         # 取值一个字不动：那是落库的键，也是回传要精确比对的键
         self.assertEqual(data["config"]["focus_events"], ["人员进入"])
         self.assertEqual(data["config"]["time_range"]["start"], "22:00")
@@ -3899,7 +3901,8 @@ class LocalizeGateTest(_AlarmBase):
                                     "session_id": "loc-boom"}))
         self.assertEqual(body["code"], ec.SUCCESS, body)
         self.assertEqual(body["data"]["status"], "pending_confirm")
-        self.assertIn("Set as:", body["data"]["confirm_text"], "改写没成时留英文底稿，不能空着")
+        self.assertIn("Set as:", body["data"]["confirm_text_display"], "改写没成时留英文底稿，不能空着")
+        self.assertIn("你希望设置为", body["data"]["confirm_text"], "主格恒中文底稿")
 
 
 class ResetTurnTest(_AlarmBase):
@@ -3962,9 +3965,9 @@ class ResetTurnTest(_AlarmBase):
                           ensure_ascii=False)
         self.script_chat(thai)
         after = await self._reset(lang="th")
-        self.assertIn("เริ่มการสนทนาใหม่", after["reply"])
-        self.assertFalse(any("一" <= ch <= "鿿" for ch in after["reply"]),
-                         f"外语屏留了汉字：{after['reply']}")
+        self.assertIn("เริ่มการสนทนาใหม่", after["reply_display"])
+        self.assertFalse(any("一" <= ch <= "鿿" for ch in after["reply_display"]),
+                         f"这一屏那一版不该留汉字：{after['reply_display']}")
 
 
 class PixelBoxTest(_AlarmBase):
@@ -4085,9 +4088,9 @@ class RecognizeLocalizeTest(_AlarmBase):
         self.script_vl(_perception_json())
         chat = self.script_chat()
         data = await self._recognize(lang="en", tag="en")
-        self.assertIn("Matched watch events", data["business_reason"])
-        self.assertFalse(any(k in data["business_reason"] for k in self.ZH_SKELETON),
-                         f"骨架仍是中文：{data['business_reason']}")
+        self.assertIn("Matched watch events", data["business_reason_display"])
+        self.assertFalse(any(k in data["business_reason_display"] for k in self.ZH_SKELETON),
+                         f"这一屏那一版的骨架不该是中文：{data['business_reason_display']}")
         self.assertEqual(chat.n, 0, "英文底稿是校对过的常量，不用再翻一遍")
 
     async def test_thai_reason_comes_back_in_thai(self) -> None:
@@ -4100,7 +4103,7 @@ class RecognizeLocalizeTest(_AlarmBase):
         chat = self.script_chat(reply)
         data = await self._recognize(lang="th", tag="th")
         self.assertEqual(chat.n, 1, "除改写这一次，识别链路不该再打文本模型")
-        self.assertIn("พบเหตุการณ์เฝ้าระวัง", data["business_reason"])
+        self.assertIn("พบเหตุการณ์เฝ้าระวัง", data["business_reason_display"])
         # 取值一格都不动：那是宏视下游求交集与回传要精确比对的键
         self.assertEqual(data["focus_hit"], ["人员进入"])
         self.assertEqual(data["detected_events"], ["人员进入"])
@@ -4114,8 +4117,8 @@ class RecognizeLocalizeTest(_AlarmBase):
             {"business_reason": "命中重点关注事件：人员进入",
              "names_display": ["คนเข้าร้าน", "ร้านค้า"]}, ensure_ascii=False))
         data = await self._recognize(lang="th", tag="bad")
-        self.assertIn("Matched watch events", data["business_reason"])
-        self.assertNotIn("พบ", data["business_reason"])
+        self.assertIn("Matched watch events", data["business_reason_display"])
+        self.assertNotIn("พบ", data["business_reason_display"])
 
     async def test_the_clocks_must_survive_the_rewrite(self) -> None:
         """屏上那句外语里的钟点必须和 config 同一份；写错了就整句回落。"""
@@ -4126,10 +4129,10 @@ class RecognizeLocalizeTest(_AlarmBase):
         data = await self._recognize(lang="th", focus=("包裹出现",),
                                      time_range={"start": "22:00", "end": "08:00"},
                                      captured="2025-06-06T12:00:00+08:00", tag="clock")
-        reason = data["business_reason"]
+        reason = data["business_reason_display"]
         self.assertIn("22:00", reason, "回落的那句要还带着 config 里那两个钟点")
         self.assertIn("08:00", reason)
-        self.assertIn("next day", reason, "跨天必须说破，和中文那句同一把尺子")
+        self.assertIn("next day", reason, "跨天必须说破，和中文那句同一把尺子")  # reason = _display 那一版
         self.assertNotIn("12:00", reason, "模型自己补的钟点不许留在屏上")
 
 
@@ -4146,8 +4149,9 @@ class RecognizeLocalizeTest(_AlarmBase):
                                 "(อ้างอิงจาก: การปรากฏตัวของบุคคล)",
              "names_display": ["คนเข้าร้าน", "ร้านค้า"]}, ensure_ascii=False))
         data = await self._recognize(lang="th", tag="stray")
-        self.assertIn("Matched watch events", data["business_reason"])
-        self.assertNotIn("แจ้งเตือน", data["business_reason"], "回落就不该留下那句半生不熟的")
+        self.assertIn("Matched watch events", data["business_reason_display"])
+        self.assertNotIn("แจ้งเตือน", data["business_reason_display"], "回落就不该留下那句半生不熟的")
+        self.assertIn("命中重点关注事件", data["business_reason"], "主格恒中文底稿")
 
     async def test_quoting_the_users_own_rule_name_is_allowed(self) -> None:
         """同一个位置换成用户自己写的那条规则名（在取值清单里），就该收下。"""
@@ -4157,8 +4161,8 @@ class RecognizeLocalizeTest(_AlarmBase):
                                 "(อ้างอิงจากรูปภาพหนึ่งเฟรม)",
              "names_display": ["คนเข้าร้าน", "ร้านค้า"]}, ensure_ascii=False))
         data = await self._recognize(lang="th", tag="quote-ok")
-        self.assertIn("ตรงกับเหตุการณ์เฝ้าระวัง", data["business_reason"])
-        self.assertIn("人员进入", data["business_reason"], "用户写的那条原话该照留")
+        self.assertIn("ตรงกับเหตุการณ์เฝ้าระวัง", data["business_reason_display"])
+        self.assertIn("人员进入", data["business_reason_display"], "用户写的那条原话该照留")
 
 
 
@@ -4638,9 +4642,10 @@ class AlternativesOutwardTest(_AlarmBase):
             "session_id": "sess-alt-en", "lang": "en"}))
         alt = body["data"]["alternatives"]
         self.assertEqual(alt["options"], ["人员出现", "行人经过"], "选项是取值，不许翻")
-        self.assertIn("closest settings we can actually apply", alt["note"])
-        self.assertIn('"人员出现"', alt["note"], "这一版英文句里念的还是那两个候选的写法，客户点的就是它")
-        self.assertNotIn("最接近", alt["note"], "英文屏夹一句中文 = 同一屏两种语言")
+        self.assertIn("closest settings we can actually apply", alt["note_display"])
+        self.assertIn('"人员出现"', alt["note_display"], "这一版英文句里念的还是那两个候选的写法，客户点的就是它")
+        self.assertNotIn("最接近", alt["note_display"], "这一屏那一版里不该夹中文骨架")
+        self.assertIn("最接近", alt["note"], "主格恒中文底稿")
         self.assertEqual(chat.n, 1, "英文这一句不该多打一次本地化调用")
 
 

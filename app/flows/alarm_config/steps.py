@@ -18,14 +18,16 @@ from flows.alarm_config import prompt_parts as pp
 _FALLBACK_TR = {"start": "00:00", "end": "23:59"}
 
 
-def _twin(text_zh: str, lang: str) -> str:
-    """外语屏才带的**中文底稿**（12-03 方案甲）。
+def _pair(key: str, zh: str, disp: str, lang: str) -> dict:
+    """一组「中文底稿 + 本屏语言」：外语屏多给一格 ``<key>_display``，中文屏只给原格。
 
-    这一句和屏上那句同源：同一个 ``ui_text`` / ``ask_question`` / ``confirm_text`` 换
-    ``lang="cn"`` 再算一遍，纯查表，一次模型都不多打。中文屏与繁中屏回空串 —— 出口按
-    「没有就不给」处理，那一格根本不出现，老报文逐字节不变。
+    两版同源（同一个 ``ui_text`` / ``ask_question`` / ``confirm_text`` 按两种语言各取一遍，
+    纯查表），一次模型都不多打。中文屏与繁中屏不给第二格 —— 那两版一模一样。
     """
-    return text_zh if core.wants_zh_twin(lang) else ""
+    out = {key: zh}
+    if core.wants_display(lang) and str(disp or "").strip():
+        out[f"{key}_display"] = disp
+    return out
 
 
 def _dead_end(usage: dict, ext: dict, lang: str = "") -> dict:
@@ -38,14 +40,14 @@ def _dead_end(usage: dict, ext: dict, lang: str = "") -> dict:
     raw = ext.get("nearest")
     if isinstance(raw, list):
         raw = "、".join(str(x) for x in raw)
-    block = core.alternatives_block(ext, lang)
+    # 同一份出路的**结构化那份**（洗过形状、可直接当候选）：主格给中文底稿，
+    # 这一屏语言的那句说明另存一格（候选词两版相同，只有「差在哪一层」跟着语言）
     return {**billed(usage), "nearest": str(raw or ""),
             "gap": str(ext.get("gap") or ""),
-            # 同一份出路的**结构化那份**（洗过形状、可直接当候选），出口那一格就从这里取。
-            "alternatives": block,
-            # 外语屏那份的中文底稿（12-03 方案甲）：候选词两版相同，只有「差在哪一层」
-            # 那句说明跟着语言 —— 底稿是纯查表拼的，一次模型都不多打。
-            "alternatives_zh": _twin(core.alternatives_block(ext, "cn") or "", lang)}
+            "alternatives": core.alternatives_block(ext, "cn"),
+            "alternatives_screen_note": (
+                str((core.alternatives_block(ext, lang) or {}).get("note") or "")
+                if core.wants_display(lang) else "")}
 
 
 def _stop_asking(ctx: dict):
@@ -93,12 +95,13 @@ def _capability_answer(ctx: dict, lang: str, text: str, ext: dict | None = None)
     if stopped is not None:
         return stopped
     asks_count = core.count_requested(ext, text)
-    ask = core.ui_text("ask_capability", lang)
-    if asks_count:
-        ask += core.ui_text("capability_count_tail", lang)
-    zh = core.ui_text("ask_capability", "cn") + (
-        core.ui_text("capability_count_tail", "cn") if asks_count else "")
-    raise FlowSuspend(ask, options=[core.NO_QUESTION], zh=_twin(zh, lang))
+    tail = core.ui_text("capability_count_tail", "") if asks_count else ""
+    raise FlowSuspend(core.ui_text("ask_capability", "cn") + tail,
+                      options=[core.NO_QUESTION],
+                      display=(core.ui_text("ask_capability", lang)
+                               + (core.ui_text("capability_count_tail", lang)
+                                  if asks_count else ""))
+                      if core.wants_display(lang) else "")
 
 
 @step(desc="意图理解：问句先答不存 + 能力边界判断 + 结构化抽取")
@@ -226,9 +229,10 @@ async def clarify_scope(ctx: dict) -> StepResult:
         stopped = _stop_asking(ctx)
         if stopped is not None:
             return stopped
-        raise FlowSuspend(question, options=core.ask_options(kind, draft),
-                          zh=_twin(core.ask_question(kind, "cn", draft),
-                                   core.lang_of(ctx.get("lang"))))
+        raise FlowSuspend(core.ask_question(kind, "cn", draft),
+                          options=core.ask_options(kind, draft),
+                          display=question if core.wants_display(
+                              core.lang_of(ctx.get("lang"))) else "")
     ctx.pop("__decision__", None)  # 已消费，防同次续跑里后面的步骤误读为已确认
     answer = str(decision)
     usage: dict = {}
@@ -286,9 +290,9 @@ async def clarify_time(ctx: dict) -> StepResult:
     if tr:
         return StepResult.success(
             {"draft": dict(draft, time_range=tr), "clarified": True, "alias": word,
-             "note": core.alias_note(word, tr, inote, core.lang_of(ctx.get("lang"))),
-             "note_zh": _twin(core.alias_note(word, tr, inote, "cn"),
-                              core.lang_of(ctx.get("lang"))),
+             **_pair("note", core.alias_note(word, tr, inote, "cn"),
+                     core.alias_note(word, tr, inote, core.lang_of(ctx.get("lang"))),
+                     core.lang_of(ctx.get("lang"))),
              "answer": "", "usage": {"calls": 0}}, valuetype="json")
     # 「8-10不要提醒」：契约里 time_range 是提醒窗，模型今天填的是 08:00~10:00 —— 用户要静音
     # 的那两小时变成了只在那两小时打搅他。补集由程序算（查表 + 两个钟点互换），note 说清这一跳。
@@ -298,8 +302,9 @@ async def clarify_time(ctx: dict) -> StepResult:
     if neg:
         return StepResult.success(
             {"draft": dict(draft, time_range=neg), "clarified": True, "alias": neg_word,
-             "negated": True, "note": core.negated_note(neg_word, neg, lang),
-             "note_zh": _twin(core.negated_note(neg_word, neg, "cn"), lang),
+             "negated": True,
+             **_pair("note", core.negated_note(neg_word, neg, "cn"),
+                     core.negated_note(neg_word, neg, lang), lang),
              "answer": "", "usage": {"calls": 0}}, valuetype="json")
     # 「no alerts between 9 and 18」这种外语写法，中文那把尺子（除了/以外/别吵…）一个字都
     # 量不出来 —— 于是模型填的正是被排除的那一段，而我们照存，客户要夜间、存成只推白天。
@@ -309,8 +314,9 @@ async def clarify_time(ctx: dict) -> StepResult:
     if neg2:
         return StepResult.success(
             {"draft": dict(draft, time_range=neg2), "clarified": True, "alias": neg2_word,
-             "negated": True, "note": core.negated_note(neg2_word, neg2, lang),
-             "note_zh": _twin(core.negated_note(neg2_word, neg2, "cn"), lang),
+             "negated": True,
+             **_pair("note", core.negated_note(neg2_word, neg2, "cn"),
+                     core.negated_note(neg2_word, neg2, lang), lang),
              "answer": "", "usage": {"calls": 0}}, valuetype="json")
     if draft.get("time_range"):
         # 用户第一句就把时间说了，这一步没惊动模型：写 0 次而不是不给这格，
@@ -322,9 +328,10 @@ async def clarify_time(ctx: dict) -> StepResult:
         stopped = _stop_asking(ctx)
         if stopped is not None:
             return stopped
-        raise FlowSuspend(core.ui_text("ask_time", core.lang_of(ctx.get("lang"))),
+        raise FlowSuspend(core.ui_text("ask_time", "cn"),
                           options=["全天（每天24小时）", "晚上10点到早上8点"],
-                          zh=_twin(core.ui_text("ask_time", "cn"), lang))
+                          display=core.ui_text("ask_time", lang)
+                          if core.wants_display(lang) else "")
     ctx.pop("__decision__", None)  # 已消费，防同次续跑中 confirm_save 误读为已确认
     usage: dict = {}
     answer = str(decision)
@@ -340,7 +347,7 @@ async def clarify_time(ctx: dict) -> StepResult:
                                    "usage": {"calls": 0}}, valuetype="json")
     tr = await core.extract_time(answer, usage_out=usage,
                                  **pp.llm_args("clarify_time"))
-    note = ""
+    note = note_cn = ""   # 两条出口各自覆盖；没走到那条就是空串（_pair 不给第二格）
     # 这一句除了时间之外说了什么，必须再抽一遍。判据不能只看 ``tr`` 是不是 None：
     # 时间抽取器把「有车辆也提醒」这种没提钟点的句子答成全天（它的正文写着「全天为
     # 00:00~23:59」），于是那一版实测 5 轮里漂了 2 轮 —— 客户加的项静默消失，
@@ -359,10 +366,12 @@ async def clarify_time(ctx: dict) -> StepResult:
     draft = core.merge_draft(draft, ext2)
     if tr is None:
         tr = draft.get("time_range") or dict(_FALLBACK_TR)
-        note = "未能识别时间段，已默认全天" if not draft.get("time_range") else ""
+        missing = not draft.get("time_range")
+        note = core.ui_text("time_unrecognized", lang) if missing else ""
+        note_cn = core.ui_text("time_unrecognized", "cn") if missing else ""
     draft = dict(draft, time_range=tr)
-    return StepResult.success({"draft": draft, "clarified": True, "note": note,
-                               "note_zh": note,      # 这一句本来就是中文底稿
+    return StepResult.success({"draft": draft, "clarified": True,
+                               **_pair("note", note_cn, note, lang),
                                "answer": str(decision), "usage": usage}, valuetype="json")
 
 
@@ -370,10 +379,10 @@ async def clarify_time(ctx: dict) -> StepResult:
 async def confirm_save(ctx: dict) -> StepResult:
     decision = ctx.get("__decision__")
     if decision is None:
-        raise FlowSuspend(core.ui_text("ask_confirm",
-                                  core.lang_of(ctx.get("lang"))),
-                          zh=_twin(core.ui_text("ask_confirm", "cn"),
-                                   core.lang_of(ctx.get("lang"))))
+        raise FlowSuspend(core.ui_text("ask_confirm", "cn"),
+                          display=core.ui_text("ask_confirm",
+                                               core.lang_of(ctx.get("lang")))
+                          if core.wants_display(core.lang_of(ctx.get("lang"))) else "")
     if core.is_reject_word(decision):
         c = ctx["clarify_time"]
         # 驳回是人的决定，不是这次调用坏了：给 CANCELED，宏视按这格知道「不用再重推、
@@ -384,14 +393,15 @@ async def confirm_save(ctx: dict) -> StepResult:
         # 旧草稿（这一步没参与抽取，改不了它），回给调用方的却是 ``saved`` —— 改动被吞掉、
         # 还盖了个已保存的章。``/api/ai/intent`` 把这种句子当新一轮需求重跑（见 ``api/intent.py``）；
         # 走到这一条的是看板直投和没改过的老客户端，所以这里只把话问回去，一步模型都不打。
-        raise FlowSuspend(core.ui_text("ask_confirm_only",
-                                       core.lang_of(ctx.get("lang"))),
+        raise FlowSuspend(core.ui_text("ask_confirm_only", "cn"),
                           options=["确认", "驳回"],
-                          zh=_twin(core.ui_text("ask_confirm_only", "cn"),
-                                   core.lang_of(ctx.get("lang"))))
+                          display=core.ui_text("ask_confirm_only",
+                                               core.lang_of(ctx.get("lang")))
+                          if core.wants_display(core.lang_of(ctx.get("lang"))) else "")
     c = ctx["clarify_time"]
     return StepResult.success({"config": c["draft"],
-                               "confirm_text": core.confirm_text(c["draft"], core.lang_of(ctx.get("lang"))),
+                               # 存的是中文底稿（这一屏读的那一版由出口按 config 现算）
+                               "confirm_text": core.confirm_text(c["draft"], "cn"),
                                "note": c.get("note", ""), "saved": True,
                                "decided_by": str(decision)},
                               valuetype="json")

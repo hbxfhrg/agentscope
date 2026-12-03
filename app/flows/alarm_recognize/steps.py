@@ -223,19 +223,21 @@ async def match_rules(ctx: dict) -> StepResult:
     # 模型写的 summary / rationale 不在改写清单里 —— 那两句本来就按 lang 出，再翻一遍是替模型
     # 重写答案。token 由 worker 绑好的那本任务总账自动记（llm_client._task_usage），
     # 任务耗时也一样：这一步在流程内，不像接口一那样要手动补 elapsed_ms 与 add_usage。
+    # 12-03 统一方向：``business_reason`` 恒中文底稿，``business_reason_display`` 恒这一屏
+    # 读的那一版（与 options / options_display 同一条规则）。所以先把屏语言版挪进 _display 格，
+    # 让本地化只改写它，再把主格换成中文底稿。
+    #
+    # 中文底稿用「拿同一份感知结果再判一遍 lang=cn」而不是拆一份中英常量表：
+    # :func:`common.alarm_core.match` 是纯函数（不调模型、不看时钟以外的外部事实），两次调用
+    # 只差最后一串 ``reason_text`` 的取词语言 —— 拆常量等于把命中判据抄第二遍，那才会漂。
+    if core.wants_display(lang):
+        data["business_reason_display"] = data.get("business_reason") or ""
     if core.needs_localize(lang):
         data = await core.localize_screen(data, lang, config=cfg,
                                           model=nr.tier_model("low"),
                                           enable_thinking=False)
-    # 中文底稿那一格（12-03 方案甲）：``business_reason`` 照旧是「这次识别所在那门语言」
-    # 的句子，语义一个字没改；新格是同一件事的中文原文。
-    #
-    # 为什么用「拿同一份感知结果再判一遍 lang=cn」而不是把句子拆成中英两份常量：
-    # :func:`common.alarm_core.match` 是纯函数（不调模型、不看时钟以外的外部事实），
-    # 两次调用只差最后一串 ``reason_text`` 的取词语言 —— 拆常量等于把命中判据抄第二遍，
-    # 那才是真会漂的地方。测线钉住「除句子外两遍逐字相同」（见 alarm_lang_test）。
-    if core.wants_zh_twin(lang):
-        data["business_reason_zh"] = core.match(
+    if core.wants_display(lang):
+        data["business_reason"] = core.match(
             p, cfg, a.get("captured_at"), tz=_tz(), lang="cn")["business_reason"]
     return StepResult.success(data, valuetype="json")
 

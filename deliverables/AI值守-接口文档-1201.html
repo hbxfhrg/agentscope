@@ -41,7 +41,7 @@
 <body><div class="wrap">
 
 <h1>AI 值守 · 接口文档</h1>
-<p class="sub">2026-12-03 版，代码口径 <code>a76a4c4d1d25</code>（本机与宏视测试 ECS 三处一致，H5 标记 <code>2026-12-01 R29</code>）。相对 11-24 那份的改动分三批：<b>12-02</b>——换语言提示进接口一的 <code>data.note</code>、「超过 N 个」这类数量需求可设并按可见个数判、入参错误那句跟着 <code>lang</code> 走、一条规则超 20 项从静默截断改成当场 400；<b>12-03 上午</b>——按家限流（§8.1，新增 <code>RATE_LIMITED</code>，仍不出 429）、欠费与额度那一类不再自动重投（§8 码不变）、回调投递加抢占（§7.5 状态多一个 <code>sending</code>）；<b>12-03 下午</b>——对客文字统一成一个方向（主格中文底稿、<code>xxx_display</code> 是这一屏读的那一版，§2.8 与 §5.7；不带 <code>lang</code> 时老报文逐字节不变），外语句子也能触发时段取反、代称默认窗、问句只答不存、格序说明、推断类提示这五道兜底。此前四份材料，并改掉两处口径：回包不再附排障编号，坐标只保留 <code>0~1</code> 一种尺度。<b>此前那几份（11-24《两个接口现在怎么对接》、《接口与回调格式核对》、11-23 能力边界答复）只作留档，口径一律以本件为准</b>。<b>本文所有报文都是从测试 ECS 现打的原文</b>，未手写、未改键名。</p>
+<p class="sub">2026-12-03 版，代码口径 <code>8dd9a90ac56b</code>（本机与宏视测试 ECS 三处一致，H5 标记 <code>2026-12-01 R29</code>）。相对 11-24 那份的改动分三批：<b>12-02</b>——换语言提示进接口一的 <code>data.note</code>、「超过 N 个」这类数量需求可设并按可见个数判、入参错误那句跟着 <code>lang</code> 走、一条规则超 20 项从静默截断改成当场 400；<b>12-03 上午</b>——按家限流（§8.1，新增 <code>RATE_LIMITED</code>，仍不出 429）、欠费与额度那一类不再自动重投（§8 码不变）、回调投递加抢占（§7.5 状态多一个 <code>sending</code>）；<b>12-03 下午</b>——对客文字统一成一个方向（主格中文底稿、<code>xxx_display</code> 是这一屏读的那一版，§2.8 与 §5.7；不带 <code>lang</code> 时老报文逐字节不变），外语句子也能触发时段取反、代称默认窗、问句只答不存、格序说明、推断类提示这五道兜底。此前四份材料，并改掉两处口径：回包不再附排障编号，坐标只保留 <code>0~1</code> 一种尺度。<b>此前那几份（11-24《两个接口现在怎么对接》、《接口与回调格式核对》、11-23 能力边界答复）只作留档，口径一律以本件为准</b>。<b>本文所有报文都是从测试 ECS 现打的原文</b>，未手写、未改键名。</p>
 
 <div class="toc">
   <div><a href="#s0">0 一共这些口（19+1）</a></div>
@@ -651,7 +651,7 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
     <tr><td><span class="k">targets_in</span> / <span class="k">targets_out</span> / <span class="k">all_outside</span></td><td>框内、框外各几个目标；<code>all_outside=true</code> 表示<b>一个目标都不在框里</b>。</td></tr>
     <tr><td><span class="k">events_in</span> / <span class="k">events_out</span> / <span class="k">events_unknown</span></td><td>事件级的框内/框外，由「这条事件是哪些目标撑起来的」现算。<b>判不了不等于不在框里</b>：模型没给支撑目标的事件落 <code>events_unknown</code>。</td></tr>
     <tr><td><span class="k">events_by_block</span></td><td><b>每条事件落在哪几块</b>：<code>{"路边": ["人员出现","人宠互动"], "店门口": ["宠物出现","人宠互动"]}</code>。要按块显示或按块分路，取这一格。</td></tr>
-    <tr><td><span class="k">rule_regions</span></td><td><b>规则绑定的账目</b>：<code>{"focus": {"人员出现": "outside"}, "mute": {}}</code>。值三种：<code>inside</code>（有目标落在它绑的那几块里）/ <code>outside</code>（这条命中的目标都在块外，<b>所以没计进 <code>focus_hit</code></b>）/ <code>unknown</code>（判不了）。<b>这一格只解释为什么没命中，不做过滤</b>，也不会因为 <code>outside</code> 就压掉别条的命中。</td></tr>
+    <tr><td><span class="k">rule_regions</span></td><td><b>规则绑定的账目</b>：<code>{"focus": {"人员出现": "outside"}, "mute": {}}</code>。值三种：<code>inside</code>（有目标落在它绑的那几块里）/ <code>outside</code>（这条命中的目标都在块外，<b>所以没计进 <code>focus_hit</code></b>）/ <code>unknown</code>（判不了——两种：模型这次没给「这条事件由哪个目标支撑」，或这条规则绑的块名在这份配置里没有几何依据）。<b>12-03 补的一条</b>：负数或越界的下标、以及绑到不存在的块名，一律算 <code>unknown</code> 而不是 <code>outside</code>——把「没有依据」当成「有依据且为否」会压掉一条该推的，而报文每一格都合法、事后查不出来。<b>这一格只解释为什么没命中，不做过滤</b>，也不会因为 <code>outside</code> 就压掉别条的命中。</td></tr>
   </tbody>
 </table>
 <p class="legend">裸字符串规则（没绑块）不参与这一层，整图都算。<code>region_check</code> 之外还有一组同源的框内/框外结论：<code>events_in_region</code> / <code>events_outside_region</code>（<b>只要配了区域就出</b>，只报事实、不做过滤）。</p>
@@ -2045,6 +2045,6 @@ func post2Confirm(sessionID string, cfg *AlarmConfig) (*IntentData, string, erro
   <li><b>一条规则里事件超过 20 项不再静默截断</b>：改成当场 400，句子里点出「要几条、本次几条」（原文见 §3.2），与盯查对象、区域块数两格同一把尺子。顺带修了 <code>watch_objects</code> 那条报错的文案（超条数以前报「写法不合约定」）。<b>这一条是行为变更</b>：以前这种报文回 200，现在回 400，列进 §13.1。</li>
 </ul>
 
-<p class="sub" style="margin-top:26px">本文贴的每一段报文都是从宏视测试 ECS 现打的（示例专用钥匙 <code>qk-eb83e5a5</code>…，明文只在文档与你们手上、库里存哈希）。代码口径本机与 ECS 的磁盘、进程三处都是 <code>a76a4c4d1d25</code>（105 个文件），H5 标记 <code>2026-12-01 R29</code>，12-03 用发布脚本比对过。对接中任何一段回包和本文对不上，请把 HTTP 状态码、整份回包、<code>event_id</code> 或 <code>session_id</code> 与时间点发我们。</p>
+<p class="sub" style="margin-top:26px">本文贴的每一段报文都是从宏视测试 ECS 现打的（示例专用钥匙 <code>qk-eb83e5a5</code>…，明文只在文档与你们手上、库里存哈希）。代码口径本机与 ECS 的磁盘、进程三处都是 <code>8dd9a90ac56b</code>（105 个文件），H5 标记 <code>2026-12-01 R29</code>，12-03 用发布脚本比对过。对接中任何一段回包和本文对不上，请把 HTTP 状态码、整份回包、<code>event_id</code> 或 <code>session_id</code> 与时间点发我们。</p>
 </div></body>
 </html>

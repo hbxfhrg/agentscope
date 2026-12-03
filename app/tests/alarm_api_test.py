@@ -4841,6 +4841,57 @@ class RuleRegionBindingTest(_AlarmBase):
         self.assertEqual(labels, ["人员出现", "车辆出现"],
                          "拿 dedupe_labels 直接吃对象会把规则整批洗没")
 
+    def test_a_binding_to_a_block_that_has_no_geometry_is_not_outside(self) -> None:
+        """绑到的块名在这份配置里没有几何（名字打错、或那块只有名字没框）= 判不了，不是「在块外」。
+
+        接口上 ``rule_region_unknown`` 会当场 400，但 ``match`` 也被草稿重放与测线直接调；
+        把「没有依据」当成「有依据且为否」，那条规则就永远不响，而报文每一格都合法。
+        """
+        cfg = {"focus_events": [{"label": "人员出现", "regions": ["门口"]}],
+               "mute_events": [], "regions": [{"bbox": [0.0, 0.0, 1.0, 1.0]}]}  # 那块没名字
+        r = core.match(self._perception({"人员出现": [0]}), cfg)
+        self.assertEqual(r["focus_hit"], ["人员出现"], "没有几何依据时被当成「在块外」压掉了")
+        self.assertEqual(r["region_check"]["rule_regions"]["focus"], {"人员出现": "unknown"})
+
+    def test_the_attribution_is_cleaned_before_anyone_reads_it(self) -> None:
+        """模型给的「事件 → 目标下标」先洗一遍：键归一、下标只留合法的。
+
+        两种错法方向相反、都很贵，所以不能留给读的人各自判：
+
+        * ``[-1]`` 在 Python 里合法地取到**最后一个目标** —— 那是拿别人的位置当这条事件的
+          依据，会把该压的压不掉（多报，归因句还看着很合理）；
+        * 键写成 ``"人员出现 "``（带空格）时查不到 → 整条判不了 → 不压，约束在这一帧悄悄没生效。
+        """
+        bound = [{"label": "人员出现", "regions": ["店门口"]}]
+        # 0 号是行人（在店门口那块里），1 号是电动车（在路边）
+        inside = core.match(self._perception({"人员出现": [0]}), self._cfg(bound))
+        self.assertEqual(inside["focus_hit"], ["人员出现"], "正常依据在块内，该留")
+        outside = core.match(self._perception({"人员出现": [1]}), self._cfg(bound))
+        self.assertEqual(outside["focus_hit"], [], "正常依据在块外，该压")
+        # 负数与越界：都不许当成依据，落「判不了」那一档（不压）
+        for bad in ({"人员出现": [-1]}, {"人员出现": [9]}, {"人员出现": ["0"]}):
+            r = core.match(self._perception(bad), self._cfg(bound))
+            self.assertEqual(r["focus_hit"], ["人员出现"], f"{bad} 被当成依据用了")
+            self.assertEqual(r["region_check"]["rule_regions"]["focus"],
+                             {"人员出现": "unknown"}, f"{bad} 该判不了而不是 inside/outside")
+        # 键归一：带空格的写法要能对上，否则约束静默不生效
+        spaced = core.match(self._perception({"人员出现 ": [1]}), self._cfg(bound))
+        self.assertEqual(spaced["focus_hit"], [], "键带空格就查不到，约束悄悄没生效")
+
+    def test_regions_written_as_a_string_is_one_block_name(self) -> None:
+        """``regions: "店门口"`` 是一份说法，不是一个数组 —— 不许逐字符扫成 ``["店","门","口"]``。
+
+        扫成单字之后那个块名永远匹配不上，这条规则当场变成「永远不在那块里」→ 被压掉（少报）。
+        与 11-24 那次「联合类型把字符串当可迭代」是同一个坑，这次补在读侧。
+        """
+        self.assertEqual(core.rule_regions([{"label": "人员出现", "regions": "店门口"}]),
+                         {"人员出现": ["店门口"]})
+        self.assertEqual(core.rule_items([{"label": "人员出现", "regions": "店门口"}]),
+                         [{"label": "人员出现", "regions": ["店门口"]}])
+        r = core.match(self._perception({"人员出现": [1]}),
+                       self._cfg([{"label": "人员出现", "regions": "店门口"}]))
+        self.assertEqual(r["focus_hit"], [], "按一个块名算，该压就压")
+
     def test_the_readers_of_one_rule_list_all_agree(self) -> None:
         """同一份规则表在**一份列表内**的重复写法：三个读处必须给同一个答案。
 

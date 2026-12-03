@@ -4129,8 +4129,44 @@ def _rule_pairs(raw_rules: Any) -> list[tuple[str, list[str]]]:
             raw_regs = getattr(item, "regions", None)
             if not word and not isinstance(getattr(item, "label", None), str):
                 continue
-        regs = [str(r or "").strip() for r in (raw_regs or []) if str(r or "").strip()]
+        # ``regions`` 给成一个字符串（``"门口"``）是一份说法不是一个数组：逐字符扫会扫出
+        # ``["门","口"]`` 这种永远匹配不上的块名，那条规则当场变成「永远不在那块里」→
+        # 被压掉（少报）。与 11-24 那次「联合类型把字符串当可迭代」是同一个坑，读侧自己扛。
+        if isinstance(raw_regs, str):
+            raw_regs = [raw_regs]
+        regs = [str(r or "").strip() for r in (raw_regs or [])
+                if isinstance(r, (str, int)) and str(r or "").strip()]
         out.append((word, regs))
+    return out
+
+
+def _attribution(raw: Any, n_targets: int) -> dict[str, list[int]]:
+    """把模型给的「事件 → 目标下标」洗成能用的：键归一写法，下标只留 ``0..n-1`` 内的整数。
+
+    两处必须是这一层做而不是留给读的人各自判，因为两种错法方向相反、都很贵：
+
+    * **负数下标**：Python 里 ``targets[-1]`` 合法地取到最后一个目标 —— 模型写 ``[-1]``
+      （越界的一种）时我方会拿**另一个目标**的位置当这条事件的依据，判成「在块内」，
+      于是该压的没压（多报，还带着一句看着合理的归因）；
+    * **键没归一**：``"人员出现 "`` 这种带空格的写法查不到 → 整条判不了 → 不压，
+      约束在这一帧悄悄没生效。归一之后能对上，判得准。
+
+    下标全不合法（或不是数组）的那条**整键丢掉**，让读的人落到「判不了」那一档，
+    而不是当成「有依据且都在块外」。
+    """
+    out: dict[str, list[int]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for key, idx in raw.items():
+        word = norm_label(key)
+        if not word or not isinstance(idx, list):
+            continue
+        good = out.setdefault(word, [])
+        for i in idx:
+            if isinstance(i, int) and not isinstance(i, bool)                     and 0 <= i < n_targets and i not in good:
+                good.append(i)
+        if not good:
+            out.pop(word, None)
     return out
 
 
@@ -4162,6 +4198,7 @@ def _event_blocks(word: str, attributed: dict, targets: list[dict]) -> list[str]
 def _restrict_hits_by_regions(hit: list[str], scope: dict[str, list[str]],
                               attributed: dict, targets: list[dict],
                               basis: dict[str, str] | None = None,
+                              known: set[str] | None = None,
                               ) -> tuple[list[str], dict[str, str]]:
     """按规则的区域归属收一遍命中，并给出每条规则的三态。
 
@@ -4180,6 +4217,14 @@ def _restrict_hits_by_regions(hit: list[str], scope: dict[str, list[str]],
     for word in hit:
         regs = scope.get(word) or []
         if not regs:
+            kept.append(word)
+            continue
+        if known is not None and not any(r in known for r in regs):
+            # 绑到的块名在这份配置里一块都不存在：这不是「目标在块外」，是我们照着
+            # 一个没有几何依据的名字在判 —— 当成判不了留着。接口上这种请求 400
+            # （rule_region_unknown），但 match 也被草稿重放与测线直接调，方向得自己站得住：
+            # 压掉就是一条该推的没推，而且报文每一格都合法、事后查不出来。
+            status[word] = "unknown"
             kept.append(word)
             continue
         blocks = _event_blocks((basis or {}).get(word) or word, attributed, targets)
@@ -4256,11 +4301,13 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
             hit = in_regions(one.get("bbox"), regions)
             one["in_region"] = bool(hit)
             one["in_region_names"] = hit
-    attributed = perception.get("event_targets") or {}
+    attributed = _attribution(perception.get("event_targets"), len(targets))
+    known_blocks = {str(r.get("name") or "").strip() for r in (regions or [])
+                    if str(r.get("name") or "").strip()} if regions else None
     focus_hit, focus_region_status = _restrict_hits_by_regions(
-        focus_hit, focus_scope, attributed, targets, focus_basis)
+        focus_hit, focus_scope, attributed, targets, focus_basis, known_blocks)
     mute_hit, mute_region_status = _restrict_hits_by_regions(
-        mute_hit, mute_scope, attributed, targets, mute_basis)
+        mute_hit, mute_scope, attributed, targets, mute_basis, known_blocks)
     # 勿扰那句在摘完之后才拼：摘之前拼会把已经不成立的那条勿扰念进归因
     mute_text = (reason_text("mute_hit", lang, labels=lsep.join(mute_hit))
                  + _basis_suffix(mute_hit, mute_basis, lang))
@@ -4344,7 +4391,7 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
         for word, idx in attributed.items():
             if word not in detected:
                 continue
-            if any(targets[i]["in_region"] for i in idx if i < len(targets)):
+            if any(targets[i]["in_region"] for i in idx):
                 ev_in.append(word)
             else:
                 ev_out.append(word)

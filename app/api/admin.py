@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from . import _gate as gate
 from ._auth import reject_tenant_admin, require_feature, require_superadmin, tenant_of
-from common import admin_accounts, admin_sessions, code_stamp, models, retention, runtime, settings, task_db, task_repo, tenant_features, tenants
+from common import admin_accounts, admin_sessions, code_stamp, models, retention, selfcheck, runtime, settings, task_db, task_repo, tenant_features, tenants
 from common.result import fail_envelope, ok_envelope
 
 router = APIRouter()
@@ -183,10 +183,10 @@ def _presents_api_key(request) -> bool:
     只判「有没有过 verify」这一件事，不复制 :mod:`api._auth` 的完整策略：
     租户密钥在这道门本来就被明令拒绝，所以这里也只认全局那把。
     """
-    from common import settings as _settings
+    from common import settings
 
     raw = (request.headers.get("x-api-key") or request.query_params.get("api_key") or "")
-    expected = _settings.get_str("API_KEY")
+    expected = settings.get_str("API_KEY")
     return bool(raw) and bool(expected) and raw == expected
 
 
@@ -1346,6 +1346,9 @@ async def health() -> dict:
         # 「口令没设」，而屏幕上明明登得进去 —— 排查的人会被这句带偏。
         "passcode_set": bool(await admin_accounts.list_admins()),
         "callback_max_attempts": settings.get_int("CALLBACK_MAX_ATTEMPTS"),
+        # 行为层的账：区域约束这一帧到底核上没有（判据见 common/selfcheck.py）。
+        # 放在这里而不是另开一个接口：这一屏就是「排查时看一眼」，多一次请求就多一处会超时。
+        "region_attribution": await selfcheck.region_attribution(),
         # 入口在 Windows 上不开 reload，所以「改了 .py」不等于「服务在跑新代码」。
         # 指纹在这里出来，探针和排查的人一比就知道差的是哪一块（详见 common/code_stamp.py）。
         "code": code_stamp.loaded(),

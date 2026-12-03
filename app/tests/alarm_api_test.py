@@ -2206,7 +2206,7 @@ class RegionEventMarkerTest(_AlarmBase):
     REGIONS = [{"name": "店门口", "bbox": [0.0, 0.2, 0.5, 0.6]}]
 
     async def _push(self, events, targets, attr, with_regions=True, focus=None,
-                    rule_hits=None):
+                    rule_hits=None, tag=""):
         # 开关写成布尔而不是「传 None 表示不传」：第一版用 None 当哨兵，结果 None 又被
         # 当成「用默认区域」，那条本该验证「没配区域不多字段」的用例反而配上了区域。
         cfg = {"focus_events": focus if focus is not None else ["人员出现"]}
@@ -2217,7 +2217,9 @@ class RegionEventMarkerTest(_AlarmBase):
                                         **({"rule_hits": rule_hits} if rule_hits else {})))
         body = self.body_of(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img.invalid/x.jpg",
-            "event_id": "rgn-" + str(abs(hash((str(attr), with_regions, str(focus),
+            # tag 是给「同形状不同目标框」那几条留的：event_id 撞了会命中幂等，
+             # 第二条直接返回第一条的结果，测线看着像「判定没变」
+            "event_id": "rgn-" + tag + str(abs(hash((str(attr), with_regions, str(focus),
                                                str(rule_hits)))) % 9999),
             "captured_at": "2026-11-25T10:00:00+08:00",
             "config": cfg}))
@@ -2276,6 +2278,54 @@ class RegionEventMarkerTest(_AlarmBase):
         self.assertEqual(d["focus_hit"], ["人员出现"], "判不了不该压掉命中")
         self.assertTrue(d["suggest_alarm"])
         self.assertIsNone(d.get("region_check"), "没带几何块时那三格一概不出现")
+
+    async def test_the_selfcheck_row_counts_the_frames_that_never_verified(self) -> None:
+        """自检那一行读的就是这三个出口同一份正文：推三条，它要数出三种状态。
+
+        钉的是「静默退化终于有人喊」这件事：``unknown`` 单条不压命中是既定口径，
+        但没有汇总的话，模型连续给不出归属就等于约束悄悄没生效。
+        """
+        from common import selfcheck
+
+        inside = await self._push(
+            ["人员出现"], [{"label": "行人", "bbox": [0.1, 0.3, 0.2, 0.4], "confidence": 0.9}],
+            {"人员出现": [0]}, focus=[{"label": "人员出现", "regions": ["店门口"]}])
+        outside = await self._push(
+            ["人员出现"], [{"label": "行人", "bbox": [0.8, 0.1, 0.95, 0.3], "confidence": 0.9}],
+            {"人员出现": [0]}, tag="out-",
+            focus=[{"label": "人员出现", "regions": ["店门口"]}])
+        unknown = await self._push(
+            ["人员出现"], [{"label": "行人", "bbox": [0.8, 0.1, 0.95, 0.3], "confidence": 0.9}],
+            {}, tag="unk-",
+            focus=[{"label": "人员出现", "regions": ["店门口"]}])
+        self.assertEqual(inside["focus_hit"], ["人员出现"])
+        self.assertEqual(outside["focus_hit"], [])
+        self.assertEqual(unknown["focus_hit"], ["人员出现"])
+
+        stat = await selfcheck.region_attribution(limit=50)
+        self.assertEqual(stat["bound_rules"], 3, f"三条都该被数到：{stat}")
+        self.assertEqual((stat["inside"], stat["outside"], stat["unknown"]), (1, 1, 1))
+        self.assertEqual(stat["unknown_pct"], 33.3)
+        # 样本少于 10 条不报警：比例在这个量上没有意义
+        self.assertFalse(stat["warn"], "三条样本就报警，这一行天天红，等于没有")
+        self.assertFalse(stat["meaningful"])
+
+    def test_the_selfcheck_percentage_and_the_warning_line(self) -> None:
+        """百分比与报警线是纯函数：窗口、阈值、最小样本量三件事都在这一处判。"""
+        from common import selfcheck
+
+        few = selfcheck.summarize(["unknown"] * 2, rows_read=2, window_size=200, threshold=20)
+        self.assertEqual(few["unknown_pct"], 100.0)
+        self.assertFalse(few["warn"], "样本没到最小量就别报")
+        many = selfcheck.summarize(["unknown"] * 3 + ["inside"] * 7,
+                                   rows_read=10, window_size=200, threshold=20)
+        self.assertEqual(many["unknown_pct"], 30.0)
+        self.assertTrue(many["warn"])
+        self.assertTrue(many["meaningful"])
+        edge = selfcheck.summarize(["unknown"] * 2 + ["inside"] * 8,
+                                   rows_read=10, window_size=200, threshold=20)
+        self.assertEqual(edge["unknown_pct"], 20.0)
+        self.assertFalse(edge["warn"], "正好压线不算超线")
 
     async def test_a_global_writing_wins_over_a_bound_one_in_the_same_request(self) -> None:
         """入参清洗层不许把「全局那条」整条丢掉（12-03，与 rule_regions 同一条判据）。

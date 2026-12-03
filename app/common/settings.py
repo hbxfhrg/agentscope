@@ -188,6 +188,22 @@ SPEC: dict[str, dict[str, Any]] = {
         "desc": "一次登录在 flow_admin_sessions 里活多久。到期要重新输口令；"
                 "设置页「登录中的设备」能提前踢掉任意一台。",
     },
+    # --- 运维自检：那行「区域约束其实没核到」的账（判据见 common/selfcheck.py）---
+    "SELFCHECK_REGION_WINDOW": {
+        "label": "区域自检窗口", "group": "运维自检", "kind": "int", "default": 200,
+        "min": 10, "max": 5000, "unit": "条", "hot": True,
+        "desc": "配置自检那一行看最近多少条识别结果。看的是 match_rules 那一步的正文，"
+                "所以这个比例和宏视在回调/查询里看到的 rule_regions 是同一件事。",
+    },
+    "SELFCHECK_REGION_WARN_PCT": {
+        "label": "区域判不了报警线", "group": "运维自检", "kind": "int", "default": 20,
+        "min": 1, "max": 100, "unit": "%", "hot": True,
+        "desc": "窗口里 ``unknown``（这条命中没能对应到某个目标，因而区域约束这一帧没核上）"
+                "占比超过这个百分比就在自检页标出来。单条 unknown 不压命中是既定口径"
+                "（宁可多推一条让人看一眼），但攒成一片就等于这段时间约束没生效，"
+                "而每一条报文都合法、都不报错 —— 这一行就是让它喊出来。少于 10 条不报，"
+                "那个样本量算比例没意义。",
+    },
     # --- 限流：除登录之外全平台唯一的一道（判据与桶名见 api/_rate.py）-------
     "RATE_LIMIT_CONFIG_PER_MIN": {
         "label": "配置类每分钟上限", "group": "限流", "kind": "int", "default": 600,

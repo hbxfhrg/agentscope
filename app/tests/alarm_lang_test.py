@@ -138,7 +138,8 @@ class LangRulesTest(unittest.TestCase):
         # b1999d025091/4093 = 同日再加一句「第几个画面不是拒绝理由」——ECS 实测同一句
         #   「第2个画面有人就提醒」本机 clarify、ECS unsupported，整句被吞掉了
         # （与 alarm_prompts_test 的 intent.system 同一枚）
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "b1999d025091")
+        # 09fcef1e47b4/4223 = 12-02 晚：等值与唯一性从「拒」挪到「能设」，只有跨帧累计还拒
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "09fcef1e47b4")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")

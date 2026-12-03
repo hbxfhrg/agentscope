@@ -4743,6 +4743,19 @@ class CaveatNoteTest(_AlarmBase):
     否则客户看到 0.9 的把握就把「吸烟」当直接认出的事实推送了。
     """
 
+    async def test_an_exclusivity_rule_is_saved_and_warned_not_refused(self) -> None:
+        """「孩子一个人在客厅」这类要存得下，等值判不准由那句提示兜住。
+
+        12-02 晚他指出的：那是最常见的说法之一，而**存不存得下**与**要不要提醒**是两件事，
+        后者不归这次抽取。以前它落在「恰好等于某个数 = 拒」那一格里，整句被拦。
+        """
+        self.script_chat(_intent_json(focus_events=["儿童独自出现"]))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "孩子一个人在客厅提醒我", "session_id": "cav-solo"}))
+        self.assertNotEqual(data["status"], "unsupported", data.get("reply"))
+        self.assertEqual((data.get("config") or {}).get("focus_events"), ["儿童独自出现"])
+        self.assertIn("独自", data["note"], "存下来了，那句预期提示必须跟着出来")
+
     async def test_the_confirm_screen_says_it_before_the_customer_saves(self) -> None:
         """客户把推断类存成规则那一刻，确认屏的 note 就要说，不等第一次识别。"""
         self.script_chat(_intent_json(focus_events=["吸烟出现"]))

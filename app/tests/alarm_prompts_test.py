@@ -128,7 +128,11 @@ class PromptBaselineTest(_Clean):
         # 「第2个画面有人就提醒」本机回 clarify（note 说那半句没接上）、ECS 回
         # unsupported —— 同一句话两种结论，差的就是模型那一次有没有把整句判死。
         # 事件那半句本来是完整可设的，序号那一层由程序在 note 里说，不该由 unsupported 吞掉整句。
-        "intent.system": ("b1999d025091", 4093),
+        # 12-02 晚再改一句：等值与唯一性（「孩子一个人在客厅」「正好两只」）从「拒」挪到「能设」。
+        # 他指出的这条对：那是客户最常见的说法之一，而**存不存得下**和**要不要提醒**是两件事——
+        # 后者归识别与甲方规则引擎，不归这次抽取。判不准等值由名单那句提示兜住。
+        # 现在只有跨帧累计（「来了几辆车」「帮我统计」）还判做不到。→ 4093 字变 4223 字。
+        "intent.system": ("09fcef1e47b4", 4223),
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),
         "time.system": ("20ce388b723b", 205),
@@ -237,9 +241,13 @@ class PromptBaselineTest(_Clean):
         # 序号那一层由程序在 note 里说（ECS 实测过整句被吞成 unsupported）
         self.assertIn("第几个画面", intent)
         self.assertIn("不是拒绝理由", intent)
-        self.assertIn("恰好等于某个数", intent)
+        # 12-02 晚：等值与唯一性也从「拒」挪进「能设」，拒的只剩跨帧累计
+        self.assertIn("等值与唯一性也要能设", intent)
+        self.assertIn("存不存得下，和这次要不要提醒，是两件事", intent)
         joined = "；".join(ac.unsupported_notes())
-        self.assertIn("恰好等于某个数", joined)
+        self.assertIn("跨帧累计统计", joined)
+        self.assertNotIn("恰好等于某个数", joined,
+                         "等值改到能设那一侧了，留在拒的清单里等于两边说话")
         self.assertNotIn("超过3个人", joined, "「至少 N 个」不再整族拒；这句留在清单里等于两边说话")
         # 识别侧那份判据：个数由代码数，模型只负责标类别与给 count
         self.assertIn("个数不由你数", perceive)

@@ -4129,7 +4129,8 @@ def _event_blocks(word: str, attributed: dict, targets: list[dict]) -> list[str]
 
 
 def _restrict_hits_by_regions(hit: list[str], scope: dict[str, list[str]],
-                              attributed: dict, targets: list[dict]
+                              attributed: dict, targets: list[dict],
+                              basis: dict[str, str] | None = None,
                               ) -> tuple[list[str], dict[str, str]]:
     """按规则的区域归属收一遍命中，并给出每条规则的三态。
 
@@ -4137,6 +4138,11 @@ def _restrict_hits_by_regions(hit: list[str], scope: dict[str, list[str]],
     目标但全不在指定块里、``unknown`` 是我们没能把这条事件对应到某个目标上。
     **只有 ``outside`` 会把命中摘掉**；``unknown`` 原样留着 —— 宁可多推一条让人看一眼，
     不能少推一条出事后查不出原因。没配归属的规则不参与这一刀，行为与今天逐字一致。
+
+    ``basis`` 是「你写的那条 → 画面报的那个词」（11-24 起命中按语义判，两个词经常不一样）。
+    查归属必须拿**画面那个词**去查：``event_targets`` 的键是模型自己报的事件写法，
+    用客户原话去查永远查不到 → 每条绑了块的规则都被当成「判不了」留着，
+    于是「店门口」这类约束在客户换了说法时静默失效（12-03 客户在编排台上照出来的）。
     """
     status: dict[str, str] = {}
     kept: list[str] = []
@@ -4145,7 +4151,7 @@ def _restrict_hits_by_regions(hit: list[str], scope: dict[str, list[str]],
         if not regs:
             kept.append(word)
             continue
-        blocks = _event_blocks(word, attributed, targets)
+        blocks = _event_blocks((basis or {}).get(word) or word, attributed, targets)
         if blocks is None:
             status[word] = "unknown"
             kept.append(word)
@@ -4221,9 +4227,9 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
             one["in_region_names"] = hit
     attributed = perception.get("event_targets") or {}
     focus_hit, focus_region_status = _restrict_hits_by_regions(
-        focus_hit, focus_scope, attributed, targets)
+        focus_hit, focus_scope, attributed, targets, focus_basis)
     mute_hit, mute_region_status = _restrict_hits_by_regions(
-        mute_hit, mute_scope, attributed, targets)
+        mute_hit, mute_scope, attributed, targets, mute_basis)
     # 勿扰那句在摘完之后才拼：摘之前拼会把已经不成立的那条勿扰念进归因
     mute_text = (reason_text("mute_hit", lang, labels=lsep.join(mute_hit))
                  + _basis_suffix(mute_hit, mute_basis, lang))

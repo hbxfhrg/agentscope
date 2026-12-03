@@ -2205,17 +2205,20 @@ class RegionEventMarkerTest(_AlarmBase):
 
     REGIONS = [{"name": "店门口", "bbox": [0.0, 0.2, 0.5, 0.6]}]
 
-    async def _push(self, events, targets, attr, with_regions=True, focus=None):
+    async def _push(self, events, targets, attr, with_regions=True, focus=None,
+                    rule_hits=None):
         # 开关写成布尔而不是「传 None 表示不传」：第一版用 None 当哨兵，结果 None 又被
         # 当成「用默认区域」，那条本该验证「没配区域不多字段」的用例反而配上了区域。
         cfg = {"focus_events": focus if focus is not None else ["人员出现"]}
         if with_regions:
             cfg["regions"] = self.REGIONS
         self.script_vl(_perception_json(detected_events=events, targets=targets,
-                                        **({"event_targets": attr} if attr is not None else {})))
+                                        **({"event_targets": attr} if attr is not None else {}),
+                                        **({"rule_hits": rule_hits} if rule_hits else {})))
         body = self.body_of(await self.client.post("/api/ai/recognize", json={
             "image_url": "http://img.invalid/x.jpg",
-            "event_id": "rgn-" + str(abs(hash((str(attr), with_regions))) % 9999),
+            "event_id": "rgn-" + str(abs(hash((str(attr), with_regions, str(focus),
+                                               str(rule_hits)))) % 9999),
             "captured_at": "2026-11-25T10:00:00+08:00",
             "config": cfg}))
         self.assertTrue(body["ok"], body.get("error"))
@@ -2273,6 +2276,25 @@ class RegionEventMarkerTest(_AlarmBase):
         self.assertEqual(d["focus_hit"], ["人员出现"], "判不了不该压掉命中")
         self.assertTrue(d["suggest_alarm"])
         self.assertIsNone(d.get("region_check"), "没带几何块时那三格一概不出现")
+
+    async def test_the_region_gate_follows_the_semantic_basis_not_the_wording(self) -> None:
+        """客户写「人员经过」、画面报「人员出现」时，区域那一刀查的是**画面那个词**。
+
+        ``event_targets`` 的键是模型自己报的事件写法；拿客户原话去查永远查不到，于是每条
+        绑了块的规则都被判成「判不了」而留着 —— 屏上就是「我明明限定在店门口了，人行道
+        上的人照样报」。12-03 客户在编排台上照出来的正是这一条（比顺序那个更隐蔽）。
+        """
+        d = await self._push(
+            ["人员出现"],
+            [{"label": "行人", "bbox": [0.8, 0.1, 0.95, 0.3], "confidence": 0.9}],
+            {"人员出现": [0]},
+            focus=[{"label": "人员经过", "regions": ["店门口"]}],
+            rule_hits=[{"rule": "人员经过", "kind": "focus", "hit": True,
+                        "basis": "人员出现"}])
+        self.assertEqual(d["focus_hit"], [], "换了说法就不压了？归属查的是画面那个词")
+        self.assertFalse(d["suggest_alarm"], "命中摘空了，建议位必须跟着翻")
+        self.assertIn("不计入", d["business_reason"])
+        self.assertEqual(d["region_check"]["rule_regions"]["focus"], {"人员经过": "outside"})
 
     async def test_unattributed_event_is_never_reported_as_outside(self) -> None:
         """模型没给归属的那条：两个列表都不出现 = 判不了，不许写成「区域外」。

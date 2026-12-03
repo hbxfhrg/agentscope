@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI 值守 · 接口文档（2026-12-01 版）</title>
+<title>AI 值守 · 接口文档（2026-12-03 版）</title>
 <style>
   :root{--ink:#12181c;--ink3:#5c6b73;--line:#dfe5e3;--teal:#0f766e;--teal-soft:#e6f4f2;
         --amber:#b45309;--amber-soft:#fdf3e3;--card:#f7faf9;--bad:#b02a37;--bad-soft:#fdf0f1;}
@@ -41,7 +41,7 @@
 <body><div class="wrap">
 
 <h1>AI 值守 · 接口文档</h1>
-<p class="sub">2026-12-01 版（12-02 增量：未登记语种的换语言提示进接口一的 <code>data.note</code>、四条已定案收口、成本与配额表换成在跑型号；同日再加三条——「超过 N 个」这类数量需求改为可设并按可见个数判、入参错误那句跟着 <code>lang</code> 走、一条规则超 20 项从静默截断改成当场 400；<b>12-03 增量</b>：加按家限流（§8.1，新增 <code>RATE_LIMITED</code>，仍不出 429）、原文是欠费/额度那一路不再自动重投（§8，码不变）、回调投递加抢占（§7.5 投递状态多一个 <code>sending</code>）、对客文字统一成一个方向：<code>xxx</code> 恒中文底稿、<code>xxx_display</code> 恒这一屏读的那一版（§2.8、§5.7；不带 <code>lang</code> 时老报文逐字节不变）、外语句子也能触发时段取反/代称默认窗/问句只答不存/格序说明/推断类提示这五道兜底（判据交给模型按意思判，钟点与补集仍由代码算），代码口径 <code>5040cd67feaf</code>（本机与宏视测试 ECS 都是这一枚，H5 标记 <code>2026-12-01 R29</code>）。本版整合同此前四份材料，并改掉两处口径：回包不再附排障编号，坐标只保留 <code>0~1</code> 一种尺度。<b>此前那几份（11-24《两个接口现在怎么对接》、《接口与回调格式核对》、11-23 能力边界答复）只作留档，口径一律以本件为准</b>。<b>本文所有报文都是从测试 ECS 现打的原文</b>，未手写、未改键名。</p>
+<p class="sub">2026-12-03 版，代码口径 <code>5040cd67feaf</code>（本机与宏视测试 ECS 三处一致，H5 标记 <code>2026-12-01 R29</code>）。相对 11-24 那份的改动分三批：<b>12-02</b>——换语言提示进接口一的 <code>data.note</code>、「超过 N 个」这类数量需求可设并按可见个数判、入参错误那句跟着 <code>lang</code> 走、一条规则超 20 项从静默截断改成当场 400；<b>12-03 上午</b>——按家限流（§8.1，新增 <code>RATE_LIMITED</code>，仍不出 429）、欠费与额度那一类不再自动重投（§8 码不变）、回调投递加抢占（§7.5 状态多一个 <code>sending</code>）；<b>12-03 下午</b>——对客文字统一成一个方向（主格中文底稿、<code>xxx_display</code> 是这一屏读的那一版，§2.8 与 §5.7；不带 <code>lang</code> 时老报文逐字节不变），外语句子也能触发时段取反、代称默认窗、问句只答不存、格序说明、推断类提示这五道兜底。此前四份材料，并改掉两处口径：回包不再附排障编号，坐标只保留 <code>0~1</code> 一种尺度。<b>此前那几份（11-24《两个接口现在怎么对接》、《接口与回调格式核对》、11-23 能力边界答复）只作留档，口径一律以本件为准</b>。<b>本文所有报文都是从测试 ECS 现打的原文</b>，未手写、未改键名。</p>
 
 <div class="toc">
   <div><a href="#s0">0 一共这些口（19+1）</a></div>
@@ -337,13 +337,13 @@
 </ul>
 
 <h3>2.8 外语屏</h3>
-<p>传 <code>lang</code>（如 <code>en</code>、<code>ja</code>、<code>ar</code>、<code>th</code>），<b>整屏都跟着这一门语言</b>：给客户看的话、反问句与候选、确认句、保存回执、做不到的解释。语言码用常见写法即可，最长 8 字符。写法分三种情况，<b>都不会报错、也不会出半句中文半句英文</b>：</p>
+<p>传 <code>lang</code>（如 <code>en</code>、<code>ja</code>、<code>ar</code>、<code>th</code>），<b>这一屏给人看的文字都用这一门语言</b>：给客户看的话、反问句与候选、确认句、保存回执、做不到的解释 —— 它们落在带 <code>_display</code> 的那几格里（主格是中文底稿，见下面 §2.8 末段那条形状）。语言码用常见写法即可，最长 8 字符。写法分三种情况，<b>都不会报错、也不会出半句中文半句英文</b>：</p>
 <ul>
   <li><b>表内 24 码 + 常见别名</b>（<code>zh</code>/<code>zh-cn</code>→<code>cn</code>、<code>it</code>→<code>ita</code>、<code>da</code>→<code>kd</code> 等）：按那门语言出，回包形状不变、<b>不带额外提示</b>。</li>
   <li><b>表外但形状像语言码</b>（<code>hi</code>、<code>sw</code>、<code>my</code>、<code>yue</code>）：照样按那一门交给模型出（认不出时模型自己回英文），<b>同时在 <code>data.note</code> 里追加一句「这门语言还没正式上线、上面几句是机器改写的，建议在语言设置里换成已支持的语言」</b>——12-02 按你们清单「四.4」加的，这句也跟着整屏一起改写，不新增字段。<code>data.lang</code> 回的是我们实际按哪门出的那个码（这里就是 <code>hi</code>/<code>sw</code>），你们照抄即可。</li>
   <li><b>畸形写法</b>（带空格、带指令味的串）：按 <code>cn</code> 出，也不带这句提示——那是 24 万条老报文的现状形状。</li>
 </ul>
-<p>三种情况是设计好的中英混排，不是漏翻（已按你们 11-27 的批注逐条收口）：</p>
+<p>下面这几处<b>按设计保留中文</b>，不是漏翻（已按你们 11-27 的批注逐条收口）——界面读 <code>_display</code> 时看不到它们：</p>
 <ul>
   <li><b>候选按钮的存储值不变</b>：<code>clarify.options</code> 仍是规范值（如时段 <code>全天（每天24小时）</code>），显示用的译文在 <code>clarify.options_display</code>，<b>两栏一一对应</b>。<code>options_display</code> 为空数组 = 这一档语言的候选和存值一致（中文屏就是这个形状，见 §2.4 ①）。</li>
   <li><b>你们存进去的自造名原样回显</b>：区域块名、客户自定义的事件标签是我们没见过的名字，按客户说法原样回显（英文屏里的「仓库门口」不会被翻成 <code>warehouse entrance</code>）。<b>要整屏干净，建议你们在 H5 上让客户按当前语言填块名。</b></li>
@@ -371,12 +371,11 @@
 <p class="legend">这一屏三组句子都是同一形状：<b>主格中文、<code>_display</code> 是英文</b>；<code>options</code> 仍是回传键（不翻译），显示读 <code>options_display</code>。<code>config</code> 里的取值一格没动。带 <code>lang=th</code> 时 <code>_display</code> 那几格会被整屏改写一次成泰文（12-03 现打：13.8 秒那一屏，<code>reply_display</code> 是「คุณต้องการกำหนดช่วงเวลา…」），<b>主格仍是这句中文</b>。</p>
 
 <p>外语屏要显示给客户的规范词（场景名、事件清单词）在回包多一个 <code>display</code> 分组（逐字段，<b>原字段仍是规范值，照常存和回传</b>）：</p>
-<pre class="json">// lang=en，客户说「店铺门口有人出现提醒我」，图上已圈三块（块名是中文自造名）
-"config": { …规范值原样，focus_events: [{"label": "人员出现", "regions": ["店铺门口"]}] … },
-"clarify": {"question": "Do you want a specific time window? Pick one of the options below, or answer in one sentence.",
-            "options": ["全天（每天24小时）", "晚上10点到早上8点"],
-            "options_display": ["All day (24 hours)", "10 PM to 8 AM"]},
-"display": {"scene": "Shop / Store", "focus_events": ["Person detected"]}</pre>
+<pre class="json">// lang=en，客户说「店铺门口有人出现提醒我」，图上已圈三块（块名是客户自己起的中文名）
+"display": {"scene": "Shop / Store", "focus_events": ["Person detected"]}
+"config": {"focus_events": [{"label": "人员出现", "regions": ["店铺门口"]}], "scene": "商铺/门店"}
+// 上面是节选：config 的其余键（mute_events / mute_abstract / time_range / region / regions）
+// 照 §2.5 那份原样带着，取值一个都不翻</pre>
 <p class="legend">这是同一段对话的真回包：客户用英文说，事件仍落规范值「人员出现」并绑到中文块名那一块，反问句与候选显示值出英文。<code>display</code> 里只出这次有值的字段，所以「店铺门口」这个自造名不在 <code>display</code> 里——它原样在 <code>config</code> 里回显。整屏已实测：中、英、日、韩、俄、阿拉伯、法、西、德、葡（24 个客户场景 × 10 屏，按客户话术口径达标率 96.2%）。识别接口侧的语言口径见 §5.7。</p>
 
 <h3>2.9 保存由你们收口</h3>
@@ -612,7 +611,7 @@
     <tr><td>回显（照搬你们传的）</td><td><span class="k">event_id</span> <span class="k">device_id</span> <span class="k">captured_at</span></td><td>不做校验，传什么回什么；没传就不出这格。</td></tr>
     <tr><td><b>事实</b>（看到了什么）</td><td><span class="k">detected_events</span> <span class="k">targets</span> <span class="k">has_valuable_target</span> <span class="k">scene</span> <span class="k">standard_events</span> <span class="k">custom_events</span> <span class="k">watch_targets</span></td><td>这组<b>不受任何规则/时段/区域过滤</b>。画面里有什么就发什么。<b>你们要按自己的规则筛，就读这一组</b>。</td></tr>
     <tr><td>判定（我方规则集算出来的结论）</td><td><span class="k">focus_hit</span> <span class="k">mute_hit</span> <span class="k">in_region</span> <span class="k">events_in_region</span> <span class="k">events_outside_region</span> <span class="k">region_check</span> <span class="k">time_in_range</span> <span class="k">suggest_alarm</span></td><td>按本次请求带的 <code>config</code> 算。<b>只当参考</b>。</td></tr>
-    <tr><td>证据</td><td><span class="k">summary</span> <span class="k">rationale</span> <span class="k">business_reason</span> <span class="k">model</span> <span class="k">usage</span> <span class="k">elapsed_ms</span></td><td>复核、排障、记账用；<code>business_reason</code> 可直接当推送文案的「判定依据」。</td></tr>
+    <tr><td>证据</td><td><span class="k">summary</span> <span class="k">rationale</span> <span class="k">business_reason</span> <span class="k">model</span> <span class="k">usage</span> <span class="k">elapsed_ms</span></td><td>复核、排障、记账用；<code>business_reason</code> 是那句判定依据的中文底稿，推送里要显示的是 <code>business_reason_display</code>（取不到用主格，§2.8）。</td></tr>
     <tr><td>排队三格</td><td><span class="k">queue_pending</span> <span class="k">queue_running</span> <span class="k">throttle</span></td><td>拥塞信号，不是失败（§10）。</td></tr>
   </tbody>
 </table>
@@ -713,11 +712,12 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
 <h3>5.7 识别结果的语言</h3>
 <p><code>lang</code> 收你们系统里那 <b>24 个码</b>（<code>cn</code>、<code>cht</code>、<code>en</code>、<code>ja</code>、<code>ko</code>、<code>de</code>、<code>fr</code>、<code>ita</code>、<code>es</code>、<code>pt</code>、<code>ru</code>、<code>ar</code>、<code>th</code>、<code>vi</code>、<code>fa</code>、<code>tr</code>、<code>hu</code>、<code>ro</code>、<code>id</code>、<code>cs</code>、<code>sk</code>、<code>uk</code>、<code>pl</code>、<code>kd</code>），另接受常见别名（<code>zh</code>/<code>zh-cn</code>→<code>cn</code>、<code>zh-tw</code>/<code>zh-hant</code>→<code>cht</code>、<code>it</code>→<code>ita</code>、<code>in</code>→<code>id</code>、<code>pt-br</code>→<code>pt</code>、<code>es-mx</code>→<code>es</code>、<code>da</code>→<code>kd</code>）。<b>不传、或写法畸形（带空格、带指令味）= 按中文走</b>，不会因为一个文案参数把整条识别判成入参错误。<b>表外但形状像语言码的（<code>hi</code>、<code>sw</code>、<code>yue</code>）照收，按那一门出</b>，认不出时模型回英文——和接口一同一张码表、同一条判据。<b>接口二故意不带接口一那句「这门语言还没正式上线，建议换语言」</b>：这一口的读者是你们的服务器，画面里没有人可以去换语言，加了只是你们日志里的噪声（§2.8）。</p>
 <ul>
-  <li><b>带 <code>lang</code> 时，给人看的字都用那一门语言</b>：<code>summary</code>、<code>rationale</code>、<code>business_reason</code>、<code>custom_events</code>（模型自拟的细节写法，跟着语言出）、<code>targets[].label</code>（目标描述，如 <code>Woman in plaid shirt</code>），以及<b>非规范层的事件标签</b>。</li>
+  <li><b>带 <code>lang</code> 时，模型写的画面结论用那一门语言</b>：<code>summary</code>、<code>rationale</code>、程序给的两句里 <code>business_reason_display</code> 是这一屏的语言（主格恒中文底稿，见下条）、<code>custom_events</code>（模型自拟的细节写法，跟着语言出）、<code>targets[].label</code>（目标描述，如 <code>Woman in plaid shirt</code>），以及<b>非规范层的事件标签</b>。</li>
   <li><b>永远不动</b>：<code>code</code>、坐标、时刻、<b>规范层四个事件词</b>（人员出现 / 车辆出现 / 宠物出现 / 包裹出现仍是中文原词）、场景码值、<code>base_code</code>。存和回传照中文规范值，界面要显示那一门语言时读多出来的 <code>display</code> 分组（逐字段）。</li>
   <li><b>判定依据给两版</b>（12-03 统一方向，见 §2.8）：<code>business_reason</code> = 中文底稿，<code>business_reason_display</code> = 这一屏读的那一版，<b>只在非中文系时出现</b>；不带 <code>lang</code>、<code>cn</code>、<code>cht</code> 时那一格不出现，主格就是你们今天读到的中文。推送文案直接渲染 <code>business_reason_display</code>（取不到用主格）。<code>summary</code> / <code>rationale</code> 是模型按那一门语言直接写的画面结论，<b>只有单版</b>——中文那份从来没被生成过，硬造一句等于替模型重写答案。</li>
 </ul>
-<pre class="json">// lang=en 的原文（节选）：细节层与描述出英文，规范层四词与 base_code 仍是中文/英文码
+<pre class="json">// 11-25 的原文（节选，当时主格就是屏语言）：细节层与描述出英文，规范层四词与 base_code 仍是中文/英文码。
+// 12-03 起这句改成长下面那段的样子（主格中文底稿 + business_reason_display 给这一屏），本段只留作取值口径的实例
 "data": {
   "detected_events": ["人员出现", "宠物出现", "Person sitting on beach", "Dog shaking hands"],
   "targets": [ {"base": "人", "label": "Woman in plaid shirt", "base_code": "Person",
@@ -1183,7 +1183,7 @@ X-Task-Signature = hex( HMAC-SHA256( 共享密钥, 待签字符串 ) )</pre>
     <tr><td><span class="k">message</span></td><td>入参</td><td>用户这句话，文本，1~200 字</td><td>必填</td></tr>
     <tr><td><span class="k">session_id</span> / <span class="k">current</span> / <span class="k">action</span> / <span class="k">wait_secs</span> / <span class="k">lang</span></td><td>入参</td><td>见 §2.1</td><td>可空</td></tr>
     <tr><td><span class="k">status</span></td><td>出参</td><td><code>clarify</code> / <code>pending_confirm</code> / <code>saved</code> / <code>unsupported</code> / <code>running</code></td><td>恒在</td></tr>
-    <tr><td><span class="k">reply</span></td><td>出参</td><td>显示给客户的那一句（跟随 <code>lang</code>）</td><td>恒在</td></tr>
+    <tr><td><span class="k">reply</span></td><td>出参</td><td>给人看的那一句的<b>中文底稿</b>；这一屏读的那一版在 <code>reply_display</code>（§2.8）。例外：「做不到」那一屏这句出自模型，只有单版</td><td>恒在</td></tr>
     <tr><td><span class="k">config</span></td><td>出参</td><td>合并完的最新规则（§2.5）</td><td>恒在</td></tr>
     <tr><td><span class="k">clarify</span></td><td>出参</td><td><code>{question, options, options_display}</code>，反问那一屏</td><td>非 <code>clarify</code> 态为 <code>null</code></td></tr>
     <tr><td><span class="k">confirm_text</span></td><td>出参</td><td>「你希望设置为：…」那一句</td><td>未到确认屏为 <code>null</code></td></tr>
@@ -1212,7 +1212,7 @@ X-Task-Signature = hex( HMAC-SHA256( 共享密钥, 待签字符串 ) )</pre>
     <tr><td><span class="k">in_region</span> / <span class="k">events_in_region</span> / <span class="k">events_outside_region</span> / <span class="k">region_check</span></td><td>出</td><td>区域账目（§5.3）</td><td><b>只在带了 <code>config.regions</code> 时出现</b></td></tr>
     <tr><td><span class="k">watch_targets</span></td><td>出</td><td>按点名词分组的目标（§5.4）</td><td>没填 <code>watch_objects</code> 就不出</td></tr>
     <tr><td><span class="k">focus_hit</span> / <span class="k">mute_hit</span></td><td>出</td><td>命中你们配的哪几条（存的是<b>你们那条原话</b>）</td><td>恒在（空数组=没中）</td></tr>
-    <tr><td><span class="k">has_valuable_target</span> / <span class="k">scene</span> / <span class="k">summary</span> / <span class="k">rationale</span> / <span class="k">business_reason</span></td><td>出</td><td>空场标记 / 场景 / 画面原话 / 事实依据 / 判定依据（<b>可直接当推送文案</b>）</td><td>恒在</td></tr>
+    <tr><td><span class="k">has_valuable_target</span> / <span class="k">scene</span> / <span class="k">summary</span> / <span class="k">rationale</span> / <span class="k">business_reason</span></td><td>出</td><td>空场标记 / 场景 / 画面原话 / 事实依据 / 判定依据的中文底稿（<b>推送文案读 <code>business_reason_display</code></b>）</td><td>恒在</td></tr>
     <tr><td><span class="k">business_reason_display</span></td><td>出</td><td><code>business_reason</code> 这一屏读的那一版（主格恒中文底稿；<code>summary</code> / <code>rationale</code> 由模型按这一屏写，只有单版）</td><td><b>只在非中文系出现</b>（§2.8、§5.7 末条）</td></tr>
     <tr><td><span class="k">time_in_range</span></td><td>出</td><td><b>三态</b> <code>true</code>/<code>false</code>/<code>null</code>（§5.6）</td><td>没配时段或写法不合约定 = <code>null</code></td></tr>
     <tr><td><span class="k">suggest_alarm</span></td><td>出</td><td>我方建议（判据见 §5.6）</td><td>恒在；<b>最终推不推由你们判</b></td></tr>
@@ -1323,7 +1323,7 @@ X-Task-Signature = hex( HMAC-SHA256( 共享密钥, 待签字符串 ) )</pre>
     <tr><td>12</td><td>回调验签</td><td>用 §12 那个函数验 §7.4 那段原文，算出的十六进制与它头里的 <code>X-Task-Signature</code> 逐字相同。对不上先查是不是把 body 反序列化后重新序列化过（§7.3）。</td></tr>
     <tr><td>13</td><td>查询口</td><td>按 <code>event_id</code> 查回完整结果（§6.1，<code>data</code> 六个键）；查一个没推过的键 → <b>HTTP 200</b> + <code>ok:false</code> + <code>NOT_FOUND</code>，<b>不是 404</b>（§4.8）。</td></tr>
     <tr><td>14</td><td>重推与重算</td><td>同一个 <code>event_id</code> 连推两次 → 回同一个 <code>task_id</code>、0.1 秒返回第一次那份、<code>usage</code> 只记一次。<b>换新 <code>event_id</code>（如加 <code>:r2</code>）才真的重跑</b>，换档请用新键（§4.1、§4.6）。</td></tr>
-    <tr><td>15</td><td>外语屏</td><td><code>lang=en</code> 时整屏句子是英文，但 <code>clarify.options</code> 的存值与 <code>config</code> 仍是规范值（显示读 <code>options_display</code> / <code>display</code>，§2.8、§5.7）。<b>入参没写对那一句（HTTP 400）也跟 <code>lang</code> 走</b>（12-02 起，§3.1）；我们没登记语种时见 §2.8 那句提示。</td></tr>
+    <tr><td>15</td><td>外语屏</td><td><code>lang=en</code> 时<b>带 <code>_display</code> 的那几格是英文</b>、主格是中文底稿（§2.8）；<code>clarify.options</code> 的存值与 <code>config</code> 仍是规范值（显示读 <code>options_display</code> / <code>display</code>，§5.7）。<b>入参没写对那一句（HTTP 400）也跟 <code>lang</code> 走</b>（12-02 起，§3.1）；我们没登记语种时见 §2.8 那句提示。</td></tr>
     <tr><td>16</td><td>探活</td><td><code>GET /healthz</code> → <code>{"status":"ok"}</code>，不需要钥匙。这台没有 <code>/docs</code> 也没有 <code>/openapi.json</code>，别拿它们当就绪探针（§1）。</td></tr>
     <tr><td>17</td><td>上传与取回</td><td><code>POST /api/upload</code>（multipart，字段名 <code>file</code>）→ <code>data.file_id</code> 是 32 位十六进制；拿它 <code>GET /api/upload/{file_id}</code> 回的是图片字节本身（<code>image/jpeg</code> + <code>no-store</code>）。后缀不合或超 8 MiB → <code>HTTP 400</code>；id 不是 32 位十六进制 → <code>INVALID_FILE_ID</code>（§6.14、§6.15）。</td></tr>
     <tr><td>18</td><td>候选检测区域</td><td><code>POST /api/ai/regions</code> 带 <code>{"file_id":…}</code> → <code>data.regions</code> 若干块，每块 <code>{"name","bbox"}</code>、bbox 仍是 0~1。<b>这一口同步、实测 26 秒</b>，页面侧放在客户点「识别候选区域」那一下，别在切图时自动打（§6.16）。</td></tr>
@@ -1568,20 +1568,31 @@ type IntentReq struct {
 }
 
 type Clarify struct {
-	Question       string   `json:"question"`
+	Question        string   `json:"question"`        // 中文底稿
+	QuestionDisplay string   `json:"question_display"` // 这一屏读的那一版，空则用 Question
 	Options        []string `json:"options"`         // 回传用（规范值）
 	OptionsDisplay []string `json:"options_display"` // 界面显示用，与 Options 一一对应，可能整格省略
+}
+
+// shown：对客文字的统一取法（§2.8）——有 _display 就用它，没有就用主格（中文底稿）。
+// 不带 lang 的调用里 _display 这格根本不存在，所以这一句对中文流量同样是对的。
+func shown(display, base string) string {
+	if display != "" {
+		return display
+	}
+	return base
 }
 
 type IntentData struct {
 	SessionID string `json:"session_id"`
 	TaskID    string `json:"task_id"`
 	Status    string `json:"status"` // clarify / pending_confirm / saved / unsupported / running
-	Reply     string `json:"reply"`
+	Reply        string `json:"reply"`          // 给人看的那句（中文底稿）
+	ReplyDisplay string `json:"reply_display"` // 这一屏读的那一版，空则用 Reply
 	Config    AlarmConfig `json:"config"`
 	Clarify   *Clarify    `json:"clarify"`
 	Confirm   string      `json:"confirm_text"` // pending_confirm 那一屏要显示的句子，别自己拼
-	Display   *struct {
+	ConfirmDisplay string `json:"confirm_text_display"` // 要显示的那一版，空则用 Confirm	Display   *struct {
 		Scene        string   `json:"scene"`
 		FocusEvents  []string `json:"focus_events"`
 		MuteEvents   []string `json:"mute_events"`
@@ -1698,7 +1709,8 @@ type RecognizeData struct {
 
 	Summary        string `json:"summary"`
 	Rationale      string `json:"rationale"`       // 判据：模型为什么这么判
-	BusinessReason string `json:"business_reason"` // 给人看的那句结论
+	BusinessReason string `json:"business_reason"`         // 中文底稿
+	BusinessReasonDisplay string `json:"business_reason_display"` // 这一屏读的那一版，空则用上一格
 	TimeInRange    *bool  `json:"time_in_range"`   // 三态：没配时段 = null
 	SuggestAlarm   bool   `json:"suggest_alarm"`   // 建议值，推不推最终由你们判
 
@@ -1797,8 +1809,8 @@ func handleCallback(w http.ResponseWriter, r *http.Request) {
 	case cb.Status == "succeeded" &amp;&amp; cb.Result != nil:
 		r0 := cb.Result
 		log.Printf("回调 %s device=%s suggest_alarm=%v 命中=%v 事实=%v 依据=%s",
-			r0.EventID, r0.DeviceID, r0.SuggestAlarm, r0.FocusHit, r0.DetectedEvents, r0.BusinessReason)
-		// TODO: 走你们自己的规则与推送；换算成你们那张图的像素：
+			r0.EventID, r0.DeviceID, r0.SuggestAlarm, r0.FocusHit, r0.DetectedEvents, shown(r0.BusinessReasonDisplay, r0.BusinessReason))
+		// 下面这段是你们的业务：拿 pixel_bbox 画框、按 standard_events 求交集后推送。
 		for _, t := range r0.Targets {
 			if len(t.PixelBBox) == 4 {
 				_ = float64(t.PixelBBox[0]) / float64(r0.ImageWidth) // 再乘你们的显示宽度
@@ -2002,6 +2014,7 @@ func post2Confirm(sessionID string, cfg *AlarmConfig) (*IntentData, string, erro
     <tr><td>异步回执</td><td>给 <code>callback_url</code> 就<b>强制异步</b>（此时 <code>wait_secs</code> 忽略、这条连接里没有结果）；状态码是 <b>200 不是 202</b>。<b>两份回执键集不同</b>：立即回执 9 格（含 <code>event_id</code> / <code>accepted_at</code> / <code>result_url</code>），同步等到超时那份 7 格（含 <code>message</code>、<b>不含</b> <code>event_id</code> / <code>result_url</code>）；两份都<b>不带 <code>usage</code></b>（§4.3 有两条原文）。</td><td>用 <code>data.async</code> 判回执、别用状态码；回执解析里去掉 <code>usage</code>；<code>event_id</code> 在超时那份取不到，请自己留住推送时用的那个值。</td></tr>
     <tr><td>幂等</td><td>同 <code>event_id</code> 重推只回第一次那条（<b>已失败的也一样</b>，0.1 秒返回原错），<b>重推不是重算</b>；要重跑请换新键（§4.1、§4.6）。</td><td>重试 / 换档 / 改规则再看一次这三处，都要<b>换一个新 <code>event_id</code></b>（如加 <code>:r2</code>）。回调没到改用 §6.1 的查询口补查。</td></tr>
     <tr><td>规则的形状</td><td><code>focus_events</code> / <code>mute_events</code> 的每一项<b>既收裸字符串、也收 <code>{"label":…,"regions":[块名]}</code></b>（这一条只在指定块里算命中，§2.6）。Go 标准库解 union 会把裸字符串拆成逐字符，§12 给了自定义解法。</td><td>规则结构体按两型兼容写；回传时整份带上。</td></tr>
+    <tr><td>对客文字的两版</td><td>程序写的那几句改成<b>一个方向</b>：主格（<code>reply</code> / <code>confirm_text</code> / <code>note</code> / <code>clarify.question</code> / <code>alternatives.note</code> / <code>business_reason</code>）<b>恒中文底稿</b>，这一屏读的那一版在对应的 <code>_display</code> 格；不带 <code>lang</code> 或传中文系时这些格不出现（§2.8、§5.7）。「做不到」那一屏的 <code>reply</code> 与 <code>summary</code> / <code>rationale</code> 由模型按这一屏写，只有单版。</td><td>界面渲染与推送文案改成「读 <code>xxx_display</code>，取不到用 <code>xxx</code>」。<b>只这样改一处判据，不要按主格的语言写死分支。</b></td></tr>
     <tr><td>限流</td><td>12-03 加了<b>按家</b>频率闸门：接口二 <b>12000 次/分</b>、接口一 + 候选区域 + 传图共用 <b>600 次/分</b>（60 秒滑动窗口，阈值我方可热改）。超了回 <b>HTTP 200 + <code>ok:false</code> + <code>code:"RATE_LIMITED"</code></b>，<code>data.retry_after</code> 是还要等几秒——<b>仍然没有 429 状态码</b>。正常的你们撞不到：峰值 QPS 150 在阈值之下。</td><td>按 <code>code</code> 分支时把这一格并进「退避后重推」那一类（读 <code>retry_after</code>）；<b>别把它算进供应商故障告警</b>。拥塞照旧看 <code>throttle:true</code> + <code>queue_pending</code>（§8.1、§10.2）。</td></tr>
     <tr><td>探活</td><td><code>/api/whoami</code> 已下线（不在放行名单里，回 404）。就绪探针用 <code>GET /healthz</code> → <code>{"status":"ok"}</code>，不需要钥匙；这台也没有 <code>/docs</code> / <code>/openapi.json</code>（§1）。</td><td>探针地址换掉。</td></tr>
   </tbody>

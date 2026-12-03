@@ -32,11 +32,16 @@ class FlowSuspend(Exception):
     人工决策注入 ``ctx["__decision__"]`` 供挂起步骤读取。
     """
 
-    def __init__(self, reason: str = "", options: list | None = None):
+    def __init__(self, reason: str = "", options: list | None = None,
+                 zh: str = ""):
         super().__init__(reason)
         self.reason = reason
         # 可选的候选回答（如澄清问题的快捷选项），随 suspended 事件下发给前端
         self.options = list(options) if options else None
+        # 这句问话的中文底稿（12-03 方案甲：外语屏问的那句话同时给一份原文）。
+        # 走这条而不是「出口再翻一遍」有两个理由：① 底稿是程序查表出来的，出口再翻就要再打
+        # 一次模型；② 翻出来的那版可能跟客户已经看到的这句不一致。
+        self.zh = zh
 
 
 class FlowFailure(RuntimeError):
@@ -501,6 +506,7 @@ class Flow:
                         ctx["_suspended"] = True
                         ctx["_suspend_step"] = name
                         ctx["_suspend_reason"] = susp.reason
+                        ctx["_suspend_reason_zh"] = getattr(susp, "zh", "") or ""
                         ctx["_suspend_options"] = getattr(susp, "options", None)
                         break  # 跳出 while，外层 for 检测到 _suspended 后结束
                     except Exception as e:

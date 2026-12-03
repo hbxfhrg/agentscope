@@ -227,6 +227,16 @@ async def match_rules(ctx: dict) -> StepResult:
         data = await core.localize_screen(data, lang, config=cfg,
                                           model=nr.tier_model("low"),
                                           enable_thinking=False)
+    # 中文底稿那一格（12-03 方案甲）：``business_reason`` 照旧是「这次识别所在那门语言」
+    # 的句子，语义一个字没改；新格是同一件事的中文原文。
+    #
+    # 为什么用「拿同一份感知结果再判一遍 lang=cn」而不是把句子拆成中英两份常量：
+    # :func:`common.alarm_core.match` 是纯函数（不调模型、不看时钟以外的外部事实），
+    # 两次调用只差最后一串 ``reason_text`` 的取词语言 —— 拆常量等于把命中判据抄第二遍，
+    # 那才是真会漂的地方。测线钉住「除句子外两遍逐字相同」（见 alarm_lang_test）。
+    if core.wants_zh_twin(lang):
+        data["business_reason_zh"] = core.match(
+            p, cfg, a.get("captured_at"), tz=_tz(), lang="cn")["business_reason"]
     return StepResult.success(data, valuetype="json")
 
 

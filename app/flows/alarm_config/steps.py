@@ -18,6 +18,16 @@ from flows.alarm_config import prompt_parts as pp
 _FALLBACK_TR = {"start": "00:00", "end": "23:59"}
 
 
+def _twin(text_zh: str, lang: str) -> str:
+    """外语屏才带的**中文底稿**（12-03 方案甲）。
+
+    这一句和屏上那句同源：同一个 ``ui_text`` / ``ask_question`` / ``confirm_text`` 换
+    ``lang="cn"`` 再算一遍，纯查表，一次模型都不多打。中文屏与繁中屏回空串 —— 出口按
+    「没有就不给」处理，那一格根本不出现，老报文逐字节不变。
+    """
+    return text_zh if core.wants_zh_twin(lang) else ""
+
+
 def _dead_end(usage: dict, ext: dict, lang: str = "") -> dict:
     """「这句做不到」那一步的正文：账 + 模型给的两格出路**原样**（清洗前）。
 
@@ -28,10 +38,14 @@ def _dead_end(usage: dict, ext: dict, lang: str = "") -> dict:
     raw = ext.get("nearest")
     if isinstance(raw, list):
         raw = "、".join(str(x) for x in raw)
+    block = core.alternatives_block(ext, lang)
     return {**billed(usage), "nearest": str(raw or ""),
             "gap": str(ext.get("gap") or ""),
             # 同一份出路的**结构化那份**（洗过形状、可直接当候选），出口那一格就从这里取。
-            "alternatives": core.alternatives_block(ext, lang)}
+            "alternatives": block,
+            # 外语屏那份的中文底稿（12-03 方案甲）：候选词两版相同，只有「差在哪一层」
+            # 那句说明跟着语言 —— 底稿是纯查表拼的，一次模型都不多打。
+            "alternatives_zh": _twin(core.alternatives_block(ext, "cn") or "", lang)}
 
 
 def _stop_asking(ctx: dict):
@@ -91,7 +105,10 @@ async def understand(ctx: dict) -> StepResult:
         ask = core.ui_text("ask_capability", lang)
         if core.mentions_count_request(text):
             ask += core.ui_text("capability_count_tail", lang)
-        raise FlowSuspend(ask, options=[core.NO_QUESTION])
+        raise FlowSuspend(ask, options=[core.NO_QUESTION],
+                          zh=_twin(core.ui_text("ask_capability", "cn")
+                                   + (core.ui_text("capability_count_tail", "cn")
+                                      if core.mentions_count_request(text) else ""), lang))
     # 确认屏上说的「修改」句子会带着上一份草稿重跑这一步（路由在 ``api/intent.py``）。
     # 没有这一格就是新会话，草稿从默认值起；seed 先过一遍 merge_draft，顺手把老库里
     # 的 "8:00" 补成 "08:00"（:func:`common.alarm_core.norm_tr`），改完存回去的是规整那份。
@@ -186,7 +203,9 @@ async def clarify_scope(ctx: dict) -> StepResult:
         stopped = _stop_asking(ctx)
         if stopped is not None:
             return stopped
-        raise FlowSuspend(question, options=core.ask_options(kind, draft))
+        raise FlowSuspend(question, options=core.ask_options(kind, draft),
+                          zh=_twin(core.ask_question(kind, "cn", draft),
+                                   core.lang_of(ctx.get("lang"))))
     ctx.pop("__decision__", None)  # 已消费，防同次续跑里后面的步骤误读为已确认
     answer = str(decision)
     usage: dict = {}
@@ -242,6 +261,8 @@ async def clarify_time(ctx: dict) -> StepResult:
         return StepResult.success(
             {"draft": dict(draft, time_range=tr), "clarified": True, "alias": word,
              "note": core.alias_note(word, tr, inote, core.lang_of(ctx.get("lang"))),
+             "note_zh": _twin(core.alias_note(word, tr, inote, "cn"),
+                              core.lang_of(ctx.get("lang"))),
              "answer": "", "usage": {"calls": 0}}, valuetype="json")
     # 「8-10不要提醒」：契约里 time_range 是提醒窗，模型今天填的是 08:00~10:00 —— 用户要静音
     # 的那两小时变成了只在那两小时打搅他。补集由程序算（查表 + 两个钟点互换），note 说清这一跳。
@@ -252,6 +273,7 @@ async def clarify_time(ctx: dict) -> StepResult:
         return StepResult.success(
             {"draft": dict(draft, time_range=neg), "clarified": True, "alias": neg_word,
              "negated": True, "note": core.negated_note(neg_word, neg, lang),
+             "note_zh": _twin(core.negated_note(neg_word, neg, "cn"), lang),
              "answer": "", "usage": {"calls": 0}}, valuetype="json")
     if draft.get("time_range"):
         # 用户第一句就把时间说了，这一步没惊动模型：写 0 次而不是不给这格，
@@ -264,7 +286,8 @@ async def clarify_time(ctx: dict) -> StepResult:
         if stopped is not None:
             return stopped
         raise FlowSuspend(core.ui_text("ask_time", core.lang_of(ctx.get("lang"))),
-                          options=["全天（每天24小时）", "晚上10点到早上8点"])
+                          options=["全天（每天24小时）", "晚上10点到早上8点"],
+                          zh=_twin(core.ui_text("ask_time", "cn"), lang))
     ctx.pop("__decision__", None)  # 已消费，防同次续跑中 confirm_save 误读为已确认
     usage: dict = {}
     answer = str(decision)
@@ -302,6 +325,7 @@ async def clarify_time(ctx: dict) -> StepResult:
         note = "未能识别时间段，已默认全天" if not draft.get("time_range") else ""
     draft = dict(draft, time_range=tr)
     return StepResult.success({"draft": draft, "clarified": True, "note": note,
+                               "note_zh": note,      # 这一句本来就是中文底稿
                                "answer": str(decision), "usage": usage}, valuetype="json")
 
 
@@ -310,7 +334,9 @@ async def confirm_save(ctx: dict) -> StepResult:
     decision = ctx.get("__decision__")
     if decision is None:
         raise FlowSuspend(core.ui_text("ask_confirm",
-                                  core.lang_of(ctx.get("lang"))))
+                                  core.lang_of(ctx.get("lang"))),
+                          zh=_twin(core.ui_text("ask_confirm", "cn"),
+                                   core.lang_of(ctx.get("lang"))))
     if core.is_reject_word(decision):
         c = ctx["clarify_time"]
         # 驳回是人的决定，不是这次调用坏了：给 CANCELED，宏视按这格知道「不用再重推、
@@ -323,7 +349,9 @@ async def confirm_save(ctx: dict) -> StepResult:
         # 走到这一条的是看板直投和没改过的老客户端，所以这里只把话问回去，一步模型都不打。
         raise FlowSuspend(core.ui_text("ask_confirm_only",
                                        core.lang_of(ctx.get("lang"))),
-                          options=["确认", "驳回"])
+                          options=["确认", "驳回"],
+                          zh=_twin(core.ui_text("ask_confirm_only", "cn"),
+                                   core.lang_of(ctx.get("lang"))))
     c = ctx["clarify_time"]
     return StepResult.success({"config": c["draft"],
                                "confirm_text": core.confirm_text(c["draft"], core.lang_of(ctx.get("lang"))),

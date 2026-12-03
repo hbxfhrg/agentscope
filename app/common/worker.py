@@ -316,6 +316,7 @@ class FlowWorkerPool:
             # status='running'，先 finish_awaiting 的话这条 awaiting 事件会被拒写。
             await self._emit_event(fid, result_ctx.get("_suspend_step"), "awaiting", {
                 "reason": result_ctx.get("_suspend_reason"),
+                "reason_zh": result_ctx.get("_suspend_reason_zh"),
                 "options": result_ctx.get("_suspend_options"),
             })
             await task_repo.finish_awaiting(

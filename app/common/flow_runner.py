@@ -133,10 +133,12 @@ async def _to_ctx_dict(row: Any, key: str) -> dict:
             if e.status == "awaiting":
                 data = e.data or {}
                 out["_suspend_reason"] = data.get("reason") or ""
+                out["_suspend_reason_zh"] = data.get("reason_zh") or ""
                 out["_suspend_options"] = data.get("options")
                 break
         else:
             out["_suspend_reason"] = ""
+            out["_suspend_reason_zh"] = ""
             out["_suspend_options"] = None
     elif row.status == task_db.FAILED:
         raise FlowFailed(row.error or "流程执行失败", out["_usage"], out)

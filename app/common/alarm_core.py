@@ -407,6 +407,20 @@ def base_lang(code: str) -> str:
     return "zh" if code in ("", LANG_DEFAULT, "cht") else "en"
 
 
+def wants_zh_twin(lang: str | None) -> bool:
+    """这一屏是不是「非中文系」——决定要不要随包多带一格中文底稿（``xxx_zh``）。
+
+    12-03 定的方案甲：``xxx`` 这一格**语义一个字不改**（还是客户在他屏上看到的那句），
+    新增的 ``xxx_zh`` 是同一件事的中文底稿。之所以只在非中文系出现：中文屏上 ``xxx`` 本来
+    就是中文，多发一份同内容的格子只是把报文撑大一圈；而外语屏上那格底稿是**我方唯一能
+    给的确定文本**（外语那句是程序查表 + 模型改写出来的，中文那份才是原始事实）。
+
+    繁中不算：``base_lang("cht") == "zh"``，那一屏的取值本来就是汉字，两格会一模一样。
+    """
+    code = lang_of(lang)
+    return bool(code) and base_lang(code) == "en"
+
+
 def is_han_intent(code: str) -> bool:
     """这门「大概是要汉字」：中文、繁中，以及 yue/cantonese 这类清单外的中文系写法。"""
     return code in ("cn", "cht") or any(h in code for h in _HAN_INTENT_HINTS)

@@ -169,19 +169,30 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
     只比归一后的写法就把等值这一族漏掉了，而那恰恰最需要降预期。
     """
     parts: list[str] = []
+    parts_zh: list[str] = []
     for step in ("clarify_time", "clarify_scope"):
         note = str(((result.get(step) or {}).get("note")) or "").strip()
         if note:
             parts.append(note)
+            parts_zh.append(str(((result.get(step) or {}).get("note_zh")) or "").strip())
             break
     if dups:
         parts.append(core.dup_block_note(dups, lang))
+        parts_zh.append(core.dup_block_note(dups, "cn"))
     if frame_said:
         parts.append(core.ui_text("frame_order_note", lang, said=frame_said))
+        parts_zh.append(core.ui_text("frame_order_note", "cn", said=frame_said))
     if draft is not None:
         parts.append(core.caveat_for_draft(draft, lang, text))
-    return {"note": " ".join(p for p in parts if p).strip()} if any(
+        parts_zh.append(core.caveat_for_draft(draft, "cn", text))
+    if core.lang_unregistered(lang):
+        # 未登记语种那句提示（_ok 里拼进 note）也有中文底稿，两版永远成对
+        parts_zh.append(core.ui_text("lang_note", "cn"))
+    out = {"note": " ".join(p for p in parts if p).strip()} if any(
         p.strip() for p in parts) else {}
+    if out and core.wants_zh_twin(lang):
+        out["note_zh"] = " ".join(p for p in parts_zh if p).strip()
+    return out
 
 
 def _alternatives(ctx: dict, lang: str) -> dict | None:
@@ -202,9 +213,14 @@ def _alternatives(ctx: dict, lang: str) -> dict | None:
         if not isinstance(alt, dict) and isinstance(blk, dict):
             alt = (blk.get("data") or {}).get("alternatives")
         if isinstance(alt, dict) and alt.get("options"):
-            return {"note": str(alt.get("note") or ""),
-                    "options": [str(x) for x in alt["options"]],
-                    "options_display": _options_display(alt["options"], lang)}
+            out = {"note": str(alt.get("note") or ""),
+                   "options": [str(x) for x in alt["options"]],
+                   "options_display": _options_display(alt["options"], lang)}
+            # 中文底稿只换那格说明：候选词两版逐字相同（点选回传的就是它，见 §2.8 那一条）
+            zh = blk.get("alternatives_zh") or (blk.get("data") or {}).get("alternatives_zh")
+            if isinstance(zh, dict) and core.wants_zh_twin(lang):
+                out["note_zh"] = str(zh.get("note") or "")
+            return out
     return None
 
 
@@ -223,6 +239,8 @@ async def _ok(data: dict, lang: str = "") -> dict:
     """
     if core.lang_unregistered(lang):
         data["note"] = f"{data.get('note') or ''} {core.ui_text('lang_note', lang)}".strip()
+        if data.get("note_zh") is not None:
+            data["note_zh"] = f"{data['note_zh']} {core.ui_text('lang_note', 'cn')}".strip()
     if core.needs_localize(lang):
         from common import node_runtime as nr
 
@@ -245,6 +263,21 @@ async def _ok(data: dict, lang: str = "") -> dict:
         if tid and usage.get("calls"):
             await task_repo.add_usage(str(tid), usage)
     return ec.ok_envelope(core.scrub_outward(data), valuetype="json")
+
+
+def _twins(data: dict, lang: str, **zh: str) -> dict:
+    """把中文底稿那几格并进对外数据（12-03 方案甲）。
+
+    两重门禁：① 只在这屏不是中文系时并（中文屏两格一模一样，纯浪费）；② 底稿为空不并
+    （比如「做不到」那屏给人看的那句出自模型，中文那份从来没存在过 —— 不为它编一句）。
+    并进去的是 ``<原名>_zh``，原格语义一个字不动。
+    """
+    if not core.wants_zh_twin(lang):
+        return data
+    for key, val in zh.items():
+        if str(val or "").strip():
+            data[f"{key}_zh"] = str(val)
+    return data
 
 
 async def _pending_draft(row) -> dict:
@@ -421,6 +454,11 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
                 **({"display": _display(draft, lang)} if _display(draft, lang) else {}),
                 **_note(result, lang, dups, frame_said, draft, req.message),
             }
+            # 问话的中文底稿由挂起那一步随句带下来（同一张表算的两版，不是回炉翻的）
+            zh = str(result.get("_suspend_reason_zh") or "")
+            if zh and core.wants_zh_twin(lang):
+                payload["reply_zh"] = zh
+                payload["clarify"]["question_zh"] = zh
         else:  # confirm_save
             cfg = (result.get("clarify_time") or {}).get("draft") or core.draft_default()
             text = core.confirm_text(cfg, lang)
@@ -432,13 +470,15 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
                 **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
                 **_note(result, lang, dups, frame_said, cfg, req.message),
             }
+            _twins(payload, lang, reply=core.confirm_text(cfg, "cn"),
+                   confirm_text=core.confirm_text(cfg, "cn"))
         return await _ok({
             "session_id": sid, "task_id": result.get("_fid"),
             "elapsed_ms": elapsed, **payload,
         }, lang)
 
     final = result.get("confirm_save") or {}
-    return await _ok({
+    payload = {
         "session_id": sid, "task_id": result.get("_fid"), "status": "saved",
         "reply": core.ui_text("saved", lang),
         "config": core.outward_config(final.get("config")), "clarify": None,
@@ -448,4 +488,9 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
            if _display(final.get("config"), lang) else {}),
         **_note(result, lang, dups, frame_said, final.get("config"), req.message),
         "elapsed_ms": elapsed,
-    }, lang)
+    }
+    # 复述句按当轮 lang 落进步骤正文（历史那条查回来还是当时那门语言），底稿从这份 config
+    # 现算 —— 同一份事实、同一套查表，不重跑任何一步、一次模型都不打。
+    _twins(payload, lang, reply=core.ui_text("saved", "cn"),
+           confirm_text=core.confirm_text(final["config"], "cn") if final.get("config") else "")
+    return await _ok(payload, lang)

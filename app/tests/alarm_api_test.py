@@ -764,11 +764,13 @@ class RecognizeContractTest(_AlarmBase):
         # 凑齐的那一格会让下游以为「有这格、值是空」，而事实是「这次没配」。
         conditional = {"display", "events_in_region", "events_outside_region",
                        "region_check", "watch_targets", "standard_events", "custom_events",
-                       "measured_size"}
+                       "measured_size", "business_reason_zh"}
         base = declared - conditional
         self.assertEqual(set(data), base | {"task_id", "elapsed_ms", "usage",
                                            "queue_pending", "queue_running", "throttle"})
         self.assertNotIn("display", data, "不带 lang 时这格不该出现（老调用方形状零变化）")
+        self.assertNotIn("business_reason_zh", data,
+                         "中文底稿同一条规矩：这屏本来就是中文时不给第二格（12-03 方案甲）")
         self.assertEqual(data["captured_at"], "2026-11-05T23:00:00+08:00")
 
         got = self.data(await self.client.get("/api/ai/recognize/ev-contract"))

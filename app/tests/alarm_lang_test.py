@@ -500,6 +500,44 @@ class LangApiTest(IsolatedAsyncioTestCase):
         self.assertIn("全天（每天24小时）", data["clarify"]["options"],
                       "候选值不跟着语言走，它是回传键")
 
+    async def test_the_chinese_twin_shares_a_foreign_screen(self) -> None:
+        """12-03 方案甲：外语屏多带一格中文底稿，而 ``reply`` 那一格语义一个字没动。
+
+        钉三件事：① 底稿与屏上那句同源（同一次查表换 ``cn``，不是回炉翻的）；
+        ② 只有非中文系才给；③ 挂起问话的底稿要能穿过 engine → worker → 出口这条链。
+        """
+        self.script(_intent_json(time_range=None))
+        en = (await self._intent("alert me when someone enters the shop",
+                                 session_id="twin-en", lang="en"))["data"]
+        self.assertEqual(en["status"], "clarify")
+        self.assertTrue(en["reply"].startswith("Do you want a specific time window"),
+                        "原格照旧是这一屏读到的那句")
+        self.assertEqual(en.get("reply_zh"), en["clarify"].get("question_zh"),
+                         "同一句问话的两个版本必须同一份")
+        self.assertIn("时间段", en["reply_zh"], f"底稿该是中文那句：{en.get('reply_zh')}")
+
+    async def test_the_chinese_screen_carries_no_second_copy(self) -> None:
+        """中文屏不该出现两格一样的句子 —— 那只是把报文撑大一圈。"""
+        self.script(_intent_json(time_range=None))
+        plain = (await self._intent("有人进店提醒我", session_id="twin-zh"))["data"]
+        for key in ("reply_zh", "confirm_text_zh", "note_zh"):
+            self.assertNotIn(key, plain, f"{key} 只在非中文系那屏出现")
+        if plain.get("clarify"):
+            self.assertNotIn("question_zh", plain["clarify"])
+
+    async def test_the_confirm_screen_twin_matches_the_saved_config(self) -> None:
+        """确认屏那格底稿必须念的是同一份规则 —— 两版说的不是同一件事就白给。"""
+        self.script(_intent_json())
+        en = (await self._intent("alert me when someone enters, ignore pets between 10pm and 8am",
+                                 session_id="twin-cfg", lang="en"))["data"]
+        self.assertEqual(en["status"], "pending_confirm",
+                         f"要素说全了才到确认屏：{en.get('status')} / {en.get('reply')}")
+        zh = en["confirm_text_zh"]
+        self.assertIn("22:00", zh)
+        self.assertIn("人员进入", zh, f"底稿要念规范值本身：{zh}")
+        self.assertEqual(en["config"]["focus_events"], ["人员进入"],
+                         "取值一格都没因为多了底稿而变")
+
     async def test_display_and_options_display_only_with_lang(self) -> None:
         """老调用方的字段集合不能变：不带 lang 时这两格都不出现。"""
         self.script(_intent_json())
@@ -638,6 +676,35 @@ class RecognizeDisplayApiTest(IsolatedAsyncioTestCase):
 
         plain = (await self._call({**base, "event_id": "disp-2"}))["data"]
         self.assertNotIn("display", plain, "不带 lang 时这格不出现，老调用方形状零变化")
+        self.assertNotIn("business_reason_zh", plain, "中文屏同样不给第二格")
+
+    async def test_the_chinese_twin_says_the_same_verdict(self) -> None:
+        """接口二的中文底稿（12-03 方案甲）：两版说的是同一件事，且底稿不会被改写那一步动过。
+
+        底稿是拿同一份感知结果把 :func:`common.alarm_core.match` 再走一遍 ``lang=cn`` 得来的，
+        所以这条测线真正的用处是钉住「match 只随 lang 换句子、不换判定」—— 哪天有人往 match
+        里塞了一处跟 lang 有关的判定，两版的取值部分就会分叉。
+        """
+        base = {"image_url": "http://img/2.jpg", "event_id": "twin-1", "wait_secs": 60,
+                "config": {"focus_events": ["人员进入"]}}
+        en = (await self._call({**base, "lang": "en"}))["data"]
+        self.assertIn("business_reason_zh", en)
+        self.assertIn("人员进入", en["business_reason_zh"],
+                      f"底稿念的是规范值本身：{en['business_reason_zh']}")
+        self.assertIn("人员进入", en["business_reason"],
+                      "两版共用的取值必须一模一样（同一份事实，只是句子换了语言）")
+        self.assertTrue(any("\u4e00" <= ch <= "\u9fff" for ch in en["business_reason_zh"]))
+
+        # 泰语屏：整屏改写那一步不许碰 ``*_zh`` 那几格（否则底稿就变成第三门语言）
+        async def no_rewrite(system, user, **kwargs):  # noqa: ARG001 - 原样回 = 一句都不改
+            return "{}"
+
+        p = mock.patch("common.alarm_core.chat_completion", new=no_rewrite)
+        p.start()
+        self._patches.append(p)
+        th = (await self._call({**base, "event_id": "twin-2", "lang": "th"}))["data"]
+        self.assertEqual(th["business_reason_zh"], en["business_reason_zh"],
+                         "底稿与屏上那句各走各的，改写那一步不该顺手把它也翻了")
 
 
 if __name__ == "__main__":

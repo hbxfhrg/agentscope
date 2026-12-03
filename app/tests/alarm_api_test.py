@@ -4774,6 +4774,42 @@ class CaveatNoteTest(_AlarmBase):
         self.assertNotIn("疑似", data["business_reason"],
                          "0.9 的把握不该被写成「这一帧没看清」，那是另一件事")
 
+    async def test_a_frame_mentioning_an_inferred_event_does_not_borrow_the_warning(
+            self) -> None:
+        """告警结论没用到推断类时，那句不该跟着出来。
+
+        这条是改自己写错的那一版：判据原本是「这一帧报的事件里有没有名单内的类别」，
+        于是规则配「车辆出现」、画面顺便报了「人员出现」时也挂一句——客户配的是车辆，
+        看到的却是"人员出现是推测"，是噪音。判据收窄成这次结论用到的那几类。
+        """
+        self.script_vl(_perception_json(
+            detected_events=["车辆出现", "人员出现"],
+            targets=[{"label": "白色轿车", "bbox": [0.1, 0.2, 0.4, 0.6], "confidence": 0.9},
+                     {"label": "行人", "bbox": [0.6, 0.2, 0.7, 0.5], "confidence": 0.9}],
+            rule_hits=[{"rule": "车辆出现", "kind": "focus", "hit": True,
+                        "basis": "车辆出现"}]))
+        from common import settings
+        try:
+            # 「人员出现」放进名单才构成这个场景：画面报了它，但这次告警的结论没用到它
+            await settings.set_many({"ALARM_CAVEAT_EVENTS": "人员出现"})
+            data = self.data(await self.client.post("/api/ai/recognize", json={
+                "image_url": "http://img/cav.jpg", "event_id": "ev-cav-quiet",
+                "captured_at": "2026-12-02T10:00:00+08:00",
+                "config": {"focus_events": ["车辆出现"]}}))
+            self.assertTrue(data["suggest_alarm"], data["business_reason"])
+            self.assertIn("人员出现", data["detected_events"])
+            self.assertNotIn("姿态和位置推断", data["business_reason"],
+                             "这次告警没用到推断类，不该跟着挂那一句")
+
+            # 反向：结论真用到名单内类别时，那句必须回来
+            data2 = self.data(await self.client.post("/api/ai/recognize", json={
+                "image_url": "http://img/cav.jpg", "event_id": "ev-cav-loud",
+                "captured_at": "2026-12-02T10:00:00+08:00",
+                "config": {"focus_events": ["人员出现"]}}))
+            self.assertIn("姿态和位置推断", data2["business_reason"])
+        finally:
+            await settings.set_many({"ALARM_CAVEAT_EVENTS": ""})
+
     async def test_the_list_is_editable_and_blank_falls_back_to_code_default(self) -> None:
         """名单是设置中心一格：改了就跟着改，留空回落代码默认——宏视加一类不用等发版。"""
         from common import settings

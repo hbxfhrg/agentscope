@@ -3960,10 +3960,15 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     # 不能把结论写成确定结论。疑似那半句只在我方建议推送时追加 —— 判不提醒的时候结论本来
     # 就是「不推」，再挂一个不确定反而让人以为在等我们下决心。
     reason += suspect_note(perception, suggest, lang)
-    # 推断类那句与「疑似」并列但不同条件：它不看把握度，只看这一帧报出来的事件里
-    # 有没有落在名单上；本次不提醒也照说 —— 那句讲的是"这一类可靠吗"，与这次推不推无关。
-    reason += ("；" + caveat_note(list(dict.fromkeys(detected + focus_hit)), lang)
-                  if caveat_matched(detected + focus_hit) else "")
+    # 推断类那句与「疑似」并列但不同条件：它不看把握度，只看**这次结论用到了哪几类**——
+    # 命中的规则原话 + 它依据的那个事件。
+    # 第一版拿整帧 detected_events 判，实测出现「规则是车辆、那一帧顺便报了个人员出现」
+    # 时也跟着挂 —— 句子点了名字不会指错，但客户配的是车辆，看到的就是噪音。
+    caveat_words = list(dict.fromkeys(
+        [w for pair in ((focus_hit, focus_basis), (mute_hit, mute_basis))
+         for w in (pair[0] + [pair[1].get(x) or "" for x in pair[0]]) if w]))
+    reason += ("；" + caveat_note(caveat_words, lang)
+               if caveat_matched(caveat_words) else "")
 
     # 区域位置：只在配了几何区域时才给，且只报事实不做过滤（判据与理由见 in_regions）。
     # 复制一份 targets 而不是原地改 perception —— 替身路径、回灌重试和测线都拿同一个 dict

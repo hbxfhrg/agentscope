@@ -4087,9 +4087,17 @@ def rule_regions(raw_rules: Any) -> dict[str, list[str]]:
       ``config.regions`` 里的**块名**，逐字比（块名是客户自己在界面上起的，改名等于改规则）。
 
     只按 ``norm_label`` 归一写法，不碰值域：清单外的事件本来就是合法关注项（11-23 的口径）。
-    块名里出现的空串、非文本直接丢；一条规则写了多次，后一份覆盖前一份。
+    块名里出现的空串、非文本直接丢。
+
+    **同一个标签写多次 → 取并集，且「有一条是全局」压过一切**（12-03 改）。以前是
+    「后一份覆盖前一份」，三种写法都会静默变宽或变窄：``["人员出现",
+    {"label":"人员出现","regions":["门口"]}]`` 变成只在门口算（少报），反过来写变成
+    整张图都算（客户那句「只在门口」被吞掉），分两条各绑一块的只剩最后一块。
+    方向与 :func:`_restrict_hits_by_regions` 的三态同一条理由：宁可多推一条让人看一眼，
+    不能少推一条出事后查不出原因。
     """
     out: dict[str, list[str]] = {}
+    global_words: set[str] = set()
     for item in raw_rules or []:
         if isinstance(item, dict):
             word = norm_label(item.get("label"))
@@ -4098,8 +4106,19 @@ def rule_regions(raw_rules: Any) -> dict[str, list[str]]:
         else:
             word = norm_label(item)
             regs = []
-        if word:
-            out[word] = regs
+        if not word:
+            continue
+        if not regs:
+            # 全局那条：并集就是整张图，先把已经攒下的块清掉，后面谁也收不窄它
+            global_words.add(word)
+            out[word] = []
+            continue
+        if word in global_words:
+            continue
+        merged = out.setdefault(word, [])
+        for name in regs:
+            if name not in merged:
+                merged.append(name)
     return out
 
 

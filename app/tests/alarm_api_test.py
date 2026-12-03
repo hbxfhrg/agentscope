@@ -4825,6 +4825,26 @@ class RuleRegionBindingTest(_AlarmBase):
         self.assertEqual(labels, ["人员出现", "车辆出现"],
                          "拿 dedupe_labels 直接吃对象会把规则整批洗没")
 
+    def test_the_same_label_written_twice_is_a_union_not_the_last_one(self) -> None:
+        """同一个标签写多次：取并集；只要有一条是全局，就收不窄（12-03）。
+
+        以前是「后一份覆盖前一份」，于是三种写法都静默变样：全局+绑定 → 变成只在块里算
+        （少报）；绑定+全局 → 变成整张图都算（客户那句「只在门口」被吞）；
+        两条各绑一块 → 只剩最后一块。方向统一成「宁可多推一条让人看一眼」。
+        """
+        self.assertEqual(core.rule_regions(["人员出现",
+                                            {"label": "人员出现", "regions": ["门口"]}]),
+                         {"人员出现": []}, "有一条是全局，另一条绑块不能把它收窄")
+        self.assertEqual(core.rule_regions([{"label": "人员出现", "regions": ["门口"]},
+                                            "人员出现"]),
+                         {"人员出现": []}, "顺序反过来结果必须一样")
+        self.assertEqual(core.rule_regions([{"label": "人员出现", "regions": ["门口"]},
+                                            {"label": "人员出现", "regions": ["路边"]}]),
+                         {"人员出现": ["门口", "路边"]}, "两条各绑一块要并起来")
+        self.assertEqual(core.rule_regions([{"label": "人员出现", "regions": ["门口"]},
+                                            {"label": "人员出现", "regions": ["门口"]}]),
+                         {"人员出现": ["门口"]}, "重复的块名不重复计")
+
     def test_a_rule_bound_to_the_block_where_it_was_seen_still_hits(self) -> None:
         r = core.match(self._perception({"人员出现": [0], "车辆出现": [1]}),
                        self._cfg([{"label": "人员出现", "regions": ["店门口"]},

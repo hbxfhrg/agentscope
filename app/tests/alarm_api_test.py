@@ -794,6 +794,29 @@ class RecognizeContractTest(_AlarmBase):
         full = await task_repo.step_full(data["task_id"], "match_rules")
         self.assertEqual(full["data"]["model"], llm_client.default_vl_model())
 
+    async def test_the_chinese_twin_is_in_all_three_exits(self) -> None:
+        """带 lang 时，中文底稿在**三个出口**都要在且同值：直调回执、按 event_id 查询、回调体。
+
+        这条是为「只增不改」那个形状本身钉的：底稿落在 ``match_rules`` 的步骤正文里，
+        三出口共用同一份正文，所以它要么三处都有、要么三处都没有 —— 出现「直调有、回调没」
+        就是回调那条径自己又抄了一遍字段清单（11-19 的 ``display`` 漏过一模一样的错）。
+        """
+        self.script_vl(_perception_json(detected_events=["人员进入"]))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/twin.jpg", "event_id": "ev-twin-3", "lang": "en",
+            "config": {"focus_events": ["人员进入"]}}))
+        twin = data["business_reason_zh"]
+        self.assertIn("人员进入", twin, f"底稿念的是规范值：{twin}")
+
+        got = self.data(await self.client.get("/api/ai/recognize/ev-twin-3"))
+        self.assertEqual(got["result"]["business_reason_zh"], twin, "查询口同值")
+
+        row = await task_repo.get(data["task_id"])
+        payload = callback.build_payload(row, result=await outward.public_result(row))
+        self.assertEqual(payload["result"]["business_reason_zh"], twin, "回调体同值")
+        self.assertEqual(set(payload["result"]), set(got["result"]),
+                         "带 lang 时三出口的键集仍然一格不差（底稿不该只在一个出口出现）")
+
     async def test_image_size_is_measured_and_never_breaks_recognition(self) -> None:
         """尺寸这两格现在是**我方量到的**：三个出口同一份值，量不到就是 null 且识别照跑。
 

@@ -4846,6 +4846,19 @@ class CaveatNoteTest(_AlarmBase):
         # 普通对象不挂：一个字节都不该多
         self.assertEqual(core.caveat_note(["人员出现", "车辆出现"], ""), "")
 
+    async def test_the_warning_survives_the_model_normalising_the_wording(self) -> None:
+        """客户说了「正好」，模型把写法归一成「两只猫出现」——那句仍要挂。
+
+        配置侧的判据因此看**原话**，不只看归一后的事件写法：等值这一族恰恰最需要
+        降预期，而「正好 / 恰好」在归一里最容易丢。识别侧不看原话（那边没有原话可看），
+        仍按画面事实判。
+        """
+        self.script_chat(_intent_json(focus_events=["两只猫出现"]))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "正好两只猫出现才提醒我", "session_id": "cav-exact"}))
+        self.assertEqual((data.get("config") or {}).get("focus_events"), ["两只猫出现"])
+        self.assertIn("正好", data["note"], "原话里的等值线索不能被归一吃掉")
+
     async def test_the_list_is_editable_and_blank_falls_back_to_code_default(self) -> None:
         """名单是设置中心一格：改了就跟着改，留空回落代码默认——宏视加一类不用等发版。"""
         from common import settings

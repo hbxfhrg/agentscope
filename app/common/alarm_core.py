@@ -213,15 +213,19 @@ def caveat_note(words, lang: str = "") -> str:
     return reason_text("event_caveat", lang, labels="、".join(hit))
 
 
-def caveat_for_draft(draft: dict | None, lang: str = "") -> str:
+def caveat_for_draft(draft: dict | None, lang: str = "", text: str = "") -> str:
     """确认屏那句：客户正要存的规则里含不含推断类。
 
     放在确认屏而不是追问屏 —— 配置那一刻把预期降下来才是「提前」，
     每轮追问都教育一遍就成了噪音。句子与识别侧同一份（:func:`caveat_note`）。
+
+    **配置侧要比客户原话，不能只比归一后的事件写法**：实测「正好两只猫出现才提醒我」
+    落成写法是「两只猫出现」——「正好」被模型归一吃掉了，只看标签就漏挂，
+    而等值恰恰是这次最需要降预期的那一类。识别侧仍按画面事实判（那边没有原话可看）。
     """
     d = draft or {}
-    return caveat_note(rule_labels(d.get("focus_events") or [])
-                       + rule_labels(d.get("mute_events") or []), lang)
+    words = rule_labels(d.get("focus_events") or []) + rule_labels(d.get("mute_events") or [])
+    return caveat_note(list(dict.fromkeys(words + [str(text or "")])), lang)
 
 
 #: 基础物体类别（宏视 11-27 给的清单：人/车/宠/包裹/车牌/火焰/烟雾/无）。

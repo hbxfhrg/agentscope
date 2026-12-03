@@ -151,7 +151,8 @@ def _strip_engine_prefix(msg: str) -> str:
 
 
 def _note(result: dict, lang: str = "", dups: list[str] | None = None,
-          frame_said: str = "", draft: dict | None = None) -> dict:
+          frame_said: str = "", draft: dict | None = None,
+          text: str = "") -> dict:
     """步骤要补给用户的那一句（代称套了默认值、时间段抽不出来兜了全天）。
 
     这一格以前一直写在步骤输出里，但回包从不带它出去 —— 于是「我方替用户填了全天」和
@@ -163,6 +164,8 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
     「曾经有两块同名」），``frame_said`` 是这句话里的「第2个画面」（我方还没这一层，
     格序等宏视定），``draft`` 那份规则里若含推断类事件（吸烟、钱箱、牲畜倒地…），
     确认屏当场就把「这一类是推测出来的」说在前面 —— 12-02 他拍的预期管理。
+    这一句同时看**客户这句原话**：模型常把「正好两只猫」归一成「两只猫出现」，
+    只比归一后的写法就把等值这一族漏掉了，而那恰恰最需要降预期。
     """
     parts: list[str] = []
     for step in ("clarify_time", "clarify_scope"):
@@ -175,7 +178,7 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
     if frame_said:
         parts.append(core.ui_text("frame_order_note", lang, said=frame_said))
     if draft is not None:
-        parts.append(core.caveat_for_draft(draft, lang))
+        parts.append(core.caveat_for_draft(draft, lang, text))
     return {"note": " ".join(p for p in parts if p).strip()} if any(
         p.strip() for p in parts) else {}
 
@@ -411,7 +414,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
                 "confirm_text": None,
                 "lang": lang or "cn",
                 **({"display": _display(draft, lang)} if _display(draft, lang) else {}),
-                **_note(result, lang, dups, frame_said, draft),
+                **_note(result, lang, dups, frame_said, draft, req.message),
             }
         else:  # confirm_save
             cfg = (result.get("clarify_time") or {}).get("draft") or core.draft_default()
@@ -422,7 +425,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
                 "clarify": None, "confirm_text": text,
                 "lang": lang or "cn",
                 **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
-                **_note(result, lang, dups, frame_said, cfg),
+                **_note(result, lang, dups, frame_said, cfg, req.message),
             }
         return await _ok({
             "session_id": sid, "task_id": result.get("_fid"),
@@ -438,6 +441,6 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
         "lang": lang or "cn",
         **({"display": _display(final.get("config"), lang)}
            if _display(final.get("config"), lang) else {}),
-        **_note(result, lang, dups, frame_said, final.get("config")),
+        **_note(result, lang, dups, frame_said, final.get("config"), req.message),
         "elapsed_ms": elapsed,
     }, lang)

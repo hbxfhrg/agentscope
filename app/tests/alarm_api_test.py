@@ -2277,6 +2277,22 @@ class RegionEventMarkerTest(_AlarmBase):
         self.assertTrue(d["suggest_alarm"])
         self.assertIsNone(d.get("region_check"), "没带几何块时那三格一概不出现")
 
+    async def test_a_global_writing_wins_over_a_bound_one_in_the_same_request(self) -> None:
+        """入参清洗层不许把「全局那条」整条丢掉（12-03，与 rule_regions 同一条判据）。
+
+        这一层原来是 dict 推导式 ``{lab: regs ... if lab and regs}`` —— 空 regions 那条
+        直接被过滤掉，于是 ``["人员出现", {"label":"人员出现","regions":["店门口"]}]``
+        当场收窄成「只在店门口算」：人在人行道就不报，而客户明明写了一条不分区域的。
+        """
+        d = await self._push(
+            ["人员出现"],
+            [{"label": "行人", "bbox": [0.8, 0.1, 0.95, 0.3], "confidence": 0.9}],
+            {"人员出现": [0]},
+            focus=["人员出现", {"label": "人员出现", "regions": ["店门口"]}])
+        self.assertEqual(d["focus_hit"], ["人员出现"],
+                         "全局那条被清洗吞了，约束被悄悄收窄成只算店门口")
+        self.assertTrue(d["suggest_alarm"])
+
     async def test_the_region_gate_follows_the_semantic_basis_not_the_wording(self) -> None:
         """客户写「人员经过」、画面报「人员出现」时，区域那一刀查的是**画面那个词**。
 
@@ -4824,6 +4840,24 @@ class RuleRegionBindingTest(_AlarmBase):
         labels = core.rule_labels(["人员出现", {"label": "车辆出现", "regions": ["路边"]}])
         self.assertEqual(labels, ["人员出现", "车辆出现"],
                          "拿 dedupe_labels 直接吃对象会把规则整批洗没")
+
+    def test_the_readers_of_one_rule_list_all_agree(self) -> None:
+        """同一份规则表在**一份列表内**的重复写法：三个读处必须给同一个答案。
+
+        12-03 之前是三处三样：``rule_regions`` 后写覆盖、``rule_items`` 明写「带块那份赢」、
+        ``api/recognize`` 的清洗层把全局那条整条丢掉。判据分叉本身就是下一个 bug 的温床，
+        现在统一到一条：并集 + 全局压过绑定。跨句的收窄不在这一条里（那是
+        ``merge_rule_lists`` 按模型的 ``region_scope`` 做的事，12-01 那两条测线钉着）。
+        """
+        both = ["人员出现", {"label": "人员出现", "regions": ["门口"]}]
+        for items in (both, list(reversed(both))):
+            self.assertEqual(core.rule_regions(items), {"人员出现": []})
+            self.assertEqual(core.rule_items(items), ["人员出现"])
+        two_blocks = [{"label": "人员出现", "regions": ["门口"]},
+                      {"label": "人员出现", "regions": ["路边"]}]
+        self.assertEqual(core.rule_regions(two_blocks), {"人员出现": ["门口", "路边"]})
+        self.assertEqual(core.rule_items(two_blocks),
+                         [{"label": "人员出现", "regions": ["门口", "路边"]}])
 
     def test_the_same_label_written_twice_is_a_union_not_the_last_one(self) -> None:
         """同一个标签写多次：取并集；只要有一条是全局，就收不窄（12-03）。

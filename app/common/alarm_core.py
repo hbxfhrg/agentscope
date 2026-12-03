@@ -4004,7 +4004,9 @@ def merge_rule_lists(old: Any, new: Any, *, replace: bool = False) -> list:
                 out.append((word, regs))
         return out
 
-    old_pairs, new_pairs = pairs(old), pairs(new)
+    # 先各自过一遍 rule_items：同一侧里重复写法（一条全局、一条带块）按同一条判据收，
+    # 这个函数只管**跨句**的 add / replace，不管一份列表内部的重复
+    old_pairs, new_pairs = pairs(rule_items(old)), pairs(rule_items(new))
     merged: dict[str, list[str]] = {}
     order: list[str] = []
     for word, regs in old_pairs:
@@ -4036,30 +4038,18 @@ def rule_items(raw_rules: Any) -> list:
     两条都从 :func:`norm_label` 过一遍，所以「人员出现 」和「人员出现」在两边都是同一个键，
     不会出现「闸门放过、回包里又消失」那种两套判据。
 
-    同一个写法出现多次（一份全局、一份带块）时**带块那份赢**：客户后一句「店门口只盯人员」
-    是在收窄前一句「有人就提醒」，反过来让全局那份覆盖，等于把刚圈的块抹掉。
+    同一个写法在**这一份列表里**出现多次（一条全局、一条带块）时全局那份赢，块取并集
+    （12-03 与 :func:`rule_regions`、``api/recognize._rules_with_shape`` 对齐成一条判据）：
+    同一次请求里的两项没有先后语义，取窄的那份就是「配了却不响」。
+    **跨句的收窄不在这里做** —— 客户先说「有人就提醒」、后说「店门口只盯人员」，那种由
+    :func:`merge_rule_lists` 按模型给的 ``region_scope``（add / replace）处理，
+    它才知道句子里有没有「只/改成」那类词。
     """
-    out: dict[str, list[str]] = {}
-    order: list[str] = []
-    for item in raw_rules or []:
-        if isinstance(item, dict):
-            word = norm_label(item.get("label"))
-            regs = [str(r or "").strip() for r in (item.get("regions") or [])
-                    if str(r or "").strip()]
-        else:
-            word = norm_label(item)
-            regs = []
-        if not word:
-            continue
-        if word not in out:
-            order.append(word)
-        merged = out.get(word, [])
-        for r in regs:
-            if r not in merged:
-                merged.append(r)
-        out[word] = merged
+    pairs = [(w, r) for w, r in _rule_pairs(raw_rules) if w]
+    order = list(dict.fromkeys(w for w, _ in pairs))[:EVENT_MAX_COUNT]
+    out = scopes_of_pairs(pairs)
     items = []
-    for word in order[:EVENT_MAX_COUNT]:
+    for word in order:
         items.append({"label": word, "regions": out[word]} if out[word] else word)
     return items
 
@@ -4075,6 +4065,33 @@ def rule_labels(raw_rules: Any) -> list[str]:
     for item in raw_rules or []:
         words.append(item.get("label") if isinstance(item, dict) else item)
     return dedupe_labels(words)
+
+
+def scopes_of_pairs(pairs: list[tuple[str, list[str]]]) -> dict[str, list[str]]:
+    """**一份规则表里**「每个写法绑哪几块」的唯一算法（12-03 抽出来）。
+
+    同一标签出现多次：块取并集；只要有一条是全局（空块表），这条就是全局，后面收不窄。
+    方向与 :func:`_restrict_hits_by_regions` 的三态同一条理由：宁可多推一条让人看一眼，
+    不能少推一条出事后查不出原因。
+
+    输入是 ``(写法, 块名列表)`` 的序列 —— 抽成这一层是因为读规则表的三处各自拿到的形状
+    不一样（入参校验那里是 ``RuleEvent`` 对象、草稿里是 dict、接口回包又是另一种），
+    判据只写一遍，才不会「闸门放过、回包里又消失」。
+    """
+    out: dict[str, list[str]] = {}
+    for word, regs in pairs:
+        if not word:
+            continue
+        if not regs:
+            out[word] = []                       # 全局那条：谁也别再往里加块
+            continue
+        if word in out and not out[word]:
+            continue                             # 已经是全局，绑定的那条收不窄它
+        merged = out.setdefault(word, [])
+        for name in regs:
+            if name not in merged:
+                merged.append(name)
+    return out
 
 
 def rule_regions(raw_rules: Any) -> dict[str, list[str]]:
@@ -4096,29 +4113,24 @@ def rule_regions(raw_rules: Any) -> dict[str, list[str]]:
     方向与 :func:`_restrict_hits_by_regions` 的三态同一条理由：宁可多推一条让人看一眼，
     不能少推一条出事后查不出原因。
     """
-    out: dict[str, list[str]] = {}
-    global_words: set[str] = set()
+    return scopes_of_pairs(_rule_pairs(raw_rules))
+
+
+def _rule_pairs(raw_rules: Any) -> list[tuple[str, list[str]]]:
+    """把规则表读成 ``(写法, 块名列表)``：字符串、dict、``RuleEvent`` 对象三种形状都认。"""
+    out: list[tuple[str, list[str]]] = []
     for item in raw_rules or []:
         if isinstance(item, dict):
-            word = norm_label(item.get("label"))
-            regs = [str(r or "").strip() for r in (item.get("regions") or [])
-                    if str(r or "").strip()]
+            word, raw_regs = norm_label(item.get("label")), item.get("regions")
+        elif isinstance(item, str):
+            word, raw_regs = norm_label(item), None
         else:
-            word = norm_label(item)
-            regs = []
-        if not word:
-            continue
-        if not regs:
-            # 全局那条：并集就是整张图，先把已经攒下的块清掉，后面谁也收不窄它
-            global_words.add(word)
-            out[word] = []
-            continue
-        if word in global_words:
-            continue
-        merged = out.setdefault(word, [])
-        for name in regs:
-            if name not in merged:
-                merged.append(name)
+            word = norm_label(getattr(item, "label", None))
+            raw_regs = getattr(item, "regions", None)
+            if not word and not isinstance(getattr(item, "label", None), str):
+                continue
+        regs = [str(r or "").strip() for r in (raw_regs or []) if str(r or "").strip()]
+        out.append((word, regs))
     return out
 
 

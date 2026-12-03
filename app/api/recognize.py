@@ -179,7 +179,11 @@ def _rules_with_shape(raw: list, field: str) -> list:
             f"多出来的几条我们不会替你丢掉，也不会只配上前 {{lim}} 条 —— "
             "要更多条请分几次推送，或在你们那一侧合并",
             {"field": field, "lim": core.EVENT_MAX_COUNT, "n": n})
-    scope = {lab: regs for lab, regs in pairs if lab and regs}
+    # 同一标签写多次：交给 rule_regions 那份并集口径（有一条全局就是全局），
+    # 这里以前是 dict 推导式 —— 后一份覆盖前一份，且空 regions 那条被整条丢掉，
+    # 于是「人员出现」+「只在机动车道的人员出现」被清洗成只剩绑定那条（收窄、少报），
+    # 与本函数文档里那句「全局那份赢」正好相反。
+    scope = core.rule_regions(raw)
     out: list = []
     for lab in kept:
         regs = scope.get(lab)

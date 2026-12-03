@@ -3707,6 +3707,31 @@ class CurrentConfigTest(_AlarmBase):
         self.assertEqual(cfg["focus_events"], ["人员出现"])
         self.assertIn("检测区域：门口、店前", data["confirm_text"])
 
+    async def test_drawn_blocks_are_not_read_as_a_limit(self) -> None:
+        """12-03 客户在 H5 上照出来的冲突：确认屏念「检测区域：A、B」，下面提示「整张图都算」。
+
+        钉的是改过之后的形状：**判定读规则里绑没绑**（``rule_regions``），文案不许把
+        「画面上圈过」念成「这条规则只在这几块」。绑了的那条一个字都不许多说。
+        """
+        self.script_chat(_intent_json(focus_events=["人员出现"]))
+        drawn = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人出现就提醒我", "session_id": "cur-limit-1",
+            "current": {"scene": "商铺/门店", "regions": self.BOXES}}))
+        self.assertIn("检测区域：门口、店前", drawn["confirm_text"])
+        self.assertIn("整张图都算", drawn["confirm_text"],
+                      "没绑块时要把这层说破，否则与下面那句提示互相打脸")
+
+        self.script_chat(_intent_json(
+            focus_events=[{"label": "人员出现", "regions": ["门口"]}]))
+        bound = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "只在门口那块有人出现就提醒我", "session_id": "cur-limit-2",
+            "current": {"scene": "商铺/门店", "regions": self.BOXES}}))
+        self.assertNotIn("整张图都算", bound["confirm_text"],
+                         "真绑了块，那句限定就是错的")
+        self.assertEqual(bound["config"]["focus_events"],
+                         [{"label": "人员出现", "regions": ["门口"]}],
+                         "绑法一格没被文案改动带跑")
+
     async def test_a_sentence_about_the_window_keeps_the_blocks(self) -> None:
         """只说时间的一句话不该动区域：起点是界面那份，区域没被提到就原样留着。
 

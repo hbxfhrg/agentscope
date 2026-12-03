@@ -564,6 +564,15 @@ UI_TEXTS = {
     # 「第2个画面有人就提醒」里那半句我方到今天没接上（拼接图「第几格」怎么数还等宏视定，
     # 对客稿 §13.2 第 2 条）。以前它被静默丢掉、只落下「人员出现」，客户以为按画面配好了，
     # 实际配的是整张图 —— 这一句把丢掉了哪半段说出来，也给出等谁回话。
+    # 圈了块、但规则一条都没绑块时，复述句里那句「检测区域」必须自己说清它不是限定
+    # （12-03 客户在 H5 上撞的冲突：上面念「检测区域：A、B、C」、下面提示「整张图都算」）
+    "area_unbound_suffix": {
+        "zh": "（这几块只是圈在画面上的，这条规则没限定在哪块，整张图都算；"
+              "要只在那几块报，说一句「只在××那块有人出现才提醒」）",
+        "en": " (those areas are only drawn on the frame - this rule is not limited to them "
+              "and covers the whole frame; to watch only those, say e.g. \"alert me when "
+              "someone appears in that area only\")",
+    },
     "frame_order_note": {
         "zh": "「{said}」这一层还没接上：要先和你们约定拼接图里「第几格」怎么数，"
               "这次配的是整张画面。格序定了再说一句，就能只按那一格配。",
@@ -1945,6 +1954,20 @@ def conflict_note(draft: dict, lang: str = "") -> str:
     return f"（注意：{names} 同时写在关注与勿扰里 —— 命中关注时勿扰不压提醒）"
 
 
+def area_qualifier(draft: dict | None, lang: str = "") -> str:
+    """复述句里那句「检测区域」的限定语：规则没绑块时，它不是范围限定，只是画面上圈过。
+
+    12-03 客户在 H5 上照出来的冲突：确认屏上面念「检测区域：入户门、鞋架区域、地面散乱鞋子」，
+    下面提示「规则未限定，整张图都算」——两句都对，但读起来互相打脸，客户问「以哪个为准」。
+    以**规则里绑没绑**为准（判定读的是 ``rule_regions``），所以改的是文案这一边：
+    有绑块时一个字不加（那时「检测区域」就是限定），没绑块就把这层说破。
+    """
+    d = draft or {}
+    if not (d.get("region") or d.get("regions")) or bound_blocks(d):
+        return ""
+    return ui_text("area_unbound_suffix", lang)
+
+
 def confirm_text(draft: dict, lang: str = "") -> str:
     """确认那一屏的句子。
 
@@ -1976,7 +1999,8 @@ def confirm_text(draft: dict, lang: str = "") -> str:
             names = ", ".join(str(r.get("name") or "") for r in draft["regions"] if r.get("name"))
             region = (f", monitored area: {names}" if names
                       else f", monitored area: {len(draft['regions'])} box(es)")
-        return f"Set as: {t}; " + "; ".join(parts) + region + "." + note
+        return (f"Set as: {t}; " + "; ".join(parts) + region
+                + area_qualifier(draft, lang) + "." + note)
     # 一格两说法（「值守区域」「检测范围」）到今天为止：这一格说的是同一件事，
     # 11-26 统一成「检测区域」，与界面上那一屏用同一个词。
     region = f"，检测区域：{draft['region']}" if draft.get("region") else ""
@@ -1985,7 +2009,8 @@ def confirm_text(draft: dict, lang: str = "") -> str:
         # 一个字不提，下一屏他会以为白圈了（这正是「断层」那一问的另一半）
         names = "、".join(str(r.get("name") or "") for r in draft["regions"] if r.get("name"))
         region = f"，检测区域：{names}" if names else f"，检测区域：已圈 {len(draft['regions'])} 块"
-    return f"你希望设置为：{t}，" + "；".join(parts) + region + "。" + note
+    return (f"你希望设置为：{t}，" + "；".join(parts) + region
+            + area_qualifier(draft, lang) + "。" + note)
 
 
 # ---------------------------------------------------------------------------

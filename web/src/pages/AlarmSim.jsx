@@ -31,7 +31,48 @@ const LANG_CHOICES = [
   ["th", "ไทย"], ["ar", "العربية"], ["ja", "日本語"], ["ru", "русский"],
 ];
 
+// 贴在接口返回数据**旁边**的那些注解：跟着屏面语言走。
+// 12-04 客户照出来的：块名选了英文、括号里却写着「（未绑定）」，看的人第一反应是
+// 「接口怎么还吐中文」——其实那是本页加的字。所以凡是挨着数据的一律按 lang 出；
+// 页面自己的控件标签（「值守区域」「重点关注」这类）仍然中文：这是我们的调试工具，不是交付界面。
+const NOTES = {
+  unbound: ["（未绑定）", " (not bound)"],
+  areaFallback: ["区域{n}", "Area {n}"],
+  previewAlt: ["检测区域示意（只读）", "Marked areas on this frame (read-only)"],
+  legend: [
+    "实线 = 有规则绑在这块上（只有这些块参与算命中）；虚线 = 只是圈在画面上，没绑的规则整张图都算。要改框去 ③ 那张图上拖。",
+    "Solid = a rule is bound to this area (only these are used when matching); dashed = drawn on the frame only, an unbound rule still covers the whole frame. Drag boxes on the image in ③ to edit.",
+  ],
+  noImage: [
+    "这一栏要显示带框的原图，得先在 ③ 选好一张抓图（本地图片或样张）—— 现在还没有可画的图。",
+    "To show the framed picture here, pick a capture in ③ first (local upload or the built-in sample). There is no image to draw on yet.",
+  ],
+  inAreas: ["在 {areas}", "in {areas}"],
+  outsideAll: ["在所有框外", "outside every drawn area"],
+  unknownArea: ["落在哪块判不了", "which area it falls in was not judged"],
+  boundOnly: ["只在 {areas} 里算", "counted only in {areas}"],
+  boundNone: ["这条没绑块，整张图都算", "this rule is not bound to any area, so the whole frame counts"],
+  noCapture: ["（没给）", "(not given)"],
+  timeUnknown: ["说不清（拍摄时间和时间段，总有一个没给）",
+                "can't tell — either the capture time or the window is missing"],
+  timeIn: ["在时段内", "inside the window"],
+  timeOut: ["不在时段内", "outside the window"],
+  noHit: ["都没命中", "nothing matched"],
+  hitNote: [
+    " 按你写的原话回；依据写在上面那句归因里。要让它只在某几块里算，在 ① 那台手机上说一句「只在××那块…」或把这条规则绑到那块",
+    " shown as you wrote it; the basis is in the sentence above. To count it only inside certain areas, say e.g. \"alert me only in that area\" on the phone in ①, or bind this rule to that area",
+  ],
+};
+// 块名列表的连接符：英文串里用中文顿号，客户会以为那是名字的一部分
+const sepOf = (lang) => (lang && lang !== "cn" && lang !== "cht" ? ", " : "、");
+const note = (key, lang, slots) => {
+  let t = (lang && lang !== "cn" && lang !== "cht") ? NOTES[key][1] : NOTES[key][0];
+  Object.entries(slots || {}).forEach(([k, v]) => { t = t.split(`{${k}}`).join(v); });
+  return t;
+};
+
 // 对客文字的取法（接口文档 §2.8）：有 _display 就用它，没有就用主格（中文底稿）。
+
 const shownText = (disp, base) => (disp && String(disp).trim() ? disp : base);
 const hint = { fontSize: 11, color: C.dim, lineHeight: 1.7 };
 const sub = { fontSize: 11, color: C.mute };
@@ -361,7 +402,7 @@ function RegionPane({ catalog, config, setConfig, fileId, lang, setLang }) {
 // ---------------------------------------------------------------------------
 // 中：当前这份 AlarmConfig（可读，也能直接改）
 // ---------------------------------------------------------------------------
-function ConfigPane({ catalog, config, setConfig, saved, receipt, fileId }) {
+function ConfigPane({ catalog, config, setConfig, saved, receipt, fileId, lang }) {
   const events = catalog?.events || [];
   const scenes = catalog?.scenes || [];
   // 只填了一边时，那半条留在这一屏的草稿里。以前是直接写回 null：选完开始时间、结束还空着，
@@ -505,7 +546,7 @@ function ConfigPane({ catalog, config, setConfig, saved, receipt, fileId }) {
                 position: "relative", lineHeight: 0, borderRadius: 6, overflow: "hidden",
                 border: `1px solid ${C.line}`,
               }}>
-                <img src={`/api/upload/${fileId}`} alt="检测区域示意（只读）"
+                <img src={`/api/upload/${fileId}`} alt={note("previewAlt", lang)}
                   style={{ width: "100%", display: "block", userSelect: "none" }} draggable={false} />
                 {(config.regions || []).map((r, i) => {
                   const b = r.bbox || [0, 0, 0, 0];
@@ -525,21 +566,15 @@ function ConfigPane({ catalog, config, setConfig, saved, receipt, fileId }) {
                         background: bound ? "rgba(15,23,22,.82)" : "rgba(100,116,139,.8)",
                         color: "#fff", fontSize: 10, padding: "1px 6px",
                         borderRadius: "5px 5px 5px 0", whiteSpace: "nowrap",
-                      }}>{`${r.name || `区域${i + 1}`}${bound ? "" : "（未绑定）"}`}</span>
+                      }}>{`${r.name || note("areaFallback", lang, { n: i + 1 })}${bound ? "" : note("unbound", lang)}`}</span>
                     </div>
                   );
                 })}
               </div>
-              <div style={{ ...hint, marginTop: 4 }}>
-                实线 = 有规则绑在这块上（只有这些块参与算命中）；
-                虚线 = 只是圈在画面上，没绑的规则整张图都算。要改框去 ③ 那张图上拖。
-              </div>
+              <div style={{ ...hint, marginTop: 4 }}>{note("legend", lang)}</div>
             </div>
           ) : (
-            <div style={{ ...hint, marginTop: 8 }}>
-              这一栏要显示带框的原图，得先在 ③ 选好一张抓图（本地图片或样张）——
-              现在还没有可画的图。
-            </div>
+            <div style={{ ...hint, marginTop: 8 }}>{note("noImage", lang)}</div>
           )
         )}
 
@@ -748,6 +783,9 @@ function tokenText(usage) {
 }
 
 function ResultPane({ push, detail, err, onOpenRun }) {
+  // 注解跟着这条报警发出去时用的语言走（不是页面当前选的那个）：
+  // 结果与注解必须同一次调用对应，否则切了下拉再看历史结果会张冠李戴。
+  const lang = (push && push.sentLang) || "";
   if (!push) {
     return (
       <div style={{ fontSize: 12, color: C.mute, lineHeight: 1.9 }}>
@@ -769,9 +807,9 @@ function ResultPane({ push, detail, err, onOpenRun }) {
   const unknown = new Set(rc.events_unknown || []);
   const areaOf = (ev) => {
     const blocks = Object.keys(byBlock).filter((n) => (byBlock[n] || []).includes(ev));
-    if (blocks.length) return `在 ${blocks.join("、")}`;
-    if (outside.has(ev)) return "在所有框外";
-    if (unknown.has(ev)) return "落在哪块判不了";
+    if (blocks.length) return note("inAreas", lang, { areas: blocks.join(sepOf(lang)) });
+    if (outside.has(ev)) return note("outsideAll", lang);
+    if (unknown.has(ev)) return note("unknownArea", lang);
     return "";
   };
   const boundOf = (label) => {
@@ -779,7 +817,7 @@ function ResultPane({ push, detail, err, onOpenRun }) {
                    ...((push.sentConfig || {}).mute_events || [])];
     const hit = items.find((it) => (typeof it === "string" ? it : (it || {}).label) === label);
     const regs = hit && typeof hit !== "string" ? hit.regions || [] : [];
-    return regs.length ? `只在 ${regs.join("、")} 里算` : "这条没绑块，整张图都算";
+    return regs.length ? note("boundOnly", lang, { areas: regs.join(sepOf(lang)) }) : note("boundNone", lang);
   };
   const areas = (done.detected_events || []).map(areaOf).filter(Boolean);
   if (push.error && !m) {
@@ -825,10 +863,10 @@ function ResultPane({ push, detail, err, onOpenRun }) {
       <div style={{ fontSize: 12.5, lineHeight: 1.8 }}>
         {shownText(m.business_reason_display, m.business_reason)}
       </div>
-      <KV k="拍摄时间" v={`${push.captured_at || "（没给）"} → ${
-        m.time_in_range === true ? "在时段内"
-          : m.time_in_range === false ? "不在时段内"
-            : "说不清（拍摄时间和时间段，总有一个没给）"}`} />
+      <KV k="拍摄时间" v={`${push.captured_at || note("noCapture", lang)} → ${
+        m.time_in_range === true ? note("timeIn", lang)
+          : m.time_in_range === false ? note("timeOut", lang)
+            : note("timeUnknown", lang)}`} />
       <div style={{ fontSize: 12 }}>
         <span style={{ color: C.mute }}>识别到：</span>
         {(m.detected_events || []).length
@@ -857,12 +895,11 @@ function ResultPane({ push, detail, err, onOpenRun }) {
           </span>
         ))}
         {!(m.focus_hit || []).length && !(m.mute_hit || []).length && (
-          <span style={sub}>都没命中</span>
+          <span style={sub}>{note("noHit", lang)}</span>
         )}
         {/* 命中是按语义判的：这里显示的是你配置里写的那条原话，不是画面报告的那个词。
             依据（画面里认出的那个事件）在上一行那句归因里。 */}
-        <span style={sub}> 按你写的原话回；依据写在上面那句归因里。
-          要让它只在某几块里算，在 ① 那台手机上说一句「只在××那块…」或把这条规则绑到那块</span>
+        <span style={sub}>{note("hitNote", lang)}</span>
       </div>
       <KV k="画面摘要" v={m.summary} />
       <KV k="目标框" v={`${(m.targets || []).length} 个${
@@ -872,8 +909,8 @@ function ResultPane({ push, detail, err, onOpenRun }) {
         <div key={`t-${i}`} style={{ ...sub, fontSize: 11.5, marginLeft: 12 }}>
           {`${i + 1}. ${t.label || t.base || "?"} · ${JSON.stringify(t.bbox)} · ${
             (t.in_region_names || []).length
-              ? `在 ${(t.in_region_names || []).join("、")}`
-              : t.in_region === false ? "在所有框外" : "落在哪块判不了"}`}
+              ? note("inAreas", lang, { areas: (t.in_region_names || []).join(sepOf(lang)) })
+              : t.in_region === false ? note("outsideAll", lang) : note("unknownArea", lang)}`}
         </div>
       ))}
       {/* 模型名与 token 账都不在对外契约里（那是记账），从感知那一步的全文读；替身这一条要
@@ -1082,6 +1119,8 @@ export default function AlarmSim() {
         match_rules: m,
         // 规则绑没绑块，只有发出去的那份 config 知道（回包给的是判定，不是配置）
         sentConfig: JSON.parse(JSON.stringify(config || {})),
+        // 这条报警发出去时用的屏面语言：④ 的注解按它出，不按页面当前选择
+        sentLang: (typeof lang === "string" && lang) ? lang : "",
         local,
         model: p?.model || null,
         usage: p?.usage || null,
@@ -1128,7 +1167,7 @@ export default function AlarmSim() {
             catalog={catalog} config={config}
             setConfig={(c) => { setConfig(c); }}
             saved={saved} receipt={receipt}
-            fileId={(localImg.uploaded || {}).file_id}
+            fileId={(localImg.uploaded || {}).file_id} lang={lang}
           />
         </Col>
 

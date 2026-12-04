@@ -491,6 +491,57 @@ class IntentContractTest(_AlarmBase):
             "message": "晚上10点以后有人出现提醒我", "session_id": "panel-2"}))
         self.assertNotIn("还没接上", str(plain.get("note") or ""), plain.get("note"))
 
+    async def test_a_reset_sentence_needs_no_model_at_all(self) -> None:
+        """「重新配置」这种话不该送去抽取 —— 以前它回的是「'重新配置'不是具体画面事件」那句不支持。
+
+        客户 12-04 的截图就是这一条：想清场，我们却跟他辩这是不是个事件，还得等十几秒。
+        中文线索命中就走零调用快路径，一次模型都不打。
+        """
+        chat = self.script_chat(_intent_json())
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "重新配置", "session_id": "reset-fast", "wait_secs": 110}))
+        self.assertEqual(chat.n, 0, "清场这句话花了模型调用")
+        self.assertIn("已重新开始", data["reply"])
+        self.assertEqual((data.get("config") or {}).get("focus_events") or [], [],
+                         "回包还带着刚才那半截草稿")
+        self.assertEqual(data["clarify"]["options"], [], "这一屏没有可点候选，只给一个新会话")
+
+    async def test_a_reset_sentence_cancels_the_turn_it_ends(self) -> None:
+        """清场必须把旧那条挂起当场取消：不取消它会占着会话三天，下一句还可能续跑旧草稿。"""
+        self.script_chat(_intent_json(time_range=None))
+        first = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人出现就提醒我", "session_id": "reset-cancel", "wait_secs": 110}))
+        self.assertEqual(first["status"], "clarify")
+        self.script_chat(_intent_json())
+        second = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "算了不弄了", "session_id": "reset-cancel", "wait_secs": 110}))
+        self.assertNotEqual(second["session_id"], first["session_id"], "会话号没换，下一句还会续跑旧草稿")
+        row = await task_repo.get(first["task_id"])
+        self.assertEqual(row.status, task_db.CANCELED, "旧挂起没取消，它还占着这个会话")
+
+    async def test_a_new_rule_sentence_is_not_mistaken_for_a_reset(self) -> None:
+        """「重新配置一下，晚上有人出现就提醒我」是在说新规则，不能被当成清场吞掉。"""
+        chat = self.script_chat(_intent_json(focus_events=["人员出现"],
+                                             time_range={"start": "18:00", "end": "22:00"}))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "重新配置一下，晚上有人出现就提醒我",
+            "session_id": "reset-not", "wait_secs": 110}))
+        self.assertEqual(chat.n, 1, "这句带了新规则，该照常抽取而不是清场")
+        self.assertNotIn("已重新开始", str(data.get("reply")))
+        self.assertIn("人员出现", json.dumps(data["config"], ensure_ascii=False))
+
+    async def test_a_foreign_reset_follows_the_model_signal(self) -> None:
+        """外语那句「let's start over」中文尺子量不出来，由模型那一格认，同样走清场那一屏。"""
+        self.script_chat(_intent_json(intent_kind="reset"))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "let's start over", "session_id": "reset-en", "lang": "en",
+            "wait_secs": 110}))
+        self.assertIn("已重新开始", data["reply"], "主格恒中文底稿")
+        self.assertIn("starting over", (data.get("reply_display") or "").lower(),
+                      f"这一屏读的那一版：{data.get('reply_display')}")
+        self.assertEqual((data.get("config") or {}).get("focus_events") or [], [],
+                         "清场那一屏不该还带着草稿")
+
     async def test_a_negated_window_is_inverted_before_the_model_gets_to_keep_it(self) -> None:
         """「8-10不要提醒」：模型填的 08:00~10:00 必须被程序换成补集，note 跟着出去。
 

@@ -261,7 +261,11 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
    **意思**判，不按语言判 —— 英文、泰文、拼音、混着说都照样要给（12-03 之前程序只认中文关键词，
    于是「除了9点到18点别吵我」的中文纠偏在外语会话里一声不响地不触发）。
    `intent_kind`：这句是在**设/改规则**给 ``"set"``；只是问我们看不看得到、做不做得到这种
-   **能力**（「货架下面人能看到吗」「can you see behind the shelf」）给 ``"ask"``。
+   **能力**（「货架下面人能看到吗」「can you see behind the shelf」）给 ``"ask"``；
+   是要**放弃这一次对话、重新开始**（「重新配置」「算了不弄了」「let's start over」）给
+   ``"reset"`` —— 那种句子不是在说画面事件：别把它抽成一条规则，也别判不支持
+   （客户想清场，我们却回一句「重新配置不是一个事件」，12-04 客户照出来的正是这条）。
+   同句里既说「重新配置」又说了一条新规则（「重新配置一下，晚上有人提醒我」）时给 ``"set"``。
    拿不准一律 ``"set"`` —— 宁可照常抽取，也不要把客户真说的需求吞掉。
    `asks_count`：这句要的是一个**数**或累计统计（「今天一共来了几辆车」「how many cars came today」）
    给 true；那需要历史帧，属于上面「跨帧累计」那类做不到。
@@ -296,7 +300,7 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
   "focus_events": ["事件写法；这一条只在某几块检测区域里算时写成 {{\"label\": \"事件写法\", \"regions\": [\"检测区域名\"]}}"],
   "mute_events": [同上两种写法都行],
   "mute_abstract": false, "time_range": null, "region": null, "region_scope": "add|replace",
-  "intent_kind": "set|ask", "asks_count": false, "time_scope": "include|exclude",
+  "intent_kind": "set|ask|reset", "asks_count": false, "time_scope": "include|exclude",
   "time_alias": "", "inferred_events": [], "frame_said": "",{region_pick} "summary": ""}}
 time_range 结构：{{"start": "HH:MM", "end": "HH:MM"}} 或 null。
 

@@ -819,5 +819,37 @@ class RegionCollisionTest(_Clean):
         self.assertEqual(got["focus_events"][0], {"label": "车辆出现", "regions": ["街道机动车道"]})
 
 
+class ResetSentenceTest(_Clean):
+    """「放弃这一次对话」这句话：中文当场判、外语交给模型，别送去抽取。
+
+    12-04 客户截图里那条 NOT_SUPPORTED 就是这么来的：他说「重新配置」，模型把它当成一个
+    事件名去理解，回一句「'重新配置'不是具体画面事件」。清场是个动作，不是语义判定，
+    中文线索命中就该零调用当场过。
+    """
+
+    def test_the_chinese_writings_need_no_model(self):
+        for text in ("重新配置", "重新开始吧", "算了不弄了", "忘掉刚才那些", "不设置了"):
+            self.assertTrue(ac.reset_requested(None, text), text)
+            self.assertFalse(ac.is_capability_question(text),
+                             f"{text} 不该同时被问句判据认成提问（两条快路径各管各的）")
+
+    def test_a_sentence_with_a_new_rule_is_not_a_reset(self):
+        """带了「提醒/通知」这类词就是在说新规则，后半句的需求不能被清场吞掉。"""
+        self.assertFalse(ac.reset_requested(None, "重新配置一下，晚上有人出现就提醒我"))
+        self.assertFalse(ac.reset_requested(None, "有人出现就提醒我"))
+
+    def test_a_foreign_sentence_waits_for_the_model(self):
+        self.assertIsNone(ac._zh_reset_clue("let's start over"))
+        self.assertFalse(ac.reset_requested(None, "let's start over"), "没信号时别凭空当清场")
+        self.assertTrue(ac.reset_requested({"intent_kind": "reset"}, "let's start over"))
+        self.assertTrue(ac.reset_requested({"intent_kind": "reset"}, "やり直そう"))
+        self.assertFalse(ac.reset_requested({"intent_kind": "set"}, "alert me when someone enters"))
+
+    def test_the_bare_reject_word_is_not_a_reset(self):
+        """「算了」是确认屏的驳回词（REJECT_WORDS），不能被当成清场——两颗按钮各管各的。"""
+        self.assertTrue(ac.is_reject_word("算了"))
+        self.assertIsNone(ac._zh_reset_clue("算了"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

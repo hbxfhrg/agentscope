@@ -301,6 +301,40 @@ async def _pending_draft(row) -> dict:
     return core.draft_default()
 
 
+async def _reset_screen(sess, start: float, lang: str, also_cancel: str = "") -> dict:
+    """「重新开始」那一屏：结束这一次对话，不跑模型。
+
+    旧挂起行当场取消（不取消的话它一直占着这个会话，三天后才过期），会话号换成新的
+    —— 下一句从空草稿起，不会把刚才没谈拢的半截带进去。已保存的规则一份都不动：
+    那是设备侧生效配置，而且规则存在宏视那边，聊天区的一颗按钮不该去删它
+    （11-30 定的口径）。两个入口共用这一个函数：界面上那颗「重新开始」，以及
+    客户直接说一句「重新配置 / 算了不弄了」（12-04 加，以前那种话会被判成不支持）。
+    """
+    for row_id in (getattr(sess, "task_id", None), also_cancel):
+        # 旧会话那条挂起、以及这一次刚建又准备丢掉的任务，都当场取消：留着的话
+        # 它还会占着会话三天，而客户拿到的已经是新的会话号了
+        if not row_id:
+            continue
+        row = await task_repo.get(row_id)
+        if row is not None and row.status == task_db.AWAITING:
+            await task_repo.request_cancel(row_id)
+    sid = uuid.uuid4().hex[:12]
+    reply_cn = core.ui_text("ask_reset", "cn")
+    payload = {
+        "session_id": sid, "task_id": None,
+        "elapsed_ms": int((time.time() - start) * 1000),
+        "status": "clarify", "reply": reply_cn,
+        "config": core.outward_config(core.draft_default()),
+        "clarify": {"question": reply_cn, "options": [], "options_display": []},
+        "confirm_text": None, "lang": lang or "cn",
+    }
+    # 这一句也是程序文案：两版同一张表出，外语屏那格随后还会被整屏改写一次
+    _disps(payload, lang, reply=core.ui_text("ask_reset", lang))
+    if payload.get("reply_display"):
+        payload["clarify"]["question_display"] = payload["reply_display"]
+    return await _ok(payload, lang)
+
+
 @router.post("/api/ai/intent", dependencies=[Depends(require_feature("sim"))])
 async def ai_intent(request: Request, req: IntentRequest) -> dict:
     # 先问额度：这一条被打掉时连任务都没登记，也就没有「跑了一半才发现没额度」那种半成品。
@@ -325,28 +359,9 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
     # 英文句子收到整句中文回复，客户读着就是「机器没听懂」，而 ``lang`` 从来不是必填格。
     lang = core.lang_of(raw_lang) if raw_lang else core.lang_of_text(req.message)
 
-    if req.action == "reset":
-        # 「重新开始」：只结束这一次对话。旧挂起行当场取消（不取消的话它一直占着这个会话，
-        # 三天后才过期），会话号换成新的 —— 下一句从空草稿起，不会把刚才没谈拢的半截带进去。
-        # 已保存的规则一份都不动：那是设备侧生效配置，而且规则存在宏视那边，
-        # 聊天区的一颗按钮不该去删它（这一条 11-30 定的口径）。
-        if sess is not None and sess.status == task_db.AWAITING:
-            await task_repo.request_cancel(sess.task_id)
-        sid = uuid.uuid4().hex[:12]
-        reply_cn = core.ui_text("ask_reset", "cn")
-        payload = {
-            "session_id": sid, "task_id": None,
-            "elapsed_ms": int((time.time() - start) * 1000),
-            "status": "clarify", "reply": reply_cn,
-            "config": core.outward_config(core.draft_default()),
-            "clarify": {"question": reply_cn, "options": [], "options_display": []},
-            "confirm_text": None, "lang": lang or "cn",
-        }
-        # 这一句也是程序文案：两版同一张表出，外语屏那格随后还会被整屏改写一次
-        _disps(payload, lang, reply=core.ui_text("ask_reset", lang))
-        if payload.get("reply_display"):
-            payload["clarify"]["question_display"] = payload["reply_display"]
-        return await _ok(payload, lang)
+    if req.action == "reset" or core.reset_requested(None, req.message):
+        # 中文线索命中就走这一条零调用路径；外语句子没有线索，等模型那一格判完再说
+        return await _reset_screen(sess, start, lang)
 
     is_confirm = req.action == "confirm" or core.is_confirm_word(req.message)
     decision = req.message if resume else None
@@ -438,6 +453,11 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
         # 内部故障同样成立，而 null 是一个没法进 switch 的值。
         env["code"] = code or ec.PROVIDER_ERROR
         return env
+
+    if (result.get("understand") or {}).get("reset"):
+        # 模型判出这句是「放弃这次对话」（外语句子中文尺子量不出来）：按同一屏回，
+        # 别把刚才没谈拢的半截留在会话里——这一条花了一次调用，但不会再判成不支持
+        return await _reset_screen(sess, start, lang, also_cancel=result.get("_fid") or "")
 
     elapsed = int((time.time() - start) * 1000)
     if result.get("_suspended"):

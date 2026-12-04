@@ -144,6 +144,13 @@ async def understand(ctx: dict) -> StepResult:
         # 按 §5.4.4.5 归一类出去，宏视才分得清「这句需求不支持」和「这次调用挂了」。
         return StepResult.fail(ec.classify_exc(e).as_text(),
                                valuetype="json", data=billed(usage))
+    if core.reset_requested(ext, text):
+        # 外语句子（"let's start over"）中文尺子量不出来，由模型这一格认。
+        # 这里只留一个记号，不自己拼那一屏：会话号换新的、旧挂起当场取消，这些事
+        # 接口层只有一处做（_reset_screen），步骤再写一遍就成了两套行为。
+        return StepResult.success({"draft": core.draft_default(), "reset": True,
+                                   "summary": "", "signals": core.signals(ext),
+                                   "usage": usage}, valuetype="json")
     if core.capability_ask(ext, text):
         # 外语句子（"can you see behind the shelf?"）中文尺子量不出来，由模型那一格认。
         # 认成问句就按「只答不存」那一屏走 —— 比把它抽成一条规则存下去便宜得多：

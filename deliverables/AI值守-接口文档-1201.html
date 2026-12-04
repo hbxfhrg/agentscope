@@ -41,7 +41,7 @@
 <body><div class="wrap">
 
 <h1>AI 值守 · 接口文档</h1>
-<p class="sub">2026-12-03 版，代码口径 <code>b8a2415ddcc8</code>（本机与宏视测试 ECS 三处一致，H5 标记 <code>2026-12-04 R30</code>）。相对 11-24 那份的改动分三批：<b>12-02</b>——换语言提示进接口一的 <code>data.note</code>、「超过 N 个」这类数量需求可设并按可见个数判、入参错误那句跟着 <code>lang</code> 走、一条规则超 20 项从静默截断改成当场 400；<b>12-03 上午</b>——按家限流（§8.1，新增 <code>RATE_LIMITED</code>，仍不出 429）、欠费与额度那一类不再自动重投（§8 码不变）、回调投递加抢占（§7.5 状态多一个 <code>sending</code>）；<b>12-03 下午</b>——对客文字统一成一个方向（主格中文底稿、<code>xxx_display</code> 是这一屏读的那一版，§2.8 与 §5.7；不带 <code>lang</code> 时老报文逐字节不变），外语句子也能触发时段取反、代称默认窗、问句只答不存、格序说明、推断类提示这五道兜底。此前四份材料，并改掉两处口径：回包不再附排障编号，坐标只保留 <code>0~1</code> 一种尺度。<b>此前那几份（11-24《两个接口现在怎么对接》、《接口与回调格式核对》、11-23 能力边界答复）只作留档，口径一律以本件为准</b>。<b>本文所有报文都是从测试 ECS 现打的原文</b>，未手写、未改键名。</p>
+<p class="sub">2026-12-04 版，代码口径 <code>3ba3eee60cad</code>（本机与宏视测试 ECS 三处一致，H5 标记 <code>2026-12-04 R32</code>）。相对 11-24 那份的改动分四批：<b>12-02</b>——换语言提示进接口一的 <code>data.note</code>、「超过 N 个」这类数量需求可设并按可见个数判、入参错误那句跟着 <code>lang</code> 走、一条规则超 20 项从静默截断改成当场 400；<b>12-03 上午</b>——按家限流（§8.1，新增 <code>RATE_LIMITED</code>，仍不出 429）、欠费与额度那一类不再自动重投（§8 码不变）、回调投递加抢占（§7.5 状态多一个 <code>sending</code>）；<b>12-03 下午</b>——对客文字统一成一个方向（主格中文底稿、<code>xxx_display</code> 是这一屏读的那一版，§2.8 与 §5.7；不带 <code>lang</code> 时老报文逐字节不变），外语句子也能触发时段取反、代称默认窗、问句只答不存、格序说明、推断类提示这五道兜底；<b>12-04</b>——客户直接说一句「重新配置」「算了不弄了」「忘掉刚才那些」也能当场清场重开（§2.1、§2.9：旧那条挂起立即取消、回新会话号、已保存的规则不动，中文说法不跑模型）。另改掉两处口径：回包不再附排障编号，坐标只保留 <code>0~1</code> 一种尺度。<b>此前那几份（11-24《两个接口现在怎么对接》、《接口与回调格式核对》、11-23 能力边界答复）只作留档，口径一律以本件为准</b>。<b>本文所有报文都是从测试 ECS 现打的原文</b>，未手写、未改键名。</p>
 
 <div class="toc">
   <div><a href="#s0">0 一共这些口（19+1）</a></div>
@@ -163,7 +163,7 @@
   "message": "路边停车区有车出现就通知我",   // 必填，1~200 字
   "session_id": "doc-1201-a",               // 同一段对话不变
   "current": { …整份规则… },                // 上次回给你的 config 原样带回，见 §2.2
-  "action": "confirm",                      // 可选：confirm 落库 / reset 重新开始
+  "action": "confirm",                      // 可选：confirm 落库 / reset 重新开始（这句也可以直接说，见 §2.9）
   "wait_secs": 60,                          // 可选：这轮同步等多久，1~120，默认 60
   "lang": "cn"                              // 可选，默认 cn，见 §2.8
 }</pre>
@@ -173,7 +173,8 @@
     <tr><td><span class="k">message</span></td><td>是</td><td>用户这句话。1~200 字（去掉首尾空白后算），空串与纯空白都算没填 → 400。</td></tr>
     <tr><td><span class="k">session_id</span></td><td>建议</td><td>同一段对话保持不变。不传则每次都是全新会话，前一句攒的条件接不上。回包里的 <code>session_id</code> 请以此为准继续带（新会话时是我们生成的）。挂起 3 天没等到回答即过期。</td></tr>
     <tr><td><span class="k">current</span></td><td>建议</td><td>已保存的配置 + 界面上已画但没说过的检测区域，<b>整格回传</b>，见 §2.2。</td></tr>
-    <tr><td><span class="k">action</span></td><td>否</td><td><code>confirm</code>=把当前这条落库（§2.9）；<code>reset</code>=清空重来，<b>已保存的配置不动</b>；不传=正常对话。<b>带了 <code>action</code> 也要带 <code>message</code></b>：这一格是必填，实测只发 <code>{"session_id":…, "action":"confirm"}</code> 回 HTTP 400 + <code>FIELD_MISSING</code>（「缺少必要字段 message」）。客户点「可以」那一下，<code>message</code> 填「确认」即可（我们同时认 <code>action</code> 和这句话）。<b>但请优先用 <code>action</code></b>：自由文本那一兜只认一份中英白名单（确认/保存/好/是、<code>ok</code>/<code>yes</code>），<b>泰语、阿语、俄语这类「好」不在里面</b>——那种句子会被当成「客户在改规则」而不是确认，回的是「请点确认或驳回」，白等一轮。按钮回传 <code>action</code> 就没这个问题。</td></tr>
+    <tr><td><span class="k">action</span></td><td>否</td><td><code>confirm</code>=把当前这条落库（§2.9）；<code>reset</code>=清空重来，<b>已保存的配置不动</b>；不传=正常对话。<b>带了 <code>action</code> 也要带 <code>message</code></b>：这一格是必填，实测只发 <code>{"session_id":…, "action":"confirm"}</code> 回 HTTP 400 + <code>FIELD_MISSING</code>（「缺少必要字段 message」）。客户点「可以」那一下，<code>message</code> 填「确认」即可（我们同时认 <code>action</code> 和这句话）。
+    <b>12-04 起这一格可以不带</b>：客户直接说一句「重新配置」「算了不弄了」「忘掉刚才那些」也走同一屏——中文线索当场判、<b>不调模型</b>（0.02 秒级），以前这种话会被当事件需求回一句「不是具体画面事件」的不支持。想清场请说清场的话，别让客户等一次模型。<b>但请优先用 <code>action</code></b>：自由文本那一兜只认一份中英白名单（确认/保存/好/是、<code>ok</code>/<code>yes</code>），<b>泰语、阿语、俄语这类「好」不在里面</b>——那种句子会被当成「客户在改规则」而不是确认，回的是「请点确认或驳回」，白等一轮。按钮回传 <code>action</code> 就没这个问题。</td></tr>
     <tr><td><span class="k">wait_secs</span></td><td>否</td><td>这一轮最多同步等多久（1~120，默认 60）。超时不报失败：回 <code>status=running</code> + <code>task_id</code>，任务在后台跑完，到终态走回调（§7）。</td></tr>
     <tr><td><span class="k">lang</span></td><td>否</td><td>见 §2.8，默认 <code>cn</code>；整屏跟随，最长 8 字符。</td></tr>
   </tbody>
@@ -385,6 +386,7 @@
   <li>接口一只回结构，<b>不写业务库</b>；写库时机是收到 <code>status=saved</code>，<b>保存那一格的判据 = 状态 <code>saved</code></b>，不要按 <code>reply</code> 含「已保存」判。</li>
   <li>客户要改已经存好的规则：直接说新话即可，我们读你们回传的 <code>current</code> 做增量（只改说到的那几项），<b>不用先调一个「清空」接口</b>。<code>action="reset"</code> 只清会话里已攒的待保存配置，<b>已保存的配置不动</b>，清完接着从当前这一句重新问。</li>
   <li>一轮对话最多反问 <b>6 轮</b>；到上限就把已攒下的信息落成一条规则，<b>不会把会话弄丢</b>。</li>
+  <li><b>客户想放弃这半截对话</b>：带 <code>action:"reset"</code>，或者直接说一句「重新配置 / 算了不弄了 / 忘掉刚才那些」——两条路是同一个出口：旧那条挂起<b>当场取消</b>（不等三天过期）、回包给一个<b>新会话号</b>、<code>config</code> 是空的（下一句从空草稿起，不会把没谈拢的半截带进去），<b>已保存的规则一份不动</b>。中文说法<b>不跑模型</b>；外语说法（"let's start over"）由模型判出同样这一屏。</li>
   <li>挂起 <b>3 天</b>没等到回话即过期，客户再说同一句是新会话。</li>
   <li>保存后配置存在你们那边；接口二每次调用带这份规则（§4.2）。要按设备号查历史设置，走你们自己的存储。</li>
 </ul>
@@ -693,7 +695,7 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
     <tr><td>没命中关注，且不在时段内</td><td><b>false</b></td><td>归因句给的是时段窗。</td></tr>
     <tr><td>没命中关注，但命中勿扰</td><td><b>false</b></td><td>归因句给的是被哪条勿扰压掉。</td></tr>
     <tr><td>配了关注、一条都没命中</td><td><b>false</b></td><td>归因句是「没匹配上」。</td></tr>
-    <tr><td>命中了，但那条规则绑了检测区域、支撑目标全在块外</td><td><b>false</b></td><td><b>12-03 修的一处</b>：这一条不计入 <code>focus_hit</code>，建议位与归因句跟着一起翻（以前是命中摘掉了、<code>suggest_alarm</code> 还留着 true，屏上自相矛盾）。<b>没绑块、或这一帧没带几何块（判不了）都不压</b>——宁可多推一条让人看一眼。<b>12-03 还修了一处更隐蔽的</b>：这一刀查的归属是按<b>画面报的那个词</b>找的，不是按你写的原话——你配「人员经过」、画面报「人员出现」时，以前查不到归属就一律当「判不了」留着，于是绑了块的规则在换了说法时照样报；现在跟着语义走，绑没绑、在不在块内都算得准。
+    <tr><td>命中了，但那条规则绑了检测区域、支撑目标全在块外</td><td><b>false</b></td><td><b>12-03 修的一处</b>：这一条不计入 <code>focus_hit</code>，建议位与归因句跟着一起翻（以前是命中摘掉了、<code>suggest_alarm</code> 还留着 true，屏上自相矛盾）。<b>没绑块、或这一帧没带几何块（判不了）都不压</b>——宁可多推一条让人看一眼。<b>12-03 还修了一处更隐蔽的</b>：这一刀查的归属是按<b>画面报的那个词</b>找的，不是按你写的原话——你配「人员经过」、画面报「人员出现」时，以前查不到归属就一律当「判不了」留着，于是绑了块的规则在换了说法时照样报；现在跟着语义走，绑没绑、在不在块内都算得准。</td></tr>
   </tbody>
 </table>
 <p class="legend"><b>「命中」是语义判定，不是字符串相等</b>：你们配「经过」，画面说「进入」，这算命中（你们 11-24 举的「人员经过」就是这个例子）。所以 <code>focus_hit</code> / <code>mute_hit</code> 里存的是<b>你们配的那条原话</b>，画面说法只在 <code>business_reason</code> 里出现。<code>focus_hit ⊆ detected_events</code> 是按<b>语义</b>成立的，按<b>文本</b>比会看出差（比如 <code>focus_hit</code> 里有「人员经过」而 <code>detected_events</code> 里只有「人员出现」）——这也是上一节说「别求交集」的原因。想核对支撑关系，用事件级那三格（<code>events_in_region</code> / <code>events_outside_region</code> / <code>events_unknown</code>）。</p>
@@ -2045,6 +2047,6 @@ func post2Confirm(sessionID string, cfg *AlarmConfig) (*IntentData, string, erro
   <li><b>一条规则里事件超过 20 项不再静默截断</b>：改成当场 400，句子里点出「要几条、本次几条」（原文见 §3.2），与盯查对象、区域块数两格同一把尺子。顺带修了 <code>watch_objects</code> 那条报错的文案（超条数以前报「写法不合约定」）。<b>这一条是行为变更</b>：以前这种报文回 200，现在回 400，列进 §13.1。</li>
 </ul>
 
-<p class="sub" style="margin-top:26px">本文贴的每一段报文都是从宏视测试 ECS 现打的（示例专用钥匙 <code>qk-eb83e5a5</code>…，明文只在文档与你们手上、库里存哈希）。代码口径本机与 ECS 的磁盘、进程三处都是 <code>b8a2415ddcc8</code>（105 个文件），H5 标记 <code>2026-12-04 R30</code>，12-03 用发布脚本比对过。对接中任何一段回包和本文对不上，请把 HTTP 状态码、整份回包、<code>event_id</code> 或 <code>session_id</code> 与时间点发我们。</p>
+<p class="sub" style="margin-top:26px">本文贴的每一段报文都是从宏视测试 ECS 现打的（示例专用钥匙 <code>qk-eb83e5a5</code>…，明文只在文档与你们手上、库里存哈希）。代码口径本机与 ECS 的磁盘、进程三处都是 <code>3ba3eee60cad</code>（106 个文件），H5 标记 <code>2026-12-04 R32</code>，12-04 用发布脚本比对过。对接中任何一段回包和本文对不上，请把 HTTP 状态码、整份回包、<code>event_id</code> 或 <code>session_id</code> 与时间点发我们。</p>
 </div></body>
 </html>

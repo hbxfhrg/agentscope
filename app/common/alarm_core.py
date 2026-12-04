@@ -2094,7 +2094,7 @@ def is_capability_question(text: str) -> bool:
 # 六格就永远不会出现，那时行为必须退回今天这套，而不是变成「什么都判不出」。
 
 #: 六格的值域与形状（提示词第 9 条那一组）。核形状的函数与测线都从这一处读。
-_SIGNAL_WORDS = {"intent_kind": ("set", "ask"), "time_scope": ("include", "exclude")}
+_SIGNAL_WORDS = {"intent_kind": ("set", "ask", "reset"), "time_scope": ("include", "exclude")}
 
 
 def _word_signal(ext: dict | None, key: str) -> str:
@@ -2121,6 +2121,45 @@ def capability_ask(ext: dict | None, text: str) -> bool:
     if clue is not None:
         return clue
     return _word_signal(ext, "intent_kind") == "ask"
+
+
+#: 「放弃这一次对话」的说法。这一类以前会被送去抽取，回来是「'重新配置'不是具体画面事件」
+#: 那句不支持（12-04 客户照出来的）——客户想清场，我们却跟他辩这是不是个事件。
+#: 名单保守：只收明确指「这一次对话」的说法，「算了」不收（那是确认屏的驳回词，见 REJECT_WORDS）。
+_RESET_WORDS = ("重新配置", "重新开始", "重新设", "重新填", "重新来", "重新弄", "重来",
+                "从头开", "从头来", "忘掉刚才", "清空刚才", "取消刚才", "刚才的不算",
+                "刚才那些不算", "不弄了", "不设置了", "先不弄", "不要设置了")
+#: 同句里出现这些词，说明他其实在**说一条新规则**（「重新配置一下，晚上有人提醒我」），
+#: 那不是清场，别把后半句的需求丢了。
+_RESET_BLOCKERS = ("提醒", "通知", "告警", "推送", "报我", "盯着", "别吵", "屏蔽", "叫我")
+
+
+def _zh_reset_clue(text: str) -> bool | None:
+    """中文尺子对「这句是不是要放弃这次对话」有没有说法：True / False / None（没线索）。
+
+    三态与 :func:`_zh_capability_clue` 同一个理由：只有两态时外语句子会和「带提醒的新需求」
+    落进同一个 False，模型那一格就插不进来。
+    """
+    s = str(text or "").strip()
+    if not s:
+        return None
+    if any(w in s for w in _RESET_BLOCKERS):
+        return False
+    if any(w in s for w in _RESET_WORDS):
+        return True
+    return None
+
+
+def reset_requested(ext: dict | None, text: str) -> bool:
+    """这句是要放弃这一次对话、重新开始。
+
+    中文线索命中就走**零调用**快路径（客户嫌「说话还得等模型反应」，这条本来就不需要模型）；
+    尺子没说法时才吃模型那一格（"let's start over" / 「やり直そう」）。
+    """
+    clue = _zh_reset_clue(text)
+    if clue is not None:
+        return clue
+    return _word_signal(ext, "intent_kind") == "reset"
 
 
 def count_requested(ext: dict | None, text: str) -> bool:

@@ -236,6 +236,11 @@
   }
   .optrow .chip{white-space:normal; text-align:start;}
   .composer{display:flex; gap:8px; align-items:flex-end; margin-top:4px;}
+  /* 输入框下面这一行：左半边是提示，右半边是「重新开始」——说话的人视线本来就在这儿，
+     放在页签顶上会被聊天滚出视野（12-04 客户就是没找到它）*/
+  .composerFoot{display:flex; align-items:center; gap:8px; margin-top:6px;}
+  .composerFoot .hint{flex:1; margin:0;}
+  .chip.warn{border-color:var(--amber, #b45309); color:#b45309; font-weight:600;}
   .composer textarea, .keyrow input{
     flex:1; border:1px solid var(--line); border-radius:11px; padding:9px 10px; font:13.5px/1.5 inherit;
     font-family:inherit; resize:none; height:64px; color:var(--ink); background:var(--card);
@@ -358,11 +363,6 @@
 
       <!-- 页签二：自然语言 -->
       <div id="paneNl" hidden>
-        <div class="modebar">
-          <span class="grow" style="flex:1"></span>
-          <button class="chip small" id="btnClearChat"
-                  title="结束这一次对话：刚才没谈拢的半截不带进下一句。已经保存好的配置不受影响。">重新开始</button>
-        </div>
         <section class="card">
           <h3><span class="no">1</span>试着说一句</h3>
           <div class="chips" id="exChips"></div>
@@ -374,7 +374,11 @@
             <textarea id="nlInput" placeholder="例如：晚上10点到早上8点，有人进入店铺就提醒我，宠物不要提醒。"></textarea>
             <button class="btn" id="btnSend">发送</button>
           </div>
-          <p class="hint" id="nlHint"></p>
+          <div class="composerFoot">
+            <p class="hint" id="nlHint"></p>
+            <button class="chip small" id="btnClearChat" hidden
+                    title="结束这一次对话：刚才没谈拢的半截不带进下一句，也不去问模型。已经保存好的配置不受影响。">重新开始（不保存刚才这半截）</button>
+          </div>
         </section>
       </div>
 
@@ -530,6 +534,10 @@ const S = {
   ev: {}, evScope: {}, abstract: false, allDay: true, tStart: "22:00", tEnd: "08:00",
   tab: "scene",
   session: null, chat: [], busy: false,
+  // 这一次对话的代号：点「重新开始」会把它推进一格，
+  // 还在路上的那一趟回来时发现自己过期了就直接丢掉 —— 否则客户清了场，十几秒后
+  // 屏上又冒出刚才那句的回答，比不清还乱。
+  gen: 0,
   lang: "",
   nlCfg: null, tabBase: null,
 };
@@ -537,7 +545,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-04 R30";
+const BUILD = "2026-12-04 R32";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1360,6 +1368,13 @@ function emptyDraft() {
 /* ---------- 自然语言：对话渲染 ---------- */
 function pushMsg(m) { S.chat.push(m); renderChat(); }
 function renderChat() {
+  const clr = $("btnClearChat");
+  if (clr) {
+    const talking = S.chat.length > 0;
+    clr.hidden = !talking;                       // 没开始对话就别摆一颗空按钮
+    clr.classList.toggle("warn", talking);
+    // 忙的时候照样能点：客户点这颗多半就是因为那句卡住了/等错了，锁住它等于没有出口
+  }
   const wrap = $("chat");
   wrap.innerHTML = "";
   if (!S.chat.length) {
@@ -1566,6 +1581,7 @@ function currentForTurn(onlyChosen) {
   return cur;
 }
 async function sendLive(text, cfgHint, action, onlyChosen) {
+  const myGen = S.gen;
   S.busy = true; renderNlHint();
   // 把界面上当前这份配置一起带过去（含刚圈的几何区域）：以前只发一句话，接口那边
   // 不知道客户已经圈好了哪几块，于是「先圈范围、再说要盯什么」这条顺序在接口上断成两套状态
@@ -1584,6 +1600,7 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
       headers: Object.assign({"Content-Type": "application/json"}, authHdr()),
       body: JSON.stringify(body)});
     const d = pickData(res);
+    if (myGen !== S.gen) return;      // 这一趟已经被「重新开始」作废
     S.session = d.session_id || S.session;
     if (d.config) S.nlCfg = JSON.parse(JSON.stringify(d.config));
     if (d.session_id) postHost("session", {session: d.session_id});
@@ -1602,6 +1619,7 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
       code: res.body.code && res.body.code !== "SUCCESS" ? res.body.code : null};
     pushMsg(m);
   } catch (e) {
+    if (myGen !== S.gen) return;      // 已经被「重新开始」作废的那趟，连报错都不该再冒出来
     if (!$("nlInput").value.trim()) $("nlInput").value = text;   // 话没送出去就别让客户重打
     // 401 是这一屏唯一会自己撞上的门：登过后台的浏览器自动带会话，单独打开这一屏才要钥匙。
     // 所以这一条不只报原因，还当场给出口 —— 客户不必去找「钥匙在哪填」。
@@ -1612,6 +1630,7 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
                           : "再重试一次。"),
       config: cfgHint || emptyDraft()});
   }
+  if (myGen !== S.gen) return;                 // 作废的那趟别动屏、也别动忙标志
   S.busy = false; renderNlHint();
 }
 async function pollTask(i) {
@@ -1657,7 +1676,9 @@ async function send() {
 $("btnSend").addEventListener("click", send);
 $("nlInput").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
 $("btnClearChat").addEventListener("click", async () => {
-  if (S.busy) return;
+  // 不再用 `if (S.busy) return` 挡：那正是客户最想清场的时候。
+  // 先作废在路上的那一趟（代号 +1，它回来发现自己过期就直接丢），再走清场。
+  S.gen += 1; S.busy = false;
   // 「重新开始」不是前端自己清一下就算了：服务端那一侧还挂着一条等回答的任务，
   // 不清掉它，这个会话会被那句没答完的追问占住（三天后才过期）。所以发一次 action=reset，
   // 由服务端取消挂起、换一个新会话号，屏上留的是**接口回的那一句**（这页的原则是

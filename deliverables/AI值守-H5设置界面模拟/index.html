@@ -282,6 +282,7 @@
       </div>
       <button class="iconbtn" id="btnBoundary">能力边界</button>
       <button class="iconbtn" id="btnAbout">说明</button>
+      <select class="iconbtn" id="langSel" title="这一屏给人看的文字与候选块名用哪种语言" aria-label="屏面语言"></select>
     </header>
     <div class="tabs" role="tablist">
       <button role="tab" id="tabScene" aria-selected="true">按区域设置</button>
@@ -529,13 +530,14 @@ const S = {
   ev: {}, evScope: {}, abstract: false, allDay: true, tStart: "22:00", tEnd: "08:00",
   tab: "scene",
   session: null, chat: [], busy: false,
+  lang: "",
   nlCfg: null, tabBase: null,
 };
 DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-01 R29";
+const BUILD = "2026-12-04 R30";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -544,6 +546,10 @@ const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp
 /* 规则两种写法都收：一个字符串（整张图都算），或 {label, regions:[块名]}（只在这几块里算）。
    读法统一走这两个小函数，与后端 alarm_core.rule_items / rule_labels 同一条口径 ——
    页面不另造一份判据，否则「界面上看着对、发出去是另一种」最难查。 */
+/* 对客文字的取法（接口文档 §2.8）：有 _display 就用它，没有就用主格（中文底稿）。
+   不带 lang 时接口根本不回 _display 那几格，所以这一句对中文流量是原样。 */
+const shown = (d, b) => (d && String(d).trim()) ? d : b;
+const LANGS = [["", "中文"], ["en", "English"], ["cht", "繁體"], ["th", "ไทย"], ["ar", "العربية"], ["ja", "日本語"], ["ru", "Русский"]];
 const rLabel = r => (r && typeof r === "object") ? String(r.label || "") : String(r == null ? "" : r);
 const rScope = r => (r && typeof r === "object" && Array.isArray(r.regions)) ? r.regions.map(String) : [];
 
@@ -923,7 +929,7 @@ async function recognizeRegions(rec) {
     const r = await fetch(svcRoot() + "/api/ai/regions", {
       method: "POST",
       headers: Object.assign({"Content-Type": "application/json"}, authHdr()),
-      body: JSON.stringify({file_id: rec.id}),
+      body: JSON.stringify(S.lang ? {file_id: rec.id, lang: S.lang} : {file_id: rec.id}),
     });
     const j = await r.json().catch(() => null);
     if (!r.ok || !j || j.ok !== true) throw new Error((j && (j.error || j.code)) || ("HTTP " + r.status));
@@ -1318,6 +1324,24 @@ function renderBoundary() {
 }
 $("btnBoundary").addEventListener("click", () => { renderBoundary(); openLayer("layerBoundary"); });
 $("btnAbout").addEventListener("click", () => openLayer("layerAbout"));
+
+/* 屏面语言：宏视 12-02 那条「选英文时识别区域还是中文」——接口早就收了 lang，
+   但平台上没有那一格，演示时永远只会拿到中文块名。放在页眉是因为它同时管两件事：
+   候选块名（② 那栏认出来的名字）和对话里给人看的句子。默认「中文」= 不带 lang，
+   接口回的东西与今天逐字节相同。 */
+(function initLang() {
+  const sel = $("langSel");
+  sel.innerHTML = LANGS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
+  const savedLang = lsRaw("h5.lang");
+  S.lang = LANGS.some(([v]) => v === savedLang) ? savedLang : "";
+  sel.value = S.lang;
+  sel.addEventListener("change", () => {
+    S.lang = sel.value;
+    try { S.lang ? localStorage.setItem("h5.lang", S.lang) : localStorage.removeItem("h5.lang"); } catch (e) { /* 隐私模式 */ }
+    // 不给弹层提示：这一格选完就是选了，页眉上那颗下拉自己会显示当前语言。
+    // 下一句对话、下一次「识别候选区域」自动带上 lang；已勾好的块名不会被改写（那是回传键）。
+  });
+})();
 $("btnKeyOpen").addEventListener("click", () => { closeLayer("layerAbout"); openKeyLayer(); });
 
 /* ---------- 自然语言：例句（真打接口） ---------- */
@@ -1352,8 +1376,8 @@ function renderChat() {
       const stName = {pending_confirm:"待确认", clarify:"需补充", unsupported:"不支持", saved:"已保存", running:"仍在处理"}[st] || st;
       let html = '<div class="who">AI 值守' + (m.src ? " · " + esc(m.src) : "") + "</div><div class=\"bubble\">"
         + '<span class="st ' + esc(st) + '">' + esc(stName) + "</span>"
-        + "<div>" + esc(m.reply || "") + "</div>"
-        + (m.note ? '<div class="mnote">' + esc(m.note) + "</div>" : "");
+        + "<div>" + esc(shown(m.reply_display, m.reply || "")) + "</div>"
+        + (m.note ? '<div class="mnote">' + esc(shown(m.note_display, m.note)) + "</div>" : "");
       const cfg = m.config;
       /* 值本身是规范层的中文原词（回传要逐字比对的键），给人看的是接口贴上去的显示名：
          有 display 就用 display，按下标对齐；没有就回规范值，这一屏不自己翻译。 */
@@ -1554,6 +1578,7 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
   const body = {message: text, wait_secs: 60, current: cur};
   if (S.session) body.session_id = S.session;
   if (action) body.action = action;
+  if (S.lang) body.lang = S.lang;
   try {
     const res = await fetchJson("api/ai/intent", {method: "POST",
       headers: Object.assign({"Content-Type": "application/json"}, authHdr()),
@@ -1568,7 +1593,10 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
     lightHit(d.config);
     renderShot();
     const m = {role: "ai", src: "真实接口", status: d.status, reply: d.reply, config: d.config || cfgHint,
-      note: d.note || "", clarify: d.clarify, confirm_text: d.confirm_text, task_id: d.task_id,
+      // 这一屏读的那一版一起带上（接口文档 §2.8：有 _display 用它，没有用主格）
+      reply_display: d.reply_display, note_display: d.note_display,
+      confirm_text: d.confirm_text, confirm_text_display: d.confirm_text_display,
+      task_id: d.task_id,
       lang: d.lang, display: d.display || null,
       // 返回码在顶层信封那一格（原来在 data.code）；成功码不标出来，界面只在非 SUCCESS 上多一行
       code: res.body.code && res.body.code !== "SUCCESS" ? res.body.code : null};

@@ -101,8 +101,11 @@ export async function uploadFile(file) {
 // 候选区域识别：只认本地上传件的 file_id（本地图没有公网地址，发 URL 给模型就是「图片无法获取」）。
 // 返回整个信封而不是只取 data —— 这一条失败时照样带着真花掉的 token 账（回灌三遍是三遍真调用），
 // 页面要把「为什么没框」和「这次花了多少」一起显示出来。
-export async function suggestRegions(fileId) {
-  const { data } = await client.post("/api/ai/regions", { file_id: fileId });
+export async function suggestRegions(fileId, lang) {
+  // lang 传了就把块名也换成那一门语言（12-02 接口加的那格）：泰语终端用户在设置页上
+  // 不该看到「店门口」这种他读不懂的字，因为那一格名字就是他随后勾的那一块。
+  const body = lang ? { file_id: fileId, lang } : { file_id: fileId };
+  const { data } = await client.post("/api/ai/regions", body);
   return data;
 }
 

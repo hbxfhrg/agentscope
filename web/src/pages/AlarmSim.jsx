@@ -23,6 +23,16 @@ import TaskRunLayer from "../TaskRunLayer.jsx";
 import { Badge, Btn, C, Field, KV, STATUS_META, inputStyle } from "../ui.jsx";
 
 const STORE = "qc.alarm_sim";
+
+// 演示平台上能选的那几种屏面语言（接口收 24 码，这里只放客户常拿来试的几门 + 中文默认）。
+// 值用接口那套码表（cn/cht/en/th/ar…），空串 = 不带 lang = 现状中文基线，报文逐字节不变。
+const LANG_CHOICES = [
+  ["", "中文（默认）"], ["en", "English"], ["cht", "繁體中文"],
+  ["th", "ไทย"], ["ar", "العربية"], ["ja", "日本語"], ["ru", "русский"],
+];
+
+// 对客文字的取法（接口文档 §2.8）：有 _display 就用它，没有就用主格（中文底稿）。
+const shownText = (disp, base) => (disp && String(disp).trim() ? disp : base);
 const hint = { fontSize: 11, color: C.dim, lineHeight: 1.7 };
 const sub = { fontSize: 11, color: C.mute };
 
@@ -158,7 +168,7 @@ const round4 = (v) => Math.round(v * 10000) / 10000;
 const MOVE_TOL = 8;
 const MIN_BOX = 0.04;   // 比这还小的框点不中，也不发给模型
 
-function RegionPane({ catalog, config, setConfig, fileId }) {
+function RegionPane({ catalog, config, setConfig, fileId, lang, setLang }) {
   const limit = catalog?.region_limit || 0;
   const nameMax = catalog?.region_name_max_chars || 0;
   const regions = config.regions || [];
@@ -230,7 +240,7 @@ function RegionPane({ catalog, config, setConfig, fileId }) {
     setLoading(true);
     setMsg("");
     try {
-      const env = await api.suggestRegions(fileId);
+      const env = await api.suggestRegions(fileId, lang);
       if (!env || !env.ok) {
         setMsg((env && env.error) || "候选区域没认出来");
         return;
@@ -303,11 +313,26 @@ function RegionPane({ catalog, config, setConfig, fileId }) {
           </div>
         ))}
       </div>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6, alignItems: "center" }}>
         <Btn onClick={suggest} disabled={loading || !fileId}>
           {loading ? "识别中…" : "识别候选区域（真打一次视觉模型）"}
         </Btn>
         <Btn onClick={() => patch(() => [])} disabled={!regions.length}>清空</Btn>
+        {/* 宏视 12-02 那条「选英文时识别区域还是中文」：块名是客户随后要勾的那一格，
+            所以这一格语言必须在这里能选，而不是只在接口参数里支持着 */}
+        <label style={{ display: "flex", gap: 4, alignItems: "center", fontSize: 12, color: C.mute }}>
+          块名语言
+          <select
+            value={lang || ""}
+            onChange={(e) => setLang && setLang(e.target.value)}
+            style={{ ...inputStyle, width: 108 }}
+          >
+            {LANG_CHOICES.map(([v, t]) => <option key={v || "zh"} value={v}>{t}</option>)}
+          </select>
+        </label>
+        <span style={{ ...hint, flex: "1 1 160px" }}>
+          改这里只影响「识别候选区域」吐出来的块名；已经勾好的名字不会被改写（那是规则比对的键）。
+        </span>
       </div>
       {regions.map((r, i) => (
         <div key={`row-${i}`} style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 4 }}>
@@ -336,7 +361,7 @@ function RegionPane({ catalog, config, setConfig, fileId }) {
 // ---------------------------------------------------------------------------
 // 中：当前这份 AlarmConfig（可读，也能直接改）
 // ---------------------------------------------------------------------------
-function ConfigPane({ catalog, config, setConfig, saved, receipt }) {
+function ConfigPane({ catalog, config, setConfig, saved, receipt, fileId }) {
   const events = catalog?.events || [];
   const scenes = catalog?.scenes || [];
   // 只填了一边时，那半条留在这一屏的草稿里。以前是直接写回 null：选完开始时间、结束还空着，
@@ -344,6 +369,15 @@ function ConfigPane({ catalog, config, setConfig, saved, receipt }) {
   // H5 那份是把两个值分开存的，没有这个毛病，所以这里按它的行为改。
   const [trDraft, setTrDraft] = useState(null);
   const tr = shownTimeRange(config, trDraft);
+  // 被任何一条规则绑到的块名：判定读的就是这一份（后端同一判据见 alarm_core.bound_blocks），
+  // 页面拿它决定缩略图里哪几块是实线 —— 别在这里再发明一套「算不算绑定」的说法。
+  const boundBlocks = Array.from(new Set(
+    [...(config.focus_events || []), ...(config.mute_events || [])]
+      .filter((it) => it && typeof it === "object")
+      .flatMap((it) => it.regions || [])
+      .map((n) => String(n || ""))
+      .filter(Boolean),
+  ));
   const toggle = (key, ev) => {
     const list = config[key] || [];
     const next = list.includes(ev) ? list.filter((x) => x !== ev) : [...list, ev];
@@ -461,6 +495,54 @@ function ConfigPane({ catalog, config, setConfig, saved, receipt }) {
           得把规则绑到块上（在 ① 那台手机上说一句「只在××那块…」）。几何块在下面列出来。
         </div>
 
+        {/* 宏视 12-02 那条「区域确认时直接显示图片会更直观」：这一栏以前只有文字坐标，
+            客户要核对「这条到底绑在哪块」得切到 ③ 去看图。这里补一张只读缩略图，
+            画的是同一份 config.regions（不另存一份几何），绑了规则的块实线、没绑的虚线。 */}
+        {(config.regions || []).length > 0 && (
+          fileId ? (
+            <div style={{ marginTop: 8 }}>
+              <div style={{
+                position: "relative", lineHeight: 0, borderRadius: 6, overflow: "hidden",
+                border: `1px solid ${C.line}`,
+              }}>
+                <img src={`/api/upload/${fileId}`} alt="检测区域示意（只读）"
+                  style={{ width: "100%", display: "block", userSelect: "none" }} draggable={false} />
+                {(config.regions || []).map((r, i) => {
+                  const b = r.bbox || [0, 0, 0, 0];
+                  const bound = boundBlocks.includes(String(r.name || ""));
+                  return (
+                    <div key={`pv-${r.name}-${i}`} style={{
+                      position: "absolute", left: `${(b[0] * 100).toFixed(2)}%`,
+                      top: `${(b[1] * 100).toFixed(2)}%`,
+                      width: `${((b[2] - b[0]) * 100).toFixed(2)}%`,
+                      height: `${((b[3] - b[1]) * 100).toFixed(2)}%`,
+                      border: bound ? "2px solid #0f766e" : "2px dashed #94a3b8",
+                      background: bound ? "rgba(20,184,166,.16)" : "transparent",
+                      borderRadius: 4, pointerEvents: "none",
+                    }}>
+                      <span style={{
+                        position: "absolute", left: -2, top: -2, transform: "translateY(-100%)",
+                        background: bound ? "rgba(15,23,22,.82)" : "rgba(100,116,139,.8)",
+                        color: "#fff", fontSize: 10, padding: "1px 6px",
+                        borderRadius: "5px 5px 5px 0", whiteSpace: "nowrap",
+                      }}>{`${r.name || `区域${i + 1}`}${bound ? "" : "（未绑定）"}`}</span>
+                    </div>
+                  );
+                })}
+              </div>
+              <div style={{ ...hint, marginTop: 4 }}>
+                实线 = 有规则绑在这块上（只有这些块参与算命中）；
+                虚线 = 只是圈在画面上，没绑的规则整张图都算。要改框去 ③ 那张图上拖。
+              </div>
+            </div>
+          ) : (
+            <div style={{ ...hint, marginTop: 8 }}>
+              这一栏要显示带框的原图，得先在 ③ 选好一张抓图（本地图片或样张）——
+              现在还没有可画的图。
+            </div>
+          )
+        )}
+
         {/* 圈好的框必须在这栏看得见：以前只有一句「已选 N 块」写在旁话里，
             ① 保存过来 5 块、这里一行都不显示，客户自然觉得两处不是一件事。 */}
         {(config.regions || []).length > 0 ? (
@@ -505,7 +587,7 @@ function ConfigPane({ catalog, config, setConfig, saved, receipt }) {
 // ---------------------------------------------------------------------------
 function PushPane({
   catalog, config, setConfig, times, form, setForm, onPush, onPickTime, busy,
-  localImg, onPickLocal, onUploadLocal,
+  localImg, onPickLocal, onUploadLocal, lang, setLang,
 }) {
   // 抓图来源三种：服务自带的默认样张（只一张，一定能下载到）、用户上传件、宏视给的公网 URL。
   // 替身剧本这一屏已经没有入口了（后端仍认 perception_stand_in，那是测线与烟测不花钱的
@@ -586,6 +668,7 @@ function PushPane({
                 <RegionPane
                   catalog={catalog} config={config} setConfig={setConfig}
                   fileId={localImg.uploaded.file_id}
+                  lang={lang} setLang={setLang}
                 />
               ) : (
                 <div style={{ ...hint, marginTop: 6 }}>
@@ -735,7 +818,10 @@ function ResultPane({ push, detail, err, onOpenRun }) {
         </Badge>
         <span style={sub}>{`${push.ms != null ? `${push.ms} ms` : ""}`}</span>
       </div>
-      <div style={{ fontSize: 12.5, lineHeight: 1.8 }}>{m.business_reason}</div>
+      {/* 对客文字的取法（接口文档 §2.8）：有 _display 就用它，没有就用主格（中文底稿） */}
+      <div style={{ fontSize: 12.5, lineHeight: 1.8 }}>
+        {shownText(m.business_reason_display, m.business_reason)}
+      </div>
       <KV k="拍摄时间" v={`${push.captured_at || "（没给）"} → ${
         m.time_in_range === true ? "在时段内"
           : m.time_in_range === false ? "不在时段内"
@@ -806,6 +892,9 @@ export default function AlarmSim() {
   const stored = useMemo(loadStore, []);
   const [sessionId, setSessionId] = useState(stored.session_id || `sim-${shortId()}`);
   const [config, setConfig] = useState({ ...EMPTY_CONFIG, ...(stored.config || {}) });
+  // 屏面语言（宏视 12-02 那条「选英文时识别区域还是中文」）：跟着这一台演示设备存，
+  // 默认空串 = 不带 lang = 现状中文基线，接口那边一个字节都不会多给。
+  const [lang, setLang] = useState(stored.lang || "");
   const [saved, setSaved] = useState(!!stored.saved);
   const [h5Key, setH5Key] = useState(0);
   const [receipt, setReceipt] = useState(null);
@@ -843,8 +932,8 @@ export default function AlarmSim() {
   }, [config.time_range]);
 
   useEffect(() => {
-    localStorage.setItem(STORE, JSON.stringify({ session_id: sessionId, config, saved }));
-  }, [sessionId, config, saved]);
+    localStorage.setItem(STORE, JSON.stringify({ session_id: sessionId, config, saved, lang }));
+  }, [sessionId, config, saved, lang]);
 
   // ① 那一屏（交付物那份 H5）发上来的两件事：会话号、保存后的那份契约字段。
   // 只收同源、只认带 zhiliuH5 标记的那两种，其它窗口消息一概不动状态 ——
@@ -939,6 +1028,8 @@ export default function AlarmSim() {
       event_id: form.eventId || null,
       config: alarmConfigPayload(config),
     };
+    // 屏面语言：带了 lang 这条识别的对客文字才出 _display 那一版（不带 = 中文基线）
+    if (lang) payload.lang = lang;
     if (source === "sample" && sample.width) {
       // 尺寸用现读的数带过去（原样回显给前端换算像素框用），不写死
       payload.image_width = sample.width;
@@ -995,7 +1086,7 @@ export default function AlarmSim() {
     } finally {
       setPushBusy(false);
     }
-  }, [catalog, config, form, sessionId, localImg]);
+  }, [catalog, config, form, sessionId, localImg, lang]);
 
   return (
     <div style={{ height: "100%", display: "flex", flexDirection: "column", background: C.bg }}>
@@ -1034,6 +1125,7 @@ export default function AlarmSim() {
             catalog={catalog} config={config}
             setConfig={(c) => { setConfig(c); }}
             saved={saved} receipt={receipt}
+            fileId={(localImg.uploaded || {}).file_id}
           />
         </Col>
 
@@ -1045,6 +1137,7 @@ export default function AlarmSim() {
               setForm={setForm}
               onPickTime={(v) => setForm({ ...form, capturedAt: v })}
               localImg={localImg} onPickLocal={pickLocal} onUploadLocal={uploadLocal}
+              lang={lang} setLang={setLang}
             />
           </Col>
           <Col title="④ 这条报警判成什么" flex="1 1 auto" style={{ minHeight: 240 }}

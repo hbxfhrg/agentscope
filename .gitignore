@@ -194,3 +194,6 @@ deliverables/openapi.json
 #   回调验签那份带的是**正在用**的那把 cb-… 密钥（同一串在 ECS 的 .env 里），不是示例值；
 #   对客稿里那把 qk- 才是示例专用。这把走文件发，不进 git 历史。
 deliverables/AI值守-回调验签密钥与方法-1130.md
+
+# Office/WPS 打开文件时留在同目录的锁文件（~$xxx.xlsx），不是交付物、也不该进历史
+deliverables/~$*

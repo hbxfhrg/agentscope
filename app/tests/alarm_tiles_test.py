@@ -812,14 +812,16 @@ class TilesContractTest(_AlarmBase):
                                       "config": {"focus_events": ["人员进入"]}})
         self.assertEqual(vl.n, 1, "整张一次；切片的时代过去了")
         self.assertEqual(self.dl.urls, ["http://img/stereo.jpg"], "整图仍只下载一次")
-        self.assertEqual(set(data), (declared - {"display", "events_in_region",
+        self.assertEqual(set(data), (declared - {"display", "business_reason_display",
+                                                 "events_in_region",
                                                  "events_outside_region", "region_check",
                                                  "watch_targets", "standard_events",
                                                  "custom_events"})
                          | {"task_id", "elapsed_ms", "usage",
                             "queue_pending", "queue_running", "throttle"},
                          "不切之后对外字段一条不多一条不少"
-                         "（display 只在带 lang 时出现，区域那三格只在带 regions 时出现，"
+                         "（display 与 business_reason_display 只在带 lang 时出现，"
+                         "区域那三格只在带 regions 时出现，"
                          "watch_targets 只在带了点名对象时出现）")
         self.assertNotIn("tiles", data)
         self.assertTrue(data["suggest_alarm"])

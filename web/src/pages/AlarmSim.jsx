@@ -760,9 +760,12 @@ function ResultPane({ push, detail, err, onOpenRun }) {
   // 每条事件落在哪几块在 region_check.events_by_block，落在所有框外在 events_outside_region，
   // 几何判不了在 events_unknown。以前这一屏一个都不显示，客户只能看到「照样建议告警」，
   // 于是判定成「约束没生效」。实际是那条规则没绑块（绑法写在发出去的 config 里）。
-  const rc = m.region_check || {};
+  // ``m`` 可能是空的：任务还在跑、或失败在匹配之前 —— 这一屏下面两条分支就是留给这两种的，
+  // 所以这里的取值全部要先容空（12-04 白屏一次就是这么来的）。
+  const done = m || {};
+  const rc = done.region_check || {};
   const byBlock = rc.events_by_block || {};
-  const outside = new Set(m.events_outside_region || []);
+  const outside = new Set(done.events_outside_region || []);
   const unknown = new Set(rc.events_unknown || []);
   const areaOf = (ev) => {
     const blocks = Object.keys(byBlock).filter((n) => (byBlock[n] || []).includes(ev));
@@ -778,7 +781,7 @@ function ResultPane({ push, detail, err, onOpenRun }) {
     const regs = hit && typeof hit !== "string" ? hit.regions || [] : [];
     return regs.length ? `只在 ${regs.join("、")} 里算` : "这条没绑块，整张图都算";
   };
-  const areas = (m.detected_events || []).map(areaOf).filter(Boolean);
+  const areas = (done.detected_events || []).map(areaOf).filter(Boolean);
   if (push.error && !m) {
     // 失败也得把 task_id 和「看运算过程」留着：停在这儿的人要的是「哪一步红的」，
     // 而那句话写在任务详情里，不在这条错误文案里。

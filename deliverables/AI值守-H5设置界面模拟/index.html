@@ -545,7 +545,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-04 R34";
+const BUILD = "2026-12-04 R35";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -810,6 +810,10 @@ $("btnDefaultShot").addEventListener("click", useDefaultShot);
      所以标题行写清走的哪条路，重载后画面下面再标一次。 */
 const IMG_EXT = /\.(jpe?g|png|webp|gif|bmp|avif|svg)$/i;
 const LS_IMG = "h5localImg";
+/* 会话号也要跨刷新活着：服务端那条「等回答」的挂起行不会因为页面重载而消失（三天后才关），
+   页面却忘了 session_id —— 下一句话就开成新会话，客户看到的是「我刚才答到一半它不认了」，
+   而库里那条挂起还占着原来那份草稿。存这一格只是为了把同一轮对话接回去。 */
+const LS_SESSION = "h5.session";
 const LOCAL_SVC = "http://127.0.0.1:8000";   // file:// 打开时唯一值得一试的本机服务
 const lsRaw = k => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } };
 const lsJson = k => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } };
@@ -1639,6 +1643,7 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
     const d = pickData(res);
     if (myGen !== S.gen) return;      // 这一趟已经被「重新开始」作废
     S.session = d.session_id || S.session;
+    lsPut(LS_SESSION, S.session || "");   // 新会话号一落地就记住，重载才接得上
     if (d.config) S.nlCfg = JSON.parse(JSON.stringify(d.config));
     if (d.session_id) postHost("session", {session: d.session_id});
     if (d.status === "saved" && d.config) postHost("saved", {config: d.config});
@@ -1722,6 +1727,7 @@ $("btnClearChat").addEventListener("click", async () => {
   // 屏上每个字都来自接口，不在前端另写一句）。已保存的规则一份不动：那颗按钮结束的是
   // 这一次对话，不是设备上的生效配置。
   S.chat = []; S.nlCfg = null; S.tabBase = null; renderChat();
+  lsDel(LS_SESSION);          // 本地这一格先清掉：新号由服务端那趟 reset 带回来
   await sendLive("重新开始", null, "reset");
 });
 $("btnKeySave").addEventListener("click", saveKey);
@@ -1739,6 +1745,7 @@ function renderExamples() {
 
 /* ---------- 启动：同源读值域，读不到用默认 ---------- */
 async function boot() {
+  S.session = lsJson(LS_SESSION) || "";   // 重载前那条对话：接得上就不该开成新的一轮
   const last = lsJson(LS_IMG);        // 上传模式选过的图：重开页面还该是它
   if (last && last.id && last.name) useLocalImg(last);
   renderShot(); renderScenes(); renderRecommend(); renderEvents(); renderTime(); renderSaveBar();

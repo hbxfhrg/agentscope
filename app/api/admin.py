@@ -1349,6 +1349,8 @@ async def health() -> dict:
         # 行为层的账：区域约束这一帧到底核上没有（判据见 common/selfcheck.py）。
         # 放在这里而不是另开一个接口：这一屏就是「排查时看一眼」，多一次请求就多一处会超时。
         "region_attribution": await selfcheck.region_attribution(),
+        # 同一屏第二行：回调到底有没有投出去。失败是就地记账、没人回看的，所以要有个数。
+        "callback_delivery": await selfcheck.callback_delivery(),
         # 入口在 Windows 上不开 reload，所以「改了 .py」不等于「服务在跑新代码」。
         # 指纹在这里出来，探针和排查的人一比就知道差的是哪一块（详见 common/code_stamp.py）。
         "code": code_stamp.loaded(),

@@ -521,12 +521,18 @@ class Sweeper:
 
     每轮都重新读设置中心，所以保留窗口是热生效的：页面把事件保留从 7 天改成 1 天，
     下一轮清理就按新窗口执行，不用重启。间隔本身改了要重启（协程已经在 sleep 里）。
+
+    ``retention_only=True`` 是给 ``FLOW_RUNTIME=off`` 那台用的：那种机器上没有 worker，
+    回收租约没有意义（没有人在抢），但**清理不能跟着一起停** —— 保留窗停摆的后果是
+    库和盘只涨不消，而它跟"谁来执行任务"是两件事。
     """
 
-    def __init__(self, interval: float | None = None, purge_days: int | None = None) -> None:
+    def __init__(self, interval: float | None = None, purge_days: int | None = None,
+                 *, retention_only: bool = False) -> None:
         self.interval = interval if interval is not None else _int_env("FLOW_SWEEP_INTERVAL", 30)
         self.purge_before = _int_env("FLOW_EVENT_RETENTION_SECS", 7 * 86400)
         self.purge_every = _int_env("FLOW_EVENT_PURGE_EVERY", 20)  # 每 N 轮清一次
+        self.retention_only = retention_only
         self._task: asyncio.Task | None = None
         self._rounds = 0
         self.last_stats: dict[str, int] = {}
@@ -549,9 +555,10 @@ class Sweeper:
             await asyncio.sleep(self.interval)
             try:
                 await settings.load()          # 让清理窗口跟上页面上的改动
-                self.last_stats = await task_repo.sweep_expired_leases()
-                if any(self.last_stats.values()):
-                    print(f"[sweeper] 回收过期租约: {self.last_stats}", flush=True)
+                if not self.retention_only:
+                    self.last_stats = await task_repo.sweep_expired_leases()
+                    if any(self.last_stats.values()):
+                        print(f"[sweeper] 回收过期租约: {self.last_stats}", flush=True)
                 self._rounds += 1
                 every = _int_env("FLOW_EVENT_PURGE_EVERY", 20)
                 if every > 0 and self._rounds % every == 0:

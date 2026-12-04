@@ -63,7 +63,7 @@ export default function SettingsCheck() {
               ))}
             </div>
             <div style={{ marginTop: 6, color: C.mute }}>
-              运行时：{health.runtime ? JSON.stringify(health.runtime) : "未启动（FLOW_RUNTIME=off，只走接口执行）"}
+              运行时：{health.runtime ? JSON.stringify(health.runtime) : "未启动（FLOW_RUNTIME=off，只走接口执行；保留窗的清理仍在这一台跑）"}
             </div>
             <div style={{ marginTop: 6 }}>
               <span style={{ color: C.mute }}>区域约束这一帧核上了没有：</span>
@@ -86,6 +86,33 @@ export default function SettingsCheck() {
                     )}
                     {!ra.meaningful && !ra.warn && (
                       <span style={{ color: C.dim }}>（样本少于 10 条，比例先别当结论）</span>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+            <div style={{ marginTop: 6 }}>
+              <span style={{ color: C.mute }}>回调到底投出去了没有：</span>
+              {(() => {
+                const cb = health.callback_delivery || {};
+                if (cb.error) return <span style={{ color: C.amber }}>{cb.error}</span>;
+                if (!cb.settled && !cb.in_flight) {
+                  return <span style={mono}>窗口内没有带回调地址的任务（最近 {cb.window || 0} 条）</span>;
+                }
+                return (
+                  <>
+                    <span style={mono}>
+                      {`最近 ${cb.rows_read} 条里落定 ${cb.settled} 条：投达 ${cb.delivered}、` +
+                        `投不出去 ${cb.failed}（${cb.failed_pct}%，线 ${cb.threshold_pct}%）` +
+                        (cb.in_flight ? `；另有 ${cb.in_flight} 条还在排队或在投` : "")}
+                    </span>
+                    {cb.warn && (
+                      <Badge color={C.red} title="单条失败是正常业务，攒成一片就是对方一条没收到">
+                        这段时间回调大多没投出去
+                      </Badge>
+                    )}
+                    {!cb.meaningful && !cb.warn && (
+                      <span style={{ color: C.dim }}>（落定的少于 10 条，比例先别当结论）</span>
                     )}
                   </>
                 );

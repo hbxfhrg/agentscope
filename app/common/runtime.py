@@ -39,6 +39,26 @@ class Runtime:
 
 
 _runtime: Runtime | None = None
+# FLOW_RUNTIME=off 时唯一在跑的后台协程：只做保留窗清理，不带 worker/回调。
+_offline_sweeper: Sweeper | None = None
+
+
+def retention_running() -> bool:
+    """清理这一样现在有没有人跑（on 模式跟着 Runtime 走，off 模式看离线那一把）。
+
+    给后台读数用：`get_runtime()` 在 off 模式下**故意**还是 None（``api/recognize.py``
+    与 ``api/tasks.py`` 拿它判「有没有执行者」，把它变成非 None 会让接口改行为），
+    所以这一格要单独问。
+    """
+    return _offline_sweeper is not None or _runtime is not None
+
+
+async def _start_offline_retention() -> None:
+    global _offline_sweeper
+    if _offline_sweeper is not None:
+        return
+    _offline_sweeper = Sweeper(retention_only=True)
+    await _offline_sweeper.start()
 
 
 def _enabled() -> bool:
@@ -80,8 +100,13 @@ async def start_runtime() -> Runtime | None:
     await models.load(force=True)
 
     if not _enabled():
-        # env 或设置里任一关掉都不拉协程：接口照常登记任务，等运行时开回来再执行
-        print("[runtime] FLOW_RUNTIME=off，仅接口模式（不启动 worker/回调；库仍可用）", flush=True)
+        # env 或设置里任一关掉都不拉协程：接口照常登记任务，等运行时开回来再执行。
+        # 但**保留窗的清理不能跟着停**：那种机器一样在往库里写事件、往 uploads/ 传图，
+        # 停掉清理等于「只进不出」，而它跟"谁来执行任务"本来就是两件事（见 Sweeper 的
+        # retention_only）。多实例同时清也是幂等的 —— 删的是同一批过期行/过期文件。
+        await _start_offline_retention()
+        print("[runtime] FLOW_RUNTIME=off，仅接口模式（不启动 worker/回调；库仍可用，"
+              "保留窗清理照跑）", flush=True)
         return None
 
     flow_store.set_store(flow_store.DbStore(), "db")
@@ -104,7 +129,10 @@ async def start_runtime() -> Runtime | None:
 
 
 async def stop_runtime(drain_secs: float | None = None) -> None:
-    global _runtime
+    global _runtime, _offline_sweeper
+    if _offline_sweeper is not None:
+        await _offline_sweeper.stop()
+        _offline_sweeper = None
     if _runtime is None:
         return
     if drain_secs is None:

@@ -61,6 +61,79 @@ def summarize(statuses: list[str], *, rows_read: int, window_size: int,
     }
 
 
+def callback_windows() -> tuple[int, int]:
+    """回调这一行看最近多少条、失败占比超过几成报警（两格都在设置中心，热生效）。"""
+    return (int(settings.get_int("SELFCHECK_CALLBACK_WINDOW")),
+            int(settings.get_int("SELFCHECK_CALLBACK_WARN_PCT")))
+
+
+def summarize_callbacks(statuses: list[str], *, rows_read: int, window_size: int,
+                        threshold: int) -> dict[str, Any]:
+    """把一串回调状态算成自检那一行。跟 :func:`summarize` 同一条规矩：只算一处。
+
+    分母是**已经落定的那些**（成功 + 放弃重投的失败），不含还在排队/正在投的：一条刚登记
+    的任务停在 ``pending`` 不是故障，把它算进失败率会让低峰期读数假高。
+    ``skipped``（任务本来就没带回调地址）在上游就被筛掉，不进这里。
+    """
+    from common.task_db import (
+        CALLBACK_FAILED, CALLBACK_PENDING, CALLBACK_SENDING, CALLBACK_SUCCEEDED,
+    )
+
+    delivered = statuses.count(CALLBACK_SUCCEEDED)
+    failed = statuses.count(CALLBACK_FAILED)
+    in_flight = statuses.count(CALLBACK_PENDING) + statuses.count(CALLBACK_SENDING)
+    settled = delivered + failed
+    pct = round(100.0 * failed / settled, 1) if settled else 0.0
+    return {
+        "settled": settled,
+        "delivered": delivered,
+        "failed": failed,
+        "in_flight": in_flight,
+        "failed_pct": pct,
+        "threshold_pct": threshold,
+        "warn": bool(settled >= MIN_ENTRIES_FOR_WARN and pct > threshold),
+        "rows_read": rows_read,
+        "window": window_size,
+        "meaningful": settled >= MIN_ENTRIES_FOR_WARN,
+    }
+
+
+async def callback_delivery(limit: int | None = None) -> dict[str, Any]:
+    """最近 N 条**带回调地址**的任务里，有多少条最终没投出去。
+
+    为什么要有这一行：投递失败是就地记账的 —— 重试次数用光就把那行写成 ``failed``，
+    原因留在 ``callback_last_error``，然后没有任何人会再看它。单条失败是正常业务
+    （对方 500、地址写错、闸拦下内网地址），攒成一片就是「我们一直在推、对面一条没收到」，
+    而每条报文照样合法、接口照样回 200。这一行就是让它喊出来。
+    """
+    win, threshold = callback_windows()
+    size = int(limit) if limit else win
+    if size <= 0:
+        return summarize_callbacks([], rows_read=0, window_size=size, threshold=threshold)
+    from common.task_db import (
+        CALLBACK_FAILED, CALLBACK_PENDING, CALLBACK_SENDING, CALLBACK_SUCCEEDED)
+
+    try:
+        async with session() as s:
+            rows = (
+                await s.execute(
+                    select(FlowTaskRow.callback_status)
+                    .where(FlowTaskRow.callback_url.is_not(None))
+                    .where(FlowTaskRow.callback_status.in_(
+                        [CALLBACK_SUCCEEDED, CALLBACK_FAILED,
+                         CALLBACK_PENDING, CALLBACK_SENDING]))
+                    .order_by(FlowTaskRow.created_at.desc())
+                    .limit(size)
+                )
+            ).all()
+    except Exception as exc:  # noqa: BLE001 - 自检不许把 health 带崩
+        return {"error": f"读最近回调账没成：{type(exc).__name__}: {str(exc)[:80]}"}
+
+    statuses = [str(r[0]) for r in rows if r[0]]
+    return summarize_callbacks(statuses, rows_read=len(rows),
+                               window_size=size, threshold=threshold)
+
+
 async def region_attribution(limit: int | None = None) -> dict[str, Any]:
     """最近 N 条识别结果里，带区域绑定的规则一共给了多少 ``unknown``。
 

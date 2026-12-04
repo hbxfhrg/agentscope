@@ -31,7 +31,9 @@ if _APP_ROOT not in sys.path:
 
 # 出站闸（common/outbound.py）默认不连「解析不了的主机名」，也不连内网与云元数据；这个文件
 # 里的回调地址都是替身，列进白名单才不会被拦在真正投递之前（闸本身由 tests/outbound_test.py 钉）。
-os.environ.setdefault("OUTBOUND_ALLOW_HOSTS", "example.invalid,hook.alarm")
+# 写成并集而不是 setdefault：全量跑时别的测线可能已经先写过这一格。
+_hosts = {x.strip() for x in os.environ.get("OUTBOUND_ALLOW_HOSTS", "").split(",") if x.strip()}
+os.environ["OUTBOUND_ALLOW_HOSTS"] = ",".join(sorted(_hosts | {"example.invalid", "hook.alarm"}))
 
 from flows import FLOW_REGISTRY, Flow, FlowSuspend, StepResult, step  # noqa: E402
 from common import callback as callback_mod  # noqa: E402

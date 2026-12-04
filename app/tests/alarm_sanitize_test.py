@@ -45,10 +45,10 @@ if _APP_ROOT not in sys.path:
 
 # 出站闸（common/outbound.py）默认不连「解析不了的主机名」；这里的 hook.alarm 是替身地址，
 # PRESIGNED 那个桶名在测线里也不该真去解一次 DNS，所以一并列进白名单，让替身客户端接住这一刀
-# （闸本身由 tests/outbound_test.py 钉）。
-os.environ.setdefault(
-    "OUTBOUND_ALLOW_HOSTS",
-    "example.invalid,hook.alarm,hongshi-cam.oss-cn-shenzhen.aliyuncs.com")
+# （闸本身由 tests/outbound_test.py 钉）。写成并集：全量跑时别的测线可能已经先写过这一格。
+_hosts = {x.strip() for x in os.environ.get("OUTBOUND_ALLOW_HOSTS", "").split(",") if x.strip()}
+os.environ["OUTBOUND_ALLOW_HOSTS"] = ",".join(sorted(
+    _hosts | {"example.invalid", "hook.alarm", "hongshi-cam.oss-cn-shenzhen.aliyuncs.com"}))
 
 from common import callback                      # noqa: E402
 from common import error_codes as ec             # noqa: E402

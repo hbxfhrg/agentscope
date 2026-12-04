@@ -9,6 +9,7 @@ import asyncio
 import os
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from common import callback, error_codes as ec, outbound, uploads
 
@@ -121,6 +122,52 @@ class AllowlistTest(unittest.TestCase):
     def test_empty_is_the_production_default(self):
         os.environ.pop(self.KEY, None)
         self.assertIsNotNone(outbound.url_problem("http://127.0.0.1:9099/hook"))
+
+
+class DownloadShapeTest(unittest.TestCase):
+    """下载侧那两条配套：不跟随重定向、边读边封顶。少任一条，上面那道闸都能被绕过去。"""
+
+    def test_no_redirect_follow_and_cap_while_reading(self):
+        seen: dict = {}
+
+        class _Resp:
+            status_code = 200
+
+            def raise_for_status(self):
+                pass
+
+            async def aiter_bytes(self, chunk_size=None):
+                yield b"x" * (uploads.MAX_IMAGE_BYTES + 1)
+
+        class _Ctx:
+            async def __aenter__(self):
+                return _Resp()
+
+            async def __aexit__(self, *exc):
+                return False
+
+        class _Client:
+            def __init__(self, *a, **kw):
+                seen.update(kw)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            def stream(self, method, url):
+                seen["url"] = url
+                return _Ctx()
+
+        with mock.patch.object(uploads.httpx, "AsyncClient", _Client):
+            with self.assertRaises(ec.AlarmError) as ctx:
+                asyncio.run(uploads.fetch_image_bytes("http://100.118.28.44/big.jpg"))
+        self.assertIs(seen.get("follow_redirects"), False,
+                      "跟随重定向 = 对方一个 302 就能把这道闸绕过去")
+        self.assertEqual(seen.get("url"), "http://100.118.28.44/big.jpg")
+        self.assertEqual(ctx.exception.code, ec.IMAGE_UNAVAILABLE)
+        self.assertIn("就断了", ctx.exception.detail, "超封顶那句要说清是读到一半断的")
 
 
 if __name__ == "__main__":

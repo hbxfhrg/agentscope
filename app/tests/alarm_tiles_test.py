@@ -40,6 +40,12 @@ _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
+# 出站闸（common/outbound.py）默认不连「解析不了的主机名」；这一份里的 ``img`` 是替身主机名，
+# 得列进白名单才轮得到替身客户端（闸本身由 tests/outbound_test.py 钉）。写成并集而不是
+# setdefault：全量跑时别的测线可能已经先写过这一格，覆盖掉就把人家那批主机名弄丢了。
+_hosts = {x.strip() for x in os.environ.get("OUTBOUND_ALLOW_HOSTS", "").split(",") if x.strip()}
+os.environ["OUTBOUND_ALLOW_HOSTS"] = ",".join(sorted(_hosts | {"img"}))
+
 from common import alarm_core as core            # noqa: E402
 # 基类的取图桩在 setUp 里已经把 core.inline_image 换掉了，这里必须在打桩之前
 # 就把真函数绑住，否则「换回真函数」换到的还是那个桩。
@@ -343,6 +349,7 @@ class MergeTest(unittest.TestCase):
 class _FakeResp:
     def __init__(self, content: bytes, status: int = 200):
         self.content, self.status = content, status
+        self.status_code = status          # 下载侧读的是这一格（流式那一版没有 .status）
 
     def raise_for_status(self):
         if self.status != 200:
@@ -351,9 +358,31 @@ class _FakeResp:
                 f"HTTP {self.status}", request=httpx.Request("GET", "http://img/1.jpg"),
                 response=httpx.Response(self.status))
 
+    async def aiter_bytes(self, chunk_size: int | None = None):
+        # 一次吐完：这些用例测的是「取到哪些字节 / 取不到时归哪个码」，不是分块本身
+        if self.content:
+            yield self.content
+
+
+class _FakeStreamCtx:
+    """``client.stream(...)`` 回的那个异步上下文。"""
+
+    def __init__(self, resp):
+        self.resp = resp
+
+    async def __aenter__(self):
+        return self.resp
+
+    async def __aexit__(self, *exc):
+        return False
+
 
 class _FakeClient:
-    """替掉 httpx.AsyncClient：测的是「取到字节 / 取不到时归哪个码」，不是真下载。"""
+    """替掉 httpx.AsyncClient：测的是「取到字节 / 取不到时归哪个码」，不是真下载。
+
+    12-04 起下载侧是 ``client.stream(...)`` + 边读边封顶（不再 ``await client.get()``
+    一次性把 body 读进内存），替身跟着换成流式那一套形状。
+    """
 
     def __init__(self, resp=None, exc=None):
         self.resp, self.exc = resp, exc
@@ -365,11 +394,11 @@ class _FakeClient:
     async def __aexit__(self, *exc):
         return False
 
-    async def get(self, url):
+    def stream(self, method, url):
         self.urls.append(url)
         if self.exc is not None:
             raise self.exc
-        return self.resp
+        return _FakeStreamCtx(self.resp)
 
 
 class FrameBytesTest(unittest.IsolatedAsyncioTestCase):

@@ -28,6 +28,7 @@ from common import outward, result_refs, runtime, step_view, task_db, task_repo
 from common.error_codes import fail_envelope, ok_envelope
 
 from ._auth import reject_tenant_admin, tenant_id_of, tenant_of
+from . import _rate as rate
 
 router = APIRouter()
 
@@ -168,9 +169,15 @@ async def list_tasks(
     request: Request,
     type: str | None = Query(default=None, alias="type"),
     status: str | None = None,
-    limit: int = Query(default=50, le=1_000_000),
+    limit: int = Query(default=50, le=500),
     offset: int = Query(default=0, ge=0, le=1_000_000),
 ) -> dict:
+    # 限流 + 一页最多 500 行：这一格以前是 le=1_000_000，一把钥匙一个请求就能把整张任务表
+    # 拉成 JSON（每行带 input/result，10 万条任务是几百 MB），而这两条读口当时一个桶都不在。
+    # 门户翻页面用不到这个量级，真要对账走 offset 分页。
+    blocked = rate.guard(request, "config")
+    if blocked is not None:
+        return blocked
     rec = tenant_of(request)
     if rec is None:
         rows = await task_repo.list_tasks(type, status, limit=limit, offset=offset)
@@ -281,8 +288,13 @@ def _for_caller(request: Request, data: dict) -> dict:
 @router.get("/api/ai/tasks/{task_id}/events")
 async def get_events(request: Request, task_id: str,
                      after: int = Query(default=0, ge=0, le=1_000_000_000),
-                     limit: int = Query(default=200, le=1_000_000)) -> dict:
+                     limit: int = Query(default=200, le=1000)) -> dict:
     """游标式事件拉取（不用 SSE 的调用方走这个）。"""
+    # 与列表那条同一道闸：一页最多 1000 条，且计入「配置类」每分钟额度。事件行的 data
+    # 里带整份步骤结果（一条报警任务 17 步、10 万字节），上限放到一百万就是让人一把拉爆内存。
+    blocked = rate.guard(request, "config")
+    if blocked is not None:
+        return blocked
     await _owned(request, task_id)
     rows = await task_repo.read_events(task_id, after=after, limit=limit)
     return ok_envelope(

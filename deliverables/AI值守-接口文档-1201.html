@@ -41,7 +41,7 @@
 <body><div class="wrap">
 
 <h1>AI 值守 · 接口文档</h1>
-<p class="sub">2026-12-04 版，代码口径 <code>3ba3eee60cad</code>（本机与宏视测试 ECS 三处一致，H5 标记 <code>2026-12-04 R33</code>）。相对 11-24 那份的改动分四批：<b>12-02</b>——换语言提示进接口一的 <code>data.note</code>、「超过 N 个」这类数量需求可设并按可见个数判、入参错误那句跟着 <code>lang</code> 走、一条规则超 20 项从静默截断改成当场 400；<b>12-03 上午</b>——按家限流（§8.1，新增 <code>RATE_LIMITED</code>，仍不出 429）、欠费与额度那一类不再自动重投（§8 码不变）、回调投递加抢占（§7.5 状态多一个 <code>sending</code>）；<b>12-03 下午</b>——对客文字统一成一个方向（主格中文底稿、<code>xxx_display</code> 是这一屏读的那一版，§2.8 与 §5.7；不带 <code>lang</code> 时老报文逐字节不变），外语句子也能触发时段取反、代称默认窗、问句只答不存、格序说明、推断类提示这五道兜底；<b>12-04</b>——客户直接说一句「重新配置」「算了不弄了」「忘掉刚才那些」也能当场清场重开（§2.1、§2.9：旧那条挂起立即取消、回新会话号、已保存的规则不动，中文说法不跑模型）。另改掉两处口径：回包不再附排障编号，坐标只保留 <code>0~1</code> 一种尺度。<b>此前那几份（11-24《两个接口现在怎么对接》、《接口与回调格式核对》、11-23 能力边界答复）只作留档，口径一律以本件为准</b>。<b>本文所有报文都是从测试 ECS 现打的原文</b>，未手写、未改键名。</p>
+<p class="sub">2026-12-04 版，代码口径 <code>339fa8891fdc</code>（本机与宏视测试 ECS 三处一致，H5 标记 <code>2026-12-04 R34</code>）。相对 11-24 那份的改动分四批：<b>12-02</b>——换语言提示进接口一的 <code>data.note</code>、「超过 N 个」这类数量需求可设并按可见个数判、入参错误那句跟着 <code>lang</code> 走、一条规则超 20 项从静默截断改成当场 400；<b>12-03 上午</b>——按家限流（§8.1，新增 <code>RATE_LIMITED</code>，仍不出 429）、欠费与额度那一类不再自动重投（§8 码不变）、回调投递加抢占（§7.5 状态多一个 <code>sending</code>）；<b>12-03 下午</b>——对客文字统一成一个方向（主格中文底稿、<code>xxx_display</code> 是这一屏读的那一版，§2.8 与 §5.7；不带 <code>lang</code> 时老报文逐字节不变），外语句子也能触发时段取反、代称默认窗、问句只答不存、格序说明、推断类提示这五道兜底；<b>12-04</b>——客户直接说一句「重新配置」「算了不弄了」「忘掉刚才那些」也能当场清场重开（§2.1、§2.9：旧那条挂起立即取消、回新会话号、已保存的规则不动，中文说法不跑模型）；<b>12-04 下午</b>——任务列表那一口一页封顶 500 条、并计入按家限流（§6.5、§8.1），另外我方<b>不会</b>去连回调地址里的内网与云元数据地址（你们的接收端若与我方同一个 VPC，请提前说一声，我方在设置里加一条白名单再投）。另改掉两处口径：回包不再附排障编号，坐标只保留 <code>0~1</code> 一种尺度。<b>此前那几份（11-24《两个接口现在怎么对接》、《接口与回调格式核对》、11-23 能力边界答复）只作留档，口径一律以本件为准</b>。<b>本文所有报文都是从测试 ECS 现打的原文</b>，未手写、未改键名。</p>
 
 <div class="toc">
   <div><a href="#s0">0 一共这些口（19+1）</a></div>
@@ -856,7 +856,7 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
   <tbody>
     <tr><td><span class="k">type</span></td><td>流程类型。AI 值守两条：<code>alarm_config</code>（接口一）、<code>alarm_recognize</code>（接口二）。不填=全部。</td></tr>
     <tr><td><span class="k">status</span></td><td><code>pending</code> / <code>running</code> / <code>succeeded</code> / <code>failed</code> / <code>canceled</code> / <code>awaiting_input</code>。</td></tr>
-    <tr><td><span class="k">limit</span> / <span class="k">offset</span></td><td>默认 50 条 / 从 0 起。这一口不封顶（想整家拉平也可以），批量对账建议 500 一页。</td></tr>
+    <tr><td><span class="k">limit</span> / <span class="k">offset</span></td><td>默认 50 条 / 从 0 起，<b>一页封顶 500 条</b>（要更多就按 <code>offset</code> 翻页；写成更大的数回 HTTP 422）。这一口也计入 §8.1 那条 600 次/分的额度，超了同样是 <code>HTTP 200 + ok:false + RATE_LIMITED</code>。</td></tr>
   </tbody>
 </table>
 <p class="legend"><code>items[]</code> 的字段与 §6.2 任务档案同一套；<code>biz_key</code> 对接口二就是你们的 <code>event_id</code>。</p>
@@ -1174,7 +1174,7 @@ X-Task-Signature = hex( HMAC-SHA256( 共享密钥, 待签字符串 ) )</pre>
 <p>12-03 加的，是全平台除后台登录之外的第一道频率闸门。三条要点：</p>
 <ul>
   <li><b>按钥匙算，不按 IP 算</b>：一把 <code>qk-</code> 钥匙算一家；一家打满不影响别家。计数在<b>进程内存</b>里（多实例各记一份），所以它是「挡住失控循环」的级别，不是精确配额。</li>
-  <li><b>两个桶、默认都放在你们峰值之上</b>：接口二 <b>12000 次/分</b>（你们口径的峰值 QPS 150 = 9000 次/分，往上留了四分之一）；接口一 + 候选区域 + 传图共用另一桶 <b>600 次/分</b>（这些是人在后台点的）。窗口是 60 秒<b>滑动</b>，不是自然分钟。两格阈值我方可热改，填 0 就是关掉。</li>
+  <li><b>两个桶、默认都放在你们峰值之上</b>：接口二 <b>12000 次/分</b>（你们口径的峰值 QPS 150 = 9000 次/分，往上留了四分之一）；接口一 + 候选区域 + 传图 + 任务列表共用另一桶 <b>600 次/分</b>（这些是人在后台点的）。窗口是 60 秒<b>滑动</b>，不是自然分钟。两格阈值我方可热改，填 0 就是关掉。</li>
   <li><b>被挡的这条什么都没发生</b>：不登记任务、不打模型、不计费，<code>data</code> 给 <code>limit_per_min</code> 和 <code>retry_after</code>（还要等几秒）。按 <code>retry_after</code> 退避后重推即可，同 <code>event_id</code> 仍然幂等。</li>
 </ul>
 <p>另有一格 <code>throttle</code>（§10）与它不同：那一格是「队列堵了、你们慢一点」的<b>告知</b>，照样跑照样计费；这一节才是拦。</p>
@@ -2020,7 +2020,7 @@ func post2Confirm(sessionID string, cfg *AlarmConfig) (*IntentData, string, erro
     <tr><td>幂等</td><td>同 <code>event_id</code> 重推只回第一次那条（<b>已失败的也一样</b>，0.1 秒返回原错），<b>重推不是重算</b>；要重跑请换新键（§4.1、§4.6）。</td><td>重试 / 换档 / 改规则再看一次这三处，都要<b>换一个新 <code>event_id</code></b>（如加 <code>:r2</code>）。回调没到改用 §6.1 的查询口补查。</td></tr>
     <tr><td>规则的形状</td><td><code>focus_events</code> / <code>mute_events</code> 的每一项<b>既收裸字符串、也收 <code>{"label":…,"regions":[块名]}</code></b>（这一条只在指定块里算命中，§2.6）。Go 标准库解 union 会把裸字符串拆成逐字符，§12 给了自定义解法。</td><td>规则结构体按两型兼容写；回传时整份带上。</td></tr>
     <tr><td>对客文字的两版</td><td>程序写的那几句改成<b>一个方向</b>：主格（<code>reply</code> / <code>confirm_text</code> / <code>note</code> / <code>clarify.question</code> / <code>alternatives.note</code> / <code>business_reason</code>）<b>恒中文底稿</b>，这一屏读的那一版在对应的 <code>_display</code> 格；不带 <code>lang</code> 或传中文系时这些格不出现（§2.8、§5.7）。「做不到」那一屏的 <code>reply</code> 与 <code>summary</code> / <code>rationale</code> 由模型按这一屏写，只有单版。</td><td>界面渲染与推送文案改成「读 <code>xxx_display</code>，取不到用 <code>xxx</code>」。<b>只这样改一处判据，不要按主格的语言写死分支。</b></td></tr>
-    <tr><td>限流</td><td>12-03 加了<b>按家</b>频率闸门：接口二 <b>12000 次/分</b>、接口一 + 候选区域 + 传图共用 <b>600 次/分</b>（60 秒滑动窗口，阈值我方可热改）。超了回 <b>HTTP 200 + <code>ok:false</code> + <code>code:"RATE_LIMITED"</code></b>，<code>data.retry_after</code> 是还要等几秒——<b>仍然没有 429 状态码</b>。正常的你们撞不到：峰值 QPS 150 在阈值之下。</td><td>按 <code>code</code> 分支时把这一格并进「退避后重推」那一类（读 <code>retry_after</code>）；<b>别把它算进供应商故障告警</b>。拥塞照旧看 <code>throttle:true</code> + <code>queue_pending</code>（§8.1、§10.2）。</td></tr>
+    <tr><td>限流</td><td>12-03 加了<b>按家</b>频率闸门：接口二 <b>12000 次/分</b>、接口一 + 候选区域 + 传图 + 任务列表共用 <b>600 次/分</b>（60 秒滑动窗口，阈值我方可热改）。超了回 <b>HTTP 200 + <code>ok:false</code> + <code>code:"RATE_LIMITED"</code></b>，<code>data.retry_after</code> 是还要等几秒——<b>仍然没有 429 状态码</b>。正常的你们撞不到：峰值 QPS 150 在阈值之下。</td><td>按 <code>code</code> 分支时把这一格并进「退避后重推」那一类（读 <code>retry_after</code>）；<b>别把它算进供应商故障告警</b>。拥塞照旧看 <code>throttle:true</code> + <code>queue_pending</code>（§8.1、§10.2）。</td></tr>
     <tr><td>探活</td><td><code>/api/whoami</code> 已下线（不在放行名单里，回 404）。就绪探针用 <code>GET /healthz</code> → <code>{"status":"ok"}</code>，不需要钥匙；这台也没有 <code>/docs</code> / <code>/openapi.json</code>（§1）。</td><td>探针地址换掉。</td></tr>
   </tbody>
 </table>
@@ -2047,6 +2047,6 @@ func post2Confirm(sessionID string, cfg *AlarmConfig) (*IntentData, string, erro
   <li><b>一条规则里事件超过 20 项不再静默截断</b>：改成当场 400，句子里点出「要几条、本次几条」（原文见 §3.2），与盯查对象、区域块数两格同一把尺子。顺带修了 <code>watch_objects</code> 那条报错的文案（超条数以前报「写法不合约定」）。<b>这一条是行为变更</b>：以前这种报文回 200，现在回 400，列进 §13.1。</li>
 </ul>
 
-<p class="sub" style="margin-top:26px">本文贴的每一段报文都是从宏视测试 ECS 现打的（示例专用钥匙 <code>qk-eb83e5a5</code>…，明文只在文档与你们手上、库里存哈希）。代码口径本机与 ECS 的磁盘、进程三处都是 <code>3ba3eee60cad</code>（106 个文件），H5 标记 <code>2026-12-04 R33</code>，12-04 用发布脚本比对过。这一版相对 12-03 只加了「说一句就清场」那一条出口，上面这些报文本身没变形状，仍是 12-03 那份原文。对接中任何一段回包和本文对不上，请把 HTTP 状态码、整份回包、<code>event_id</code> 或 <code>session_id</code> 与时间点发我们。</p>
+<p class="sub" style="margin-top:26px">本文贴的每一段报文都是从宏视测试 ECS 现打的（示例专用钥匙 <code>qk-eb83e5a5</code>…，明文只在文档与你们手上、库里存哈希）。代码口径本机与 ECS 的磁盘、进程三处都是 <code>339fa8891fdc</code>（107 个文件），H5 标记 <code>2026-12-04 R34</code>，12-04 用发布脚本比对过。这一版相对 12-03 加了三处：「说一句就清场」那一条出口；任务列表一口封顶 500 条并计入按家限流；以及我方不再去连回调地址里的内网与云元数据。除 §6.5 那一行查询参数说明外，上面这些报文本身没变形状，仍是 12-03 那份原文。对接中任何一段回包和本文对不上，请把 HTTP 状态码、整份回包、<code>event_id</code> 或 <code>session_id</code> 与时间点发我们。</p>
 </div></body>
 </html>

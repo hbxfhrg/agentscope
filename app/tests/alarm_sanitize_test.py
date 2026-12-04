@@ -43,6 +43,13 @@ _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
+# 出站闸（common/outbound.py）默认不连「解析不了的主机名」；这里的 hook.alarm 是替身地址，
+# PRESIGNED 那个桶名在测线里也不该真去解一次 DNS，所以一并列进白名单，让替身客户端接住这一刀
+# （闸本身由 tests/outbound_test.py 钉）。
+os.environ.setdefault(
+    "OUTBOUND_ALLOW_HOSTS",
+    "example.invalid,hook.alarm,hongshi-cam.oss-cn-shenzhen.aliyuncs.com")
+
 from common import callback                      # noqa: E402
 from common import error_codes as ec             # noqa: E402
 from common.pia import pii as pii                # noqa: E402
@@ -274,7 +281,9 @@ class AlarmErrorGateTest(unittest.TestCase):
             async def __aexit__(self, *exc):
                 return False
 
-            async def get(self, url):
+            def stream(self, method, url):
+                # 下载侧现在是「流式读 + 边读边封顶」，不再一次性 client.get()：替身客户端
+                # 要跟得上这个形状，否则这一条测到的是 AttributeError，不是那条兜底分支。
                 raise boom
 
         async def run():
@@ -455,7 +464,9 @@ class CallbackGateTest(_RepoBase):
 
     async def test_the_body_we_send_is_not_masked(self):
         """发出去的那份是产品结论，不在这一刀里 —— 反向钉住，防止以后顺手把出口也遮了。"""
-        fid = await self.drive()
+        # 这一条要真发出去一次，所以得给个地址：以前它靠 deliver(None) 撞出替身客户端，
+        # 而出站闸落地之后「没有地址」这一格是被拦在发送之前的（生产上投递器只捞有地址的行）。
+        fid = await self.drive(callback_url="http://hook.alarm/cb")
         task = await task_repo.get(fid)
         hook = _HookClient(_HookResp(200))
         await callback.deliver(task, client=hook)

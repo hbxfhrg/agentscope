@@ -545,7 +545,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-04 R33";
+const BUILD = "2026-12-04 R34";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -665,7 +665,10 @@ function deviceInfo() {
 }
 function renderShot() {
   const d = deviceInfo();
-  $("shotImg").src = d.img;
+  const img = $("shotImg");
+  // 还没取回字节时不要给空 src：那会立刻打一次 error，把「正在取回来」读成「取不回来」
+  if (d.img) img.src = d.img;
+  else img.removeAttribute("src");
   $("devName").textContent = d.name;
   $("shotCap").textContent = d.cap;
   // 界面上只显最后一段文件名，整条对象键留在悬停提示里 —— 客户要跟我们核对图的时候，
@@ -890,10 +893,9 @@ function shotLabel(name) {
 
 function useLocalImg(rec, wantAi) {
   /* 取件那一条 11-26 起要带凭证（见 api/upload.py 第 4 条约束）。<img> 发不了请求头，
-     所以沿用服务认的第二种携带方式 ?api_key=（_auth.verify_api_key 本来就支持）。 */
-  const k = apiKey();
-  S.local = {img: (rec.base || "") + "/api/upload/" + rec.id + (k ? "?api_key=" + encodeURIComponent(k) : ""),
-    name: shotLabel(rec.name),
+     而把钥匙拼进 ?api_key= 等于让它进浏览器历史和服务访问日志 —— 所以这里先给个空 src，
+     由 loadShot() 带请求头把字节取回来，再交给 <img> 一个只在本文档有效的 blob: 地址。 */
+  S.local = {img: "", name: shotLabel(rec.name),
     raw: String(rec.name || ""),
     size: rec.kb, id: rec.id, uploaded: true, why: ""};
   S.device = "local"; S.customSeq = 0; S.renaming = null;
@@ -904,8 +906,33 @@ function useLocalImg(rec, wantAi) {
   S.aiBusy = false; S.hist = [];
   S.aiNote = kept ? "这些是上次框好的候选区域（图没变，没有再调一次大模型）。" : "";
   renderShot();
+  loadShot(rec);
   // 只在「刚选完图」这一趟认一次：刷新页面 restores 同一张图时不能再默默烧一次视觉调用
   if (wantAi) recognizeRegions(rec);
+}
+/* 带凭证把这张取回来显示。两条作废判据：又选了一张（shotSeq 换了）、或这一轮被「重新开始」
+   清掉了（S.gen 换了）—— 慢一步回来的字节都不许再画到屏上。 */
+let shotSeq = 0;
+async function loadShot(rec) {
+  const mine = ++shotSeq, myGen = S.gen;
+  setShotBusy("正在把这张取回来显示…");
+  let url = "", why = "";
+  try {
+    const r = await fetch(svcRoot() + "/api/upload/" + rec.id, {headers: authHdr()});
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    url = URL.createObjectURL(await r.blob());
+  } catch (err) { why = (err && err.message) || String(err); }
+  if (mine !== shotSeq || myGen !== S.gen) {
+    if (url) URL.revokeObjectURL(url);
+    return;
+  }
+  if (!url) {
+    shotFail("这张取不回来（" + why + "）：本机服务没起，或上传目录被清过 —— 重新选一次就好");
+    return;
+  }
+  if (S.local.img.indexOf("blob:") === 0) URL.revokeObjectURL(S.local.img);
+  S.local.img = url;
+  renderShot();
 }
 function useMemoryImg(dataUrl, name, kb, why) {
   S.local = {img: dataUrl, name, size: kb, uploaded: false, why: why || ""};
@@ -923,7 +950,7 @@ function useMemoryImg(dataUrl, name, kb, why) {
    一次调用实测约 7 秒、真花钱，所以只在这一趟明确要认的时候打，回来的路上用户换了图就丢掉。 */
 let aiRun = 0;
 async function recognizeRegions(rec) {
-  const run = ++aiRun;
+  const run = ++aiRun, myGen = S.gen;
   if (!rec || !rec.id) {
     S.aiNote = "";
     shotFail("这张没传进服务的 uploads/，没法送去识别区域：在画面空白处按住拉一个框自己标。");
@@ -944,27 +971,33 @@ async function recognizeRegions(rec) {
     data = j.data;
   } catch (err) { why = (err && err.message) || String(err); }
   S.aiBusy = false;
-  if (run !== aiRun) return;        // 这一趟等的时候又换了一张图：旧结果不许盖上去
+  // 这一趟等的时候又换了一张图，或整轮被「重新开始」作废了：旧结果不许盖上去，
+  // 连那句红字报错都不许冒出来（作废的那轮再报错，客户只会读成「清空没清干净」）。
+  if (run !== aiRun || myGen !== S.gen) return;
   if (!data) {
     S.aiNote = "";
     shotFail("区域识别没成：" + why + "；框可以在画面空白处自己拉，或者再点一次「识别候选区域」。");
     return;
   }
-  const secs = (data.elapsed_ms / 1000).toFixed(1);
+  const secs = data.elapsed_ms ? (data.elapsed_ms / 1000).toFixed(1) : "";
+  const took = secs ? "（用时 " + secs + " 秒）" : "";
   /* 认出来的块是**候选**，一块都不算已选：以前这里给 on:true，客户点完「识别候选区域」
      看到六块全亮，读出来的意思是「这六块都已经在检测了」——而他一句话都还没说。
-     现在候选走虚线淡显，亮哪几块由下面那句话决定（lightHit）。 */
-  S.regions = (data.regions || []).map((x, i) => ({
-    id: "ai" + (i + 1), name: x.name,
+     现在候选走虚线淡显，亮哪几块由下面那句话决定（lightHit）。
+     bbox 必须是四个 0~1 的数才画得出来：少一格就在这里滤掉，别让整个渲染抛出去白屏。 */
+  const okBox = (data.regions || []).filter(x => x && Array.isArray(x.bbox) && x.bbox.length === 4
+    && x.bbox.every(n => typeof n === "number" && isFinite(n)));
+  S.regions = okBox.map((x, i) => ({
+    id: "ai" + (i + 1), name: x.name || ("候选 " + (i + 1)),
     x: +(x.bbox[0] * 100).toFixed(1), y: +(x.bbox[1] * 100).toFixed(1),
     w: +((x.bbox[2] - x.bbox[0]) * 100).toFixed(1), h: +((x.bbox[3] - x.bbox[1]) * 100).toFixed(1),
     on: false, ai: true,
   }));
   S.aiNote = S.regions.length
-    ? "大模型认出 " + S.regions.length + " 块候选（用时 " + secs
-      + " 秒），虚线的是还没选。你在下面说一句要盯什么，用到哪几块就亮哪几块；"
+    ? "大模型认出 " + S.regions.length + " 块候选" + took
+      + "，虚线的是还没选。你在下面说一句要盯什么，用到哪几块就亮哪几块；"
       + "一句话都点不到的块保持虚线，也可以在空白处按住自己拉一个框。"
-    : "大模型说这张图切不出可勾选的功能区（用时 " + secs + " 秒）：在空白处按住自己拉一个框。";
+    : "大模型说这张图切不出可勾选的功能区" + took + "：在空白处按住自己拉一个框。";
   renderShot();
 }
 async function uploadImg(f) {
@@ -1179,16 +1212,18 @@ function renderRecommend() {
     $("recToNl").addEventListener("click", () => setTab("nl"));
     return;
   }
+  // 这两格是模板里的数组，少给一格就当作没有：这一屏不在 boot 那个 try 里，抛出去就是白屏
+  const rF = rec.focus_events || [], rM = rec.mute_events || [];
   box.innerHTML = '<div class="rec"><div class="lab">' + esc(rec.label) + "</div>"
-    + '<div class="row"><span class="k">重点关注</span><span class="taglist">' + rec.focus_events.map(e => '<span class="tg f">' + esc(e) + "</span>").join("") + "</span></div>"
-    + '<div class="row"><span class="k">勿扰事件</span><span class="taglist">' + rec.mute_events.map(e => '<span class="tg m">' + esc(e) + "</span>").join("") + "</span></div>"
+    + '<div class="row"><span class="k">重点关注</span><span class="taglist">' + rF.map(e => '<span class="tg f">' + esc(e) + "</span>").join("") + "</span></div>"
+    + '<div class="row"><span class="k">勿扰事件</span><span class="taglist">' + rM.map(e => '<span class="tg m">' + esc(e) + "</span>").join("") + "</span></div>"
     + '<div class="row"><span class="k">说明</span><span>' + esc(rec.notes) + "</span></div>"
     + '<button class="btn sm" id="recApply">套用推荐</button></div>'
     + '<p class="hint">套用后仍可逐项调整。</p>';
   $("recApply").addEventListener("click", () => {
     S.events.forEach(e => S.ev[e] = "off");
-    rec.focus_events.forEach(e => { if (rLabel(e) in S.ev) S.ev[rLabel(e)] = "focus"; });
-    rec.mute_events.forEach(e => { if (rLabel(e) in S.ev) S.ev[rLabel(e)] = "mute"; });
+    rF.forEach(e => { if (rLabel(e) in S.ev) S.ev[rLabel(e)] = "focus"; });
+    rM.forEach(e => { if (rLabel(e) in S.ev) S.ev[rLabel(e)] = "mute"; });
     renderEvents(); renderSaveBar();
   });
 }
@@ -1397,12 +1432,14 @@ function renderChat() {
       /* 值本身是规范层的中文原词（回传要逐字比对的键），给人看的是接口贴上去的显示名：
          有 display 就用 display，按下标对齐；没有就回规范值，这一屏不自己翻译。 */
       const dv = (key, i, v) => { const a = m.display && m.display[key]; return (Array.isArray(a) && a[i]) || v; };
-      if (cfg && (cfg.focus_events.length || cfg.mute_events.length || cfg.mute_abstract || cfg.time_range)) {
+      // 这两格是回包里的数组：少给一格就当作没有，别让 .length 抛出去把整屏白掉
+      const fcs = (cfg && cfg.focus_events) || [], mts = (cfg && cfg.mute_events) || [];
+      if (cfg && (fcs.length || mts.length || cfg.mute_abstract || cfg.time_range)) {
         html += '<div class="cfgline">'
           + (cfg.scene && cfg.scene !== "未提及" ? '<span class="tg m">' + esc((m.display && m.display.scene) || cfg.scene) + "</span>" : "")
-          + cfg.focus_events.map((e, i) => '<span class="tg f">关注 ' + esc(dv("focus_events", i, rLabel(e)))
+          + fcs.map((e, i) => '<span class="tg f">关注 ' + esc(dv("focus_events", i, rLabel(e)))
             + (rScope(e).length ? "（仅 " + esc(rScope(e).join("、")) + "）" : "") + "</span>").join("")
-          + cfg.mute_events.map((e, i) => '<span class="tg m">勿扰 ' + esc(dv("mute_events", i, rLabel(e)))
+          + mts.map((e, i) => '<span class="tg m">勿扰 ' + esc(dv("mute_events", i, rLabel(e)))
             + (rScope(e).length ? "（仅 " + esc(rScope(e).join("、")) + "）" : "") + "</span>").join("")
           + (cfg.mute_abstract ? '<span class="tg m">环境干扰不提醒</span>' : "")
           + '<span class="tg m">' + esc(trText(cfg.time_range)) + "</span>"

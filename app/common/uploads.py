@@ -18,6 +18,7 @@ from pathlib import Path
 import httpx
 
 from common import error_codes as ec
+from common import outbound
 
 # 上传保存目录（生产建议放配置/环境变量，或换 OSS）
 UPLOAD_DIR = Path(__file__).resolve().parent.parent / "uploads"
@@ -35,6 +36,9 @@ _FILE_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 
 #: 取整图的超时。比模型调用短得多：下载不到图属于「图片无法获取」，不该拖满一次视觉调用的额度。
 DOWNLOAD_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
+
+#: 边读边封顶的分块：一次最多占这么多内存，累计过 :data:`MAX_IMAGE_BYTES` 当场断。
+_DOWNLOAD_CHUNK = 256 * 1024
 
 
 def looks_like_file_id(file_id: str) -> bool:
@@ -88,11 +92,36 @@ async def fetch_image_bytes(image_url: str, image_file_id: str = "") -> bytes:
                                 f"整图超过 {MAX_IMAGE_BYTES // 1024 // 1024}MB，切片要先解像素，"
                                 "先压到 1~2MB 再推")
         return await asyncio.to_thread(path.read_bytes)
+    # 出站闸：地址是调用方给的，而我方这台机器在云上带实例角色 —— 元数据端点回的就是这台
+    # 机器的临时凭证。判据里**不禁** CGNAT 100.64/10，因为宏视的抓图就是 OSS 内网端点
+    # （100.118.28.x），只点杀 100.100.0.0/16，见 common/outbound.py 顶部那段实测。
+    problem = await outbound.check(image_url)
+    if problem:
+        raise ec.AlarmError(ec.IMAGE_UNAVAILABLE, f"抓图地址不取：{problem}")
     try:
-        async with httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT, follow_redirects=True) as client:
-            resp = await client.get(image_url)
-            resp.raise_for_status()
-            body = resp.content
+        # 不跟随重定向：一个公网地址回 302 到元数据端点，就把上面那道闸绕过去了。
+        async with httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT,
+                                     follow_redirects=False) as client:
+            async with client.stream("GET", image_url) as resp:
+                code = resp.status_code
+                if 300 <= code < 400:
+                    raise ec.AlarmError(
+                        ec.IMAGE_UNAVAILABLE,
+                        f"抓图地址回了 {code} 重定向，我方不代跟：请直接给最终地址")
+                resp.raise_for_status()
+                # 边读边封顶：先把整个 body 读进内存再比长度，等于让人用一个超大响应顶我方内存。
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in resp.aiter_bytes(_DOWNLOAD_CHUNK):
+                    total += len(chunk)
+                    if total > MAX_IMAGE_BYTES:
+                        raise ec.AlarmError(
+                            ec.IMAGE_UNAVAILABLE,
+                            f"抓图超过 {MAX_IMAGE_BYTES // 1024 // 1024}MB（已收 {total // 1024} KB 就断了）")
+                    chunks.append(chunk)
+                body = b"".join(chunks)
+    except ec.AlarmError:
+        raise
     except httpx.HTTPStatusError as e:
         code = e.response.status_code
         why = {401: "签名缺失或已失效",
@@ -119,9 +148,6 @@ async def fetch_image_bytes(image_url: str, image_file_id: str = "") -> bytes:
                             f"我方下载抓图失败（{type(e).__name__}: {e}）") from e
     if not body:
         raise ec.AlarmError(ec.IMAGE_UNAVAILABLE, "抓图地址回的是空内容（0 字节）")
-    if len(body) > MAX_IMAGE_BYTES:
-        raise ec.AlarmError(ec.IMAGE_UNAVAILABLE,
-                            f"抓图 {len(body) // 1024} KB 超过 {MAX_IMAGE_BYTES // 1024 // 1024}MB")
     return body
 
 

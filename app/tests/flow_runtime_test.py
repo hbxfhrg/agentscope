@@ -29,6 +29,10 @@ _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
+# 出站闸（common/outbound.py）默认不连「解析不了的主机名」，也不连内网与云元数据；这个文件
+# 里的回调地址都是替身，列进白名单才不会被拦在真正投递之前（闸本身由 tests/outbound_test.py 钉）。
+os.environ.setdefault("OUTBOUND_ALLOW_HOSTS", "example.invalid,hook.alarm")
+
 from flows import FLOW_REGISTRY, Flow, FlowSuspend, StepResult, step  # noqa: E402
 from common import callback as callback_mod  # noqa: E402
 from common import flow_store, result_refs, runtime, task_db, task_repo  # noqa: E402

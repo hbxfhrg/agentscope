@@ -129,6 +129,14 @@ SPEC: dict[str, dict[str, Any]] = {
         "default": "60,300,900,3600,21600", "hot": True,
         "desc": "回调失败的退避秒数表。第三方恢复通常比任务本身慢，所以这里比任务退避长。",
     },
+    "OUTBOUND_ALLOW_HOSTS": {
+        "label": "出站地址白名单", "group": "回调", "kind": "text", "default": "",
+        "hot": True,
+        "desc": "逗号分隔的主机名或网段（``cb.example.com``、``172.16.0.0/12``）。列在这儿的"
+                "主机跳过出站闸的内网/元数据判定 —— 用在对方接收端与我方同一个 VPC，或本机自测"
+                "把回调收在 127.0.0.1 这两种情况。留空 = 内网、回环、链路本地与云元数据一律不连，"
+                "生产就该是这个样子。抓图下载与回调投递共用这一格，判据见 ``common/outbound.py``。",
+    },
     "CALLBACK_URL_DEFAULT": {
         "label": "默认回调地址", "group": "回调", "kind": "text", "default": "",
         "hot": True, "pattern": r"^https?://\S{4,255}$",
@@ -208,8 +216,9 @@ SPEC: dict[str, dict[str, Any]] = {
     "RATE_LIMIT_CONFIG_PER_MIN": {
         "label": "配置类每分钟上限", "group": "限流", "kind": "int", "default": 600,
         "min": 0, "max": 1000000, "unit": "次/分", "hot": True,
-        "desc": "一家每分钟最多调多少次「写规则 / 取候选区域 / 传图」这三条口"
-                "（``/api/ai/intent``、``/api/ai/regions``、``/api/upload``）。这些是人在后台点的，"
+        "desc": "一家每分钟最多调多少次「写规则 / 取候选区域 / 传图 / 查任务列表与事件」这几条口"
+                "（``/api/ai/intent``、``/api/ai/regions``、``/api/upload``、``GET /api/ai/tasks``"
+                "与 ``GET /api/ai/tasks/{id}/events``）。这些是人在后台点的，"
                 "正常量级是每分钟几十次，默认 600 已经宽到只会拦住失控循环。超了回一条"
                 "``RATE_LIMITED``（HTTP 仍是 200，与其它业务失败同一形状），这次请求不跑模型、"
                 "不计费。填 0 = 这一桶不限。计数在进程内存里，多实例各记一份。",

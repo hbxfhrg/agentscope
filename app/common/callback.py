@@ -45,7 +45,7 @@ from typing import Any
 
 import httpx
 
-from common import error_codes, outward, sanitize, task_repo
+from common import error_codes, outbound, outward, sanitize, task_repo
 
 _warned_no_secret = False
 
@@ -156,6 +156,13 @@ def sign(secret: str, timestamp: str, body: str) -> str:
 async def deliver(task, *, client: httpx.AsyncClient | None = None) -> tuple[bool, int | None, str | None]:
     """投递一次。返回 ``(是否成功, HTTP 状态码, 错误信息)``。2xx 记成功。"""
     global _warned_no_secret
+
+    # 出站闸：这一格地址是调用方给的，投递器从我方这台云上机器发出去 —— 元数据端点和同 VPC
+    # 的内网服务都在射程里。拦在**发之前**，不是发失败之后：一次 POST 到 100.100.100.200
+    # 就已经把请求（含签名头和这份报警正文）交到那个端点手上了。
+    blocked = await outbound.check(task.callback_url or "")
+    if blocked:
+        return False, None, f"回调地址不投：{blocked}"
 
     payload = build_payload(task, result=await outward.public_result(task))
     body = json.dumps(payload, ensure_ascii=False, default=str)

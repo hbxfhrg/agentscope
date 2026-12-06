@@ -545,7 +545,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-04 R35";
+const BUILD = "2026-12-06 R36";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1652,6 +1652,10 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
     lightHit(d.config);
     renderShot();
     const m = {role: "ai", src: "真实接口", status: d.status, reply: d.reply, config: d.config || cfgHint,
+      /* 追问候选那一格：渲染与点选两头读的都是 m.clarify.options（下面 1470/1524 那两处），
+         以前这里没带这一格，选项行**一次都没画出来过** —— 宏视 12-05 DEV 清单第 6 条
+         「调试窗口有 option，为什么 demo 没有」量的就是这一处，不是样式问题。 */
+      clarify: d.clarify || null,
       // 这一屏读的那一版一起带上（接口文档 §2.8：有 _display 用它，没有用主格）
       reply_display: d.reply_display, note_display: d.note_display,
       confirm_text: d.confirm_text, confirm_text_display: d.confirm_text_display,

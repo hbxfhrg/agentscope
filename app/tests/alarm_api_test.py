@@ -620,6 +620,41 @@ class IntentContractTest(_AlarmBase):
         self.assertEqual(data["config"]["focus_events"], ["a person smoking"],
                          "标签一格都没因为多了提示而变")
 
+    async def test_a_weekday_rule_says_that_dimension_is_not_wired(self) -> None:
+        """「工作日/周末」这一层装不下时要当场说破，并念出这次真正落成的窗口。
+
+        12-05 宏视 DEV 清单第 13 条：「只在工作日早上有人通知我」的确认屏只说了「早上」
+        取 06:00~09:00（线上那一步的草稿就是这么存的）—— 客户读到的是「按工作日配好了」，
+        实际配的是**每天**。光把星期词挡掉不套钟点不够，还得让他看见落成了什么，
+        否则这一层永远是"看着像成功"的静默降级。
+        """
+        self.script_chat(_intent_json(focus_events=["人员出现"], mute_events=[],
+                                      time_range=None))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "只在工作日早上有人通知我", "session_id": "sess-cycle-1"}))
+        note = data.get("note") or ""
+        self.assertIn("工作日", note, f"「这一层还没接上」那句没发出去：{note}")
+        self.assertIn(core.tr_text((data.get("config") or {}).get("time_range")), note,
+                      "note 得带上这次落成的窗口；光说没接上，客户不知道自己配成了什么")
+
+    async def test_a_rule_without_a_weekday_word_stays_quiet(self) -> None:
+        """没提"哪几天"就别挂这句 —— 天天挂一句废话，客户很快就不看 note 了。"""
+        self.script_chat(_intent_json(focus_events=["人员出现"], mute_events=[]))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人进店提醒我", "session_id": "sess-cycle-2"}))
+        self.assertNotIn("哪几天", data.get("note") or "",
+                         "这句没指工作日/周末，那条说明不该出现")
+
+    def test_cycle_phrase_reads_the_table_rather_than_a_second_copy(self) -> None:
+        """词表是唯一出处：尺子先量原话，量不到再吃模型那一格（外文的说法靠这一条）。"""
+        self.assertEqual(core.cycle_phrase({}, "只在工作日早上有人通知我"), "工作日")
+        self.assertEqual(core.cycle_phrase({}, "周末有人靠近店铺告诉我"), "周末")
+        self.assertEqual(core.cycle_phrase({"time_alias": "工作日"}, "notify me on weekdays"),
+                         "工作日")
+        self.assertEqual(core.cycle_phrase({}, "有人进店提醒我"), "")
+        self.assertEqual(core.cycle_phrase({"time_alias": "上班时间"}, "上班时间内有人通知我"),
+                         "", "「上班时间」是钟点代称，不是「哪几天」那一层")
+
     async def test_the_table_beats_a_window_the_model_guessed(self) -> None:
         """模型自己编了窗口时也按宏视那张表填，并且 note 照样发出去。
 

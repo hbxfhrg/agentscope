@@ -186,6 +186,14 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
     if frame_said:
         parts.append(core.ui_text("frame_order_note", "cn", said=frame_said))
         parts_disp.append(core.ui_text("frame_order_note", lang, said=frame_said))
+    # 「工作日/周末」这一层装不下（时段只有两个钟点），但**不能只说"没接上"**：
+    # 客户要能看出这次究竟落成了什么，否则他读到的是"按工作日配好了"，实际是每天。
+    cycle_said = core.cycle_phrase(signals, text)
+    if cycle_said and draft is not None:
+        parts.append(core.ui_text("cycle_note", "cn", said=cycle_said,
+                                  window=core.tr_text(draft.get("time_range"), "cn")))
+        parts_disp.append(core.ui_text("cycle_note", lang, said=cycle_said,
+                                        window=core.tr_text(draft.get("time_range"), lang)))
     if draft is not None:
         labels = core.rule_labels(draft.get("focus_events") or []) + \
             core.rule_labels(draft.get("mute_events") or [])

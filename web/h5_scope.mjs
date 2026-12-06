@@ -131,6 +131,19 @@ check("✎ 与 × 各自是一块够大的热区，删除还进撤销历史", ()
   assert.match(fn[0], /S\.hist\.push\(JSON\.parse\(JSON\.stringify\(S\.regions\)\)\)/, "删掉一块要进撤销历史（那是模型看了 7 秒才认出来的）");
 });
 
+// —— ⑨ 追问候选那一排 ——
+check("clarify 那排可点选项真能画出来（渲染读的字段，构造那条气泡时就得给）", () => {
+  const render = js.match(/if \(st === "clarify" && m\.clarify[\s\S]*?\n      \}/);
+  assert.ok(render, "找不到 clarify 候选项的渲染分支");
+  const build = js.match(/const m = \{role: "ai"[\s\S]*?\};/);
+  assert.ok(build, "找不到成功那一趟的气泡构造点（这一条要跟着改写法）");
+  // 12-05 宏视 DEV 第 6 条「调试窗口有 option，为什么 demo 没有」：渲染与点选两处都读
+  // m.clarify.options，而构造那处从来没给过这一格 —— 于是那一排一次都没画出来过，
+  // 页面不报错、接口也回了，缺的只是中间那一格。
+  assert.match(build[0], /clarify:\s*d\.clarify/,
+    "渲染读 m.clarify，构造却没给这一格 = 候选项永远不画（接口回了也没用）");
+});
+
 const bad = cases.filter((c) => !c.ok);
 for (const c of cases) console.log(`${c.ok ? "OK  " : "FAIL"} ${c.name}${c.detail ? " —— " + c.detail : ""}`);
 console.log(`H5 那份交付物的声明断言：${cases.length} 项 / 红 ${bad.length}`);

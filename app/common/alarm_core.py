@@ -580,6 +580,18 @@ UI_TEXTS = {
               "stitched frame agreed with you, so this rule covers the whole frame. Once that "
               "is agreed, say it again and it can be bound to that panel alone.",
     },
+    # 「工作日/周末」这一层：规则里的时段只有两个钟点，装不下「哪几天」。
+    # 12-05 宏视 DEV 清单里那句「只在工作日早上有人通知我」就是这么过去的 —— 确认屏只说了
+    # 「早上」取 06:00~09:00，客户读到的是"按工作日配好了"，实际配的是**每天**。
+    # 光把星期词挡掉不套钟点不够，还得把这次真正落下去的那一句念出来，所以带 {window}。
+    "cycle_note": {
+        "zh": "「{said}」这一层还没接上：时段只有起点和终点两个钟点，装不下「哪几天」，"
+              "这次配的是{window}。要按工作日和周末分开，就分两句说，每句各带自己要盯的事件。",
+        "en": "The \"{said}\" part is not wired up yet: a time window only carries a start and "
+              "an end hour, so it cannot express \"which days\" - this one is set to {window}. "
+              "To split weekdays from weekends, state them as two separate rules, each with its "
+              "own events.",
+    },
     # 「8-10不要提醒」这类被排除的时段：我方取的是补集，必须把这一跳说出来。
     # 不说就等于把用户的意思在我们手里翻了个面，他还以为设的是自己说的那两小时。
     "time_negated_window": {
@@ -1444,6 +1456,11 @@ TIME_ALIASES: list[dict] = [
     {"word": "工作日", "kind": "cycle"},
 ]
 
+#: 「哪几天」这一层装不下的那几个词，从上面那张表现推，不在别处再抄一遍
+#: （抄过一次就会和表漂开：表里加了「节假日」而尺子还只认两个词）。
+CYCLE_WORDS: tuple[str, ...] = tuple(
+    item["word"] for item in TIME_ALIASES if item.get("kind") == "cycle")
+
 #: 句子里有没有真写过钟点：有就绝不套代称默认值（起点终点由用户说了算）。
 _CLOCK_RE = re.compile(r"\d{1,2}\s*[点时]|[0-2]?\d:[0-5]\d")
 
@@ -2259,6 +2276,29 @@ def frame_phrase(ext: dict | None, text: str) -> str:
         return said[:24]
     raw = str((ext or {}).get("frame_said") or "").strip()
     return raw[:24]
+
+
+def cycle_phrase(ext: dict | None, text: str) -> str:
+    """客户那句里指到「工作日/周末」这种**哪几天**的说法，note 要原样念回他的字。
+
+    跟 :func:`frame_phrase` 一个形状：先按中文尺子在原话里找（表里那几个词），量不出来
+    再吃模型那一格 ``signals.time_alias`` —— 外文句子（``on weekdays``）中文尺子根本碰不到，
+    只靠尺子就会**静默漏掉**这一层。两样都没有 → 空串 = 这句没指哪几天，note 不出。
+
+    为什么不能只靠尺子：12-05 那句「只在工作日早上有人通知我」模型把代称归成了
+    「上班时间」，中文尺子按「工作日」去原话里找是找得到的，但「on weekdays」那种
+    就只剩模型那一格 —— 而那一格可能是表里任一别名，所以两边都认，认的是**是不是 cycle 类**。
+    """
+    for word in CYCLE_WORDS:
+        if word in (text or ""):
+            return word
+    raw = str((ext or {}).get("time_alias") or "").strip()
+    if not raw:
+        return ""
+    for word in CYCLE_WORDS:
+        if word in raw or raw in word:
+            return word
+    return ""
 
 
 def signals(ext: dict | None) -> dict:

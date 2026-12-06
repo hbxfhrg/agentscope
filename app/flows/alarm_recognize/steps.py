@@ -179,14 +179,21 @@ async def perceive_image(ctx: dict) -> StepResult:
     return StepResult.success(p, valuetype="json")
 
 
-@step(desc="时间窗检查：拍摄时间是否在用户配置的检测时段内", requires=["receive_alarm"])
+@step(desc="时间窗检查：拍摄时间是否在用户配置的检测时段与生效日内",
+      requires=["receive_alarm"])
 async def check_time_window(ctx: dict) -> StepResult:
     a = ctx["receive_alarm"]
-    tr = (a["config"] or {}).get("time_range")
-    return StepResult.success(
-        {"time_in_range": core.in_time_range(a.get("captured_at"), tr, _tz())},
-        valuetype="json",
-    )
+    cfg = a["config"] or {}
+    tr = cfg.get("time_range")
+    out: dict = {"time_in_range": core.in_time_range(a.get("captured_at"), tr, _tz())}
+    # 生效日是第二刀，单独一格：配了才给（没配时步骤正文与今天逐字节相同）。
+    # 两刀分开记是因为「这次没报」的成因有两种，混在一格里就没法回答客户那句
+    # 「我配的是周六，画面是周三晚上拍的，为什么没报」。
+    days = core.norm_days(cfg.get("days"))
+    if days:
+        out["days_in_range"] = core.in_window(a.get("captured_at"), tr, days, _tz())
+        out["days_configured"] = days
+    return StepResult.success(out, valuetype="json")
 
 
 @step(desc="规则匹配：关注/勿扰命中 + 告警建议（最终推送由宏视规则引擎判定）",

@@ -284,6 +284,33 @@ class AlarmConfig(BaseModel):
         default=False,
         description="环境类干扰勿扰（起雾/反光等）：画面无有效目标时不告警，不压掉真实目标")
     time_range: Optional[TimeRange] = None
+    # 「哪几天生效」：与 time_range 是两把尺子（一个管每天的那几个小时，一个管哪几天）。
+    # 值域外的写法**当场 400**而不是丢掉：丢掉就成了「贵方配了节假日、我方按每天算」，
+    # 那正是 DEV 清单第 13 条照出来的那种静默降级，而且这一路没有自然语言可以再问一句。
+    days: list[str] = Field(
+        default_factory=list,
+        description="生效日，如 [\"周六\",\"周日\"]；不传或空表 = 每天。可以写集合词"
+                    "（工作日/周末）或英文（Saturday/weekdays），我方当场展开成具体几天，"
+                    "库里存的是那几天而不是符号。跨天时段（22:00~08:00）算的是**窗起点那天**："
+                    "配「周六」管的是周六夜里到次日早上那一段。")
+
+    @field_validator("days")
+    @classmethod
+    def _days_shape(cls, v: list[str]):
+        # 一条一条过：能单独洗出结果的才算认得，一条都洗不出来的就是写错了
+        bad = [str(x).strip() for x in v
+               if str(x).strip() and not core.norm_days([str(x).strip()])]
+        if bad:
+            raise PydanticCustomError(
+                "days_value_unknown",
+                "config.days 里的「{bad}」不是星期几；能认的只有 {ok} 这七天，"
+                "或工作日/周末这种集合词（节假日与调休这一层我方没有）",
+                {"bad": "、".join(bad)[:80], "ok": "、".join(core.WEEK_DAYS)})
+        want = core.norm_days(v)
+        if len(want) > len(core.WEEK_DAYS):
+            raise PydanticCustomError("days_too_many", "config.days 最多 {lim} 项",
+                                      {"lim": len(core.WEEK_DAYS)})
+        return want
     region: Optional[str] = Field(
         default=None, max_length=core.REGION_HINT_MAX_CHARS,
         description="区域的一句话提示（如「院子」）。只拼进视觉提示词做关注提示，"

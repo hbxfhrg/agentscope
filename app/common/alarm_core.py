@@ -6,7 +6,7 @@ flows 层流程（alarm_config、alarm_recognize）共用本模块，
 """
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -580,17 +580,23 @@ UI_TEXTS = {
               "stitched frame agreed with you, so this rule covers the whole frame. Once that "
               "is agreed, say it again and it can be bound to that panel alone.",
     },
-    # 「工作日/周末」这一层：规则里的时段只有两个钟点，装不下「哪几天」。
-    # 12-05 宏视 DEV 清单里那句「只在工作日早上有人通知我」就是这么过去的 —— 确认屏只说了
-    # 「早上」取 06:00~09:00，客户读到的是"按工作日配好了"，实际配的是**每天**。
-    # 光把星期词挡掉不套钟点不够，还得把这次真正落下去的那一句念出来，所以带 {window}。
+    # 「工作日/周末」这一层：12-06 起规则里有 ``days`` 这一格，能存具体几天了。
+    # 这一句因此只剩**兜底没接住**时才发（模型漏给、尺子也没量到），文案跟着改口：
+    # 不再说"这一层还没接上"，而是说"这次没落上、再说一句具体哪几天就行"。
     "cycle_note": {
-        "zh": "「{said}」这一层还没接上：时段只有起点和终点两个钟点，装不下「哪几天」，"
-              "这次配的是{window}。要按工作日和周末分开，就分两句说，每句各带自己要盯的事件。",
-        "en": "The \"{said}\" part is not wired up yet: a time window only carries a start and "
-              "an end hour, so it cannot express \"which days\" - this one is set to {window}. "
-              "To split weekdays from weekends, state them as two separate rules, each with its "
-              "own events.",
+        "zh": "「{said}」这一层这次没落上：时段只有起点和终点两个钟点，「哪几天」要单独落，"
+              "而这次配的是{window}。再说一句具体哪几天（比如「周六周日」）就能生效。",
+        "en": "The \"{said}\" part did not land this time: the time window only carries hours, "
+              "so the days are stored separately - this one is set to {window}. Say the days "
+              "again (e.g. \"Saturday and Sunday\") and it will take effect.",
+    },
+    # 法定节假日与调休：不是星期几，我方不认，也不替客户决定哪天算工作日。
+    "holiday_note": {
+        "zh": "「{said}」这种不是星期几：生效日按周一到周日存，法定节假日与调休这一层我方没有，"
+              "这次配的是{window}。要按节假日配，请给一份日历（哪些日期算），我方接这一格。",
+        "en": "\"{said}\" is not a weekday rule: days are stored as Monday..Sunday, and we have "
+              "no public-holiday or make-up-workday layer - this one is set to {window}. To key "
+              "on holidays, send us the date list and we will wire it in.",
     },
     # 「8-10不要提醒」这类被排除的时段：我方取的是补集，必须把这一跳说出来。
     # 不说就等于把用户的意思在我们手里翻了个面，他还以为设的是自己说的那两小时。
@@ -666,6 +672,17 @@ REASON_TEXTS = {
     "window_out_clause": {
         "zh": "拍摄时间不在检测时间段内（{tr}）",
         "en": "the capture time is outside the monitored window ({tr})",
+    },
+    # 「哪几天」那一刀必须和钟点那一刀分开说：客户配的是「周六」，画面是周三晚上拍的，
+    # 归因写成「不在检测时间段内」是错的 —— 时间段恰好对，对不上的是日子。
+    # 混成一句会让人去改钟点，而那是客户自己说好的两小时。
+    "day_out": {
+        "zh": "拍摄那天不在生效日里（生效日：{days}）",
+        "en": "The capture date is not one of the active days (active days: {days}).",
+    },
+    "day_out_clause": {
+        "zh": "拍摄那天不在生效日里（生效日：{days}）",
+        "en": "the capture date is not one of the active days (active days: {days})",
     },
     # 12-02 数量那一层：客户配的是「超过3个人」，这一帧只数到 2 个 —— 不写出来，
     # 「两人经过没报」在客户眼里就是漏报，而事实是我们按他写的阈值判的。
@@ -1394,7 +1411,10 @@ def draft_default() -> dict:
     # 必然断成两套状态（手机圈的手机圈的，接口回的接口回的）。现在它进草稿、进确认复述、
     # 进出参 config（没圈时这一格整个不给，老调用方形状不变，见 :func:`outward_config`）。
     return {"scene": "未提及", "focus_events": [], "mute_events": [],
-            "mute_abstract": False, "time_range": None, "region": None, "regions": []}
+            "mute_abstract": False, "time_range": None, "region": None, "regions": [],
+            # 「哪几天生效」：空表 = 每天。与 time_range 一样只有两个方向能存 —— 存的是
+            # 具体那几天（周一..周日），不存「工作日」这种符号，理由见 WEEK_DAYS 上面那段。
+            "days": []}
 
 
 def norm_tr(tr) -> dict | None:
@@ -1460,6 +1480,175 @@ TIME_ALIASES: list[dict] = [
 #: （抄过一次就会和表漂开：表里加了「节假日」而尺子还只认两个词）。
 CYCLE_WORDS: tuple[str, ...] = tuple(
     item["word"] for item in TIME_ALIASES if item.get("kind") == "cycle")
+
+# ---------------------------------------------------------------------------
+# 「哪几天生效」（days）：12-06 拍的常用需求，宏视 DEV 清单第 13 条也是它
+# ---------------------------------------------------------------------------
+#
+# 库里存的是**具体几天**（``["周一","周六"]`` 这种），不存「工作日/周末」这种符号。
+# 理由是同一个：符号要每一个读配置的人再去展开一次，展开规则就有了我方一套、APP 一套，
+# 而「工作日」到底含不含节假日调休根本说不清 —— 当场展开成五天，说不清的那部分就
+# 暴露在配置上，客户看得见也能改。空表 = 每天（不另存一个「all」值，免得两套真相）。
+WEEK_DAYS: tuple[str, ...] = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+#: 集合词 → 具体几天。值域外的写法（节假日、调休、春节假期）一律不认：那些不是星期几，
+#: 认了就等于我方替客户决定哪天算工作日，而日历因地区而异。
+DAY_ALIASES: dict[str, tuple[str, ...]] = {
+    "工作日": WEEK_DAYS[:5],
+    "上班日": WEEK_DAYS[:5],
+    "周末": WEEK_DAYS[5:],
+    "双休": WEEK_DAYS[5:],
+    "休息日": WEEK_DAYS[5:],
+}
+
+#: 中文尺子：周X / 星期X / 礼拜X，「天」「日」和 1~7 都认（周日=周天=星期7）。
+_DAY_CHARS = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "七": 6,
+              "日": 6, "天": 6, "1": 0, "2": 1, "3": 2, "4": 3, "5": 4,
+              "6": 5, "7": 6}
+_DAY_RE = re.compile(r"(?:周|星期|礼拜|星期)([一二三四五六日天七1-7])")
+
+#: 外文的星期名（小写比对）：外语会话里模型该给 ``days``，但它漏给时这一份是兜底，
+#: 不是替代 —— 只认整词，避免「sun」在「sunday」之外被切出来。
+#: 复数也认（``on Saturdays and Sundays`` 是最常见的写法），做法是先按整词查、
+#: 再退一步去掉词尾 ``s`` 查，而不是把复数全列一遍 —— 列一遍就会漏掉 ``saturdays`` 之外
+#: 的写法，而漏掉的那一种等于**外语客户配不上这一维**。
+_DAY_WORDS_EN = {
+    "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4,
+    "saturday": 5, "sunday": 6,
+    "weekday": None, "weekdays": None, "working day": None, "working days": None,
+    "weekend": 7, "weekends": 7,
+}
+
+
+def _en_day_hit(token: str) -> Any:
+    """一个英文说法 → 星期序号 / None(工作日集) / 7(周末集) / 没认出来就 False。"""
+    low = str(token or "").strip().lower()
+    if not low:
+        return False
+    if low in _DAY_WORDS_EN:
+        return _DAY_WORDS_EN[low]
+    singular = low[:-1] if low.endswith("s") else low
+    return _DAY_WORDS_EN.get(singular, False)
+
+
+def _apply_en_hit(picked: set[int], hit: Any) -> None:
+    if hit is None:
+        picked.update(range(5))
+    elif hit == 7:
+        picked.update(range(5, 7))
+    elif hit is not False:
+        picked.add(hit)
+
+
+def norm_days(raw: Any) -> list[str]:
+    """把「哪几天」洗成规范值：去重、按周一→周日排、值域外丢掉。
+
+    收三种写法：``["周六","周日"]``、``"周六、周日"``、``["Saturday"]``。宏视直传 config 时
+    大概率是第一种，但字符串和英文都可能在老任务行里出现，这里一次收干净，判定与念法
+    才不用再各自容错。**值域外直接丢**（不报错）：这一格是可选的，「节假日/调休」那种
+    说法由 :func:`holiday_said` 单独认出来并在确认屏说破（见 ``holiday_note``），
+    而不是把整条规则判死。
+    """
+    if raw is None:
+        return []
+    items = raw if isinstance(raw, (list, tuple, set)) else re.split(r"[、,，;；/\s]+", str(raw))
+    picked: set[int] = set()
+    for it in items:
+        token = str(it).strip()
+        if not token:
+            continue
+        if token in WEEK_DAYS:
+            picked.add(WEEK_DAYS.index(token))
+            continue
+        if token in DAY_ALIASES:
+            picked.update(WEEK_DAYS.index(d) for d in DAY_ALIASES[token])
+            continue
+        low = token.lower()
+        hit = _en_day_hit(low)
+        if hit is not False:
+            _apply_en_hit(picked, hit)
+            continue
+        m = _DAY_RE.search(token)
+        if m:
+            picked.add(_DAY_CHARS[m.group(1)])
+    return [WEEK_DAYS[i] for i in sorted(picked)]
+
+
+def days_from_text(text: str) -> list[str]:
+    """程序自己按原话认一遍「哪几天」——模型漏给 ``days`` 那一格时的兜底。
+
+    和 :func:`cycle_phrase` 同一道理：中文尺子量得到的东西不该指望模型。量不到回空表
+    （= 每天），**不要**把「周末」这种词当成没提过就丢掉，否则客户说的是周末、配的是每天。
+    """
+    body = str(text or "")
+    picked: set[int] = set()
+    for m in _DAY_RE.finditer(body):
+        picked.add(_DAY_CHARS[m.group(1)])
+    for word, days in DAY_ALIASES.items():
+        if word in body:
+            picked.update(WEEK_DAYS.index(d) for d in days)
+    low = body.lower()
+    # 先按**单个词**切（复数由 _en_day_hit 退一格处理），再单独认那两个两词说法。
+    # 之前这里用「可选两词」的正则，结果 "on saturdays" 被当成一个 token，
+    # 一整句英文日期一个都没认出来 —— 外语客户配不上这一维，比中文漏一次更难发现。
+    for token in re.findall(r"[a-z]+", low):
+        hit = _en_day_hit(token)
+        if hit is not False:
+            _apply_en_hit(picked, hit)
+    for phrase in ("working day", "working days"):
+        if re.search(r"(?<![a-z])" + phrase + r"(?![a-z])", low):
+            _apply_en_hit(picked, None)
+    return [WEEK_DAYS[i] for i in sorted(picked)]
+
+
+#: 不是星期几的那几种「哪几天」说法。这些**不认**（days 留空），但必须当场说一句：
+#: 认了就等于我方替客户决定哪天算工作日，而法定假日与调休因地区、因年份而异。
+HOLIDAY_WORDS: tuple[str, ...] = (
+    "节假日", "法定假日", "调休", "小长假", "春节", "国庆", "元旦",
+    "清明", "劳动节", "端午", "中秋", "holiday", "holidays", "public holiday")
+
+
+def holiday_said(text: str) -> str:
+    """原话里点到「节假日/调休」这类说法时回那个词（念回客户自己的字），否则空串。"""
+    body = str(text or "")
+    for word in HOLIDAY_WORDS:
+        if word in body or word.lower() in body.lower():
+            return word
+    return ""
+
+
+def days_text(days: Any, lang: str = "") -> str:
+    """「哪几天」给人看的那一句：每天 / 周一、周六 / 周一 to Friday。
+
+    显示名走 :func:`display_of`（设置中心 ``ALARM_LABEL_I18N`` 那张表里补了这七个值），
+    表里没有就回中文规范值 —— 不为没校对过的词编显示名，和事件标签同一口径。
+    """
+    want = norm_days(days)
+    en = base_lang(lang_of(lang)) == "en"
+    if not want:
+        return "every day" if en else "每天"
+    names = [display_of(d, lang) or d for d in want]
+    return ", ".join(names) if en else "、".join(names)
+
+
+def days_part(days_draft: Any, lang: str = "") -> str:
+    """确认句里跟在时段后面那一截：没配「哪几天」时回**空串**。
+
+    空串是有意的：不带 days 的老配置、老报文，确认句必须和今天逐字节相同
+    （「没有就不给」这两个接口一贯的口径，也是回归测线能钉住的前提）。
+    """
+    days = days_draft.get("days") if isinstance(days_draft, dict) else days_draft
+    want = norm_days(days)
+    if not want:
+        return ""
+    if base_lang(lang_of(lang)) == "en":
+        return f" (on {days_text(want, lang)})"
+    return f"，生效日：{days_text(want, lang)}"
+
+
+def weekday_of(dt: datetime) -> str:
+    """datetime → 周一..周日（``weekday()`` 的周一=0 正好和 WEEK_DAYS 同序）。"""
+    return WEEK_DAYS[dt.weekday()]
 
 #: 句子里有没有真写过钟点：有就绝不套代称默认值（起点终点由用户说了算）。
 _CLOCK_RE = re.compile(r"\d{1,2}\s*[点时]|[0-2]?\d:[0-5]\d")
@@ -1750,6 +1939,12 @@ def outward_config(draft: dict | None) -> Any:
     out = with_cross_day(draft)
     if not out.get("regions"):
         out = {k: v for k, v in out.items() if k != "regions"}
+    # 「哪几天」同样按「没有就不给」出：没配生效日时回包与今天逐字节相同，
+    # 而空数组留在包里会让人以为「有这一格、值是空」= 一天都不生效（和 regions 当年一样）
+    if not norm_days(out.get("days")):
+        out = {k: v for k, v in out.items() if k != "days"}
+    elif isinstance(out.get("days"), (list, tuple, set)):
+        out = dict(out, days=norm_days(out["days"]))
     return out
 
 
@@ -1914,6 +2109,11 @@ def merge_draft(draft: dict, ext: dict) -> dict:
     tr = norm_tr(ext.get("time_range"))
     if tr:
         draft["time_range"] = tr
+    # 「哪几天」与 time_range 同一处理：**只有这次给了才覆盖**，没给就留草稿那份。
+    # 判据是「客户上一句说的『周六』不该被下一句『改成晚上8点后』顺手抹掉」——
+    # 那句话没提星期，模型也不会回这一格，缺省就当没变化（清空要显式给空列表）。
+    if "days" in ext:
+        draft["days"] = norm_days(ext.get("days"))
     # 几何区域先落：只有**这次明确给了**才覆盖，没给就保留草稿里那份。
     # 判据是「客户圈过的框不能被下一句『改成晚上8点后』顺手抹掉」—— 那句话没提区域，
     # 模型也不会回这一格，缺省就当没变化。（清空要显式给空列表，界面上就是「全不选」。）
@@ -2016,7 +2216,7 @@ def confirm_text(draft: dict, lang: str = "") -> str:
             names = ", ".join(str(r.get("name") or "") for r in draft["regions"] if r.get("name"))
             region = (f", monitored area: {names}" if names
                       else f", monitored area: {len(draft['regions'])} box(es)")
-        return (f"Set as: {t}; " + "; ".join(parts) + region
+        return (f"Set as: {t}{days_part(draft, lang)}; " + "; ".join(parts) + region
                 + area_qualifier(draft, lang) + "." + note)
     # 一格两说法（「值守区域」「检测范围」）到今天为止：这一格说的是同一件事，
     # 11-26 统一成「检测区域」，与界面上那一屏用同一个词。
@@ -2026,7 +2226,7 @@ def confirm_text(draft: dict, lang: str = "") -> str:
         # 一个字不提，下一屏他会以为白圈了（这正是「断层」那一问的另一半）
         names = "、".join(str(r.get("name") or "") for r in draft["regions"] if r.get("name"))
         region = f"，检测区域：{names}" if names else f"，检测区域：已圈 {len(draft['regions'])} 块"
-    return (f"你希望设置为：{t}，" + "；".join(parts) + region
+    return (f"你希望设置为：{t}{days_part(draft, lang)}，" + "；".join(parts) + region
             + area_qualifier(draft, lang) + "。" + note)
 
 
@@ -2338,6 +2538,10 @@ LABEL_I18N_DEFAULT = {
         "人员出现": "Person detected", "车辆出现": "Vehicle detected",
         "车辆离开": "Vehicle leaving", "宠物出现": "Pet detected",
         "包裹出现": "Parcel detected",
+        # 「哪几天生效」那七个规范值：库里存中文，外语会话念出来要走这张表，
+        # 漏了它们英文屏上就是「周一、周六」这种夹汉字（事件标签当年就是这么补进去的）。
+        "周一": "Monday", "周二": "Tuesday", "周三": "Wednesday", "周四": "Thursday",
+        "周五": "Friday", "周六": "Saturday", "周日": "Sunday",
         "家庭": "Home", "商铺/门店": "Shop / Store", "门口/入口": "Doorway / Entrance",
         "院子/庭院": "Yard / Courtyard", "道路": "Road", "办公室": "Office",
         "停车场": "Parking lot", "仓库": "Warehouse", "农场/牧区": "Farm / Pasture",
@@ -3742,24 +3946,74 @@ def in_time_range(captured_at: str | None, tr: dict | None,
     # 拿规整过的窗比：老任务行、宏视自己填的 config 都可能写 "8:00"，字符串比会把它读反。
     # 规整不了（"25:00" 这种）按「判不了」处理，而不是拿一个错窗去替用户决定要不要告警。
     tr = norm_tr(tr)
-    if not body or not tr:
+    if not tr:
+        return None
+    dt = _local_dt(body, tz)
+    if dt is None:
+        return None
+    t = dt.strftime("%H:%M")
+    s, e = tr.get("start"), tr.get("end")
+    if not s or not e:
+        return None
+    return s <= t <= e if s <= e else (t >= s or t <= e)
+
+
+def _local_dt(captured_at: str | None, tz: str | None = None) -> datetime | None:
+    """时间戳洗成**设备当地**的 datetime；认不出、没时刻、时区名无效 → None。
+
+    判窗（:func:`in_time_range`）和判星期（:func:`in_window`）必须共用这一份换算，
+    否则同一句「周六晚上」在两把尺子上用的是两个不同的日子 —— 海外设备 + UTC 时间戳时
+    差的就是那一天（11-17 那次实测：墙上钟 100% 对、换算成北京时间后海外只有 34.5%）。
+    """
+    body = str(captured_at or "")
+    if not body or not _has_clock(body):
         return None
     try:
         dt = datetime.fromisoformat(body.replace("Z", "+00:00"))
     except ValueError:
-        return None
-    if not _has_clock(body):
         return None
     if tz and dt.tzinfo is not None:
         try:
             dt = dt.astimezone(ZoneInfo(tz))
         except (KeyError, ValueError):
             return None
-    t = dt.strftime("%H:%M")
-    s, e = tr.get("start"), tr.get("end")
-    if not s or not e:
+    return dt
+
+
+def in_window(captured_at: str | None, tr: dict | None, days: Any = None,
+              tz: str | None = None) -> bool | None:
+    """这条画面算不算落在「生效时段 + 生效日」里。三态与 :func:`in_time_range` 一致。
+
+    先判钟点、再判星期：钟点都不命中就不必算日子（也保证「钟点判不了」时回的是 None，
+    而不是被星期那一层盖成一个假 False）。
+
+    **跨天窗的归属口径**（写死在这里，别在界面或文档里另说一遍）：
+    窗起点晚于终点 = 跨天，那么凌晨那一段（``t <= end``）属于**前一天**那个晚上。
+    所以 ``days=["周六"] + 22:00~08:00`` 管的是「周六 22:00 起到周日 08:00」这一段，
+    周日 22:00 起不算 —— 客户说「周六夜里」要的正是这一条；反过来把归属算到凌晨那天，
+    就变成了「周日夜里」，而那没人这么说过。这一条必须在确认句里念出来（见
+    :func:`days_text` 与 ``confirm_text`` 那句「生效日」）。
+    """
+    hit = in_time_range(captured_at, tr, tz)
+    want = norm_days(days)
+    if not want:
+        return hit
+    dt = _local_dt(captured_at, tz)
+    if dt is None:
         return None
-    return s <= t <= e if s <= e else (t >= s or t <= e)
+    norm = norm_tr(tr) or {}
+    s, e = str(norm.get("start") or ""), str(norm.get("end") or "")
+    if not (s and e):
+        # **没配时段 = 全天**，这时只剩日子这一把尺子。早先这里直接回 in_time_range 的
+        # None（那一格按「没配时段就判不了」设计），结果「周六全天」这种配置在周六也判不了
+        # —— 客户配了生效日却拿到一个 null，比判错更难查。
+        return weekday_of(dt) in want
+    if hit is not True:
+        return hit                          # 钟点那半不对或判不了，日子不用再看
+    owner = dt
+    if s > e and dt.strftime("%H:%M") <= e:
+        owner = dt - timedelta(days=1)     # 跨天窗的后半段属于前一天那个晚上
+    return weekday_of(owner) in want
 
 
 def is_abstract_mute(mute_events: list) -> bool:
@@ -4362,6 +4616,11 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     mute_hit, mute_basis, _mute_short, _mute_unverified = _hit_rules(
         mute_cfg, detected, answered["mute"], targets)
     tir = in_time_range(captured_at, cfg.get("time_range"), tz)
+    # 「哪几天」是第二刀，与钟点那刀合起来才叫「这次该不该报」。归属口径（跨天窗的后半段
+    # 算前一天那个晚上）只写在 :func:`in_window` 一处。
+    days_want = norm_days(cfg.get("days"))
+    dir_ = in_window(captured_at, cfg.get("time_range"), days_want, tz)
+    day_miss = bool(days_want) and dir_ is False and tir is True
     # 关键词要拿**归一前**的原始列表去认：起雾、反光这些写法千奇百怪（「镜头起雾」「有雾」），
     # 归一/过滤后再猜等于永远猜不中，宏视直传的「镜头起雾」会被静默丢掉。
     abstract_mute = bool(cfg.get("mute_abstract")) or is_abstract_mute(raw_mute)
@@ -4371,6 +4630,12 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     lsep = reason_text("list_sep", lang)
     window = reason_text("window_out", lang, tr=tr_text(tr, lang))
     window_clause = reason_text("window_out_clause", lang, tr=tr_text(tr, lang))
+    # 对不上的是日子时，那两句换成「生效日」那一版；两句都从同一个 dir_ 出，
+    # 不会出现归因说时段、判定却按日子这种两套账。
+    off_reason = (reason_text("day_out", lang, days=days_text(days_want, lang))
+                  if day_miss else window)
+    off_clause = (reason_text("day_out_clause", lang, days=days_text(days_want, lang))
+                  if day_miss else window_clause)
     # 区域这两刀必须在**算建议之前**：几何归属先落到每个目标上，再按规则的绑定收命中，
     # 最后才拼 suggest/reason。顺序反了就会出现 12-03 客户照出来的那种自相矛盾——
     # focus_hit 已经因为「人在块外」被摘空，屏上却还写着「命中重点关注事件」并建议推送。
@@ -4411,12 +4676,12 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
             reason += reason_text("count_range", lang, labels=lsep.join(ranges))
         if mute_hit:
             reason += reason_text("sep_mute", lang) + mute_text
-        if tir is False:
-            reason += reason_text("sep_window", lang) + window_clause
-        if mute_hit or tir is False:
+        if dir_ is False:
+            reason += reason_text("sep_window", lang) + off_clause
+        if mute_hit or dir_ is False:
             reason += reason_text("by_hongshi", lang)
-    elif tir is False:
-        suggest, reason = False, window
+    elif dir_ is False:
+        suggest, reason = False, off_reason
     elif mute_hit:
         suggest, reason = False, mute_text
     elif focus_cfg:
@@ -4526,6 +4791,12 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     disp = display_block(perception, detected, lang)
     if disp:
         out["display"] = disp
+    # 「哪几天」那一刀的读数：只在真配了生效日时出现（没配的老调用方形状逐字节不变）。
+    # 与 time_in_range 分两格给，是因为宏视排障时要能分清「钟点对了日子不对」和
+    # 「日子对了钟点不对」——合成一个 bool 就把这两种混成同一条结论了。
+    if days_want:
+        out["days_in_range"] = dir_
+        out["days_configured"] = days_want
     # 宏视 11-25 定的是「区域只提示、不过滤，把事件标签和是否落在区域内的结果给我们」。
     # 那两个列表就是「结果」本身：不在任何一个列表里的事件是**判不了**（模型没给归属），
     # 不是「在区域外」——把判不了说成区域外，下游就会把没依据的当成有依据来压推送。

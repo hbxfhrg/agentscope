@@ -346,6 +346,14 @@
           <div class="crossday" id="crossHint" hidden></div>
           <!-- 这句跟着时间框一起藏：留着就成了「全天开着、下面还在讲起止时间」 -->
           <p class="hint" id="timeHint">开始晚于结束表示跨天（如 22:00 至次日 08:00）。</p>
+          <!-- 生效日是第二把尺子：时段管「每天的那几个小时」，这一行管「哪几天」。
+               默认每天，所以这一行只在配过之后才在复述句里出现。 -->
+          <div class="switchrow" style="padding-top:8px">
+            <span class="name">生效日</span>
+            <span class="hint" id="daysSum" style="margin-left:auto">每天</span>
+          </div>
+          <div class="chips" id="dayChips"></div>
+          <p class="hint" id="dayHint">跨天的时段算的是<b>窗起点那天</b>：配「周六 22:00~08:00」管的是周六夜里到周日早上那一段，周日夜里不算。</p>
         </section>
 
         <section class="card">
@@ -532,6 +540,9 @@ const S = {
   justHit: [], addRow: null,   // 刚被这句话点亮的块 / 从「新增一块」等出来的那次拉框
   scene: "未提及",
   ev: {}, evScope: {}, abstract: false, allDay: true, tStart: "22:00", tEnd: "08:00",
+  /* 生效日（哪几天）：空表 = 每天。值域与后端 alarm_core.WEEK_DAYS 同一份（周一..周日），
+     页面不另列一套英文/数字写法 —— 两套值域迟早会在「保存下来的是什么」上对不上。 */
+  days: [],
   tab: "scene",
   session: null, chat: [], busy: false,
   // 这一次对话的代号：点「重新开始」会把它推进一格，
@@ -545,7 +556,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-06 R36";
+const BUILD = "2026-12-06 R37";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -584,6 +595,9 @@ function draft(onlyChosen) {
     mute_events: mk(mute),
     mute_abstract: S.abstract,
     time_range: S.allDay ? null : {start: S.tStart, end: S.tEnd},
+    /* 生效日：空表也照样给（后端 outward_config 那一步按「没有就不给」剔掉，
+       老回包形状不变），这里给出去是为了让 ② 那一栏拿到的是同一份事实。 */
+    days: S.days.slice(),
     region: chosen.length ? chosen.map(r => r.name).join("、") : null,
     /* 几何框跟着名字一起出去：后端 config.regions 收的是「拼接整图」的 0~1 归一化 bbox，
        与 targets[].bbox 同一把尺子。页面只存百分比这一份，这里现算现换，不落第二份事实。
@@ -621,7 +635,9 @@ function restate(d) {
   if (d.mute_events.length) parts.push("勿扰事件：" + d.mute_events.join("、"));
   if (d.mute_abstract) parts.push("画面只有环境类干扰（起雾/反光等）、没有有效目标时不提醒");
   const region = d.region ? "，检测区域：" + d.region : "";
-  return "你希望设置为：" + t + "，" + parts.join("；") + region + "。";
+  // 生效日那一截与后端 alarm_core.days_part 同一写法：没配就不出现，配了才念「生效日：周六」
+  const dpart = (d.days && d.days.length) ? "，生效日：" + d.days.join("、") : "";
+  return "你希望设置为：" + t + dpart + "，" + parts.join("；") + region + "。";
 }
 
 /* ---------- 弹层：只允许显式关闭 ---------- */
@@ -1294,16 +1310,64 @@ function renderTime() {
     else if (S.tStart === S.tEnd) { hint.hidden = false; hint.textContent = "起止时间相同，请确认是否想设全天。"; }
     else hint.hidden = true;
   } else hint.hidden = true;
+  renderDays();
 }
 $("swAllDay").addEventListener("click", () => { S.allDay = !S.allDay; renderTime(); renderSaveBar(); });
 $("tStart").addEventListener("change", e => { S.tStart = e.target.value || "00:00"; renderTime(); renderSaveBar(); });
 $("tEnd").addEventListener("change", e => { S.tEnd = e.target.value || "00:00"; renderTime(); renderSaveBar(); });
+
+/* 生效日这一行：值域抄后端那一处（alarm_core.WEEK_DAYS），两词组是 DAY_ALIASES 的展开。
+   「每天」不是一个值，是「一个都没选」的读法 —— 所以它是一颗清空键，不是一枚选中态。 */
+const WEEK = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+const DAY_GROUPS = {"工作日": ["周一", "周二", "周三", "周四", "周五"],
+                    "周末": ["周六", "周日"]};
+function renderDays() {
+  const wrap = $("dayChips");
+  wrap.innerHTML = "";
+  const mk = (label, on, kind, val) => {
+    const b = document.createElement("button");
+    b.className = "chip small" + (on ? " on" : "");
+    b.textContent = label;
+    b.setAttribute("aria-pressed", String(!!on));
+    b.dataset.dayKind = kind;
+    if (val) b.dataset.dayVal = val;
+    if (kind === "clear") b.title = "清掉所有具体日子 = 每天都算";
+    else if (DAY_GROUPS[label]) b.title = "勾上这 " + DAY_GROUPS[label].length + " 天";
+    else b.title = on ? "这句不算了" : "这句算";
+    wrap.appendChild(b);
+  };
+  mk("每天", S.days.length === 0, "clear");
+  Object.keys(DAY_GROUPS).forEach(g =>
+    mk(g, DAY_GROUPS[g].every(d => S.days.indexOf(d) >= 0)
+          && S.days.length === DAY_GROUPS[g].length, "group", g));
+  WEEK.forEach(d => mk(d, S.days.indexOf(d) >= 0, "day", d));
+  $("daysSum").textContent = S.days.length ? S.days.join("、") : "每天";
+  $("dayHint").hidden = !(S.days.length && !S.allDay && S.tStart > S.tEnd);
+}
+$("dayChips").addEventListener("click", e => {
+  const b = e.target.closest("button[data-day-kind]");
+  if (!b) return;
+  const kind = b.dataset.dayKind, val = b.dataset.dayVal;
+  if (kind === "clear") S.days = [];
+  else if (kind === "group") {
+    const g = DAY_GROUPS[val];
+    // 再点一次同一组 = 取消这一组（勾上去是"要这几天"，不是"切到这一套"）
+    const all = g.every(d => S.days.indexOf(d) >= 0);
+    S.days = all ? S.days.filter(d => g.indexOf(d) < 0)
+                 : WEEK.filter(d => S.days.indexOf(d) >= 0 || g.indexOf(d) >= 0);
+  } else {
+    S.days = S.days.indexOf(val) >= 0 ? S.days.filter(d => d !== val)
+                                      : WEEK.filter(d => S.days.indexOf(d) >= 0 || d === val);
+  }
+  renderTime(); renderSaveBar();
+});
 
 function renderSaveBar() {
   const d = draft();
   const t = trText(d.time_range);
   $("saveSum").innerHTML = "关注 <b>" + d.focus_events.length + "</b> · 勿扰 <b>" + d.mute_events.length + "</b>"
     + (d.mute_abstract ? " · 环境干扰不提醒" : "") + "<br>" + esc(t)
+    + (d.days && d.days.length ? " · " + esc(d.days.join("、")) : "")
     + (d.region ? " · " + esc(d.region) : " · 整幅画面");
   $("saveBar").style.display = S.tab === "scene" ? "flex" : "none";
 }
@@ -1514,6 +1578,8 @@ function applyToScene(i) {
   S.abstract = !!cfg.mute_abstract;
   S.allDay = !cfg.time_range;
   if (cfg.time_range) { S.tStart = cfg.time_range.start; S.tEnd = cfg.time_range.end; }
+  // 生效日跟着接口那份 config 走（后端已按 WEEK_DAYS 洗过），页面不猜、不并集
+  S.days = WEEK.filter(d => (cfg.days || []).indexOf(d) >= 0);
   renderScenes(); renderRecommend(); renderEvents(); renderTime(); renderSaveBar();
   setTab("scene");
 }

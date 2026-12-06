@@ -186,14 +186,24 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
     if frame_said:
         parts.append(core.ui_text("frame_order_note", "cn", said=frame_said))
         parts_disp.append(core.ui_text("frame_order_note", lang, said=frame_said))
-    # 「工作日/周末」这一层装不下（时段只有两个钟点），但**不能只说"没接上"**：
-    # 客户要能看出这次究竟落成了什么，否则他读到的是"按工作日配好了"，实际是每天。
-    cycle_said = core.cycle_phrase(signals, text)
-    if cycle_said and draft is not None:
+    # 「哪几天」这一层：12-06 起规则里有 ``days`` 一格，工作日/周末/周X 都能落成具体几天，
+    # 所以正常情况下**不挂提示**（确认句里由 days_part 念出「生效日：周六」那一截）。
+    # 只剩两种要说破的情形：
+    #   ① 模型漏给、程序尺子也没量到（兜底失效）—— 挂 cycle_note，念出这次落成的窗口；
+    #   ② 客户说的是节假日/调休（不是星期几）—— 挂 holiday_note，并说明我方不认这套日历。
+    landed_days = core.norm_days((draft or {}).get("days")) if draft is not None else []
+    cycle_said = core.cycle_phrase(signals, text) or core.days_from_text(text)
+    if cycle_said and draft is not None and not landed_days:
         parts.append(core.ui_text("cycle_note", "cn", said=cycle_said,
                                   window=core.tr_text(draft.get("time_range"), "cn")))
         parts_disp.append(core.ui_text("cycle_note", lang, said=cycle_said,
-                                        window=core.tr_text(draft.get("time_range"), lang)))
+                                       window=core.tr_text(draft.get("time_range"), lang)))
+    holiday_said = core.holiday_said(text)
+    if holiday_said and draft is not None:
+        parts.append(core.ui_text("holiday_note", "cn", said=holiday_said,
+                                  window=core.tr_text(draft.get("time_range"), "cn")))
+        parts_disp.append(core.ui_text("holiday_note", lang, said=holiday_said,
+                                       window=core.tr_text(draft.get("time_range"), lang)))
     if draft is not None:
         labels = core.rule_labels(draft.get("focus_events") or []) + \
             core.rule_labels(draft.get("mute_events") or [])

@@ -277,6 +277,13 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
    打烊、开门、上班、下班、夜里、白天、周末 里挑（「after closing」归「打烊」，
    「at night」归「夜里」）；都不沾给空串。给了这一格时 time_range 给 null，
    默认窗由程序查表填 —— 别自己编钟点。
+   `days`：这句限定了**哪几天生效**时给数组，值只从 周一 周二 周三 周四 周五 周六 周日 里挑
+   （「周末」给 ``["周六","周日"]``，「工作日/上班时间/上班的日子」给
+   ``["周一","周二","周三","周四","周五"]``，「周六和周日之外的晚上」按客户点到的**具体那几天**给，
+   不要给反选）；这句没提哪几天给空数组。这一格与 time_range 是两件事，别把「周六晚上十点以后」
+   拆成 time_range 里的某一天：钟点照给、星期给 ``["周六"]``。
+   「节假日」「调休」「春节那几天」「法定假日」这种**不是星期几**的说法 days 给空数组，
+   并在 summary 里保留客户那种说法 —— 程序会另说一句这一层没接上；不要替客户决定哪天算工作日。
    `inferred_events`：你给的事件里，哪些**不是画面直接认出的动作或物件**、而是按姿态/位置/
    场景推断出来的（摔倒、吸烟、打电话、睡觉、钱箱被打开、牲畜倒地…），照那一格的写法原样列出；
    没有给空数组。程序据此在确认屏说一句「这一类单帧会误判」，**不影响能不能设**。
@@ -301,7 +308,7 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
   "mute_events": [同上两种写法都行],
   "mute_abstract": false, "time_range": null, "region": null, "region_scope": "add|replace",
   "intent_kind": "set|ask|reset", "asks_count": false, "time_scope": "include|exclude",
-  "time_alias": "", "inferred_events": [], "frame_said": "",{region_pick} "summary": ""}}
+  "time_alias": "", "days": [], "inferred_events": [], "frame_said": "",{region_pick} "summary": ""}}
 time_range 结构：{{"start": "HH:MM", "end": "HH:MM"}} 或 null。
 
 【输出写法】""" + NO_PLACEHOLDER_RULE + """

@@ -191,6 +191,14 @@ async def understand(ctx: dict) -> StepResult:
         ext = {**ext, "region": None}
     ext = _keep_spoken_region(ext, text, base)
     draft = core.merge_draft(base, ext)
+    if not draft.get("days"):
+        # 模型漏给 ``days`` 那一格时按原话兜一层。这一维犯的错和 DEV 清单第 13 条同源：
+        # 客户说的是「周六」「工作日」，配出来的却是每天 —— 钟点那半看着完全合理，
+        # 没人会去翻。兜底放在合并之后、而不是提示词里多写一句，是因为模型给空数组
+        # 与没给这一格在正文里分不出来。
+        fell = core.days_from_text(text)
+        if fell:
+            draft = dict(draft, days=fell)
     # 「8点到10点不要提醒，14点到16点也不要提醒」这类**判不准的否定**：模型给的 time_range
     # 正是被排除的那一段，留着它往下走，挂起屏与确认屏都会带着一个反了的窗（用户点确认就存进去）。
     # 所以在这一步、草稿刚成形的时候就摘掉 —— 后面 clarify_scope 与 clarify_time 各有多条出口，

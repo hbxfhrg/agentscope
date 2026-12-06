@@ -813,6 +813,7 @@ class TilesContractTest(_AlarmBase):
         self.assertEqual(vl.n, 1, "整张一次；切片的时代过去了")
         self.assertEqual(self.dl.urls, ["http://img/stereo.jpg"], "整图仍只下载一次")
         self.assertEqual(set(data), (declared - {"display", "business_reason_display",
+                                                 "days_in_range", "days_configured",
                                                  "events_in_region",
                                                  "events_outside_region", "region_check",
                                                  "watch_targets", "standard_events",

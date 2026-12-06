@@ -620,22 +620,20 @@ class IntentContractTest(_AlarmBase):
         self.assertEqual(data["config"]["focus_events"], ["a person smoking"],
                          "标签一格都没因为多了提示而变")
 
-    async def test_a_weekday_rule_says_that_dimension_is_not_wired(self) -> None:
-        """「工作日/周末」这一层装不下时要当场说破，并念出这次真正落成的窗口。
+    async def test_a_weekday_rule_now_lands_instead_of_being_called_out(self) -> None:
+        """「工作日」这一句现在**落得下来**，那句「这一层还没接上」就不该再挡路。
 
-        12-05 宏视 DEV 清单第 13 条：「只在工作日早上有人通知我」的确认屏只说了「早上」
-        取 06:00~09:00（线上那一步的草稿就是这么存的）—— 客户读到的是「按工作日配好了」，
-        实际配的是**每天**。光把星期词挡掉不套钟点不够，还得让他看见落成了什么，
-        否则这一层永远是"看着像成功"的静默降级。
+        12-06 之前这条钉的是兜底（说破 + 念出实际窗口）；补上 ``days`` 这一格之后，
+        兜底只在模型漏给且程序尺子也量不到时才发。两头都要钉：落点要对，那句不再出现。
         """
         self.script_chat(_intent_json(focus_events=["人员出现"], mute_events=[],
                                       time_range=None))
         data = self.data(await self.client.post("/api/ai/intent", json={
             "message": "只在工作日早上有人通知我", "session_id": "sess-cycle-1"}))
-        note = data.get("note") or ""
-        self.assertIn("工作日", note, f"「这一层还没接上」那句没发出去：{note}")
-        self.assertIn(core.tr_text((data.get("config") or {}).get("time_range")), note,
-                      "note 得带上这次落成的窗口；光说没接上，客户不知道自己配成了什么")
+        cfg = data.get("config") or {}
+        self.assertEqual(cfg.get("days"), ["周一", "周二", "周三", "周四", "周五"], cfg)
+        self.assertNotIn("还没接上", str(data.get("note") or ""),
+                         "落得下来的东西还在说没接上")
 
     async def test_a_rule_without_a_weekday_word_stays_quiet(self) -> None:
         """没提"哪几天"就别挂这句 —— 天天挂一句废话，客户很快就不看 note 了。"""
@@ -902,7 +900,9 @@ class RecognizeContractTest(_AlarmBase):
         # 凑齐的那一格会让下游以为「有这格、值是空」，而事实是「这次没配」。
         conditional = {"display", "events_in_region", "events_outside_region",
                        "region_check", "watch_targets", "standard_events", "custom_events",
-                       "measured_size", "business_reason_display"}
+                       "measured_size", "business_reason_display",
+                       # 生效日那两格同理「配了 days 才出现」（12-06 加），这一条没配生效日
+                       "days_in_range", "days_configured"}
         base = declared - conditional
         self.assertEqual(set(data), base | {"task_id", "elapsed_ms", "usage",
                                            "queue_pending", "queue_running", "throttle"})
@@ -5389,6 +5389,202 @@ class GateMessageShapeTest(_AlarmBase):
                 self.assertNotIn("{", str(r.json()["error"]), r.text[:240])
                 self.assertNotIn("}", str(r.json()["error"]), r.text[:240])
         self.assertGreaterEqual(refused, 3, f"这几条本该 400，只拦住 {refused} 条")
+
+
+# ===========================================================================
+# 「哪几天生效」（config.days）—— 12-06 加的这一维，判据全钉在这里
+# ===========================================================================
+class DaysContractTest(_AlarmBase):
+    """值域、跨天归属、兜底、出参与两个接口的读数。
+
+    为什么这一族要单独钉：「周六夜里有人进店」这种句子，钟点那一半永远算得对，
+    日子那一半丢了也不报错 —— 客户看到的是配好了，实际是每天。DEV 清单第 13 条
+    照出来的正是这一类静默降级。
+    """
+
+    def test_the_h5_week_list_is_the_backends(self) -> None:
+        """手机那一屏的七个值必须与 ``WEEK_DAYS`` 逐字相同（跨语言同源，谁也不能另抄）。"""
+        import pathlib
+        import re
+
+        from common import alarm_core as core
+        root = pathlib.Path(_APP_ROOT).resolve().parent
+        h5 = (root / "deliverables" / "AI值守-H5设置界面模拟" / "index.html").read_text(
+            encoding="utf-8")
+        m = re.search(r"const WEEK = \[([^\]]+)\]", h5)
+        self.assertIsNotNone(m, "H5 里那排生效日的值域找不到了：它抄的是哪一份？")
+        listed = [x.strip().strip('"') for x in m.group(1).split(",")]
+        self.assertEqual(listed, list(core.WEEK_DAYS),
+                         "H5 与后端的星期值域漂开了：界面上勾的日子存不进配置")
+
+    def test_every_spelling_lands_on_concrete_days(self) -> None:
+        """周六/星期六/礼拜六/周末/工作日/英文复数都归成具体几天；节假日那种**不认**。"""
+        from common import alarm_core as core
+        cases = [
+            ("周六有人进店", ["周六"]),
+            ("星期六和星期天", ["周六", "周日"]),
+            ("礼拜三有人提醒", ["周三"]),
+            ("周末夜里有人进店", ["周六", "周日"]),
+            ("工作日上午有人进仓库", ["周一", "周二", "周三", "周四", "周五"]),
+            ("on Saturdays and Sundays", ["周六", "周日"]),
+            ("alert me on weekdays after 10pm", ["周一", "周二", "周三", "周四", "周五"]),
+            ("during the weekend", ["周六", "周日"]),
+            ("working days only", ["周一", "周二", "周三", "周四", "周五"]),
+            ("有人进店提醒我", []),
+            # 节假日不是星期几：认了就等于我方替客户决定哪天算工作日
+            ("国庆节假日不要提醒", []),
+        ]
+        for text, want in cases:
+            with self.subTest(text=text):
+                self.assertEqual(core.days_from_text(text), want)
+
+    def test_norm_days_wipes_values_outside_the_domain(self) -> None:
+        from common import alarm_core as core
+        self.assertEqual(core.norm_days(["周六", "周日", "周六", "节假日", "星期六"]),
+                         ["周六", "周日"])
+        self.assertEqual(core.norm_days("周六、周日"), ["周六", "周日"])
+        self.assertEqual(core.norm_days(None), [])
+        self.assertEqual(core.norm_days(["工作日"]),
+                         ["周一", "周二", "周三", "周四", "周五"],
+                         "库里不存「工作日」这种符号：存了就每个读配置的人各自展开一次")
+
+    def test_cross_day_window_belongs_to_the_day_it_started_on(self) -> None:
+        """跨天窗的后半夜属于**前一天那个晚上**：配「周六 22:00~08:00」不该管周日夜里。"""
+        from common import alarm_core as core
+        tr = {"start": "22:00", "end": "08:00"}
+        # 2026-12-05 周六 / 12-06 周日 / 12-07 周一 / 12-08 周二
+        self.assertIs(True, core.in_window("2026-12-05T23:00:00", tr, ["周六"]))
+        self.assertIs(True, core.in_window("2026-12-06T03:00:00", tr, ["周六"]),
+                      "周日凌晨 3 点是周六那个晚上的后半段，必须算命中")
+        self.assertIs(False, core.in_window("2026-12-06T23:00:00", tr, ["周六"]),
+                      "周日夜里 11 点是**周日**那个晚上，客户没说它")
+        self.assertIs(False, core.in_window("2026-12-05T12:00:00", tr, ["周六"]),
+                      "日子对了钟点不对，也该压掉")
+
+    def test_no_days_is_the_same_verdict_as_the_clock_alone(self) -> None:
+        """没配生效日时，新函数与老函数必须给同一个答案（老配置行为逐字节不变）。"""
+        from common import alarm_core as core
+        for tr in ({"start": "22:00", "end": "08:00"}, {"start": "09:00", "end": "18:00"}, None):
+            for stamp in ("2026-12-05T23:00:00", "2026-12-06T03:00:00", "2026-12-07T12:00:00",
+                          "2026-12-07", "2026-12-07T18:00:00Z"):
+                with self.subTest(tr=tr, stamp=stamp):
+                    self.assertEqual(core.in_window(stamp, tr, []),
+                                     core.in_time_range(stamp, tr))
+        # 只有日期没时刻：判不了就说判不了，别由星期那一层盖成一个假 False
+        self.assertIsNone(core.in_window("2026-12-07", {"start": "22:00", "end": "08:00"}, ["周三"]))
+
+    def test_outward_config_only_carries_days_when_configured(self) -> None:
+        """「没有就不给」：没配生效日的回包键集与今天完全一致。"""
+        from common import alarm_core as core
+        plain = core.outward_config({"focus_events": ["人员进入"], "time_range": None,
+                                     "days": [], "regions": []})
+        self.assertNotIn("days", plain, "空数组留在包里 = 客户以为一天都不生效")
+        self.assertNotIn("days", core.outward_config(core.draft_default()))
+        picked = core.outward_config({"focus_events": ["人员进入"], "days": ["周六", "周日"]})
+        self.assertEqual(picked["days"], ["周六", "周日"])
+
+    async def test_intent_lands_days_and_reads_them_back(self) -> None:
+        """替身给了 days 就要落进配置，并且确认句里念出来（不念=客户看不见自己配了哪天）。"""
+        self.script_chat(_intent_json(focus_events=["人员进入"], mute_events=[],
+                                      time_range={"start": "22:00", "end": "08:00"},
+                                      days=["周六", "周日"]))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "周六周日晚上10点以后有人进店提醒我", "session_id": "sess-days-1"}))
+        cfg = data.get("config") or {}
+        self.assertEqual(cfg.get("days"), ["周六", "周日"], cfg)
+        said = str(data.get("confirm_text") or data.get("reply") or "")
+        self.assertIn("生效日：周六、周日", said, f"确认屏没念出生效日：{said}")
+
+    async def test_the_ruler_backs_up_a_model_that_forgot_days(self) -> None:
+        """模型漏给那一格时程序按原话兜：客户说周六、配成每天，是这一维最坏的错法。"""
+        self.script_chat(_intent_json(focus_events=["人员进入"], mute_events=[],
+                                      time_range={"start": "22:00", "end": "08:00"}))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "周六晚上10点以后有人进店提醒我", "session_id": "sess-days-2"}))
+        self.assertEqual((data.get("config") or {}).get("days"), ["周六"],
+                         "模型没给 days，程序尺子也没兜住")
+
+    async def test_holiday_phrasing_is_called_out(self) -> None:
+        """「节假日/调休」这种不是星期几的说法：不认，但当场说一句并念出落成的窗口。"""
+        self.script_chat(_intent_json(focus_events=["人员进入"], mute_events=[],
+                                      time_range={"start": "22:00", "end": "08:00"}))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "国庆节假日晚上有人进店提醒我", "session_id": "sess-days-3"}))
+        note = str(data.get("note") or "")
+        self.assertIn("不是星期几", note, f"节假日这一层没说破：{note}")
+        # 那句里必须带上**这次真正落成的窗口**：写死一句「当天 22:00 至次日 08:00」会把
+        # 这句测线钉在自己的假设上 —— 这句里「晚上」套的是代称默认窗，不是 22:00。
+        landed = (data.get("config") or {}).get("time_range")
+        from common import alarm_core as core
+        self.assertIn(core.tr_text(landed), note, f"那句里没带这次落成的窗口：{note}")
+
+    async def test_recognize_suppresses_on_the_wrong_weekday(self) -> None:
+        """接口二：日子不对时，归因要说「不在生效日」而不是「不在时间段」。
+
+        压不压由宏视规则引擎定（11-23 既定口径：时段与勿扰都是他们的输入，不是分析层的
+        裁决权）—— 命中关注就照样 suggest，但这一格必须说清是哪一层对不上，
+        否则客户拿着「不在检测时间段内」去改钟点，而钟点本来就是对的。
+        """
+        self.script_vl(_perception_json(detected_events=["人员进入"]))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/day1.jpg", "event_id": "ev-day-wrong",
+            "captured_at": "2026-12-09T23:00:00+08:00",      # 周三晚上
+            "config": {"focus_events": ["人员进入"],
+                       "time_range": {"start": "22:00", "end": "08:00"},
+                       "days": ["周六"]}}))
+        self.assertIs(True, data["time_in_range"], "钟点其实是对的")
+        self.assertIs(False, data["days_in_range"])
+        self.assertEqual(data["days_configured"], ["周六"])
+        self.assertIn("不在生效日里", data["business_reason"], data["business_reason"])
+        self.assertNotIn("不在检测时间段内", data["business_reason"],
+                         "对不上的是日子，归因写成时段会把人引去改钟点")
+
+    async def test_recognize_rejects_a_value_that_is_not_a_weekday(self) -> None:
+        """贵方直传 config 时值域外的写法当场 400：这一路没有自然语言可以再问一句。"""
+        self.script_vl(_perception_json(detected_events=["人员进入"]))
+        resp = await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/day4.jpg", "event_id": "ev-day-bad",
+            "captured_at": "2026-12-06T23:00:00+08:00",
+            "config": {"focus_events": ["人员进入"], "days": ["节假日"]}})
+        self.assertFalse(resp.json()["ok"], resp.text[:200])
+        self.assertIn("不是星期几", str(resp.json()["error"]), resp.text[:200])
+
+    async def test_recognize_expands_group_words_from_the_client(self) -> None:
+        """贵方传「周末」这种集合词也收：当场展开成两天，库里与出参都是具体几天。"""
+        self.script_vl(_perception_json(detected_events=["人员进入"]))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/day5.jpg", "event_id": "ev-day-group",
+            "captured_at": "2026-12-06T23:00:00+08:00",      # 周日 23:00 = 周日那个晚上
+            "config": {"focus_events": ["人员进入"],
+                       "time_range": {"start": "22:00", "end": "08:00"},
+                       "days": ["周末"]}}))
+        self.assertEqual(data["days_configured"], ["周六", "周日"],
+                         "出参里存的该是展开后的两天，不是「周末」这个符号")
+        self.assertIs(True, data["days_in_range"])
+
+    async def test_recognize_alerts_in_the_second_morning_hours(self) -> None:
+        """周六夜里配到次日 08:00：周日凌晨 3 点那条要照报（同一个晚上）。"""
+        self.script_vl(_perception_json(detected_events=["人员进入"]))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/day2.jpg", "event_id": "ev-day-early",
+            "captured_at": "2026-12-06T03:00:00+08:00",      # 周日凌晨
+            "config": {"focus_events": ["人员进入"],
+                       "time_range": {"start": "22:00", "end": "08:00"},
+                       "days": ["周六"]}}))
+        self.assertTrue(data["suggest_alarm"], data["business_reason"])
+        self.assertIs(True, data["days_in_range"])
+
+    async def test_recognize_shape_is_unchanged_without_days(self) -> None:
+        """没配生效日时这两格整个不给：老调用方读到的键集与今天逐字相同。"""
+        self.script_vl(_perception_json(detected_events=["人员进入"]))
+        data = self.data(await self.client.post("/api/ai/recognize", json={
+            "image_url": "http://img/day3.jpg", "event_id": "ev-day-none",
+            "captured_at": "2026-12-06T03:00:00+08:00",
+            "config": {"focus_events": ["人员进入"],
+                       "time_range": {"start": "22:00", "end": "08:00"}}}))
+        self.assertNotIn("days_in_range", data)
+        self.assertNotIn("days_configured", data)
+        self.assertTrue(data["suggest_alarm"])
 
 
 if __name__ == "__main__":

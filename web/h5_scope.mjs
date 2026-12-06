@@ -144,6 +144,17 @@ check("clarify 那排可点选项真能画出来（渲染读的字段，构造�
     "渲染读 m.clarify，构造却没给这一格 = 候选项永远不画（接口回了也没用）");
 });
 
+// —— ⑩ 生效日那一行 ——
+check("生效日这一行有渲染、有点击处理、也真进了 draft()", () => {
+  assert.match(js, /function renderDays\(\)/, "renderDays 不见了：那一排 chip 没人画");
+  assert.match(js, /\$\("dayChips"\)\.addEventListener\("click"/,
+    "dayChips 没有点击处理：画出来点不动，和没画一样");
+  assert.match(js, /days:\s*S\.days\.slice\(\)/,
+    "draft() 没带 days：界面上勾了日子，发出去的配置里却没有这一格");
+  assert.match(js, /S\.days = WEEK\.filter\(d => \(cfg\.days \|\| \[\]\)\.indexOf\(d\) >= 0\)/,
+    "接口回来的 config.days 没同步回页面：下一句会把客户刚勾的日子顶掉");
+});
+
 const bad = cases.filter((c) => !c.ok);
 for (const c of cases) console.log(`${c.ok ? "OK  " : "FAIL"} ${c.name}${c.detail ? " —— " + c.detail : ""}`);
 console.log(`H5 那份交付物的声明断言：${cases.length} 项 / 红 ${bad.length}`);

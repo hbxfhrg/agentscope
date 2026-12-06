@@ -52,6 +52,9 @@ FLOW_META = {
             # 主格 ``business_reason`` 恒中文底稿，与 options / options_display 同一个方向。
             "business_reason_display",
             "time_in_range", "suggest_alarm",
+            # 「哪几天生效」那一刀的两格：只在 config 真配了 days 时出现（没配的老形状不变）。
+            # 与 time_in_range 分开给，是为了让宏视排障时能分清「钟点对、日子不对」。
+            "days_in_range", "days_configured",
             "image_width", "image_height",
             "model", "display",
         ],

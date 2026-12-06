@@ -21,6 +21,9 @@ export function alarmConfigPayload(config) {
     regions: c.regions || null,
     // 点名要坐标：同样「键必须带」，否则后端多出来的这一格在页面上静默消失。
     watch_objects: c.watch_objects || null,
+    // 生效日（12-06 加的那格）：空表 = 每天，照样带键 —— 不带就是「后端加了一格、
+    // 推送这一路静默丢掉」，正是本文件开头写的那条洞的第二次。
+    days: c.days || [],
   };
 }
 
@@ -91,6 +94,8 @@ export function configSummary(config) {
       // 带几何区域时要把「不过滤」说一句：这一格只报目标落在哪块区域里，推不推由宏视判
       ? `；几何区域 ${c.regions.length} 块（只报位置，不过滤）`
       : "")
+    // 生效日：没配就不加这一段（「每天」是默认值，天天念一遍等于没念）
+    + (c.days && c.days.length ? `；生效日 ${c.days.join("、")}` : "")
     + "。";
 }
 

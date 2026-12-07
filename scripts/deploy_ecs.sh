@@ -141,7 +141,9 @@ report() {
     found="$(grep -oE '(代码口径|三处都是|对应服务版本).{0,40}' "$d" \
              | grep -oE '[0-9a-f]{12}' | sort -u)"
     [ -n "$found" ] || continue
-    [ "$found" = "${LOCAL_CODE%% *}" ] || docbad="$docbad $(basename "$d")"
+    # 比的是**台上在跑的那一版**（磁盘），不是本机工作树：--status 时工作树常常已经
+    # 领先（下一个提交还没发），拿本机比就会一直亮"稿子没跟上"，而稿子其实是对的
+    [ "$found" = "${disk%% *}" ] || docbad="$docbad $(basename "$d")"
   done
   if [ -z "$GAP" ]; then
     printf '  => 三样全部对上\n'

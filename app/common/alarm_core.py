@@ -612,6 +612,13 @@ UI_TEXTS = {
         "en": "I set this as \"{chosen}\". {way} If that isn't what you meant, just say so in one "
               "sentence - no need to start over; confirming saves this version.",
     },
+    # 客户对同一个对象明说了"不要监控"：那条从关注里摘掉（判据见 drop_conflicting_focus），
+    # 摘了哪几条必须说出来，不然客户以为自己说过的话没生效。
+    "conflict_dropped": {
+        "zh": "（{names} 已从关注里摘掉：你说了不要监控它，勿扰里保留。）",
+        "en": " ({names} was removed from the events to watch - you asked not to monitor it, "
+              "and it stays in the ignore list.)",
+    },
     # 法定节假日与调休：不是星期几，我方不认，也不替客户决定哪天算工作日。
     "holiday_note": {
         "zh": "「{said}」这种不是星期几：生效日按周一到周日存，法定节假日与调休这一层我方没有，"
@@ -1382,7 +1389,7 @@ def _prompt_draft(draft: dict) -> dict:
     给模型看只会多一段它要照抄的清单，还会让正文随转写次数漂字节。
     """
     return {k: v for k, v in draft.items()
-            if k not in ("regions", "approximate", "time_said")}
+            if k not in ("regions", "approximate", "time_said", "conflict_dropped")}
 
 
 #: 标签这一格的两份填法。``LABEL_SHAPE_ZH`` 与 ``DETAIL_SHAPE_ZH`` 必须逐字节等于加槽位之前
@@ -1510,6 +1517,9 @@ def draft_default() -> dict:
             # 存的是转写后落进 focus/mute 的那几条写法本身，不是客户原话 —— 原话在
             # ``reply`` 与任务行正文里都有，这一格只回答「哪几条不是他要的那个」。
             "approximate": [],
+            # 「哪几条被从关注里摘掉了」（客户对同一个对象说了不要监控）：内部记账，
+            # 只用来在确认屏说清这一跳，不进提示词、不进对客 config、也不跟着存进规则
+            "conflict_dropped": [],
             # 「时段这一格客户到底说没说」：内部记账，不进提示词也不进出参
             # （判要不要追问时段用，判据见 :func:`norm_window` / :func:`all_day_said`）
             "time_said": False}
@@ -2102,9 +2112,10 @@ def outward_config(draft: dict | None) -> Any:
     # 存的是「人员出现」），不标就等于我方悄悄改了需求 —— 见 :func:`guided_downgrade`。
     if not out.get("approximate"):
         out = {k: v for k, v in out.items() if k != "approximate"}
-    # 「时段这一格是不是客户说过的」是我方内部的记账（判要不要追问那一句用），
-    # 不是契约字段：宏视读 config 时不该看见它（与 regions/approximate 同一取舍）
-    return {k: v for k, v in out.items() if k != "time_said"}
+    # 「时段这一格是不是客户说过的」与「哪几条从关注里摘掉了」是我方内部的记账
+    # （判要不要追问那一句、以及在确认屏说清这一跳用），不是契约字段：
+    # 宏视读 config 时不该看见它们（与 regions/approximate 同一取舍）
+    return {k: v for k, v in out.items() if k not in ("time_said", "conflict_dropped")}
 
 
 async def extract_intent(message: str, draft=None, pending=None, *,
@@ -2334,6 +2345,32 @@ def conflict_note(draft: dict, lang: str = "") -> str:
         return (f" Note: {names} is listed both as an event to watch and to ignore;"
                 " a focus hit still triggers an alert.")
     return f"（注意：{names} 同时写在关注与勿扰里 —— 命中关注时勿扰不压提醒）"
+
+
+def drop_conflicting_focus(draft: dict) -> tuple[dict, list[str]]:
+    """客户明说「不要监控它」的那个标签，不该同时留在关注里：摘掉，并回摘了哪几条。
+
+    12-07 客户原话「广场有人出现提醒我，14到19点，不要监控宠物」那次，「宠物出现」同时
+    进了关注与勿扰，屏上靠 :func:`conflict_note` 那句兜着。他的判据是「明确不要就是移除，
+    不然别人以为你程序有问题」。**总口径不动**（同一帧两个都命中时关注优先，那是接口二
+    收到矛盾配置时的说法），这里只修配置侧这一处抽取错误：勿扰那一栏就是他对同一个对象
+    说过的"不要"。摘完关注可能变空，那时照旧问「要盯哪一类事件」——那是个能答的问题，
+    比留一条客户明说不要、却每次都响的规则诚实。
+    """
+    mute = {norm_label(x) for x in rule_labels((draft or {}).get("mute_events") or [])}
+    if not mute:
+        return draft, []
+    keep: list[Any] = []
+    dropped: list[str] = []
+    for item in (draft or {}).get("focus_events") or []:
+        label = str(item.get("label") if isinstance(item, dict) else item or "")
+        if label and norm_label(label) in mute:
+            dropped.append(label)
+        else:
+            keep.append(item)
+    if not dropped:
+        return draft, []
+    return dict(draft, focus_events=keep, conflict_dropped=dropped), dropped
 
 
 def area_qualifier(draft: dict | None, lang: str = "") -> str:

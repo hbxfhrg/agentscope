@@ -50,7 +50,7 @@ def _dead_end(usage: dict, ext: dict, lang: str = "") -> dict:
 
 
 def _finalize_draft(draft: dict, text: str) -> dict:
-    """草稿成形后的两件常规收尾：生效日兜底、判不准的否定摘窗。
+    """草稿成形后的常规收尾：生效日兜底、判不准的否定摘窗、被明说"不要"的对象摘出关注。
 
     抽成一处是因为转写那一路也要过（12-07 复跑照出：「只在工作日早上」被转写之后
     跳过了生效日兜底，``days`` 落成空的 —— 同一件常规收尾写在两条路上，迟早只有一条走到）。
@@ -72,6 +72,9 @@ def _finalize_draft(draft: dict, text: str) -> dict:
     # 那个 22:00~08:00，正是这条测线当年盯的那个「改动被静默吞掉」的形状。
     if core.all_day_said(text):
         draft = dict(draft, time_range=None)
+    # 「不要监控宠物」这种句子：同一个对象不该既在关注又在勿扰。摘掉并记下摘了哪几条，
+    # 由确认屏那句说出来（判据与为什么不靠那句提示兜着，见 core.drop_conflicting_focus）
+    draft, _dropped = core.drop_conflicting_focus(draft)
     # 「时段这一格客户说没说」的记账，放在摘窗**之后**：被摘掉的那种就是没说明白，
     # 连"说过"这一条一起撤销 —— 模型给过窗不等于客户定过窗，那种窗恰恰是要问清楚的那一段
     # （全量照出来的：不撤销就变成"多段否定不再追问时段"，直接进确认屏）。
@@ -516,9 +519,10 @@ async def confirm_save(ctx: dict) -> StepResult:
                                                core.lang_of(ctx.get("lang")))
                           if core.wants_display(core.lang_of(ctx.get("lang"))) else "")
     c = ctx["clarify_time"]
-    # ``time_said`` 是"该不该追问时段"的内部记账，不跟着存进配置：存下去就有了
-    # 「库里的一格」和「对客没有的一格」两套说法，早晚漂
-    saved = {k: v for k, v in c["draft"].items() if k != "time_said"}
+    # ``time_said`` / ``conflict_dropped`` 是我方记账（判要不要追问、说清刚摘掉哪几条），
+    # 不跟着存进配置：存下去就有了「库里的一格」和「对客没有的一格」两套说法，早晚漂
+    saved = {k: v for k, v in c["draft"].items()
+             if k not in ("time_said", "conflict_dropped")}
     return StepResult.success({"config": saved,
                                # 存的是中文底稿（这一屏读的那一版由出口按 config 现算）
                                "confirm_text": core.confirm_text(c["draft"], "cn"),

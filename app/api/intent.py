@@ -189,6 +189,13 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         parts.append(core.guided_note(guided, core.way_out(near, gap, "cn"), "cn"))
         parts_disp.append(core.guided_note(guided, core.way_out(near, gap, lang), lang))
     frame_said = core.frame_phrase(signals, text)
+    # 客户对同一个对象说了"不要监控"，那条已从关注里摘掉 —— 摘了哪几条要当场说出来，
+    # 否则客户读到的是"我说的话没生效"（判据见 core.drop_conflicting_focus）
+    clash = list((draft or {}).get("conflict_dropped") or [])
+    if clash:
+        names = "、".join(clash)
+        parts.append(core.ui_text("conflict_dropped", "cn", names=names))
+        parts_disp.append(core.ui_text("conflict_dropped", lang, names=names))
     if dups:
         parts.append(core.dup_block_note(dups, "cn"))
         parts_disp.append(core.dup_block_note(dups, lang))

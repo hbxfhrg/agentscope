@@ -556,7 +556,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-07 R38";
+const BUILD = "2026-12-07 R39";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1701,7 +1701,7 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
   // 反问一句刚圈好框的客户。块本身照走 regions 那一格，几何全程由代码算。
   const cur = currentForTurn(!!onlyChosen);
   cur.region = null;
-  const body = {message: text, wait_secs: 60, current: cur};
+  const body = {message: text, wait_secs: 120, current: cur};   // 120 是接口上限（wait_secs le=120）
   if (S.session) body.session_id = S.session;
   if (action) body.action = action;
   if (S.lang) body.lang = S.lang;
@@ -1733,6 +1733,11 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
       // 返回码在顶层信封那一格（原来在 data.code）；成功码不标出来，界面只在非 SUCCESS 上多一行
       code: res.body.code && res.body.code !== "SUCCESS" ? res.body.code : null};
     pushMsg(m);
+    /* 这一趟没等到结论（接口最长等 120 秒）：接着替客户查，而不是留一颗按钮等人点 */
+    if (d.status === "running" && m.task_id) {
+      const at = S.chat.indexOf(m);
+      setTimeout(() => pollTask(at), 2000);
+    }
   } catch (e) {
     if (myGen !== S.gen) return;      // 已经被「重新开始」作废的那趟，连报错都不该再冒出来
     if (!$("nlInput").value.trim()) $("nlInput").value = text;   // 话没送出去就别让客户重打
@@ -1750,9 +1755,26 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
 }
 async function pollTask(i) {
   const m = S.chat[i];
-  if (!m.task_id) return;
+  if (!m || !m.task_id) return;
+  const gen = S.gen;          // 「重新开始」之后这一趟就作废，别把旧屏画回新会话上
   try {
     const d = await api("api/ai/tasks/" + encodeURIComponent(m.task_id));
+    if (gen !== S.gen) return;
+    if (d.status === "awaiting" && d.pending) {
+      /* 「等人」那一屏从任务号取回来：接口一到点回的是 running，而这一屏的字在挂起事件里，
+         业务口随 GET /api/ai/tasks/{id} 的 pending 一起给（问句、候选、草稿 config）。
+         不接这一格，页面就只能一直转圈 —— 线上真实轮次 P50=39 秒、16% 超过 60 秒。 */
+      const p = d.pending;
+      Object.assign(m, {
+        status: p.step === "confirm_save" ? "pending_confirm" : "clarify",
+        reply: p.question, reply_display: p.question_display || null,
+        clarify: {question: p.question, question_display: p.question_display || "",
+                  options: p.options || [], options_display: []},
+        config: p.config || m.config, task_id: null});
+      if (p.config) S.nlCfg = JSON.parse(JSON.stringify(p.config));
+      renderChat();
+      return;
+    }
     if (d.status === "succeeded" || d.status === "failed") {
       const res = await api("api/ai/tasks/" + encodeURIComponent(m.task_id) + "/result");
       const out = res.result || {};
@@ -1767,17 +1789,22 @@ async function pollTask(i) {
           reply: "任务已完成。结果字段：" + JSON.stringify(out)});
       }
       renderChat();
-    } else {
-      m.reply = "任务当前状态：" + d.status + "，稍后再查。";
-      renderChat();
+      return;
     }
+    /* 还在排队/还在跑：自己接着看，别让客户找那颗按钮 */
+    m.polls = (m.polls || 0) + 1;
+    m.reply = "这一条还在跑（已查 " + m.polls + " 次）。任务号 " + m.task_id;
+    renderChat();
+    if (m.polls < 40) setTimeout(() => pollTask(i), 3000);
+    else { m.reply = "这一条超过 2 分钟还没回，任务号 " + m.task_id + "（可在后台「任务运维中心」查）"; renderChat(); }
   } catch (e) {
+    if (gen !== S.gen) return;
     m.reply = "查询失败：" + e.message;
     renderChat();
   }
 }
 function renderNlHint() {
-  $("nlHint").innerHTML = S.busy ? '<span class="spin"></span>正在理解…（真实接口最长等 60 秒，超时回 task_id）'
+  $("nlHint").innerHTML = S.busy ? '<span class="spin"></span>正在理解…（真实接口最长等 120 秒；超时后这页会自己接着查）'
     : "真实接口：会跑模型；会话连续，上一轮抽到的字段会带过来。";
   $("btnSend").disabled = S.busy;
 }

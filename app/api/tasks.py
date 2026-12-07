@@ -249,6 +249,40 @@ async def get_task_step(request: Request, task_id: str, step_name: str) -> dict:
                        valuetype="json")
 
 
+async def _pending_view(row) -> dict:
+    """挂起那一屏要显示的东西，给「等不到回包、只能靠轮取」的调用方。
+
+    为什么要有这一格：接口一在 ``wait_secs`` 到点时回的是 ``running`` + 任务号，而线上
+    真实轮次 P50=39 秒、P90=70 秒、16% 超过 60 秒（12-07 量过 400 条）。调用方拿着任务号
+    轮询时，这一屏的字原先只在流程内部事件里，业务口取不到 —— 于是页面上永远转圈，
+    「等人确认」这件事在接口上是不可见的（12-07 他拍：先修前端）。
+
+    出处与 :mod:`common.flow_runner` 读挂起原因那一段**同一份**（那条 awaiting 事件），
+    两处各写一份迟早漂。``config`` 取挂起那一步缓存的草稿：续上话要靠它，
+    而且它就是接口一本来会回的那一份（同一只 :func:`common.alarm_core.outward_config`）。
+    """
+    from common import alarm_core as core
+
+    out = {"step": row.suspend_step or "", "question": "", "question_display": "",
+           "options": []}
+    for e in reversed(await task_repo.read_events(row.task_id, after=0, limit=1000)):
+        if e.status != "awaiting":
+            continue
+        data = e.data or {}
+        out["question"] = str(data.get("reason") or "")
+        out["question_display"] = str(data.get("reason_display") or "")
+        out["options"] = list(data.get("options") or [])
+        break
+    for step in ("clarify_time", "clarify_scope", "understand"):
+        raw = await task_repo.step_full(row.task_id, step)
+        data = step_view.unwrap(raw) if raw is not None else None
+        draft = data.get("draft") if isinstance(data, dict) else None
+        if isinstance(draft, dict) and draft:
+            out["config"] = core.outward_config(draft)
+            break
+    return out
+
+
 async def _detail(row) -> dict:
     """任务详情：正文一律换成预览（见 :mod:`common.step_view`）。"""
     result = row.result or {}
@@ -262,6 +296,8 @@ async def _detail(row) -> dict:
                                                 with_data=False),
         "trace": step_view.decorate_trace(row.trace, smap, with_data=False),
         "payload_keys": sorted(smap.keys()),
+        # 「等人」那一屏只有挂起时才有，别在别的状态上多给一格空对象
+        **({"pending": await _pending_view(row)} if row.status == task_db.AWAITING else {}),
     }
 
 

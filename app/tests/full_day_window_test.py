@@ -92,6 +92,24 @@ class FullDayApiTest(_AlarmBase):
         self.assertIsNone((d.get("config") or {}).get("time_range"), d)
         self.assertIn("全天", str(d.get("reply") or ""), "确认句要念出「全天」，别让客户以为没设")
 
+    async def test_answering_all_day_in_words_clears_the_window(self) -> None:
+        """挂在时段那一问上，答「把时间段改成全天」：确认句与 config 必须是同一件事。
+
+        12-07 台上照出来的形状：回包 ``config.time_range=null`` 而确认句念「00:00~23:59」——
+        时间抽取器答全天时给的就是那个整窗，没过 ``norm_window`` 就进了草稿。
+        """
+        sid = "sess-fd-5"
+        self.script_chat(_intent_json(focus_events=["人员进店"], time_range=None),
+                         _intent_json(time_range={"start": "00:00", "end": "23:59"}),
+                         _intent_json(focus_events=["人员进店"]))
+        first = await self._ask("有人进店提醒我", sid)
+        self.assertEqual(first.get("status"), "clarify", first)
+        second = await self._ask("把时间段改成全天", sid)
+        self.assertEqual(second.get("status"), "pending_confirm", second)
+        self.assertIsNone((second.get("config") or {}).get("time_range"), second)
+        self.assertIn("全天", str(second.get("reply") or second.get("confirm_text") or ""),
+                      "config 说是没限定，确认句却念着一对钟点")
+
     async def test_a_real_seeded_window_is_not_asked_about(self) -> None:
         """真窗仍算"已经定了"：改别的格子不该把时段再问一遍。"""
         self.script_chat(_intent_json(focus_events=["人员出现"], time_range=None))

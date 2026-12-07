@@ -475,6 +475,10 @@ async def clarify_time(ctx: dict) -> StepResult:
     for k, v in more.items():
         usage[k] = usage.get(k, 0) + v if isinstance(v, (int, float)) else v
     draft = core.merge_draft(draft, ext2)
+    # 时间抽取器答「全天」时给的就是 00:00~23:59（它的正文写着「全天为 00:00~23:59」）。
+    # 这一格必须过 norm_window 再进草稿：不然确认句念着 00:00~23:59、回包 config 却是 null，
+    # 同一件事两种说法（12-07 台上照出来的：「把时间段改成全天」那一屏就是这么混的）
+    tr = core.norm_window(tr)
     if tr is None:
         tr = draft.get("time_range")
         missing = not tr

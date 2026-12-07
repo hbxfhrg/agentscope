@@ -750,6 +750,22 @@ class OneSidedClockTest(_Clean):
                 mock.patch.object(st.core, "extract_events_only", fake_events):
             return asyncio.run(st.clarify_time(ctx))
 
+    def test_a_first_sentence_with_one_side_is_filled_not_asked(self) -> None:
+        """第一句只说一端也要接住：这一句以前直接被追问时段，客户刚说的钟点等于白说。
+
+        12-08 台上实测：「晚上十点以后有人出现就提醒我」回的是「是否需要设置特定时间段」
+        —— 回答那一问时的半边钟点接住了，第一句这一路没人接。
+        """
+        ctx = {"clarify_scope": {"draft": draft(time_range=None)},
+               "understand": {"draft": draft(), "signals": {}},
+               "text": "晚上十点以后有人出现就提醒我", "lang": ""}
+        got = asyncio.run(st.clarify_time(ctx))
+        self.assertTrue(got.ok, got.error)
+        self.assertEqual(got.data["draft"]["time_ranges"],
+                         [{"start": "22:00", "end": "23:59"}], got.data["draft"])
+        self.assertIn("当天边界", str(got.data["note"]), got.data["note"])
+        self.assertEqual(got.data["usage"], {"calls": 0}, "补的是算术，不该再打一次模型")
+
     def test_the_start_side_becomes_the_rest_of_the_day(self):
         for said in ("晚上10点以后", "晚上十点以后", "晚间10点起", "晚上10点开始"):
             w, word, side = ac.onesided_window(said)

@@ -455,6 +455,18 @@ async def clarify_time(ctx: dict) -> StepResult:
         # "客户说过时间"，于是"没问时间却存了全天"（12-07 他拍：整窗算没填，该问就问）。
         return StepResult.success({"draft": draft, "clarified": False, "note": "",
                                    "usage": {"calls": 0}}, valuetype="json")
+    # 第一句里只说了一端（「晚上十点以后有人出现提醒我」）：模型按硬要求不补另一端，
+    # 于是这一格抽成 null → 以前直接去追问时段，客户刚说过的钟点等于白说
+    # （12-08 台上实测：这一句回的是「是否需要设置特定时间段」）。
+    # 另一端是当天边界，算术不是猜，所以和回答那一问时同一条规则：程序接住、并说破。
+    said = core.onesided_window(str(ctx.get("text") or ""))
+    if said[0]:
+        return StepResult.success(
+            {"draft": dict(draft, time_ranges=[said[0]], time_said=True),
+             "clarified": True, "alias": said[1],
+             **_pair("note", core.onesided_note(said[1], said[0], said[2], "cn"),
+                     core.onesided_note(said[1], said[0], said[2], lang), lang),
+             "answer": "", "usage": {"calls": 0}}, valuetype="json")
     decision = ctx.get("__decision__")
     if decision is None:
         stopped = _stop_asking(ctx, "time")

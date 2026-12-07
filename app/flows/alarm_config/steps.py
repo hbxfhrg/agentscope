@@ -75,6 +75,15 @@ def _finalize_draft(draft: dict, text: str) -> dict:
     # 「不要监控宠物」这种句子：同一个对象不该既在关注又在勿扰。摘掉并记下摘了哪几条，
     # 由确认屏那句说出来（判据与为什么不靠那句提示兜着，见 core.drop_conflicting_focus）
     draft, _dropped = core.drop_conflicting_focus(draft)
+    # 客户这句里说了几段、存下来几段，两边都要数：模型自己把第四段吞了时，
+    # merge_draft 那一头看不见溢出（它收到的就是三段），但客户的话里明明有四段 ——
+    # 只在"已经存满三段、句里还更多"时说一句，别把多段否定那种也扯进来。
+    kept = len(core.windows_of(draft))
+    if kept == core.TIME_RANGE_MAX and not negated:
+        said_n = core.count_ranges(text)
+        if said_n > kept:
+            draft = dict(draft, time_overflow=max(int(draft.get("time_overflow") or 0),
+                                                  said_n - kept))
     # 「时段这一格客户说没说」的记账，放在摘窗**之后**：被摘掉的那种就是没说明白，
     # 连"说过"这一条一起撤销 —— 模型给过窗不等于客户定过窗，那种窗恰恰是要问清楚的那一段
     # （全量照出来的：不撤销就变成"多段否定不再追问时段"，直接进确认屏）。

@@ -120,6 +120,23 @@ class WindowsApiTest(_AlarmBase):
         self.assertEqual(len((d.get("config") or {}).get("time_ranges") or []), 1, d)
         self.assertNotIn("time_range", d.get("config") or {}, d)
 
+    async def test_the_sentence_had_four_but_the_model_gave_three(self) -> None:
+        """模型自己吞了第四段时也要说破：溢出按**客户那句**数，不是按模型回的数。
+
+        台上实测就是这个形状（四段的句子，模型只回三段），只看合并那一头会以为没溢出，
+        客户看到的就是一句"配好了"，而他的凌晨那一段根本没进规则。
+        """
+        self.script_chat(_intent_json(focus_events=["人员出现"], time_range=None,
+                                      time_ranges=[{"start": "07:00", "end": "09:00"},
+                                                   {"start": "12:00", "end": "14:00"},
+                                                   {"start": "20:00", "end": "22:00"}]))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "早上7点到9点、中午12点到14点、晚上8点到10点、凌晨0点到2点有人出现提醒我",
+            "wait_secs": 60, "session_id": "sess-win-4"}))
+        self.assertEqual(len((d.get("config") or {}).get("time_ranges") or []), 3, d)
+        self.assertIn("另配一条规则", str(d.get("note") or ""),
+                      f"第四段丢了却没说：{d.get('note')}")
+
 
 class TooManyRangesTest(unittest.TestCase):
     def test_the_fourth_range_is_kept_out_loudly(self) -> None:

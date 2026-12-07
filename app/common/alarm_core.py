@@ -1609,6 +1609,15 @@ def norm_window(tr) -> dict | None:
     return n
 
 
+def count_ranges(text) -> int:
+    """这句里说了几段钟点（「早上7点到9点、中午12点到14点」= 2）。
+
+    只用来核对"客户说了几段 vs 存下几段"，不参与判定；数法与 :func:`negated_window`
+    用的是同一把区间尺子，两处不会各认一种写法。
+    """
+    return len(_RANGE_RE.findall(str(text or "")))
+
+
 def all_day_said(text) -> bool:
     """这句是不是明说了「不限时间段」（:data:`TIME_ALIASES` 里 ``kind=="all"`` 那一族）。
 

@@ -166,6 +166,21 @@ class SecurityHeadersTest(_HttpBase):
             self.assertIn("frame-ancestors 'none'", csp, path)
             self.assertIn("object-src 'none'", csp, path)
 
+    async def test_uploaded_images_can_still_be_painted(self) -> None:
+        """``img-src`` 必须放行 ``blob:``：上传件在页面上是靠 blob URL 显示的。
+
+        12-07 宏视在台上撞的：接口 200、字节拿到了，画面却是黑的 —— 只写
+        ``default-src 'self'`` 时浏览器拦掉 ``blob:`` 的图，而 H5 那句提示当时还把它
+        说成「本机服务没起，或上传目录被清过」，把人往错的方向支。
+        """
+        for path in ("/h5/index.html", "/web/"):
+            r = await self._get(path)
+            csp = r.headers.get("content-security-policy", "")
+            self.assertIn("img-src 'self' blob:", csp, "%s：%s" % (path, csp))
+            # 但不放开外部来源，也不放 data:（这一页没用过 data URL 显示图）
+            self.assertNotIn("img-src *", csp, path)
+            self.assertNotIn("data:", csp.split("img-src")[1].split(";")[0], path)
+
     async def test_the_h5_page_stays_framable_by_our_own_console(self) -> None:
         """管理台 ① 那一栏是 ``<iframe src="/h5/index.html">``，同源嵌自家交付页。
 

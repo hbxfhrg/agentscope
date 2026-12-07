@@ -556,7 +556,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-07 R39";
+const BUILD = "2026-12-07 R40";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -901,6 +901,21 @@ function shotFail(msg) {
   cap.textContent = msg;
   cap.style.color = "#c0392b";
 }
+/* 失败那句话按**真原因**说，别把三种事说成一种（12-07 宏视在台上撞的就是这个）：
+   字节没拿到 = 服务那边的问题；字节拿到了却没画出来 = 浏览器不让画（CSP/解码），
+   这时候说「本机服务没起、上传目录被清过」会把人往错的方向支。 */
+function shotFailWhy(err) {
+  const m = String((err && err.message) || err || "");
+  if (m.indexOf("HTTP 401") >= 0 || m.indexOf("HTTP 403") >= 0) {
+    return {text: "这一页没带接口钥匙，服务不让取这张图（HTTP 401）—— 点下面「填接口钥匙」，"
+                  + "或从后台「AI 值守模拟」进来", dead: false};
+  }
+  if (m.indexOf("HTTP 404") >= 0) {
+    return {text: "这台服务上已经没有这个上传件了（多半被保留策略清掉，或换了一台服务）"
+                  + " —— 重新选一次就好", dead: true};
+  }
+  return {text: "连不上这台服务（" + m + "）：确认服务在跑，或从后台「AI 值守模拟」进来", dead: false};
+}
 /* 宏视的对象键长这样：20250606%2F9403%2F94039086%2F94039086_1749186453898.jpeg
    —— 百分号编码的斜杠 + 一长串目录。界面上要的是「这是哪张图」，不是它的路径，
    所以先解回真名，再只取最后一段；整条留在 title 里，需要核对时鼠标停上去就看得到。 */
@@ -936,22 +951,29 @@ let shotSeq = 0;
 async function loadShot(rec) {
   const mine = ++shotSeq, myGen = S.gen;
   setShotBusy("正在把这张取回来显示…");
-  let url = "", why = "";
+  let url = "", why = "", bytes = 0;
   try {
     const r = await fetch(svcRoot() + "/api/upload/" + rec.id, {headers: authHdr()});
     if (!r.ok) throw new Error("HTTP " + r.status);
-    url = URL.createObjectURL(await r.blob());
+    const blob = await r.blob();
+    bytes = blob.size;
+    url = URL.createObjectURL(blob);
   } catch (err) { why = (err && err.message) || String(err); }
   if (mine !== shotSeq || myGen !== S.gen) {
     if (url) URL.revokeObjectURL(url);
     return;
   }
   if (!url) {
-    shotFail("这张取不回来（" + why + "）：本机服务没起，或上传目录被清过 —— 重新选一次就好");
+    const w = shotFailWhy(why);
+    shotFail("这张图没取回来（" + rec.name + "）：" + w.text);
+    // 服务上确实没这个件了：把 localStorage 里那个死键和它对应的框一起丢掉，
+    // 不然每次刷新都去取一次、每次都报同一句
+    if (w.dead) { lsPut(LS_IMG, null); S.local = {img: "", name: "", size: 0}; }
     return;
   }
   if (S.local.img.indexOf("blob:") === 0) URL.revokeObjectURL(S.local.img);
   S.local.img = url;
+  S.local.bytes = bytes;   // 「字节拿到了」与「屏上画出来了」是两件事，出错时要能分开说
   renderShot();
 }
 function useMemoryImg(dataUrl, name, kb, why) {
@@ -1056,9 +1078,17 @@ $("fileImg").addEventListener("change", async e => {
 /* 图取不回来 / 解码不了都得给原因：src 换了但画面上是空的，用户只会认为「又是默认图」 */
 $("shotImg").addEventListener("error", () => {
   if (S.device !== "local") return;
-  if (S.local.uploaded) shotFail("这张在服务的 uploads/ 里取不回来（" + S.local.name
-    + "）：本机服务没起，或上传目录被清过 —— 重新选一次就好");
-  else shotFail("这张浏览器显示不出来：" + S.local.name + "，另存为 JPG 或 PNG 再选");
+  if (S.local.uploaded && S.local.bytes) {
+    // 字节已经到手了却没画出来 —— 这是浏览器不让画（CSP 或解码），不是服务上没这个件。
+    // 上一版这里报的是「本机服务没起，或上传目录被清过」，把人往错的方向支
+    shotFail("这张已经从服务的 uploads/ 取回来了（" + Math.round(S.local.bytes / 1024)
+      + " KB），但浏览器没让页面画出来：" + S.local.name + " —— 不是上传丢了");
+  } else if (S.local.uploaded) {
+    shotFail("这张在服务的 uploads/ 里取回来这一步失败了（" + S.local.name
+      + "）：看下面「重新选一次」，原因已经在那一行分开说了");
+  } else {
+    shotFail("这张浏览器显示不出来：" + S.local.name + "，另存为 JPG 或 PNG 再选");
+  }
 });
 $("btnRegionReset").addEventListener("click", () => {
   if (S.device === "local") {

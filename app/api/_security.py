@@ -43,7 +43,13 @@ _LOCAL_SERVICE = "http://127.0.0.1:8000 http://localhost:8000"
 
 def _policy(*, inline: bool, ancestors: str) -> str:
     """拼一条 CSP。只有两处按页面性质变：脚本要不要放行内联、允许被谁嵌。"""
-    parts = ["default-src 'self'"]
+    parts = ["default-src 'self'",
+             # 上传件在页面上是靠 `URL.createObjectURL(响应 blob)` 显示的，那串地址是
+             # ``blob:`` 开头、不是同源 URL —— 只写 ``default-src 'self'`` 时浏览器会
+             # 拦掉这张图（12-07 宏视在台上撞的就是这个：接口 200、字节也拿到了，画面却是黑的，
+             # 页面那句提示还把它说成「本机服务没起」）。blob 只能由同源 fetch 造出来，
+             # 放开它不引入外部来源。
+             "img-src 'self' blob:"]
     if inline:
         parts += ["script-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline'"]
     parts += [f"connect-src 'self' {_LOCAL_SERVICE}",

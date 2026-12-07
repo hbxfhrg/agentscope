@@ -64,14 +64,20 @@ def _finalize_draft(draft: dict, text: str) -> dict:
     # 「8点到10点不要提醒，14点到16点也不要提醒」这类**判不准的否定**：模型给的 time_range
     # 正是被排除的那一段，留着它往下走，挂起屏与确认屏都会带着一个反了的窗。
     # 能确定取补集的那种不摘，交给 clarify_time 补 note。
-    if core.negated_window(text)[2]:
+    negated = core.negated_window(text)[2]
+    if negated:
+        draft = dict(draft, time_range=None)
+    # 这句说了「全天」：合并规则是"没给值就留草稿那份"，而"全天"给的正是个整窗
+    # （退成没填之后就是没给值）——不主动摘掉，客户说「把时间段改成全天」就会存下改动前
+    # 那个 22:00~08:00，正是这条测线当年盯的那个「改动被静默吞掉」的形状。
+    if core.all_day_said(text):
         draft = dict(draft, time_range=None)
     # 「时段这一格客户说没说」的记账，放在摘窗**之后**：被摘掉的那种就是没说明白，
-    # 该问。判据三条凑一条即算说过 —— 给了真窗、这句里出现了「全天」那一族代称、
-    # 或上一轮已经答过时段那一问（``time_said`` 跟着会话里的草稿走）。
-    # 不记这一格，接口带进来的整窗会被当成"客户说过时间"，时段那一问永远不触发。
-    return dict(draft, time_said=bool(draft.get("time_range")) or core.all_day_said(text)
-                or bool(draft.get("time_said")))
+    # 连"说过"这一条一起撤销 —— 模型给过窗不等于客户定过窗，那种窗恰恰是要问清楚的那一段
+    # （全量照出来的：不撤销就变成"多段否定不再追问时段"，直接进确认屏）。
+    # 判据三条凑一条即算说过：给了真窗、这句里出现「全天」那一族代称、上一轮答过时段那一问。
+    return dict(draft, time_said=(bool(draft.get("time_range")) or core.all_day_said(text)
+                                 or bool(draft.get("time_said"))) and not negated)
 
 
 def _stop_asking(ctx: dict, kind: str = ""):

@@ -386,11 +386,12 @@ class IntentContractTest(_AlarmBase):
         self.assertEqual(time_called.last_user().count("晚上8点到早上6点"), 1)
 
     async def test_clarify_answer_unparsable_falls_back_to_allday(self) -> None:
-        """回答抽不出时间段：全天兜底落进配置，任务照常进「等确认」。
+        """回答抽不出时间段：按「没限定」落配置，任务照常进「等确认」，且不再重复问。
 
-        步骤把「没听懂」写进了 ``note``，但 ``/api/ai/intent`` 的 pending_confirm 载荷
-        里没有这一格（见 api/intent.py 的 payload），所以调用方只看到时间变成了
-        00:00~23:59，看不到那是兜底 —— 这里先按现状断言，要不要把兜底说出来待定。
+        12-07 之前这里落的是 ``00:00~23:59`` 这个伪窗 —— 判定与「没限定」等价，却让客户
+        以为那句话被我们听懂了，还会把后面每一轮的时段追问顶掉。现在整窗统一退成没填
+        （判据见 :func:`common.alarm_core.norm_window`），确认句念「全天」，
+        而「答过时段那一问」记在 ``time_said`` 里，下一句改成别的不再问第二遍。
         """
         self.script_chat(_intent_json(time_range=None))
         await self.client.post("/api/ai/intent", json={
@@ -400,9 +401,9 @@ class IntentContractTest(_AlarmBase):
             "/api/ai/intent", json={"message": "随便什么时候",
                                     "session_id": "sess-fallback"}))
         self.assertEqual(data["status"], "pending_confirm")
-        self.assertEqual(data["config"]["time_range"],
-                         {"start": "00:00", "end": "23:59", "cross_day": False})
-        self.assertIn("00:00~23:59", data["confirm_text"])
+        self.assertIsNone(data["config"].get("time_range"),
+                          "抽不出时间段却还是落了一个整窗：那会顶掉后面的追问")
+        self.assertIn("全天", data["confirm_text"], "屏上要说清这是全天，别让客户自己猜")
 
     async def test_confirm_action_saves(self) -> None:
         """确认后落 saved，config 与确认前一致（保存不该改内容）。"""
@@ -2780,8 +2781,11 @@ class ConfigGateTest(_AlarmBase):
             "message": "把时间段改成全天", "session_id": "sess-amend"}))
         self.assertNotEqual(second["task_id"], first["task_id"], "改规则是新一轮，不是同一条任务")
         self.assertEqual(second["status"], "pending_confirm", "改完回到确认屏，而不是 saved")
-        self.assertEqual(second["config"]["time_range"],
-                         {"start": "00:00", "end": "23:59", "cross_day": False})
+        # 「全天」= 没有限定，不是存一个 00:00~23:59 的伪窗（判据与理由见 norm_window）：
+        # 伪窗在判定上与没填等价，却会在下一轮冒充"客户说过时间"，把时段那一问顶掉
+        self.assertIsNone(second["config"].get("time_range"),
+                          "客户说改成全天，存下来还带着一个整窗")
+        self.assertIn("全天", second["confirm_text"], "确认屏念的得是「全天」这句人话")
         # 没重说的部分跟着草稿走：事件、场景一个都不掉
         self.assertEqual(second["config"]["focus_events"], ["人员进入"])
         self.assertEqual(second["config"]["scene"], "商铺/门店")

@@ -15,8 +15,6 @@ from common.result import billed
 # 同步接口 /api/ai/intent 用，那条路不传档位、继续吃默认大模型。
 from flows.alarm_config import prompt_parts as pp
 
-_FALLBACK_TR = {"start": "00:00", "end": "23:59"}
-
 
 def _pair(key: str, zh: str, disp: str, lang: str) -> dict:
     """一组「中文底稿 + 本屏语言」：外语屏多给一格 ``<key>_display``，中文屏只给原格。
@@ -68,7 +66,12 @@ def _finalize_draft(draft: dict, text: str) -> dict:
     # 能确定取补集的那种不摘，交给 clarify_time 补 note。
     if core.negated_window(text)[2]:
         draft = dict(draft, time_range=None)
-    return draft
+    # 「时段这一格客户说没说」的记账，放在摘窗**之后**：被摘掉的那种就是没说明白，
+    # 该问。判据三条凑一条即算说过 —— 给了真窗、这句里出现了「全天」那一族代称、
+    # 或上一轮已经答过时段那一问（``time_said`` 跟着会话里的草稿走）。
+    # 不记这一格，接口带进来的整窗会被当成"客户说过时间"，时段那一问永远不触发。
+    return dict(draft, time_said=bool(draft.get("time_range")) or core.all_day_said(text)
+                or bool(draft.get("time_said")))
 
 
 def _stop_asking(ctx: dict, kind: str = ""):
@@ -416,9 +419,11 @@ async def clarify_time(ctx: dict) -> StepResult:
              **_pair("note", core.negated_note(neg2_word, neg2, "cn"),
                      core.negated_note(neg2_word, neg2, lang), lang),
              "answer": "", "usage": {"calls": 0}}, valuetype="json")
-    if draft.get("time_range"):
-        # 用户第一句就把时间说了，这一步没惊动模型：写 0 次而不是不给这格，
-        # 「确实没花钱」和「这一路没记账」在报表上得是两个值。
+    if draft.get("time_range") or draft.get("time_said"):
+        # 时间说了（真窗）或这格已经答过时段那一问，就不打扰：这一步没惊动模型，
+        # 写 0 次而不是不给这格，「确实没花钱」和「这一路没记账」在报表上得是两个值。
+        # 光看 ``time_range`` 有过一次事故：接口带进来的整窗 ``00:00~23:59`` 被当成
+        # "客户说过时间"，于是"没问时间却存了全天"（12-07 他拍：整窗算没填，该问就问）。
         return StepResult.success({"draft": draft, "clarified": False, "note": "",
                                    "usage": {"calls": 0}}, valuetype="json")
     decision = ctx.get("__decision__")
@@ -435,12 +440,14 @@ async def clarify_time(ctx: dict) -> StepResult:
     answer = str(decision)
     # 点了那两颗现成的选项就是确定答案，不必再打模型：以前这一句也要花一次时间抽取调用。
     if answer == "全天（每天24小时）":
-        return StepResult.success({"draft": dict(draft, time_range=dict(_FALLBACK_TR)),
+        # 存「没限定」而不是一个 00:00~23:59 的伪窗：判定等价（:func:`common.alarm_core.in_window`
+        # 里没配时段就是全天），而伪窗会让下一轮以为客户说过时间，把时段那一问顶掉
+        return StepResult.success({"draft": dict(draft, time_range=None, time_said=True),
                                    "clarified": True, "note": "", "answer": answer,
                                    "usage": {"calls": 0}}, valuetype="json")
     if answer == "晚上10点到早上8点":
         night = {"start": "22:00", "end": "08:00"}
-        return StepResult.success({"draft": dict(draft, time_range=night),
+        return StepResult.success({"draft": dict(draft, time_range=night, time_said=True),
                                    "clarified": True, "note": "", "answer": answer,
                                    "usage": {"calls": 0}}, valuetype="json")
     tr = await core.extract_time(answer, usage_out=usage,
@@ -463,11 +470,13 @@ async def clarify_time(ctx: dict) -> StepResult:
         usage[k] = usage.get(k, 0) + v if isinstance(v, (int, float)) else v
     draft = core.merge_draft(draft, ext2)
     if tr is None:
-        tr = draft.get("time_range") or dict(_FALLBACK_TR)
-        missing = not draft.get("time_range")
+        tr = draft.get("time_range")
+        missing = not tr
         note = core.ui_text("time_unrecognized", lang) if missing else ""
         note_cn = core.ui_text("time_unrecognized", "cn") if missing else ""
-    draft = dict(draft, time_range=tr)
+    # 客户已经答过这一问，不管抽出来的是窗还是「没抽出来」，都记成说过 ——
+    # 否则下一句改成别的，时段那一问会再来一遍（他答过一次就是答案）
+    draft = dict(draft, time_range=tr, time_said=True)
     return StepResult.success({"draft": draft, "clarified": True,
                                **_pair("note", note_cn, note, lang),
                                "answer": str(decision), "usage": usage}, valuetype="json")
@@ -497,7 +506,10 @@ async def confirm_save(ctx: dict) -> StepResult:
                                                core.lang_of(ctx.get("lang")))
                           if core.wants_display(core.lang_of(ctx.get("lang"))) else "")
     c = ctx["clarify_time"]
-    return StepResult.success({"config": c["draft"],
+    # ``time_said`` 是"该不该追问时段"的内部记账，不跟着存进配置：存下去就有了
+    # 「库里的一格」和「对客没有的一格」两套说法，早晚漂
+    saved = {k: v for k, v in c["draft"].items() if k != "time_said"}
+    return StepResult.success({"config": saved,
                                # 存的是中文底稿（这一屏读的那一版由出口按 config 现算）
                                "confirm_text": core.confirm_text(c["draft"], "cn"),
                                "note": c.get("note", ""), "saved": True,

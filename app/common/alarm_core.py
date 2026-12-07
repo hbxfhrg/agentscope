@@ -1381,7 +1381,8 @@ def _prompt_draft(draft: dict) -> dict:
     ``approximate`` 同样剔掉（12-07 加的那格）：它是**我方的留痕**，不是需求的一部分 ——
     给模型看只会多一段它要照抄的清单，还会让正文随转写次数漂字节。
     """
-    return {k: v for k, v in draft.items() if k not in ("regions", "approximate")}
+    return {k: v for k, v in draft.items()
+            if k not in ("regions", "approximate", "time_said")}
 
 
 #: 标签这一格的两份填法。``LABEL_SHAPE_ZH`` 与 ``DETAIL_SHAPE_ZH`` 必须逐字节等于加槽位之前
@@ -1508,7 +1509,10 @@ def draft_default() -> dict:
             # 「哪几条是转写来的」（12-07 他拍：能引导完成的就别当成拒绝，但转写得留痕）。
             # 存的是转写后落进 focus/mute 的那几条写法本身，不是客户原话 —— 原话在
             # ``reply`` 与任务行正文里都有，这一格只回答「哪几条不是他要的那个」。
-            "approximate": []}
+            "approximate": [],
+            # 「时段这一格客户到底说没说」：内部记账，不进提示词也不进出参
+            # （判要不要追问时段用，判据见 :func:`norm_window` / :func:`all_day_said`）
+            "time_said": False}
 
 
 def norm_tr(tr) -> dict | None:
@@ -1534,6 +1538,34 @@ def norm_tr(tr) -> dict | None:
 
     s, e = one(tr.get("start")), one(tr.get("end"))
     return {"start": s, "end": e} if s and e else None
+
+
+#: 「一天从头到尾」的两种写法。它们和**没填这一格**是同一件事（判窗那一路
+#: :func:`in_window` 早就是「没配时段=全天，只判日子」），存成一个伪窗只会带来两个坏处：
+#: 界面上看着像客户说过时间，以及时段那一问永远不会再触发（12-07 他拍的「还是改成追问」）。
+FULL_DAY_TRS = (("00:00", "23:59"), ("00:00", "00:00"))
+
+
+def norm_window(tr) -> dict | None:
+    """配置里「提醒窗」这一格的唯一形状：规整钟点，**整窗算没填**（回 None）。
+
+    为什么不并进 :func:`norm_tr`：接口二那条校验借 ``norm_tr`` 量的是**单个钟点**
+    （``core.norm_tr({"start": v, "end": "00:00"})``），客户真填 00:00 时那一对就是
+    ``00:00~00:00``，一起归 None 会把「正好午夜」判成格式错误。
+    """
+    n = norm_tr(tr)
+    if not n or (n["start"], n["end"]) in FULL_DAY_TRS:
+        return None
+    return n
+
+
+def all_day_said(text) -> bool:
+    """这句是不是明说了「不限时间段」（:data:`TIME_ALIASES` 里 ``kind=="all"`` 那一族）。
+
+    有这一条才不会为了「整窗算没填」把说过全天的客户再问一遍。
+    """
+    t = str(text or "")
+    return any(row["word"] in t for row in TIME_ALIASES if row.get("kind") == "all")
 
 
 #: 时间代称 → 默认时段（宏视 11-23 清单「五、时间代称默认值」那 15 项，逐条搬进来）。
@@ -2021,9 +2053,11 @@ def with_cross_day(config):
     """
     if not isinstance(config, dict):
         return config
-    tr = norm_tr(config.get("time_range"))
+    tr = norm_window(config.get("time_range"))
     if not (tr and tr.get("start") and tr.get("end")):
-        return config
+        # 整窗（``00:00~23:59``）和没填是同一件事，回包统一给「没填」：留着一个伪窗，
+        # 界面上就像客户说过时间，而时段那一问被它顶掉（12-07 他拍：还是改成追问）
+        return dict(config, time_range=None) if config.get("time_range") else config
     return dict(config, time_range=dict(tr, cross_day=str(tr["start"]) > str(tr["end"])))
 
 
@@ -2050,7 +2084,9 @@ def outward_config(draft: dict | None) -> Any:
     # 存的是「人员出现」），不标就等于我方悄悄改了需求 —— 见 :func:`guided_downgrade`。
     if not out.get("approximate"):
         out = {k: v for k, v in out.items() if k != "approximate"}
-    return out
+    # 「时段这一格是不是客户说过的」是我方内部的记账（判要不要追问那一句用），
+    # 不是契约字段：宏视读 config 时不该看见它（与 regions/approximate 同一取舍）
+    return {k: v for k, v in out.items() if k != "time_said"}
 
 
 async def extract_intent(message: str, draft=None, pending=None, *,
@@ -2211,9 +2247,15 @@ def merge_draft(draft: dict, ext: dict) -> dict:
                                       replace=scope_replace)
     if ext.get("mute_abstract"):
         draft["mute_abstract"] = True
-    tr = norm_tr(ext.get("time_range"))
+    tr = norm_window(ext.get("time_range"))
     if tr:
+        # 整窗（``00:00~23:59``）在这里就退成「没填」：界面上带的默认值不该被当成客户说过时间
         draft["time_range"] = tr
+        draft["time_said"] = True
+    elif ext.get("time_said"):
+        # 「答过时段那一问」这个记号要能跟着会话里的草稿走：确认屏上改一句时
+        # 草稿是从步骤表里现读回来的，那一格里的记账不能在这次合并里丢掉
+        draft["time_said"] = True
     # 「哪几天」与 time_range 同一处理：**只有这次给了才覆盖**，没给就留草稿那份。
     # 判据是「客户上一句说的『周六』不该被下一句『改成晚上8点后』顺手抹掉」——
     # 那句话没提星期，模型也不会回这一格，缺省就当没变化（清空要显式给空列表）。

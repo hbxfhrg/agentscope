@@ -326,7 +326,8 @@ async def clarify_scope(ctx: dict) -> StepResult:
             return StepResult.success({"draft": draft, "asked": "", "via": "",
                                         "note": "", "usage": {"calls": 0}},
                                        valuetype="json")
-        question = core.ask_question(kind, core.lang_of(ctx.get("lang")), draft)
+        said = str(ctx.get("text") or "")
+        question = core.ask_question(kind, core.lang_of(ctx.get("lang")), draft, said)
         if not question:
             # 业务把这一格清空白（合法写法）：不追问，按用户原话往下走
             return StepResult.success({"draft": draft, "asked": kind, "via": "",
@@ -335,8 +336,8 @@ async def clarify_scope(ctx: dict) -> StepResult:
         stopped = _stop_asking(ctx, kind)
         if stopped is not None:
             return stopped
-        raise FlowSuspend(core.ask_question(kind, "cn", draft),
-                          options=core.ask_options(kind, draft),
+        raise FlowSuspend(core.ask_question(kind, "cn", draft, said),
+                          options=core.ask_options(kind, draft, said),
                           display=question if core.wants_display(
                               core.lang_of(ctx.get("lang"))) else "")
     ctx.pop("__decision__", None)  # 已消费，防同次续跑里后面的步骤误读为已确认
@@ -351,7 +352,8 @@ async def clarify_scope(ctx: dict) -> StepResult:
         return StepResult.success({"draft": picked, "asked": kind, "via": "choice",
                                    "answer": answer, "note": "",
                                    "usage": {"calls": 0}}, valuetype="json")
-    question = core.ask_question(kind, core.lang_of(ctx.get("lang")), draft)
+    # 这一句是**回答**（客户自己打的），重述上一问时按这句里的数字走，与点选那条同一判据
+    question = core.ask_question(kind, core.lang_of(ctx.get("lang")), draft, answer)
     lang = core.lang_of(ctx.get("lang"))
     try:
         ext = await core.extract_intent(answer, draft=draft, pending=question,

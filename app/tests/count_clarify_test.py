@@ -55,8 +55,24 @@ class CountQuestionUnitTest(unittest.TestCase):
             {"focus_events": ["人群聚集"], "mute_events": [], "region": None, "regions": []},
             "人群聚集超过5个就提醒"), "")
 
-    def test_options_are_whole_sentences_from_the_setting(self) -> None:
-        self.assertEqual(core.count_options(), ["至少 3 个", "至少 5 个", "至少 10 个"])
+    def test_options_come_from_the_numbers_the_user_said(self) -> None:
+        """12-07 他拍：**没有默认的 3/5/10**，候选从这句里出现的数字推。
+
+        原话里一个数字都没有（「几个人聚集」）就没有候选 —— 那种句子问句要换成
+        「直接说一句就行」，不能问"点下面一个"而下面一排是空的。
+        """
+        self.assertEqual(core.count_options("门口3到5个人就提醒我"), ["至少 3 个", "至少 5 个"])
+        self.assertEqual(core.count_options("五六个人聚集"), ["至少 5 个", "至少 6 个"])
+        self.assertEqual(core.count_options("几个人聚集就提醒"), [])
+        # 时段那种区间不是数量（判据两头都要紧贴量词，这里两处必须一致）
+        self.assertEqual(core.count_options("晚上10点到早上8点有人进店"), [])
+        self.assertEqual(core.count_options("有人进店提醒我，8-10不要提醒"), [])
+        # 问句跟着候选换说法
+        self.assertIn("点下面一个", core.ask_question(core.ASK_COUNT, "", None,
+                                                 "门口3到5个人就提醒我"))
+        self.assertNotIn("点下面一个", core.ask_question(core.ASK_COUNT, "", None,
+                                                     "几个人聚集就提醒"),
+                         "没有候选还让客户点下面一个，读起来就是坏了")
         self.assertEqual(core.apply_choice(core.ASK_COUNT, "至少 5 个",
                                            {"focus_events": ["3-5个人"], "mute_events": []}),
                          None, "点选不本地落阈值：猜错一次就是客户配了 3 却按 5 判")
@@ -85,7 +101,7 @@ class CountClarifyApiTest(_AlarmBase):
         d = await self._ask("门口3到5个人就提醒我", "sess-cnt-1")
         self.assertEqual(d.get("status"), "clarify", d)
         opts = (d.get("clarify") or {}).get("options") or []
-        self.assertEqual(opts, ["至少 3 个", "至少 5 个", "至少 10 个"], d)
+        self.assertEqual(opts, ["至少 3 个", "至少 5 个"], d)
         self.assertIn("直接回一句", str(d.get("reply") or ""))
 
     async def test_answering_replaces_the_range_instead_of_adding_a_second_rule(self) -> None:
@@ -112,14 +128,26 @@ class CountClarifyApiTest(_AlarmBase):
                             f"给了准数还追问数量：{d}")
 
     async def test_zero_means_no_buttons_but_the_free_text_way_stays(self) -> None:
-        """填 0 只关按钮，不关这一问：留空是「不改」（空串删的是覆盖行），不能当清空用。"""
+        """填 0 只关按钮，不关这一问：这一格是人工覆盖，不是默认值。"""
         await settings.set_many({"ALARM_COUNT_OPTIONS": "0"})
         try:
-            self.assertEqual(core.count_options(), [])
-            self.assertEqual(core.ask_options(core.ASK_COUNT, {}), [])
-            self.assertIn("直接回一句", core.ask_question(core.ASK_COUNT, ""))
+            self.assertEqual(core.count_options("门口3到5个人"), [])
+            self.assertEqual(core.ask_options(core.ASK_COUNT, {}, "门口3到5个人"), [])
+            self.assertIn("直接回一句", core.ask_question(core.ASK_COUNT, "", None,
+                                                      "门口3到5个人"))
         finally:
-            await settings.set_many({"ALARM_COUNT_OPTIONS": "3,5,10"})
+            await settings.set_many({"ALARM_COUNT_OPTIONS": ""})
+
+    async def test_the_setting_is_an_override_not_a_default(self) -> None:
+        """留空 = 按原话推；填了才用填的那些（12-07 他拍：不再有固定的 3/5/10）。"""
+        self.assertEqual(core.count_options("门口3到5个人"), ["至少 3 个", "至少 5 个"])
+        await settings.set_many({"ALARM_COUNT_OPTIONS": "8,20"})
+        try:
+            self.assertEqual(core.count_options("门口3到5个人"), ["至少 8 个", "至少 20 个"])
+        finally:
+            await settings.set_many({"ALARM_COUNT_OPTIONS": ""})
+        self.assertEqual(core.count_options("门口3到5个人"), ["至少 3 个", "至少 5 个"],
+                         "删掉覆盖行之后要回到「按原话推」，不是回到一串固定数")
 
 
 if __name__ == "__main__":

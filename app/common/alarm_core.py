@@ -660,6 +660,14 @@ UI_TEXTS = {
         "en": "The number of people in this rule isn't set yet. How many count as a trigger? "
               "Pick one below, or say it in one sentence, e.g. \"alert me when more than 8\".",
     },
+    # 客户这句里一个数字都没有（「几个人聚集」）：没有候选可摆，问句就不能再说"可以点下面一个"。
+    # 「直接回一句」这条说法两版共用 —— 手工输入那条路不能因为有没有候选而换个词，
+    # 否则钉"问句必须给手工输入"的测线只管得住一版。
+    "ask_count_manual": {
+        "zh": "这句的人数还没给准数。按几个算？直接回一句就行，比如「超过 5 个就提醒」。",
+        "en": "The number of people in this rule isn't set yet. How many count as a trigger? "
+              "Just say it in one sentence, e.g. \"alert me when more than 5\".",
+    },
     # 撤销某一格（12-07 DEV 测试记录：「取消门口的勿扰」被回成「还没听出你要盯哪一类事件」）。
     "retract_done": {
         "zh": "已把{what}撤掉，其余不动。",
@@ -3214,19 +3222,23 @@ def _ask_values(lang: str, names: dict[str, list[str]]) -> dict[str, str]:
     return {k: "、".join(vs) for k, vs in names.items()}
 
 
-def ask_question(kind: str, lang: str = "", draft: dict | None = None) -> str:
+def ask_question(kind: str, lang: str = "", draft: dict | None = None,
+                 text: str = "") -> str:
     """追问那句话：正文在编排台上（``understand`` 结点的三个追问格），清单由程序现填。
 
     ``lang=en`` 时先取同一格子的 ``.en`` 那一份，取着为空（业务没填或清空）就回退中文格 ——
     宁可回中文，也不要发一句没人写过的英文。其余语言直接走中文格：那 11 种语言没有校对过
     的句子，机翻一句发给客户算我方拔高，不是我方能力。
     候选值（``ask_options``）任何语言都不翻译，它同时是 :func:`apply_choice` 精确比对的键。
+
+    ``text`` 是这句原话，只有数量那一问用得到：候选是从这句话里推的，
+    推不出一个数字时问句不能再写"可以点下面一个"（判据见 :func:`count_options`）。
     """
     names = {"events": supported_events(),
              "scenes": supported_scenes(),
              "places": place_words()}
     if kind == ASK_COUNT:
-        return ui_text("ask_count", lang)
+        return ui_text("ask_count" if count_options(text) else "ask_count_manual", lang)
     if kind == ASK_REGION_MULTI and draft is not None:
         # 「是哪一块」那一问里，{places} 必须是**撞上的那几块**：客户刚说过这个说法，
         # 再把整个清单重念一遍等于没听他说话（候选项那边已经是这个口径，问话不能是另一份）
@@ -3263,7 +3275,7 @@ def _recommend_option(scene: str) -> str:
             f"／勿扰 {'、'.join(rec['mute_events'])}")
 
 
-def ask_options(kind: str, draft: dict) -> list[str]:
+def ask_options(kind: str, draft: dict, text: str = "") -> list[str]:
     """候选答案，全是从清单/推荐表现出的原词 —— 下面的点选路径按同名精确落草稿。"""
     if kind == ASK_EVENTS:
         heads = ([_recommend_option(draft["scene"])]
@@ -3276,7 +3288,7 @@ def ask_options(kind: str, draft: dict) -> list[str]:
         # 没圈过块才摆清单里的位置词（那时它们才是认得出的地方）。
         return (boxes + [NO_REGION]) if boxes else (region_words(draft) + [NO_REGION])
     if kind == ASK_COUNT:
-        return count_options()
+        return count_options(text)
     if kind == ASK_REGION_MULTI:
         # 撞了几块就把那几块摆出来，别把整个清单再念一遍 —— 客户刚才说的就是这些里的某一块
         hit: list[str] = []
@@ -4730,6 +4742,60 @@ _RANGE_COUNT_RE = re.compile(
 #: 两头各自命中，时段被读成人数，凭空多问一句「按几个算」（12-07 全量照出来的）。
 _RANGE_UNIT_RE = re.compile(_RANGE_COUNT_RE.pattern + r"\s*[人个辆只位头台]")
 
+#: 与上面那把尺子**同一个形状**，只是把两头括起来好取数（候选阈值从原话里推，见
+#: :func:`count_numbers`）。两份形状必须一致，测线拿同一批句子对着判（不一致就是
+#: 「问了却没有候选」或「没问却摆了按钮」那种对不上的洞）。
+_RANGE_UNIT_PAIR_RE = re.compile(
+    r"([0-9〇一二两三四五六七八九十]+)\s*(?:到|至|~|-|—)\s*"
+    r"([0-9〇一二两三四五六七八九十]+)\s*[人个辆只位头台]")
+
+#: 「五六个人」「三四辆车」那种两个中文数字连写、中间没有分隔符的
+_CN_RUN_RE = re.compile(r"[〇一二两三四五六七八九十]{2}")
+_CN_NUM = {"〇": 0, "一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5,
+           "六": 6, "七": 7, "八": 8, "九": 9}
+
+
+def cn_to_int(part) -> int | None:
+    """``3`` / ``五`` / ``十`` / ``十二`` / ``二十`` → 整数；不是数字回 ``None``。
+
+    只到 99：画面里数的是人、车、包裹，几百个的写法在语料里没出现过，
+    而"猜出一个客户没说的量级"比"这一条不摆候选"贵得多。
+    """
+    s = str(part or "").strip()
+    if s.isdigit():
+        return int(s)
+    if not s or any(c not in _CN_NUM and c != "十" for c in s):
+        return None
+    if "十" in s:
+        head, _, tail = s.partition("十")
+        tens = _CN_NUM.get(head, 1) if head else 1
+        return tens * 10 + (_CN_NUM.get(tail, 0) if tail else 0)
+    return _CN_NUM.get(s)
+
+
+def count_numbers(text) -> list[int]:
+    """这句里出现过的数量数字，升序去重、最多三个 —— 数量那一问的候选就从这里来。
+
+    12-07 他拍的口径：**没有默认的 3/5/10**。客户说「3 到 5 个人」就摆 3 和 5，
+    说「五六个人」就摆 5 和 6；原话里一个数字都没有（「几个人聚集」）就**不摆候选**，
+    只留「直接回一句」那条路 —— 问句说有候选而下面一排是空的，客户读起来就是坏了。
+    """
+    s = _to_ascii_digits(str(text or ""))
+    out: list[int] = []
+    for m in _RANGE_UNIT_PAIR_RE.finditer(s):
+        for part in m.groups():
+            n = cn_to_int(part)
+            if n and 0 < n <= 999 and n not in out:
+                out.append(n)
+    for m in _CN_RUN_RE.finditer(s):
+        if not re.match(r"\s*[人个辆只位头台]", s[m.end():]):
+            continue
+        for ch in m.group():
+            n = _CN_NUM.get(ch)
+            if n and 0 < n <= 999 and n not in out:
+                out.append(n)
+    return sorted(out)[:3]
+
 #: 要的是「一个数」而不是「一个阈值」的那几种说法（多少辆、几个、数一下、统计、一共、累计）。
 #: 这种句子走的是「问句只答不存」那条出口，出路话术要跟着换一句（语料 #14）。
 _COUNT_ASK_RE = re.compile(r"(?:多少|几)\s*[辆个只位台头]|数[一一]?下|统计|一共|总共|累计")
@@ -4820,21 +4886,31 @@ def drop_vague_counts(draft: dict | None) -> dict:
     return d
 
 
-def count_options() -> list[str]:
-    """候选阈值，从设置中心那格现读（``ALARM_COUNT_OPTIONS``，默认 3/5/10）。
+def count_options(text: str = "") -> list[str]:
+    """数量那一问的候选：先从客户这句里推，推不出就不摆按钮。
+
+    设置中心那格 ``ALARM_COUNT_OPTIONS`` 是**人工覆盖**，不是默认值：填了（``3,5,10``）
+    就用填的那些；填 ``0`` = 不给按钮；**留空 = 按这句原话推**（12-07 他拍的口径，
+    以前留空会兜一串固定的 3/5/10，客户说的是「8 到 10 个人」却只摆 3/5/10 三个按钮）。
 
     给的是**整句**而不是光一个数字：点下去回传的就是这句原话，交模型按它落阈值，
     与手工输入「超过 8 个」走的是同一条路 —— 两条路必须能说出同一句话，
     否则点选能用、打字就废，那种洞在界面上看不出来。
     """
-    raw = settings.get_str("ALARM_COUNT_OPTIONS") or ""
-    if raw.strip() in ("0", "0,"):      # 填 0 = 只留手工输入（留空是「不改」，不是清空）
+    raw = str(settings.get_str("ALARM_COUNT_OPTIONS") or "").strip()
+    if raw in ("0", "0,"):      # 填 0 = 只留手工输入
         return []
+    nums: list[int] = []
+    if raw:
+        for part in raw.replace("，", ",").split(","):
+            if part.strip().isdigit() and 0 < int(part.strip()) <= 999:
+                nums.append(int(part.strip()))
+    else:
+        nums = count_numbers(text)
     out: list[str] = []
-    for part in raw.replace("，", ",").split(","):
-        num = part.strip()
-        if num.isdigit() and 0 < int(num) <= 999 and f"至少 {num} 个" not in out:
-            out.append(f"至少 {num} 个")
+    for n in nums:
+        if f"至少 {n} 个" not in out:
+            out.append(f"至少 {n} 个")
     return out
 
 

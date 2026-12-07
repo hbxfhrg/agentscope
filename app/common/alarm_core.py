@@ -591,12 +591,37 @@ UI_TEXTS = {
               "again (e.g. \"Saturday and Sunday\") and it will take effect.",
     },
     # 法定节假日与调休：不是星期几，我方不认，也不替客户决定哪天算工作日。
+    # 法定节假日与调休：不是星期几，我方不认，也不替客户决定哪天算工作日。
     "holiday_note": {
         "zh": "「{said}」这种不是星期几：生效日按周一到周日存，法定节假日与调休这一层我方没有，"
               "这次配的是{window}。要按节假日配，请给一份日历（哪些日期算），我方接这一格。",
         "en": "\"{said}\" is not a weekday rule: days are stored as Monday..Sunday, and we have "
               "no public-holiday or make-up-workday layer - this one is set to {window}. To key "
               "on holidays, send us the date list and we will wire it in.",
+    },
+    # 绝对距离（12-07 DEV 测试记录里那 4 条「绝对距离/深度标定」全失败）：
+    # 画面没有标定，像素到米的换算每台设备都不一样 —— 这一句以前被当成能设的规则存下来，
+    # 客户看到的是「配好了」，实际每一帧都在按整块画面判。测试同学的期望就是「应拒绝并说明原因」，
+    # 所以这一刀按拒绝走，并给出唯一真能落地的出路：按区域框选。
+    "distance_unsupported": {
+        "zh": "「{said}」这种绝对距离单帧量不出来：画面没有标定，同样的像素距离在每台设备上"
+              "对应的米数都不一样。能设的是按区域——先在画面上框出那一块（比如货架那块），"
+              "再说一句「在那块里有人就提醒我」；要真按米数判，需要贵方给一份每台设备的视野标定。",
+        "en": "An absolute distance like \"{said}\" cannot be measured from a single frame: the "
+              "camera is not calibrated, so the same pixel span means different metres on "
+              "different devices. What does work is a region - draw the area (e.g. around the "
+              "shelf) and say \"alert me when someone is in that area\". Measuring metres would "
+              "need a per-camera field-of-view calibration from your side.",
+    },
+    # 撤销某一格（12-07 DEV 测试记录：「取消门口的勿扰」被回成「还没听出你要盯哪一类事件」）。
+    "retract_done": {
+        "zh": "已把{what}撤掉，其余不动。",
+        "en": "Removed {what}; everything else stays as it is.",
+    },
+    "retract_nothing": {
+        "zh": "现在没有{what}，不用撤。要撤别的话直接说那一格的名字（勿扰、关注、时间段、生效日、检测区域）。",
+        "en": "There is no {what} to remove right now. To drop something else, name the field "
+              "(mute, watch, time window, active days, monitored area).",
     },
     # 「8-10不要提醒」这类被排除的时段：我方取的是补集，必须把这一跳说出来。
     # 不说就等于把用户的意思在我们手里翻了个面，他还以为设的是自己说的那两小时。
@@ -1506,6 +1531,12 @@ _DAY_CHARS = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "七":
               "日": 6, "天": 6, "1": 0, "2": 1, "3": 2, "4": 3, "5": 4,
               "6": 5, "7": 6}
 _DAY_RE = re.compile(r"(?:周|星期|礼拜|星期)([一二三四五六日天七1-7])")
+
+#: 绝对距离的说法：数字 + 米/厘米/公尺，或「离/距…多远」。刻意不含「分钟/小时」——
+#: 那些是时段说法，走 ``TIME_ALIASES`` 那一把尺子，混进来会把「等三分钟提醒我」判成做不到。
+_DISTANCE_RE = re.compile(
+    r"(?:[一二两三四五六七八九十半]|\d+(?:\.\d+)?)\s*(?:米|厘米|公尺)"
+    r"|(?:离|距|距离)[^，,。\s]{0,8}?(?:多[远长短]|若干|[0-9一二两三四五六七八九十]+\s*(?:米|厘米|公尺))")
 
 #: 外文的星期名（小写比对）：外语会话里模型该给 ``days``，但它漏给时这一份是兜底，
 #: 不是替代 —— 只认整词，避免「sun」在「sunday」之外被切出来。
@@ -2499,6 +2530,110 @@ def cycle_phrase(ext: dict | None, text: str) -> str:
         if word in raw or raw in word:
             return word
     return ""
+
+
+def distance_said(text: str) -> None | str:
+    """句子里点到**绝对距离**（两米内 / 离柱子三米 / 多远）时回那一段原话，否则空串。
+
+    判据是字面（数字 + 米/厘米/公尺，或「离…多远」），不打模型：这一类句子以前会被抽成
+    「货架两米内人员出现」这种标签存下来 —— 存是存得下，判却判不了（画面没标定，同样的像素
+    跨度在每台设备上对应的米数不一样）。放在抽取之前拦，是因为抽取一旦把那种标签起出来，
+    后面每一刀都只会照着那个标签走，再没人知道原始那句要的是距离。
+    """
+    m = _DISTANCE_RE.search(str(text or ""))
+    return m.group(0)[:24] if m else ""
+
+
+#: 撤销某一格的说法。动词与格名**都要认到**才动手：只说「取消」不带格名的，是驳回当前
+#: 那一问（另一条路，走 ``is_reject_word``），把那种句子也当撤销就会撤错东西。
+RETRACT_VERBS: tuple[str, ...] = (
+    "取消", "去掉", "撤掉", "删掉", "清除", "关掉", "不要了", "不用管了")
+RETRACT_SLOTS: dict[str, tuple[str, ...]] = {
+    "勿扰": ("勿扰", "不要提醒", "别提醒", "别吵", "静音"),
+    "关注": ("关注", "重点提醒", "要盯的"),
+    "时间段": ("时间段", "时段", "时间"),
+    "生效日": ("生效日", "哪几天", "工作日", "周末"),
+    "检测区域": ("检测区域", "区域", "范围"),
+}
+
+
+def retract_slot(text: str) -> tuple[str, str] | None:
+    """「取消门口的勿扰」这类撤销句 → ``(哪一格, 客户点到的限定词)``；不是撤销句回 None。
+
+    12-07 DEV 测试记录里这一类回的是「还没听出你要盯哪一类事件」+ 一排事件候选 ——
+    那是把撤销当成了新增，答非所问。限定词留着（「门口」）：客户说的是撤那一条，
+    不是把勿扰整格清空。
+
+    动词与格名**两种语序都认**：「取消门口的勿扰」和「把时间段取消」是同一件事，
+    只认前一种的话后一种会一路走到抽取那一步，抽出一个空事件清单再追问一次。
+    """
+    body = str(text or "")
+    # 这句同时还在**新增规则**时不走这一条：「有人进入就提醒我，把门口的勿扰取消」里
+    # 撤的那半今天还没人接（交抽取那一路，至少不比现状差），而把整句判成撤销会连
+    # 「有人进入要提醒」这半也丢掉 —— 宁可不接，不能接错一半。
+    if any(k in body for k in ("提醒我", "通知我", "告诉我", "就提醒", "就通知", "再提醒")):
+        return None
+    verb_at = -1
+    hit_verb = ""
+    for v in RETRACT_VERBS:
+        i = body.find(v)
+        if i >= 0 and (verb_at < 0 or i < verb_at):
+            verb_at, hit_verb = i, v
+    if verb_at < 0:
+        return None
+    for slot, words in RETRACT_SLOTS.items():
+        for w in words:
+            j = body.find(w)
+            if j < 0:
+                continue
+            if verb_at < j:
+                qual = body[verb_at + len(hit_verb):j]
+            else:
+                # 「把门口的勿扰去掉」这种语序：限定词在格名**前面**，取那一段再剥掉
+                # 「把/将/对/给」和尾巴上的「的/那块/里」，剩下才是客户点的那个地方
+                qual = body[:j]
+            qual = re.sub(r"^(?:把|将|对|给|请|帮我|麻烦)+", "", qual.strip())
+            qual = re.sub(r"(?:的|那|块|里|面|这一|那个|个)+$", "", qual.strip())
+            qual = qual.strip("，,。 、和与再都也")
+            return slot, qual[:16]
+    return None
+
+
+def apply_retract(draft: dict, slot: str, qualifier: str = "") -> tuple[dict, int]:
+    """按「哪一格 + 限定词」撤掉对应条目，回 ``(新草稿, 撤掉的条数)``。
+
+    纯函数、不调模型：撤什么完全由眼前那份配置决定，撤完剩下的照原样带回去。
+    限定词比对走的是**归一后的写法包含**（「门口」能命中「店门口」「门口区域」那种块名），
+    命中不了就当没撤 —— 宁可不撤也不能撤错，撤错了客户看到的是配置凭空少一项。
+    """
+    d = dict(draft or {})
+    qual = str(qualifier or "").strip()
+    removed = 0
+
+    def _keeps(item: dict | str) -> bool:
+        """这一条要不要留着：没限定词就都撤，有就只撤名字/块里点到的那些。"""
+        if not qual:
+            return False
+        label = str(item.get("label") if isinstance(item, dict) else item or "")
+        regs = "、".join(str(x) for x in ((item.get("regions") or []) if isinstance(item, dict) else []))
+        return qual not in (label + regs) and (label + regs) not in qual
+
+    if slot in ("勿扰", "关注"):
+        key = "mute_events" if slot == "勿扰" else "focus_events"
+        keep = [it for it in (d.get(key) or []) if _keeps(it)]
+        removed = len(d.get(key) or []) - len(keep)
+        d[key] = keep
+    elif slot == "时间段":
+        removed = 1 if d.get("time_range") else 0
+        d["time_range"] = None
+    elif slot == "生效日":
+        removed = len(d.get("days") or []) and 1 or 0
+        d["days"] = []
+    elif slot == "检测区域":
+        removed = (1 if d.get("region") else 0) + len(d.get("regions") or [])
+        d["region"] = None
+        d["regions"] = []
+    return d, removed
 
 
 def signals(ext: dict | None) -> dict:

@@ -125,6 +125,14 @@ async def understand(ctx: dict) -> StepResult:
         out = _capability_answer(ctx, lang, text)
         if out is not None:
             return out
+    dist = core.distance_said(text)
+    if dist:
+        # 绝对距离那一刀也走在抽取之前：抽取会把「离货架两米内」起成「货架两米内人员出现」
+        # 这种标签，标签一旦成形，后面每一刀都照它走，再没人知道原始那句要的是米数。
+        # 12-07 DEV 测试记录里「绝对距离/深度标定」4/4 全失败，失败点正是这个（当时能设进去）。
+        return StepResult.fail(
+            f"{ec.NOT_SUPPORTED}: {core.ui_text('distance_unsupported', lang, said=dist)}",
+            valuetype="json", data=billed({}))
     # 确认屏上说的「修改」句子会带着上一份草稿重跑这一步（路由在 ``api/intent.py``）。
     # 没有这一格就是新会话，草稿从默认值起；seed 先过一遍 merge_draft，顺手把老库里
     # 的 "8:00" 补成 "08:00"（:func:`common.alarm_core.norm_tr`），改完存回去的是规整那份。

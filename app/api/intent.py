@@ -353,9 +353,37 @@ async def _reset_screen(sess, start: float, lang: str, also_cancel: str = "") ->
     return await _ok(payload, lang)
 
 
+async def _retract_screen(sid: str, base: dict, slot: str, qual: str,
+                          start: float, lang: str) -> dict:
+    """「取消门口的勿扰」那一屏：按眼前这份配置撤掉对应那一格，一步模型都不打。
+
+    12-07 DEV 测试记录里这一类回的是「还没听出你要盯哪一类事件」+ 一排事件候选 ——
+    把撤销当成了新增。撤什么完全由 ``base``（界面带过来的 current，或会话里那份草稿）决定，
+    撤不动时如实说「现在没有这一项」而不是硬撤，也不去动别的东西。
+    撤完给的是 ``pending_confirm``：规则存在宏视侧，客户点确认才落库（与整轮同一口径），
+    所以这里只回草稿与那句说明，不建任务。
+    """
+    new, removed = core.apply_retract(base, slot, qual)
+    what = f"{qual}的{slot}" if qual else slot
+    reply_cn = core.ui_text("retract_done" if removed else "retract_nothing", "cn", what=what)
+    payload = {
+        "session_id": sid, "task_id": None,
+        "elapsed_ms": int((time.time() - start) * 1000),
+        "status": "pending_confirm" if removed else "clarify",
+        "reply": reply_cn,
+        "config": core.outward_config(new),
+        "clarify": None,
+        "confirm_text": core.confirm_text(new, "cn") if removed else None,
+        "lang": lang or "cn",
+    }
+    _disps(payload, lang,
+           reply=core.ui_text("retract_done" if removed else "retract_nothing", lang, what=what),
+           confirm_text=core.confirm_text(new, lang) if removed else None)
+    return await _ok(payload, lang)
+
+
 @router.post("/api/ai/intent", dependencies=[Depends(require_feature("sim"))])
-async def ai_intent(request: Request, req: IntentRequest) -> dict:
-    # 先问额度：这一条被打掉时连任务都没登记，也就没有「跑了一半才发现没额度」那种半成品。
+async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问额度：这一条被打掉时连任务都没登记，也就没有「跑了一半才发现没额度」那种半成品。
     blocked = rate.guard(request, "config", {"lang": req.lang, "message": req.message})
     if blocked is not None:
         return blocked
@@ -380,6 +408,15 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:
     if req.action == "reset" or core.reset_requested(None, req.message):
         # 中文线索命中就走这一条零调用路径；外语句子没有线索，等模型那一格判完再说
         return await _reset_screen(sess, start, lang)
+
+    retracted = core.retract_slot(req.message)
+    if retracted is not None:
+        # 「取消门口的勿扰」这一类零调用：撤什么由眼前那份配置决定，不需要模型猜
+        slot, qual = retracted
+        base = (req.current.model_dump() if req.current is not None
+                else await _pending_draft(sess) if sess is not None
+                else core.draft_default())
+        return await _retract_screen(sid, base, slot, qual, start, lang)
 
     is_confirm = req.action == "confirm" or core.is_confirm_word(req.message)
     decision = req.message if resume else None

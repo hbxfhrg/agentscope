@@ -93,6 +93,15 @@ class RetractionRulerTest(unittest.TestCase):
 
         d3, n3 = core.apply_retract(CUR, "时间段", "")
         self.assertIsNone(d3["time_range"])
+        self.assertEqual(core.windows_of(d3), [], "读回来还必须有窗：windows_of 会退回单数那格")
+        self.assertEqual((n3, core.windows_of(d3)), (1, []))
+        # 只存在 ``time_range`` 的老配置（12-07 之前入库的那些）也要撤得掉，且不多出一键
+        legacy = {"focus_events": [], "mute_events": [],
+                  "time_range": {"start": "22:00", "end": "08:00"}}
+        d7, n7 = core.apply_retract(legacy, "时间段", "")
+        self.assertEqual((n7, core.windows_of(d7)), (1, []), legacy)
+        self.assertNotIn("time_range", core.apply_retract({"focus_events": []}, "时间段", "")[0],
+                         "原本没这一格的草稿不该被这一撤多出一键")
         d4, n4 = core.apply_retract(CUR, "生效日", "")
         self.assertEqual((n4, d4["days"]), (1, []))
         d5, n5 = core.apply_retract(CUR, "检测区域", "")

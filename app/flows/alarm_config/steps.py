@@ -175,6 +175,9 @@ async def understand(ctx: dict) -> StepResult:
     seed = ctx.get("draft")
     base = core.merge_draft(core.draft_default(),
                             seed if isinstance(seed, dict) else {})
+    # 合并前先抄一份名单：``merge_draft`` 就地改 ``base``，事后再看就是同一份草稿（added 会算空）
+    base_labels = core.rule_labels(base.get("focus_events")) \
+        + core.rule_labels(base.get("mute_events"))
     usage: dict = {}
     try:
         ext = await core.extract_intent(text, draft=base,
@@ -287,6 +290,10 @@ async def understand(ctx: dict) -> StepResult:
         draft = guided
         guided_from = (draft.get("approximate") or [""])[0]
     return StepResult.success({"draft": draft, "summary": ext.get("summary", ""),
+                               # 这一句新带进来的那几个写法：回答数量那一问时要摘的就是它们
+                               # （模型洗干净标签之后，光看写法认不出"这句没给准数"，判据见
+                               #  :func:`common.alarm_core.drop_vague_counts`）
+                               "added": core.labels_added(base_labels, draft),
                                # 「这句是按姿态推断的」那一类，模型同时给的可设写法也要带下去：
                                # 确认屏要把它们做成可点选项（12-07 他拍的「建议 + 点选」）。
                                # 存的是模型那两份原文，出口那一条路（判不支持）读的是同一份，
@@ -345,8 +352,11 @@ async def clarify_scope(ctx: dict) -> StepResult:
     usage: dict = {}
     if kind == core.ASK_COUNT:
         # 回答这一问时先把没准数那几条摘掉：并集会把「3-5 个人」和「至少 5 个人」存成
-        # 两条规则，而客户改的是同一件事（判据与摘错的风险见 core.drop_vague_counts）
-        draft = core.drop_vague_counts(draft)
+        # 两条规则，而客户改的是同一件事（判据与摘错的风险见 core.drop_vague_counts）。
+        # 「这句带来的那几个写法」也一并摘：模型会把「人多」洗成「人员出现」，那种标签
+        # 自己不像模糊量，只按标签判就摘不掉，答完数量留下两条 —— 后者一有人就报（12-07 真链路）。
+        draft = core.drop_vague_counts(draft, ctx["understand"].get("added") or [],
+                                       str(ctx.get("text") or ""))
     picked = core.apply_choice(kind, answer, draft) if kind else None
     if picked is not None:
         return StepResult.success({"draft": picked, "asked": kind, "via": "choice",
@@ -370,7 +380,15 @@ async def clarify_scope(ctx: dict) -> StepResult:
     if ext.get("region") and not core.region_is_the_users_own_words(
             ext["region"], answer, draft.get("regions")):
         ext = {**ext, "region": None}
-    merged = core.merge_draft(_keep_spoken_region(ext, answer, draft), draft)
+    merged_src = _keep_spoken_region(ext, answer, draft)
+    # 这一句里出现的写法（合并之前看，合并之后新旧两份已经并成一串分不出了）
+    merged_fresh = (core.rule_labels(merged_src.get("focus_events"))
+                    + core.rule_labels(merged_src.get("mute_events")))
+    merged = core.merge_draft(merged_src, draft)
+    # 并完之后还有一道：模型自己同时回了「超过五人出现」和「多人出现」，草稿摘干净了
+    # 也会在合并这一环重新留双（12-07 真链路）。不限 kinds：那句被**区域/时段**那一问
+    # 顶掉时同样会留双（:8017 实测第 2 轮就是这种），而客户刚给的准数在哪一问里都优先。
+    merged = core.drop_shadowed_vague(merged, merged_fresh)
     if kind == core.ASK_EVENTS and not merged["focus_events"] \
             and not merged["mute_events"] and not merged["mute_abstract"]:
         # 追问都答了还是落不到任何事件上 —— 这才回那句「挑一个再说一句」（带上事件清单），
@@ -485,11 +503,31 @@ async def clarify_time(ctx: dict) -> StepResult:
     # 同一件事两种说法（12-07 台上照出来的：「把时间段改成全天」那一屏就是这么混的）。
     # 抽取器的 Schema 只给一段，所以这里是一段；客户一句里说了几段的形状走 understand 那一步。
     one = core.norm_window(tr)
+    osaid = side = ""
+    if not one:
+        # 「晚上10点以后」这种只说一端的回答，模型按 TIME_SYSTEM 的硬要求不补另一端
+        # （不许它替客户猜），于是这一格历来抽成 null → 兜全天、还挂一句「未能识别」。
+        # 另一端是当天边界，算术不是猜，所以由程序接住并把这一跳说破。
+        one, osaid, side = core.onesided_window(answer)
     wins = [one] if one else core.windows_of(draft)
+    # 时段这一问里客户常常顺手把「哪几天」也说了（12-07 宏视 TC-CORP-046 答的就是整句原话
+    # 「全画面周末有人就提醒，确认保存」）。这一格以前没人接，钟点抽不出来就挂那句
+    # 「未能识别时间段」—— 可他明明说了周末，读起来等于没听见。所以这句里的星期先接住，
+    # 接住了就不说"没识别"，说真的那半：日子有了、钟点没给。
+    said_days = core.days_from_text(answer)
+    if said_days:
+        draft = dict(draft, days=said_days)
     if not one:
         missing = not wins
-        note = core.ui_text("time_unrecognized", lang) if missing else ""
-        note_cn = core.ui_text("time_unrecognized", "cn") if missing else ""
+        if missing and said_days:
+            note = core.ui_text("time_cycle_only", lang, days=core.days_text(said_days, lang))
+            note_cn = core.ui_text("time_cycle_only", "cn", days=core.days_text(said_days, "cn"))
+        elif missing:
+            note = core.ui_text("time_unrecognized", lang)
+            note_cn = core.ui_text("time_unrecognized", "cn")
+    elif osaid:
+        note = core.onesided_note(osaid, one, side, lang)
+        note_cn = core.onesided_note(osaid, one, side, "cn")
     # 客户已经答过这一问，不管抽出来的是窗还是「没抽出来」，都记成说过 ——
     # 否则下一句改成别的，时段那一问会再来一遍（他答过一次就是答案）
     draft = dict(draft, time_ranges=wins, time_said=True)

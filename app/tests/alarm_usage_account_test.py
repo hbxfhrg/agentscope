@@ -146,7 +146,8 @@ class ConfigFlowUsageTest(_AlarmBase, _ChatBilling):
         u = (await task_repo.step_full(second["task_id"],
                                        "clarify_time"))["data"]["usage"]
         self.assertEqual(u, {"calls": 0}, u)
-        self.assertEqual(second["config"]["time_range"]["start"], "22:00")
+        wins = second["config"]["time_ranges"]
+        self.assertEqual([(w["start"], w["end"]) for w in wins], [("22:00", "08:00")], wins)
 
     async def test_the_clarify_answer_is_billed_separately(self) -> None:
         """追问那一句另打模型，另开一格账 —— 不与 understand 合账。

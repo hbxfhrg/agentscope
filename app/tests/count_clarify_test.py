@@ -55,6 +55,81 @@ class CountQuestionUnitTest(unittest.TestCase):
             {"focus_events": ["人群聚集"], "mute_events": [], "region": None, "regions": []},
             "人群聚集超过5个就提醒"), "")
 
+    def test_the_subject_first_wording_asks_too(self) -> None:
+        """「人多」这一族：主语在前、「多」在后，和「很多人」词序相反（12-07 宏视 DEV 复验）。
+
+        客户报的那句是「会议室里人多的时候通知我」——旧尺子四支全部要"模糊词在前"，
+        于是这一族收下成「多人出现」却一句没问，实际生效的是设置中心那格 ``ALARM_CROWD_MIN``
+        默认 3。客户配的是"人多"，响不响由我方一个他没见过的数决定。
+        """
+        draft = {"focus_events": ["多人出现"], "mute_events": [],
+                 "region": None, "regions": []}
+        for text in ["会议室里人多的时候通知我", "路上车多的时候通知我",
+                     "院子里的猫狗太多了通知我", "店里人很多的时候提醒我",
+                     "门口人挤人的时候通知我", "客人多的时候提醒我",
+                     "鱼塘里鱼太多就通知我", "会议室人特别多"]:
+            with self.subTest(text=text):
+                self.assertEqual(core.ambiguity_kind(draft, text), core.ASK_COUNT)
+
+    def test_the_word_duo_about_time_or_units_does_not_ask(self) -> None:
+        """「多」不只出现在人数上：时长、量词、疑问、上限四种都不能拉去问「按几个算」。
+
+        这四条都在 12-07 那份 263 行语料里（``want=reject``/``want=pass``），
+        放宽成"句中有「多」"就会把它们连同「人不多」一起问一遍。
+        """
+        draft = {"focus_events": ["车辆出现"], "mute_events": [],
+                 "region": None, "regions": []}
+        for text in ["有辆车在我店门口停了半个多小时", "有人在装卸区站了二十多分钟",
+                     "帮我数一下田里有多少只羊", "门口放了多个包裹",
+                     "停车场里同时有多辆车和人", "最多3个人在门口就提醒",
+                     "人不多就提醒我"]:
+            with self.subTest(text=text):
+                self.assertFalse(core.is_vague_count(text), text)
+        # 标签那一头「多人」要问，但「多辆车」这种带量词的写法不问
+        self.assertTrue(core.is_vague_count("多人出现"))
+        self.assertFalse(core.is_vague_count("多辆车出现"))
+
+    def test_the_question_names_what_the_user_counts(self) -> None:
+        """问句里那个名词跟着客户说的对象走（12-07 宏视 DEV 复验：车那句被说成了人）。
+
+        中文那一支要**逐字**保住「人数 / 按几个算」那一份：整屏文案基线与上面那条测线
+        钉的就是它，只有车/动物/物件那几支才换新说法。
+        """
+        people = core.ask_question(core.ASK_COUNT, "", None, "会议室里人多的时候通知我")
+        self.assertIn("这句的人数还没给准数。按几个算？", people, people)
+        car = core.ask_question(core.ASK_COUNT, "", None, "路上车多的时候通知我")
+        self.assertIn("这句的车辆数还没给准数。按几辆算？", car, car)
+        self.assertNotIn("人数", car, "客户说的是车，问句不能说他的人数")
+        pets = core.ask_question(core.ASK_COUNT, "", None, "院子里的猫狗太多了通知我")
+        self.assertIn("按几只算", pets, pets)
+        # 一句里同时数两样：退回中性那份，不挑一个猜
+        both = core.ask_question(core.ASK_COUNT, "", None, "门口人多再看看有没有车")
+        self.assertIn("这句的数量还没给准数。按几个算？", both, both)
+        # 候选那句的量词与问句同源（点下去回传的就是这句整话）
+        self.assertEqual(core.count_options("门口3到5辆车"), ["至少 3 辆", "至少 5 辆"])
+        self.assertEqual(core.count_options("门口3到5个人"), ["至少 3 个", "至少 5 个"])
+
+    def test_the_scrubbed_label_is_dropped_on_answer(self) -> None:
+        """模型早把「人多」洗成「人员出现」时，答完数量不能同时留两条（12-07 真链路照出的）。
+
+        摘的依据是「这句新带进来的那几个写法」（``added``）而不是标签长得像不像模糊量；
+        客户上一句立的规则（不在这句里）和已经带数字的写法都不碰。
+        """
+        draft = {"focus_events": [{"label": "人员出现"}, "包裹送达出现", "超过三人员出现"],
+                 "mute_events": []}
+        out = core.drop_vague_counts(draft, ["人员出现"], "会议室里人多的时候通知我")
+        self.assertEqual(core.rule_labels(out["focus_events"]),
+                         ["包裹送达出现", "超过三人员出现"], out)
+        # 主语对不上的不摘：这句数的是车，上一句那条「人员出现」是客户另一件事
+        out2 = core.drop_vague_counts({"focus_events": ["车辆出现", "人员出现"],
+                                       "mute_events": []},
+                                      ["车辆出现", "人员出现"], "路上车多的时候通知我")
+        self.assertEqual(core.rule_labels(out2["focus_events"]), ["人员出现"], out2)
+        # 没给 added 时行为与以前一致：只摘自己就像模糊量的那几条
+        out3 = core.drop_vague_counts({"focus_events": ["人员出现", "3-5个人"],
+                                       "mute_events": []})
+        self.assertEqual(core.rule_labels(out3["focus_events"]), ["人员出现"], out3)
+
     def test_options_come_from_the_numbers_the_user_said(self) -> None:
         """12-07 他拍：**没有默认的 3/5/10**，候选从这句里出现的数字推。
 
@@ -63,6 +138,10 @@ class CountQuestionUnitTest(unittest.TestCase):
         """
         self.assertEqual(core.count_options("门口3到5个人就提醒我"), ["至少 3 个", "至少 5 个"])
         self.assertEqual(core.count_options("五六个人聚集"), ["至少 5 个", "至少 6 个"])
+        # 「十二到十五」是整数区间，不是两个连写的数字 —— 拆成「十」「五」会多出一个 5
+        # （12-07 撞的那次同名表覆盖也是在这一族上照出来的：汉字钟点解析整个坏掉）
+        self.assertEqual(core.count_options("十二到十五个人"), ["至少 12 个", "至少 15 个"])
+        self.assertEqual(core.count_options("十个人"), [], "给了准数就不问，也不摆候选")
         self.assertEqual(core.count_options("几个人聚集就提醒"), [])
         # 时段那种区间不是数量（判据两头都要紧贴量词，这里两处必须一致）
         self.assertEqual(core.count_options("晚上10点到早上8点有人进店"), [])
@@ -76,6 +155,51 @@ class CountQuestionUnitTest(unittest.TestCase):
         self.assertEqual(core.apply_choice(core.ASK_COUNT, "至少 5 个",
                                            {"focus_events": ["3-5个人"], "mute_events": []}),
                          None, "点选不本地落阈值：猜错一次就是客户配了 3 却按 5 判")
+
+    def test_a_numbered_rule_shadows_the_vague_one_of_the_same_subject(self) -> None:
+        """模型自己同时回「超过五人出现」+「多人出现」时，带准数那条优先（12-07 真链路第三种留双）。
+
+        判据是形状（同一数对象 + 一条带数字一条不带），所以：对象不同不摘、
+        两条都没数字不摘（那是客户真的立了两条）、静音那条不被关注那条顶掉。
+        """
+        same = core.drop_shadowed_vague({"focus_events": ["超过五人出现", "多人出现", "车辆出现"],
+                                         "mute_events": []})
+        self.assertEqual(core.rule_labels(same["focus_events"]),
+                         ["超过五人出现", "车辆出现"], same)
+        other = core.drop_shadowed_vague({"focus_events": ["超过五辆车出现", "多人出现"],
+                                          "mute_events": []})
+        self.assertEqual(core.rule_labels(other["focus_events"]),
+                         ["超过五辆车出现", "多人出现"], "数的是车，不能顶掉客户关于人的那条")
+        both_vague = core.drop_shadowed_vague({"focus_events": ["多人出现", "人群聚集"],
+                                               "mute_events": []})
+        self.assertEqual(core.rule_labels(both_vague["focus_events"]),
+                         ["多人出现", "人群聚集"], "两条都没准数就都留着，摘哪条都是猜")
+        cross = core.drop_shadowed_vague({"focus_events": ["超过 5 人出现"],
+                                          "mute_events": ["多人出现"]})
+        self.assertEqual(core.rule_labels(cross["mute_events"]), ["多人出现"],
+                         "客户明确静音了「人多」，跟关注那条带数字的不是同一件事")
+        # 对象写法（带 regions 的那一种）也要能摘，否则按检测区域绑定的规则永远留双
+        dicts = core.drop_shadowed_vague({"focus_events": [
+            {"label": "超过五人出现", "regions": ["门口"]}, "多人出现"], "mute_events": []})
+        self.assertEqual(core.rule_labels(dicts["focus_events"]), ["超过五人出现"], dicts)
+
+    def test_a_numbered_rule_from_an_earlier_turn_does_not_shadow_this_sentence(self) -> None:
+        """带准数那条若是上一轮立的，就不能顶掉客户这一句新说的「多人」。
+
+        ``merge_draft`` 原地并，旧规则和本轮抽取混在一串里分不出新旧，所以判据要看
+        「这句话里出现过哪些写法」：客户先存了「超过五人出现」，今天补一句「人多的时候也提醒」，
+        新加那条不能被旧规则吃掉。
+        """
+        merged = {"focus_events": ["超过五人出现", "多人出现"], "mute_events": []}
+        self.assertEqual(core.rule_labels(core.drop_shadowed_vague(merged, ["多人出现"])["focus_events"]),
+                         ["超过五人出现", "多人出现"], "本轮只说了「多人」，旧那条不该顶掉它")
+        self.assertEqual(core.rule_labels(core.drop_shadowed_vague(merged, [])["focus_events"]),
+                         ["超过五人出现", "多人出现"], "本轮一个写法都没出，一条都不该摘")
+        self.assertEqual(core.rule_labels(
+            core.drop_shadowed_vague(merged, ["超过五人出现", "多人出现"])["focus_events"]),
+            ["超过五人出现"], "本轮确实同时说了两条才回到「带准数的优先」")
+        self.assertEqual(core.rule_labels(core.drop_shadowed_vague(merged)["focus_events"]),
+                         ["超过五人出现"], "不传这一参（形状审计）仍是原来的合并语义")
 
     def test_drop_vague_counts_keeps_the_others(self) -> None:
         d = core.drop_vague_counts({"focus_events": ["3-5个人", "人员出现"],
@@ -119,6 +243,28 @@ class CountClarifyApiTest(_AlarmBase):
         self.assertNotIn("3-5个人", labels, f"旧的区间写法没摘掉：{labels}")
         self.assertTrue(any("5" in str(x) for x in labels), f"新阈值没落下来：{labels}")
 
+    async def test_a_scrubbed_label_is_replaced_after_the_answer(self) -> None:
+        """模型把「人多」洗成「人员出现」后，答完数量不能同时留两条（12-07 真链路照出的）。
+
+        留着的那条「人员出现」一有人就报，而客户配的是"人多" —— 这一条不是文案问题。
+        第二轮的写法照真链路那次回的样子给：模型同时回了带准数的和「多人出现」，
+        所以合并之后还要过一道 :func:`drop_shadowed_vague`，否则留双在合并那一环重新长回来。
+        """
+        self.script_chat(_intent_json(focus_events=["人员出现"], mute_events=[],
+                                      time_range={"start": "22:00", "end": "08:00"}),
+                         _intent_json(focus_events=["超过五个人出现", "多人出现"], mute_events=[],
+                                      time_range={"start": "22:00", "end": "08:00"}))
+        sid = "sess-cnt-4"
+        first = await self._ask("会议室里人多的时候通知我", sid)
+        self.assertEqual(first.get("status"), "clarify", first)
+        self.assertIn("按几个算", str(first.get("reply") or ""), first)
+        second = await self._ask("超过5个", sid)
+        labels = [i.get("label") if isinstance(i, dict) else i
+                  for i in (second.get("config") or {}).get("focus_events") or []]
+        self.assertNotIn("人员出现", labels, f"被洗干净的那条没摘掉：{labels}")
+        self.assertNotIn("多人出现", labels, f"同一件事的模糊那条还留着：{labels}")
+        self.assertIn("超过五个人出现", labels, f"回答的阈值没落下来：{labels}")
+
     async def test_a_concrete_threshold_is_not_asked_about(self) -> None:
         self.script_chat(_intent_json(focus_events=["超过 5 个人"], mute_events=[],
                                       time_range={"start": "22:00", "end": "08:00"}))
@@ -148,6 +294,78 @@ class CountClarifyApiTest(_AlarmBase):
             await settings.set_many({"ALARM_COUNT_OPTIONS": ""})
         self.assertEqual(core.count_options("门口3到5个人"), ["至少 3 个", "至少 5 个"],
                          "删掉覆盖行之后要回到「按原话推」，不是回到一串固定数")
+
+
+    def test_the_confirm_screen_says_what_the_effective_threshold_is(self) -> None:
+        """追问被别的一问顶掉时，确认屏要把「这条实际按几个人算」说出来（12-07 宏视 DEV 的根问题）。
+
+        客户说「人多」，响不响由设置中心那格 ``ALARM_CROWD_MIN`` 决定 —— 那个数他从没见过。
+        写法已带准数时一个字不加，否则整屏文案基线会跟着漂。
+        """
+        vague = {"focus_events": ["多人出现"], "mute_events": [], "region": None, "regions": []}
+        note = core.count_default_note(vague)
+        self.assertIn("多人出现", note, note)
+        self.assertIn(str(core.crowd_min()), note, f"要说的是真生效的那个数：{note}")
+        self.assertIn("直接说一句", note, note)
+        # 带准数的写法不加这句：确认屏的基线不能因为这一刀变长
+        self.assertEqual(core.count_default_note(
+            {"focus_events": ["超过五人出现"], "mute_events": [], "region": None,
+             "regions": []}), "")
+        self.assertIn(core.count_default_note(vague), core.confirm_text(vague))
+        # 英文屏要英文那句，不能把中文括弧贴到 en 屏上
+        en = core.count_default_note(vague, "en")
+        self.assertIn("has no number", en, en)
+        self.assertNotIn("按", en, en)
+
+    def test_a_non_people_label_is_not_given_a_threshold_we_do_not_apply(self) -> None:
+        """``ALARM_CROWD_MIN`` 只管人群那一条判据，车/动物没有这一格 → 不许说「按 N 辆算」。
+
+        说了就是把我方没实现的闸门写成对客事实（12-07 对上一屏逐格核字段时照出来的）。
+        """
+        carts = {"focus_events": ["车辆多"], "mute_events": [], "region": None, "regions": []}
+        note = core.count_default_note(carts)
+        self.assertIn("车辆多", note, note)
+        self.assertNotIn(str(core.crowd_min()), note, f"车没有生效阈值，别报那个数：{note}")
+        self.assertNotIn("人及以上", note, note)
+        self.assertIn("画面", note, "要说清这条实际怎么判")
+        self.assertIn("直接说一句", note, "给的出路要和其他那条一致")
+        en = core.count_default_note(carts, "en")
+        self.assertIn("from the picture", en, en)
+        self.assertNotIn("人及以上", en, en)
+        # 一句里同时有人的和车的：两条各说各的，人的那条仍带真生效的数
+        both = {"focus_events": ["多人出现", "车辆多"], "mute_events": [],
+                "region": None, "regions": []}
+        n2 = core.count_default_note(both)
+        self.assertIn(f"按 {core.crowd_min()} 人及以上算", n2, n2)
+        self.assertIn("车辆多", n2)
+        self.assertIn("画面", n2, n2)
+        # 动物那一族同样不安数字
+        pets = core.count_default_note({"focus_events": ["猫狗太多"], "mute_events": [],
+                                        "region": None, "regions": []})
+        self.assertIn("几只算多", pets, pets)
+        self.assertNotIn(str(core.crowd_min()), pets, pets)
+
+
+class CountQuestionOffApiTest(_AlarmBase):
+    async def test_a_displaced_count_question_still_reaches_the_client(self) -> None:
+        """一次运行只问一个歧义（11-26 定的），所以区域那一问顶掉数量问时，确认屏必须补那格事实。"""
+        self.script_chat(_intent_json(focus_events=["多人出现"], mute_events=[],
+                                      region="会议室",
+                                      time_range={"start": "22:00", "end": "08:00"}))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "会议室里人多的时候通知我", "wait_secs": 60,
+            "session_id": "sess-cnt-5"}))
+        self.assertEqual(d.get("status"), "clarify", d)
+        self.assertNotIn("按几个算", str(d.get("reply") or ""),
+                         f"这一轮问的是区域，数量那一问被顶掉了才对：{d}")
+        # 回答区域之后走到确认屏，那一句「按 N 人及以上算」要在屏上
+        d2 = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "门口", "wait_secs": 60, "session_id": "sess-cnt-5"}))
+        self.assertIn(str(core.crowd_min()), str(d2.get("reply") or ""),
+                      f"确认屏没说出实际生效的阈值：{d2}")
+        labels = [i.get("label") if isinstance(i, dict) else i
+                  for i in (d2.get("config") or {}).get("focus_events") or []]
+        self.assertIn("多人出现", labels, f"被顶掉那一问不该顺手把客户的规则删了：{labels}")
 
 
 if __name__ == "__main__":

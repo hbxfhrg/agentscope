@@ -518,6 +518,21 @@ UI_TEXTS = {
         "zh": "未能识别时间段，已默认全天",
         "en": "No time window was recognised, so alerts run all day.",
     },
+    # 12-07 宏视 TC-CORP-046：客户在时段那一问里答的是**哪几天**（「全画面周末有人就提醒，
+    # 确认保存」），钟点那一格抽不出来 —— 挂上面那句「未能识别」就把已经落好的周末说成没听见。
+    # 这一句只说真的那半：日子接住了，没给的是钟点。
+    "time_cycle_only": {
+        "zh": "已按你说的日子设置（{days}），没提每天几点到几点，钟点按全天",
+        "en": "Set for the days you named ({days}); no hours were given, so it runs all day "
+              "on those days",
+    },
+    # 客户只说了一端的钟点（「晚上10点以后」）：模型按提示词的硬要求不补另一端，
+    # 另一端由程序按当天边界定 —— 我方定的那一端必须说破，和代称默认值同一口径。
+    "time_onesided": {
+        "zh": "按「{word}」设成 {window}（你只说了{side}，另一端按当天边界）",
+        "en": "\"{word}\" set as {window} (only {side} was given; the other end falls back "
+              "to the day boundary)",
+    },
     "ask_confirm": {
         "zh": "请确认是否保存该告警配置？（看板点确认保存 / 驳回取消）",
         "en": "Confirm saving this alert rule? (Approve to save, or reject to cancel.)",
@@ -655,17 +670,21 @@ UI_TEXTS = {
     # 那句手工输入的说法必须在问话里出现：只有候选按钮的话，客户心里的数是 8 就没法说，
     # 而这一问的点选与打字走的是同一条路（回传的都是整句，交模型落阈值）。
     "ask_count": {
-        "zh": "这句的人数还没给准数。按几个算？可以点下面一个，"
-              "也可以直接回一句，比如「超过 8 个就提醒」。",
-        "en": "The number of people in this rule isn't set yet. How many count as a trigger? "
+        # {what}/{unit} 由 :func:`count_subject` 从客户这句里数的那个对象推（判据在那一格的注释）：
+        # 「路上车多的时候通知我」问成「这句的人数还没给准数」，客户读到的是两句不相干的话。
+        # 人那一支必须逐字等于改动前那份 —— 钉这条问句的测线与整屏文案基线读的都是它。
+        "zh": "这句的{what}还没给准数。按几{unit}算？可以点下面一个，"
+              "也可以直接回一句，比如「超过 8 {unit}就提醒」。",
+        "en": "The count in this rule isn't set yet. How many should trigger it? "
               "Pick one below, or say it in one sentence, e.g. \"alert me when more than 8\".",
     },
     # 客户这句里一个数字都没有（「几个人聚集」）：没有候选可摆，问句就不能再说"可以点下面一个"。
     # 「直接回一句」这条说法两版共用 —— 手工输入那条路不能因为有没有候选而换个词，
     # 否则钉"问句必须给手工输入"的测线只管得住一版。
     "ask_count_manual": {
-        "zh": "这句的人数还没给准数。按几个算？直接回一句就行，比如「超过 5 个就提醒」。",
-        "en": "The number of people in this rule isn't set yet. How many count as a trigger? "
+        "zh": "这句的{what}还没给准数。按几{unit}算？直接回一句就行，"
+              "比如「超过 5 {unit}就提醒」。",
+        "en": "The count in this rule isn't set yet. How many should trigger it? "
               "Just say it in one sentence, e.g. \"alert me when more than 5\".",
     },
     # 撤销某一格（12-07 DEV 测试记录：「取消门口的勿扰」被回成「还没听出你要盯哪一类事件」）。
@@ -1806,7 +1825,11 @@ def weekday_of(dt: datetime) -> str:
     return WEEK_DAYS[dt.weekday()]
 
 #: 句子里有没有真写过钟点：有就绝不套代称默认值（起点终点由用户说了算）。
-_CLOCK_RE = re.compile(r"\d{1,2}\s*[点时]|[0-2]?\d:[0-5]\d")
+#: 中文数字那一支是 12-07 补的：宏视 DEV 那句「只在周末的晚上十点以后有人通知我」里
+#: 「十点」写成汉字，只认阿拉伯数字的尺子量不到，于是「晚上」那张默认表把客户说的
+#: 22:00 起盖成了 18:00~22:00 —— 提前两小时开始打扰他。误判的方向是安全的：
+#: 多认一次钟点只是**不替客户填**默认值（顶多多问一句时段），不会填出一个错的窗。
+_CLOCK_RE = re.compile(r"\d{1,2}\s*[点时]|[0-2]?\d:[0-5]\d|[一二两三四五六七八九十]{1,3}\s*点")
 
 
 #: 代称后面紧跟着这些线索，说明这个代称是**被排除**的那一段，不是要盯的那一段。
@@ -2045,6 +2068,99 @@ def alias_tr(text: str) -> tuple[dict | None, str, str]:
             return ({"start": item["start"], "end": item["end"]},
                     item["word"], item.get("note", ""))
     return None, "", ""
+
+
+#: 只说了一端的钟点：「晚上10点以后」「早上7点前」。``TIME_SYSTEM`` 明确要求模型
+#: **不许替客户补另一端**，所以这一格历来抽成 null → 流程兜成全天，客户那句等于白说。
+#: 补的那一端不是猜，是当天边界（00:00 / 23:59）—— 算术，所以归程序；
+#: 上下午定不出来（「10点以后」没写早上还是晚上）就整条不填，宁缺毋滥。
+#: 带排除线索的那句（「除了10点以后」）也不填：那一句要的是补集，归 :func:`negated_window` 管。
+_ONESIDED_RE = re.compile(
+    r"(?P<md>凌晨|半夜|深夜|夜里|晚间|早上|上午|中午|下午|傍晚|晚上)?"
+    r"\s*(?P<h>\d{1,2}|[十一两二三四五六七八九]{1,3})\s*[点时]"
+    r"\s*(?P<mi>半|\d{1,2}分|[一二两三四五六七八九十]{1,3}分)?"
+    r"\s*(?P<dir>以后|之后|以来|过后|起|开始|以前|之前|前)")
+
+#: 时段词 → 那一族里「几」和 24 小时制的换算关系（morning 原样、evening 加 12、12 点单独处理）
+_MERIDIEM = {"凌晨": "am", "半夜": "am", "深夜": "am", "夜里": "am", "早上": "am", "上午": "am",
+             "中午": "noon", "下午": "pm", "傍晚": "pm", "晚上": "pm", "晚间": "pm"}
+_CN_DIGITS = {"〇": 0, "一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5,
+              "六": 6, "七": 7, "八": 8, "九": 9}
+_EXCLUDE_CLUES = ("除了", "以外", "之外", "不要", "不需", "不必", "别", "不提醒", "不通知", "不报")
+
+
+def _cn_num(word: str) -> int | None:
+    """汉字数字 → 整数，认 0~99：``十``=10、``五十``=50、``三十五``=35。
+
+    钟点（1~23）和分钟（0~59）都从这一处出，数量候选（「五六个人」「十二到十五个人」）
+    也是 —— 以前这里是 1~12 一张小表、那边又另写一张，同名覆盖一次就把
+    「晚上十点以后」整族打回「没听懂」（12-07 全量照出来的）。
+    超出 0~99 或写法不对回 ``None``，不猜。
+    """
+    s = str(word or "").strip()
+    if s.isdigit():
+        return int(s)
+    if not s or any(c not in _CN_DIGITS and c != "十" for c in s):
+        return None
+    if "十" in s:
+        head, _, tail = s.partition("十")
+        tens = _CN_DIGITS.get(head, 1) if head else 1
+        ones = _CN_DIGITS.get(tail, 0) if tail else 0
+        return tens * 10 + ones
+    return _CN_DIGITS.get(s)
+
+
+def onesided_window(text: str) -> tuple[dict | None, str, str]:
+    """只说了起点的「X点以后」/ 只说终点的「X点前」→ ``(窗口, 说出的那段钟点, 哪一端)``。
+
+    定不出来一律 ``(None, "", "")``：没有时段词又写成 1~12 点（「10点以后」到底是上午还是晚上）、
+    12 点跟着「晚上」（那是当天 0 点还是 24 点说不清）、句子里带排除线索。
+    """
+    body = str(text or "")
+    if any(w in body for w in _EXCLUDE_CLUES):
+        return None, "", ""
+    m = _ONESIDED_RE.search(body)
+    if not m:
+        return None, "", ""
+    h = _cn_num(m.group("h"))
+    if h is None:
+        return None, "", ""
+    kind = _MERIDIEM.get(m.group("md") or "")
+    if kind == "am":
+        hour = 0 if h == 12 else (h if 1 <= h <= 11 else None)
+    elif kind == "noon":
+        hour = 13 if h == 1 else (12 if h in (11, 12) else None)
+    elif kind == "pm":
+        hour = h + 12 if 1 <= h <= 11 else None
+    else:
+        # 没写时段词：只有 24 小时制那种写法（13~23 点、0 点）才定得下来，
+        # 「10点以后」到底是上午还是晚上是我方在猜，不填
+        hour = h if 0 <= h <= 23 and (h >= 13 or h == 0) else None
+    if hour is None:
+        return None, "", ""
+    mi = str(m.group("mi") or "")
+    if mi == "半":
+        minute = 30
+    elif mi.endswith("分"):
+        minute = _cn_num(mi[:-1])
+        if minute is None or minute > 59:
+            return None, "", ""
+    else:
+        minute = 0
+    stamp = f"{hour:02d}:{minute:02d}"
+    word = " ".join(str(m.group(0) or "").split())
+    if m.group("dir") in ("以后", "之后", "以来", "过后", "起", "开始"):
+        return {"start": stamp, "end": "23:59"}, word, "起点"
+    return {"start": "00:00", "end": stamp}, word, "终点"
+
+
+def onesided_note(word: str, tr: dict, side: str, lang: str = "") -> str:
+    """补了当天边界之后要念的那一句：客户只说了一端，另一端是我方定的，必须说破。"""
+    code = lang_of(lang)
+    en = base_lang(code) == "en"
+    side_disp = ("the start" if side == "起点" else "the end") if en else side
+    return ui_text("time_onesided", code, word=word, side=side_disp,
+                   window=windows_text([tr], code))
 
 
 def negated_note(word: str, tr, lang: str = "") -> str:
@@ -2411,6 +2527,49 @@ def area_qualifier(draft: dict | None, lang: str = "") -> str:
     return ui_text("area_unbound_suffix", lang)
 
 
+def count_default_note(draft: dict, lang: str = "") -> str:
+    """确认屏上把「这条实际按几个人算」说出来；写法已带准数时回空串，文案一个字不变。
+
+    12-07 宏视 DEV 复验的根问题就在这格：客户说「会议室里人多的时候通知我」，那句追问
+    被区域那一问顶掉了（一次运行只问一个歧义是 11-26 定的），确认屏念的是「多人出现」，
+    而响不响由 ``ALARM_CROWD_MIN`` 那个他没见过的数决定。与其再动那一刀，不如把这格
+    事实摆在他点确认之前 —— 他照着说一句「超过 5 个」就能改（那条路 :func:`drop_vague_counts` 接着）。
+
+    「按 N 及以上算」只对**人**说：那个数进的是感知提示词里人群那一条判据
+    （``alarm_prompts`` 第 6 条的 ``{crowd_min}`` 槽位），车/动物/包裹没有对应的阈值格。
+    给「多辆车」也安一个数等于把我方并不存在的闸门讲成契约，所以那几类只说「由画面判」。
+    """
+    clash = [l for l in vague_count_labels(draft) if l]
+    if not clash:
+        return ""
+    en = base_lang(lang_of(lang)) == "en"
+    crowd = [l for l in clash if count_cats(l) == {"人"}]
+    other = [l for l in clash if l not in crowd]
+    parts: list[str] = []
+    if crowd:
+        n = crowd_min()
+        names = "、".join(crowd)
+        if en:
+            parts.append(f' Note: "{names}" has no number in your wording, so a group counts '
+                         f"from {n}; to change it, say it in one sentence, e.g. "
+                         f'"alert me when more than 5".')
+        else:
+            parts.append(f"（「{names}」这条原话没给准数，按 {n} 人及以上算 —— "
+                         f"要改就直接说一句，比如「超过 5 个就提醒」）")
+    if other:
+        unit = count_subject(" ".join(other))[1]
+        names = "、".join(other)
+        if en:
+            quoted = ", ".join(f'"{x}"' for x in other)
+            parts.append(f' Note: {quoted} has no number in your wording either, so the model '
+                         f'judges "how many" from the picture; to fix a number, say it in one '
+                         f"sentence.")
+        else:
+            parts.append(f"（「{names}」这条原话没给准数，几{unit}算多由画面判断 —— "
+                         f"要定准数就直接说一句）")
+    return "".join(parts)
+
+
 def confirm_text(draft: dict, lang: str = "") -> str:
     """确认那一屏的句子。
 
@@ -2421,7 +2580,7 @@ def confirm_text(draft: dict, lang: str = "") -> str:
     en = base_lang(lang_of(lang)) == "en"
     # 几个窗念成一句（「09:00~11:00、当天 22:00 至次日 08:00」），出处只有 windows_text
     t = windows_text(windows_of(draft), lang)
-    note = conflict_note(draft, lang)
+    note = conflict_note(draft, lang) + count_default_note(draft, lang)
     # 标点也跟着语言：全角冒号和顿号混进英文句子里，读起来就是机器拼的
     colon, sep = (": ", ", ") if en else ("：", "、")
     # rule_labels 在这一格不是可选的：规则可能是对象写法，直接 join 会 TypeError，
@@ -2846,6 +3005,12 @@ def apply_retract(draft: dict, slot: str, qualifier: str = "") -> tuple[dict, in
         # 「把时间段去掉」撤的是全部几段，不是只撤第一段 —— 客户说"去掉"时没打算留一段
         removed = len(windows_of(d))
         d["time_ranges"] = []
+        # 单数那格也要清：老报文和 12-07 之前的存量配置把窗存在 ``time_range``，
+        # 而 :func:`windows_of` 在 ``time_ranges`` 为空时会退回读它 —— 只清复数那格，
+        # 这一撤当场报「取消 1 项」，读回来还是原来那两段。只在原本就有这格时改它，
+        # 不给出口凭空多出一键。
+        if d.get("time_range") is not None:
+            d["time_range"] = None
         d["time_said"] = False
     elif slot == "生效日":
         removed = len(d.get("days") or []) and 1 or 0
@@ -3275,7 +3440,9 @@ def ask_question(kind: str, lang: str = "", draft: dict | None = None,
              "scenes": supported_scenes(),
              "places": place_words()}
     if kind == ASK_COUNT:
-        return ui_text("ask_count" if count_options(text) else "ask_count_manual", lang)
+        what, unit = count_subject(text, draft)
+        return ui_text("ask_count" if count_options(text, draft) else "ask_count_manual",
+                       lang, what=what, unit=unit)
     if kind == ASK_REGION_MULTI and draft is not None:
         # 「是哪一块」那一问里，{places} 必须是**撞上的那几块**：客户刚说过这个说法，
         # 再把整个清单重念一遍等于没听他说话（候选项那边已经是这个口径，问话不能是另一份）
@@ -3325,7 +3492,7 @@ def ask_options(kind: str, draft: dict, text: str = "") -> list[str]:
         # 没圈过块才摆清单里的位置词（那时它们才是认得出的地方）。
         return (boxes + [NO_REGION]) if boxes else (region_words(draft) + [NO_REGION])
     if kind == ASK_COUNT:
-        return count_options(text)
+        return count_options(text, draft)
     if kind == ASK_REGION_MULTI:
         # 撞了几块就把那几块摆出来，别把整个清单再念一遍 —— 客户刚才说的就是这些里的某一块
         hit: list[str] = []
@@ -4846,26 +5013,9 @@ _RANGE_UNIT_PAIR_RE = re.compile(
 
 #: 「五六个人」「三四辆车」那种两个中文数字连写、中间没有分隔符的
 _CN_RUN_RE = re.compile(r"[〇一二两三四五六七八九十]{2}")
-_CN_NUM = {"〇": 0, "一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5,
-           "六": 6, "七": 7, "八": 8, "九": 9}
-
-
-def cn_to_int(part) -> int | None:
-    """``3`` / ``五`` / ``十`` / ``十二`` / ``二十`` → 整数；不是数字回 ``None``。
-
-    只到 99：画面里数的是人、车、包裹，几百个的写法在语料里没出现过，
-    而"猜出一个客户没说的量级"比"这一条不摆候选"贵得多。
-    """
-    s = str(part or "").strip()
-    if s.isdigit():
-        return int(s)
-    if not s or any(c not in _CN_NUM and c != "十" for c in s):
-        return None
-    if "十" in s:
-        head, _, tail = s.partition("十")
-        tens = _CN_NUM.get(head, 1) if head else 1
-        return tens * 10 + (_CN_NUM.get(tail, 0) if tail else 0)
-    return _CN_NUM.get(s)
+# 汉字数字只有一把转换器：:func:`_cn_num`（钟点、分钟、数量候选都从它出）。
+# 这里以前另写了一张 _CN_COUNT + cn_to_int，同名覆盖一次就把「晚上十点以后」整族打回
+# 「没听懂」（12-07 全量照出来的），两份表迟早再漂一次。
 
 
 def count_numbers(text) -> list[int]:
@@ -4879,14 +5029,17 @@ def count_numbers(text) -> list[int]:
     out: list[int] = []
     for m in _RANGE_UNIT_PAIR_RE.finditer(s):
         for part in m.groups():
-            n = cn_to_int(part)
+            n = _cn_num(part)
             if n and 0 < n <= 999 and n not in out:
                 out.append(n)
     for m in _CN_RUN_RE.finditer(s):
+        if "十" in m.group():
+            # 「十二到十五」那种已经在上面按整数取过了；这里再拆成「十」「五」会多出一个 5
+            continue
         if not re.match(r"\s*[人个辆只位头台]", s[m.end():]):
             continue
         for ch in m.group():
-            n = _CN_NUM.get(ch)
+            n = _cn_num(ch)
             if n and 0 < n <= 999 and n not in out:
                 out.append(n)
     return sorted(out)[:3]
@@ -4933,7 +5086,22 @@ _VAGUE_COUNT_RE = re.compile(
     r"|[一二两三四五六七八九十]{2}\s*(?=[人个辆只位头台])"
     # 「人群」「成群」「一群人」：说的是"很多"，一个准数都没给 —— DEV 清单 TC-INT-053
     # 要的就是这一问。这一族和 :data:`CAVEAT_EVENTS` 里「人数推断」那批字同源
-    r"|(?:人群|成群|[一二两三四五六七八九十几]大?群)")
+    r"|(?:人群|成群|[一二两三四五六七八九十几]大?群)"
+    # 12-07 宏视 DEV 复验照出的整族漏网：「会议室里人多的时候通知我」收下成「多人出现」，
+    # 转头只问时间 —— 上面那几支要的是"模糊词**在前**"（很多人 / 几个），而客户这句是
+    # 「人多」这种**主语在前、多在后**的说法，词序相反，一把都没接住（同族实测 9 条：
+    # 人多 / 车多 / 猫狗太多 / 人很多 / 人特别多 / 人挤人 / 客人多 / 鱼太多 / 多人）。
+    # 数量没给准数就得问一次（问法与候选见 :data:`ASK_COUNT`），不能让客户以为设的是
+    # 「人多」、实际生效的是设置中心那格 ``ALARM_CROWD_MIN``。
+    # 「多」后面紧跟量词、时长或数字的**不算**这一族，那是另一件事：
+    #   「停了半个多小时」「站了二十多分钟」是时长；「放了多个包裹」「多辆车」是量词；
+    #   「有多少只羊」是计数问句（仍走做不到）；「最多 3 个人」后面已经有准数。
+    # 「人不多」也不能撞：否定那一句问「按几个算」是答不上的（``(?<!不)`` 挡的就是它）。
+    r"|[\u4e00-\u9fa5]{1,4}(?:很|太|好|真|特别)?(?<!不)多(?![个辆只位头台样少]|[0-9〇一二两三四五六七八九十]|(?:分钟|小时|秒|天|周|年))"
+    # 标签那一头：模型把「人多」写成「多人出现」「多辆车」里的「多人」「多车」（多在先）。
+    # 「多辆」「多个」仍在上面那支的排除里，量词不是数量本身。
+    r"|(?:多[人车狗猫鱼客])"
+    r"|(?:人挤人|挤满|拥挤)")
 
 
 def is_vague_count(text: str) -> bool:
@@ -4962,26 +5130,124 @@ def vague_count_labels(draft: dict | None) -> list[str]:
     return out
 
 
-def drop_vague_counts(draft: dict | None) -> dict:
+#: 数量那一问里「按几__算」那两格的说法：客户这句数的是人、车、动物还是物件。
+#: 词根走 :data:`_BASE_FALLBACK`（``rule_hits`` 的 count 与画框用的是同一套），不再手立说法表。
+_COUNT_SUBJECTS = {"人": ("人数", "个"), "车": ("车辆数", "辆"), "宠": ("动物数", "只"),
+                   "包裹": ("件数", "件")}
+
+
+def labels_added(old_labels: Any, draft: dict | None) -> list[str]:
+    """这一句原话**新带进来**的那几个事件写法（草稿里剩下的那些是上一句就有的）。
+
+    数量那一问回答时靠它摘掉「被模型洗干净的那一条」（判据见 :func:`drop_vague_counts`）：
+    摘哪几条是这句话带来的，这件事程序本来就知道，不必再去猜标签像不像模糊量。
+    传的是**合并之前抄下的那份名单**而不是草稿本身 —— :func:`merge_draft` 是就地改草稿的，
+    合并完再回头看那份草稿，新旧两份是同一个对象，一个都算不出来（12-07 实测 ``[]``）。
+    """
+    old = {str(x) for x in (old_labels or ())}
+    return [l for l in rule_labels((draft or {}).get("focus_events"))
+            + rule_labels((draft or {}).get("mute_events")) if l not in old]
+
+
+def count_cats(text: str) -> set[str]:
+    """这句话数到几个对象（人/车/宠/包裹…）：两个以上就没法只挑一个量词来说。"""
+    return {cat for word, cat in _BASE_FALLBACK if word in str(text or "")}
+
+
+def count_subject(text: str = "", draft: dict | None = None) -> tuple[str, str]:
+    """这一问数的是什么 → ``(问句里那个名字, 量词)``；认不出或不止一个就回中性那份。
+
+    12-07 宏视 DEV 复验照出的：「路上车多的时候通知我」问出来的是「这句的**人数**还没给准数」——
+    问句把客户说的车说成了人，他照着回一句「超过 5 个」，落下来的到底是几辆车没人说得清。
+    一句里同时数两样（「门口人多再看看有没有车」）时**退回中性**：量词猜错等于把我方没听清
+    那一层藏起来，而「数量 / 按几个算」这种说法客户自己会接着说清。
+    """
+    s = str(text or "")
+    if not s.strip():
+        s = " ".join(rule_labels((draft or {}).get("focus_events"))
+                     + rule_labels((draft or {}).get("mute_events")))
+    cats = count_cats(s)
+    if len(cats) == 1:
+        return _COUNT_SUBJECTS.get(next(iter(cats)), ("数量", "个"))
+    return ("数量", "个")
+
+
+#: 写法里已经带数字的那种（「超过五个人」「3 个以上」）—— 这一条不用再摘，客户已经给过准数。
+_LABEL_HAS_NUMBER_RE = re.compile(r"[0-9〇一二两三四五六七八九十]")
+
+
+def drop_vague_counts(draft: dict | None, added: Any = None,
+                      text: str = "") -> dict:
     """把没准数的那几条摘掉，回新草稿。
 
     为什么在回答这一问时先摘：并集会把「3-5 个人」和「至少 5 个人」存成**两条规则**，
     而客户改的是同一件事。摘掉之后由模型按这句回答重新给一条带准数的；
     万一它没给，下一问就是「要盯哪一类事件」——那是个能答的问题，
     比留一条永远不响或每次都响的阈值诚实。
+
+    ``added`` 是**这句原话新带进来的那几个写法**（``understand`` 那一步记下），``text`` 是那句原话。
+    12-07 真链路照出的第二种留双就在这一格：模型早把「会议室里人多」洗成了「人员出现」，
+    那种写法自己看着不像模糊量，只按标签判就永远摘不掉，答完数量草稿里同时留着
+    「超过五个人出现」和「人员出现」——后者一有人就报，客户配的是"人多"。
+    所以这句原话里数的那个对象（:func:`count_subject`），对应**没带数字**的那几条新写法一并摘掉；
+    已经带数字的不碰，这句没提过的对象（客户上一句立的另一条规则）也不碰。
     """
     d = dict(draft or {})
+    fresh = {str(x) for x in (added or [])}
+    cats = count_cats(text) if fresh else set()
+    who = next(iter(cats)) if len(cats) == 1 else ""
     for key in ("focus_events", "mute_events"):
         keep = []
         for item in d.get(key) or []:
             label = str(item.get("label") if isinstance(item, dict) else item or "")
-            if not is_vague_count(label):
-                keep.append(item)
+            if is_vague_count(label):
+                continue
+            if fresh and label in fresh and not _LABEL_HAS_NUMBER_RE.search(label) \
+                    and (not who or target_base_of("", label)[0] in (who, "无")):
+                continue
+            keep.append(item)
         d[key] = keep
     return d
 
 
-def count_options(text: str = "") -> list[str]:
+def drop_shadowed_vague(draft: dict | None, fresh: Any = None) -> dict:
+    """同对象已经有一条带准数的写法时，把那条没准数的摘掉。
+
+    12-07 真链路第三种留双：草稿摘干净了、回答也落下来了，模型自己同时回了
+    「超过五人出现」和「多人出现」两条 —— 并集照单全收就是客户配了"人多"、系统里却同时
+    挂着一条"有一个人就算"。判据是形状（同一个数对象 :func:`target_base_of`，一条带数字、
+    一条不带），不是语义表；带数字那条永远优先，因为它是客户刚说的那个阈值。
+
+    ``fresh`` 传的是**这一句里出现的写法**（不是整份草稿）：那样只有"这句刚给了准数"才会遮蔽
+    旧的模糊那条。不传 = 整份草稿自己比（客户同一句里同时给了两种写法的那种）。
+    不这么限的话，客户上一句立的「人多」会被这一句「超过 5 辆车」以外任何带数字的规则顶掉。
+    """
+    d = dict(draft or {})
+    only = {str(x) for x in fresh} if fresh is not None else None
+    for key in ("focus_events", "mute_events"):
+        items = d.get(key) or []
+        strong = set()
+        for item in items:
+            label = str(item.get("label") if isinstance(item, dict) else item or "")
+            if not _LABEL_HAS_NUMBER_RE.search(label):
+                continue
+            if only is not None and label not in only:
+                continue
+            base = target_base_of("", label)[0]
+            if base != "无":
+                strong.add(base)
+        keep = []
+        for item in items:
+            label = str(item.get("label") if isinstance(item, dict) else item or "")
+            base = target_base_of("", label)[0]
+            if is_vague_count(label) and base in strong:
+                continue
+            keep.append(item)
+        d[key] = keep
+    return d
+
+
+def count_options(text: str = "", draft: dict | None = None) -> list[str]:
     """数量那一问的候选：先从客户这句里推，推不出就不摆按钮。
 
     设置中心那格 ``ALARM_COUNT_OPTIONS`` 是**人工覆盖**，不是默认值：填了（``3,5,10``）
@@ -4991,6 +5257,7 @@ def count_options(text: str = "") -> list[str]:
     给的是**整句**而不是光一个数字：点下去回传的就是这句原话，交模型按它落阈值，
     与手工输入「超过 8 个」走的是同一条路 —— 两条路必须能说出同一句话，
     否则点选能用、打字就废，那种洞在界面上看不出来。
+    量词跟着 :func:`count_subject` 走（「门口3到5辆车」摆的是「至少 3 辆」），与问句同一份依据。
     """
     raw = str(settings.get_str("ALARM_COUNT_OPTIONS") or "").strip()
     if raw in ("0", "0,"):      # 填 0 = 只留手工输入
@@ -5002,10 +5269,11 @@ def count_options(text: str = "") -> list[str]:
                 nums.append(int(part.strip()))
     else:
         nums = count_numbers(text)
+    unit = count_subject(text, draft)[1]
     out: list[str] = []
     for n in nums:
-        if f"至少 {n} 个" not in out:
-            out.append(f"至少 {n} 个")
+        if f"至少 {n} {unit}" not in out:
+            out.append(f"至少 {n} {unit}")
     return out
 
 

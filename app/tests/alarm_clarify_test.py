@@ -659,6 +659,146 @@ class TurnCapTest(_Clean):
                 asyncio.run(st.clarify_scope(ctx))
 
 
+class TimeAnswerDaysTest(_Clean):
+    """时段那一问的回答里说了「哪几天」：接住，别再挂「未能识别时间段」（12-07 宏视 TC-CORP-046）。
+
+    客户拿整句原话回答这一问（「全画面周末有人就提醒，确认保存」）。钟点抽不出来是真的，
+    周末落进草稿也是真的 —— 那一句「未能识别」把已经认下的日子说成没听见，客户读成
+    「周末没识别出来」。这一问的 note 只该说真的那半。
+    """
+
+    def _answer(self, answer, *, text="全画面周末有人就提醒", lang="", tr=None, ext=None):
+        ctx = {"clarify_scope": {"draft": draft(time_range=None)},
+               "text": text, "lang": lang, "__decision__": answer}
+
+        async def fake_time(message, usage_out=None, **kw):
+            if isinstance(usage_out, dict):
+                usage_out["calls"] = 1
+            return tr
+
+        async def fake_events(message, lang="", usage_out=None, regions=None, **kw):
+            if isinstance(usage_out, dict):
+                usage_out["calls"] = 0
+            return dict(ext or {})
+
+        with mock.patch.object(st.core, "extract_time", fake_time), \
+                mock.patch.object(st.core, "extract_events_only", fake_events):
+            return asyncio.run(st.clarify_time(ctx))
+
+    def test_the_days_in_the_answer_are_kept(self):
+        got = self._answer("全画面周末有人就提醒，确认保存")
+        self.assertTrue(got.ok, got.error)
+        self.assertEqual(got.data["draft"].get("days"), ["周六", "周日"], got.data)
+        self.assertEqual(got.data["draft"].get("time_ranges"), [], "钟点确实没给，别塞伪窗")
+        self.assertTrue(got.data["draft"].get("time_said"), "答过这一问就该记成说过")
+
+    def test_the_note_names_the_days_instead_of_saying_nothing_was_read(self):
+        note = self._answer("全画面周末有人就提醒，确认保存").data["note"]
+        self.assertIn("周六", note)
+        self.assertIn("周日", note)
+        self.assertNotIn("未能识别", note, f"日子接住了还报「未能识别」：{note}")
+        self.assertIn("全天", note, "要交代钟点这一格按什么算")
+
+    def test_workday_answers_are_kept_too(self):
+        got = self._answer("工作日的没人靠近就提醒我")
+        self.assertEqual(got.data["draft"].get("days"),
+                         ["周一", "周二", "周三", "周四", "周五"], got.data["draft"])
+
+    def test_an_answer_with_neither_days_nor_hours_still_says_so(self):
+        note = self._answer("有人靠近店铺就提醒我").data["note"]
+        self.assertIn("未能识别", note, "真没识别出来的那一种，话不能改软")
+        self.assertNotIn("days", note)
+
+    def test_an_answer_that_does_give_hours_leaves_no_caveat(self):
+        got = self._answer("周末早上9点到下午6点",
+                           tr={"start": "09:00", "end": "18:00"})
+        self.assertEqual(got.data["note"], "")
+        self.assertEqual(got.data["draft"]["time_ranges"],
+                         [{"start": "09:00", "end": "18:00"}])
+        self.assertEqual(got.data["draft"]["days"], ["周六", "周日"])
+
+    def test_the_foreign_screen_gets_the_same_fact_from_the_same_source(self):
+        got = self._answer("only on weekends tell me", lang="en", text="only on weekends tell me")
+        self.assertIn("Saturday", str(got.data.get("note_display", "")), got.data)
+        self.assertNotIn("recognised", str(got.data.get("note_display", "")),
+                         "外语屏也不能说「没识别出来」")
+
+
+class OneSidedClockTest(_Clean):
+    """只说了一端的钟点（「晚上10点以后」）：另一端按当天边界由程序接住，且要说破。
+
+    ``TIME_SYSTEM`` 硬要求模型不许替客户补另一端，所以这一格历来抽成 null → 兜全天 +
+    一句「未能识别时间段」。12-07 把「晚上」那张默认表挡住之后（汉字钟点也算客户自己说了
+    钟点），这一条从"错一个窗"变成"答了等于没说"，所以必须一起接住。
+    """
+
+    def _answer(self, answer, *, tr=None):
+        ctx = {"clarify_scope": {"draft": draft(time_range=None)},
+               "text": "有人进店提醒我", "lang": "", "__decision__": answer}
+
+        async def fake_time(message, usage_out=None, **kw):
+            if isinstance(usage_out, dict):
+                usage_out["calls"] = 1
+            return tr
+
+        async def fake_events(message, lang="", usage_out=None, regions=None, **kw):
+            if isinstance(usage_out, dict):
+                usage_out["calls"] = 0
+            return {}
+
+        with mock.patch.object(st.core, "extract_time", fake_time), \
+                mock.patch.object(st.core, "extract_events_only", fake_events):
+            return asyncio.run(st.clarify_time(ctx))
+
+    def test_the_start_side_becomes_the_rest_of_the_day(self):
+        for said in ("晚上10点以后", "晚上十点以后", "晚间10点起", "晚上10点开始"):
+            w, word, side = ac.onesided_window(said)
+            self.assertEqual((w["start"], w["end"], side), ("22:00", "23:59", "起点"), said)
+            self.assertIn("10点" if "10" in said else "十点", word, said)
+
+    def test_the_end_side_becomes_the_start_of_the_day(self):
+        w, _word, side = ac.onesided_window("早上7点前")
+        self.assertEqual((w["start"], w["end"], side), ("00:00", "07:00", "终点"))
+        self.assertEqual(ac.onesided_window("中午12点以前")[0]["end"], "12:00")
+
+    def test_minutes_and_half_hours(self):
+        self.assertEqual(ac.onesided_window("下午三点半开始")[0]["start"], "15:30")
+        self.assertEqual(ac.onesided_window("晚上10点45分以后")[0]["start"], "22:45")
+        self.assertEqual(ac.onesided_window("晚上十点五十分以后")[0]["start"], "22:50")
+
+    def test_an_ambiguous_hour_is_left_alone(self):
+        """没写时段词的 1~12 点、跟着「晚上」的 12 点：补哪头都是猜，整条不填。"""
+        for said in ("10点以后", "十点以后", "晚上12点以后", "25点以后", "三点以后有人进店"):
+            self.assertEqual(ac.onesided_window(said), (None, "", ""), said)
+        # 24 小时制那种写法不需要时段词
+        self.assertEqual(ac.onesided_window("20点以后")[0]["start"], "20:00")
+
+    def test_an_excluded_window_is_not_a_one_sided_request(self):
+        """「除了晚上10点以后」要的是补集，归取反那一路，这里不许先填。"""
+        self.assertEqual(ac.onesided_window("除了晚上10点以后"), (None, "", ""))
+        self.assertEqual(ac.onesided_window("晚上10点以后不要提醒"), (None, "", ""))
+
+    def test_the_step_keeps_the_window_and_names_the_filled_end(self):
+        got = self._answer("晚上十点以后")
+        self.assertTrue(got.ok, got.error)
+        self.assertEqual(got.data["draft"]["time_ranges"],
+                         [{"start": "22:00", "end": "23:59"}], got.data["draft"])
+        note = got.data["note"]
+        self.assertIn("22:00", note, note)
+        self.assertIn("当天边界", note, "另一端是我方定的，必须说破")
+        self.assertNotIn("未能识别", note, note)
+
+    def test_the_model_window_still_wins(self):
+        got = self._answer("早上八点到下午六点", tr={"start": "08:00", "end": "18:00"})
+        self.assertEqual(got.data["draft"]["time_ranges"],
+                         [{"start": "08:00", "end": "18:00"}])
+        self.assertEqual(got.data["note"], "", "两端都说了就是我方没补，不该挂那句")
+
+    def test_an_unresolvable_answer_keeps_the_old_wording(self):
+        note = self._answer("十点以后").data["note"]
+        self.assertIn("未能识别", note, f"定不出上下午时话要说回来：{note}")
+
+
 class RegionOwnWordsTest(_Clean):
     """``region`` 只认用户自己说过的说法（11-29，24 码 × 10 屏照出来的）。
 

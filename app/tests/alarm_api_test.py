@@ -2882,6 +2882,14 @@ class RuleRulerTest(unittest.TestCase):
         # 句子里有钟点 → 绝不套（用户的说法优先）
         self.assertIsNone(core.alias_tr("晚上10点后有人进院子就提醒")[0])
         self.assertIsNone(core.alias_tr("19:30以后有人进院子就提醒")[0])
+        # 中文数字写的钟点同样算「客户自己说了」：12-07 宏视那句「只在周末的晚上十点以后
+        # 有人通知我」被「晚上」那张表盖成 18:00~22:00，比客户要的 22:00 起早了两小时
+        for s in ("晚上十点以后有人进院子就提醒", "下午三点到五点有人进店提醒我",
+                  "只在周末的晚上十点以后有人通知我"):
+            self.assertIsNone(core.alias_tr(s)[0], s)
+        # 已知代价（方向安全，故不补排除表）：「大一点」那种非钟点也会挡住默认表，
+        # 代价只是那一句多问一次时段，而不是填出一个客户没说的窗
+        self.assertIsNone(core.alias_tr("晚上声音大一点再提醒我")[0])
         # 星期几这一类装不进「两个钟点」这一格：认出来了，但不填
         tr, word, _ = core.alias_tr("周末有人靠近店铺告诉我")
         self.assertIsNone(tr)

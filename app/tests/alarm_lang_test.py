@@ -109,6 +109,34 @@ class LangRulesTest(unittest.TestCase):
         # 拉丁分辨不出越南语/印尼语/西班牙语，所以一律英文 —— 定过的兜底
         self.assertEqual(core.lang_of_text("Nhắc tôi khi có người"), "en")
 
+    def test_hanzi_splits_into_simplified_and_traditional(self) -> None:
+        """12-07 他拍的判据：繁体输入回简体就是 bug。
+
+        汉字那一支以前只有 ``("han", "")`` 一个值，简繁不分；繁体句子既拿不到繁体屏，
+        又因为 ``options_display`` 走老口径而混成「简体问句 + 繁体候选」两种文字。
+        """
+        self.assertEqual(core.lang_of_text("有人出現在門口就提醒我"), "cht")
+        self.assertEqual(core.lang_of_text("有人在店門口站了很久，幫我盯著"), "cht")
+        # 中英混排仍是汉字优先（表里 han 在 latin 前）：夹进来的问候词不是语种证据
+        self.assertEqual(core.lang_of_text("hello 有人出現在門口"), "cht")
+        # 一个繁体字就够：简体文本里这些字不会出现（表是拿 668 条用例回扫过的，
+        # 第一版误收的「那」撞了 13 段简体句子，已摘）
+        self.assertEqual(core.lang_of_text("那個东西动了"), "cht")
+        for zh in ["有人出现在门口就提醒我", "看好那边那块", "那个东西动了告诉我",
+                   "关注院子大门那一块", "鞋子摆在那儿别管"]:
+            with self.subTest(zh=zh):
+                self.assertEqual(core.lang_of_text(zh), "",
+                                 "简体基线不能因为这一判多出附加格")
+
+    def test_traditional_gets_its_own_display_cells(self) -> None:
+        """繁中屏要的是 display 格：底稿是简体，「两格会一模一样」那个前提实测不成立。"""
+        self.assertTrue(core.wants_display("cht"),
+                        "不给 display，本地化翻出的繁体就只落到候选那一格")
+        self.assertFalse(core.wants_display("cn"))
+        self.assertFalse(core.wants_display(""))
+        # 主格仍是中文底稿，方向与其余 23 码一致（xxx=底稿、xxx_display=屏语言）
+        self.assertEqual(core.base_lang("cht"), "zh")
+
     def test_english_line_keeps_values_chinese(self) -> None:
         rule = core.lang_rule("en")
         self.assertIn(LANG_LINE, rule)
@@ -444,6 +472,24 @@ class LangApiTest(IsolatedAsyncioTestCase):
         data = (await self._intent("alert me when someone enters after 22:00"))["data"]
         self.assertEqual(data["lang"], "en")
         self.assertIn(LANG_LINE, calls[0])
+
+    async def test_traditional_sentence_without_lang_gets_a_traditional_screen(self) -> None:
+        """不带 ``lang`` 的繁体句子：整屏走繁体，不能再是「简体问句 + 繁体候选」。
+
+        12-07 线上实测：这一句回包 ``lang=cn``、``reply`` 是简体，而带 ``lang=cht`` 那一轮
+        多打了一次本地化（4246/731 token）也只把候选翻成繁体 —— 钱花了，屏没换。
+        """
+        self.script(
+            _intent_json(),
+            json.dumps({"reply": "你希望設置為：當天 22:00 至次日 08:00，重點關注：人員進入。",
+                        "confirm_text": "你希望設置為：當天 22:00 至次日 08:00，重點關注：人員進入。"},
+                       ensure_ascii=False))
+        data = (await self._intent("有人出現在門口就提醒我"))["data"]
+        self.assertEqual(data["lang"], "cht", "这句是繁体汉字，生效语种就得是繁体")
+        self.assertIn("設置", data.get("reply_display") or "",
+                      f"客户读的那一格才是繁体才行：{data.get('reply_display')}")
+        self.assertIn("你希望设置为", data["reply"],
+                      "主格仍是中文底稿（12-03 那个方向：xxx=底稿、xxx_display=屏语言）")
 
     async def test_lang_en_reaches_the_model_and_echoes_back(self) -> None:
         _, calls = self.script(_intent_json())

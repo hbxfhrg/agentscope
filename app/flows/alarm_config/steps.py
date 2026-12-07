@@ -22,7 +22,8 @@ def _pair(key: str, zh: str, disp: str, lang: str) -> dict:
     """一组「中文底稿 + 本屏语言」：外语屏多给一格 ``<key>_display``，中文屏只给原格。
 
     两版同源（同一个 ``ui_text`` / ``ask_question`` / ``confirm_text`` 按两种语言各取一遍，
-    纯查表），一次模型都不多打。中文屏与繁中屏不给第二格 —— 那两版一模一样。
+    纯查表），一次模型都不多打。不给第二格 = 那一屏读的就是主格这一版；繁中 12-07 起要给
+    （底稿是简体，不给就成了「简体问句 + 繁体候选」混着）。
     """
     out = {key: zh}
     if core.wants_display(lang) and str(disp or "").strip():

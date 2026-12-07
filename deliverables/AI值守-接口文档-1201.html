@@ -357,7 +357,8 @@
 <ul>
   <li><b><code>xxx</code> = 中文底稿</b>（同一份事实的原文，用来对账、留档、核对措辞）；</li>
   <li><b><code>xxx_display</code> = 这一屏读的那一版</b>（跟随请求的 <code>lang</code>，界面渲染就读它）；</li>
-  <li><b>不带 <code>lang</code>、传 <code>cn</code>/<code>zh</code>/<code>cht</code> 时：<code>_display</code> 那几格整个不出现</b>，<code>xxx</code> 就是你们今天读到的那句中文——老报文逐字节不变。</li>
+  <li><b>不带 <code>lang</code>（且这句写的是简体）、传 <code>cn</code>/<code>zh</code> 时：<code>_display</code> 那几格整个不出现</b>，<code>xxx</code> 就是你们今天读到的那句中文——老报文逐字节不变。</li>
+  <li><b>传 <code>cht</code>，或不带 <code>lang</code> 而这句本身用繁体字写</b>：这一屏按繁体出，<code>_display</code> 那几格会出现，主格仍是简体底稿。</li>
 </ul>
 <p>取法就一句：<b>「读 <code>xxx_display</code>，取不到就用 <code>xxx</code>」</b>。这与 <code>options</code> / <code>options_display</code>、<code>display</code> 分组本来就是同一个方向，从此报文里不会再出现「有的后缀是往外译、有的后缀是往回收」。</p>
 <p>两版不是互相翻出来的：都出自同一张文案表按两种语言各取一遍，所以永远不会出现「底稿说 22:00、屏上写 23:00」。这一层<b>不额外打模型</b>；外语屏那版仍会在出口被整屏改写一次（这就是 §2.8 前面说的那一次，泰/阿/俄等语种才有）。</p>
@@ -719,11 +720,11 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
 <b>写法不合约定时不猜。</b>只给日期不给时刻、Unix 秒、纯时刻（<code>14:32:05</code>）、个位数小时偏移（<code>+8:00</code>）这几类按「没带时间」处理，<code>time_in_range</code> 回 <code>null</code> 而不是 <code>false</code>——宁可回 <code>null</code> 让你们看出来，也不会悄悄判成「不在时段内所以别报」。</div>
 
 <h3>5.7 识别结果的语言</h3>
-<p><code>lang</code> 收你们系统里那 <b>24 个码</b>（<code>cn</code>、<code>cht</code>、<code>en</code>、<code>ja</code>、<code>ko</code>、<code>de</code>、<code>fr</code>、<code>ita</code>、<code>es</code>、<code>pt</code>、<code>ru</code>、<code>ar</code>、<code>th</code>、<code>vi</code>、<code>fa</code>、<code>tr</code>、<code>hu</code>、<code>ro</code>、<code>id</code>、<code>cs</code>、<code>sk</code>、<code>uk</code>、<code>pl</code>、<code>kd</code>），另接受常见别名（<code>zh</code>/<code>zh-cn</code>→<code>cn</code>、<code>zh-tw</code>/<code>zh-hant</code>→<code>cht</code>、<code>it</code>→<code>ita</code>、<code>in</code>→<code>id</code>、<code>pt-br</code>→<code>pt</code>、<code>es-mx</code>→<code>es</code>、<code>da</code>→<code>kd</code>）。<b>不传、或写法畸形（带空格、带指令味）= 按中文走</b>，不会因为一个文案参数把整条识别判成入参错误。<b>表外但形状像语言码的（<code>hi</code>、<code>sw</code>、<code>yue</code>）照收，按那一门出</b>，认不出时模型回英文——和接口一同一张码表、同一条判据。<b>接口二故意不带接口一那句「这门语言还没正式上线，建议换语言」</b>：这一口的读者是你们的服务器，画面里没有人可以去换语言，加了只是你们日志里的噪声（§2.8）。</p>
+<p><code>lang</code> 收你们系统里那 <b>24 个码</b>（<code>cn</code>、<code>cht</code>、<code>en</code>、<code>ja</code>、<code>ko</code>、<code>de</code>、<code>fr</code>、<code>ita</code>、<code>es</code>、<code>pt</code>、<code>ru</code>、<code>ar</code>、<code>th</code>、<code>vi</code>、<code>fa</code>、<code>tr</code>、<code>hu</code>、<code>ro</code>、<code>id</code>、<code>cs</code>、<code>sk</code>、<code>uk</code>、<code>pl</code>、<code>kd</code>），另接受常见别名（<code>zh</code>/<code>zh-cn</code>→<code>cn</code>、<code>zh-tw</code>/<code>zh-hant</code>→<code>cht</code>、<code>it</code>→<code>ita</code>、<code>in</code>→<code>id</code>、<code>pt-br</code>→<code>pt</code>、<code>es-mx</code>→<code>es</code>、<code>da</code>→<code>kd</code>）。<b>不传时看这句自己写的是什么文字：简体汉字按中文、繁体汉字（如「有人出現在門口」）按 <code>cht</code> 出繁体、日韩俄阿泰等按那一门、拉丁一律英文；写法畸形（带空格、带指令味）= 按中文走</b>，不会因为一个文案参数把整条识别判成入参错误。<b>表外但形状像语言码的（<code>hi</code>、<code>sw</code>、<code>yue</code>）照收，按那一门出</b>，认不出时模型回英文——和接口一同一张码表、同一条判据。<b>接口二故意不带接口一那句「这门语言还没正式上线，建议换语言」</b>：这一口的读者是你们的服务器，画面里没有人可以去换语言，加了只是你们日志里的噪声（§2.8）。</p>
 <ul>
   <li><b>带 <code>lang</code> 时，模型写的画面结论用那一门语言</b>：<code>summary</code>、<code>rationale</code>、程序给的两句里 <code>business_reason_display</code> 是这一屏的语言（主格恒中文底稿，见下条）、<code>custom_events</code>（模型自拟的细节写法，跟着语言出）、<code>targets[].label</code>（目标描述，如 <code>Woman in plaid shirt</code>），以及<b>非规范层的事件标签</b>。</li>
   <li><b>永远不动</b>：<code>code</code>、坐标、时刻、<b>规范层四个事件词</b>（人员出现 / 车辆出现 / 宠物出现 / 包裹出现仍是中文原词）、场景码值、<code>base_code</code>。存和回传照中文规范值，界面要显示那一门语言时读多出来的 <code>display</code> 分组（逐字段）。</li>
-  <li><b>判定依据给两版</b>（12-03 统一方向，见 §2.8）：<code>business_reason</code> = 中文底稿，<code>business_reason_display</code> = 这一屏读的那一版，<b>只在非中文系时出现</b>；不带 <code>lang</code>、<code>cn</code>、<code>cht</code> 时那一格不出现，主格就是你们今天读到的中文。推送文案直接渲染 <code>business_reason_display</code>（取不到用主格）。<code>summary</code> / <code>rationale</code> 是模型按那一门语言直接写的画面结论，<b>只有单版</b>——中文那份从来没被生成过，硬造一句等于替模型重写答案。</li>
+  <li><b>判定依据给两版</b>（12-03 统一方向，见 §2.8）：<code>business_reason</code> = 中文底稿，<code>business_reason_display</code> = 这一屏读的那一版，<b>外语屏与繁中屏出现</b>；不带 <code>lang</code>（且这句写的是简体）、<code>cn</code> 时那一格不出现，主格就是你们今天读到的中文。推送文案直接渲染 <code>business_reason_display</code>（取不到用主格）。<code>summary</code> / <code>rationale</code> 是模型按那一门语言直接写的画面结论，<b>只有单版</b>——中文那份从来没被生成过，硬造一句等于替模型重写答案。</li>
 </ul>
 <pre class="json">// 11-25 的原文（节选，当时主格就是屏语言）：细节层与描述出英文，规范层四词与 base_code 仍是中文/英文码。
 // 12-03 起这句改成长下面那段的样子（主格中文底稿 + business_reason_display 给这一屏），本段只留作取值口径的实例
@@ -1198,7 +1199,7 @@ X-Task-Signature = hex( HMAC-SHA256( 共享密钥, 待签字符串 ) )</pre>
     <tr><td><span class="k">alternatives</span></td><td>出参</td><td>做不到的近似候选：<code>{note, options, options_display}</code></td><td>只在 <code>unsupported</code> 且有候选时出现</td></tr>
     <tr><td><span class="k">display</span></td><td>出参</td><td>规范值的显示名（带 <code>lang</code> 时）</td><td>不带 <code>lang</code>、或这一轮没改规范值时整组不出现</td></tr>
     <tr><td><span class="k">note</span></td><td>出参</td><td>给客户的一条提示（如「未能识别时间段，已默认全天」、「这个名字有不止一块在用，保存时只认第一块」、<b>请求带的语言不在我们 24 码表里时那句「这门语言还没正式上线，建议换成已支持的语言」</b>，§2.8）</td><td>没有要提示的就没有这格</td></tr>
-    <tr><td><span class="k">reply_display</span> / <span class="k">confirm_text_display</span> / <span class="k">note_display</span> / <span class="k">clarify.question_display</span> / <span class="k">alternatives.note_display</span></td><td>出参</td><td>上面那几句程序写的对客文字<b>这一屏读的那一版</b>；主格恒中文底稿。渲染读 <code>_display</code>，取不到用主格（12-03，见 §2.8）</td><td><b>只在非中文系出现</b>；不带 <code>lang</code>/<code>cn</code>/<code>cht</code> 时这些格一概不存在。「做不到」那一屏的 <code>reply</code> 出自模型，只有单版、没有 <code>reply_display</code></td></tr>
+    <tr><td><span class="k">reply_display</span> / <span class="k">confirm_text_display</span> / <span class="k">note_display</span> / <span class="k">clarify.question_display</span> / <span class="k">alternatives.note_display</span></td><td>出参</td><td>上面那几句程序写的对客文字<b>这一屏读的那一版</b>；主格恒中文底稿。渲染读 <code>_display</code>，取不到用主格（12-03，见 §2.8）</td><td><b>外语屏与繁中屏出现</b>；不带 <code>lang</code>（且这句写的是简体）/<code>cn</code>/<code>zh</code> 时这些格一概不存在。「做不到」那一屏的 <code>reply</code> 出自模型，只有单版、没有 <code>reply_display</code></td></tr>
     <tr><td><span class="k">task_id</span> / <span class="k">elapsed_ms</span> / <span class="k">lang</span></td><td>出参</td><td>本轮任务号 / 本轮等了多久（毫秒）/ 本次实际按哪门语言出</td><td>不花钱的出口（400）没有后两格</td></tr>
   </tbody>
 </table>

@@ -430,10 +430,12 @@ def wants_display(lang: str | None) -> bool:
     这与早就在跑的 ``options`` / ``options_display``、``display`` 同一个方向 —— 客户只需记一句
     「要显示就读带 _display 的那格，取不到就用原格」。
 
-    繁中不算：``base_lang("cht") == "zh"``，那一屏的文案本来就是汉字，两格会一模一样。
+    繁中 12-07 起算：以前那句「两格会一模一样」的前提是底稿本身是繁体，实测不成立 ——
+    底稿是简体，于是那一屏成了「简体问句 + 繁体候选」两样文字混着。主格继续当中文底稿，
+    ``_display`` 那几格放繁体，客户按同一句口径读（要显示就读 ``_display``）。
     """
     code = lang_of(lang)
-    return bool(code) and base_lang(code) == "en"
+    return bool(code) and (base_lang(code) == "en" or code == "cht")
 
 
 def is_han_intent(code: str) -> bool:
@@ -906,6 +908,16 @@ def _script_kinds(text) -> set[str]:
     return {name for name, pat in SCRIPT_RANGES.items() if re.search(pat, t)}
 
 
+#: 繁体专属字（简体写法另有一字）：这些字**不会**出现在规范简体文本里，所以命中一个就够
+#: 说明写这句的人在用繁体。码位分不出简繁（同区同段），只能靠这张表；覆盖的是监控配置
+#: 那类句子里真会出现的说法，不是全表 —— 漏了就仍按简体服务，与今天的行为一致。
+#: 刻意不放「台/面/东/干/于」这类简繁同形或一简对多繁的字。
+_TRAD_ONLY_CHARS = frozenset(
+    "個們這這樣說話語時間後來點開關門內區對發現實體際網絡線監視聽攝錄報電機廠倉場廣園車輪駕駛"
+    "邊遠處見聲響鎖鑰應該會與為從還沒讓經過愛義習學訓練總結費資銀錢價購買賣銷統濟業務級數據員頭臉"
+    "體膚醫藥護髮飛馬鳥魚龍風雲陰陽廳樓庫鋪舖喺裏裡嗎請謝雙葉萬億國圖書畫號單稱類異顯鏡鐵銅鏈頻"
+    "輕靜軌運達連週舊盡傳傷優備複雜純細組織織給絡縣級維護麼講幫館幹嚴積穩簡聯禮")
+
 #: 没带 ``lang`` 时，从这句话自己的文字取语种用的那张表。一种文字基本只服务一门语言的
 #: 才进来；``hi`` / ``he`` / ``my`` / ``km`` / ``ka`` / ``am`` 不在那 24 码里，但形状像个码，
 #: :func:`lang_of` 收得下，交给模型按 ISO 639 去认。
@@ -917,6 +929,11 @@ TEXT_LANG_BY_SCRIPT = (
 )
 
 
+def is_traditional(text: str) -> bool:
+    """这句汉字里有没有繁体专属字（判据见 :data:`_TRAD_ONLY_CHARS`）。"""
+    return any(c in _TRAD_ONLY_CHARS for c in str(text or ""))
+
+
 def lang_of_text(text: str) -> str:
     """这一句没带 ``lang`` 时，按这句话自己写的是什么文字判语种。
 
@@ -925,11 +942,18 @@ def lang_of_text(text: str) -> str:
     ——那是 24 万条老报文逐字节不变的基线；纯数字、纯标点这种没有文字可判的也回基线，
     不凭空换语言。拉丁一律英文：越南语、印尼语、西班牙语都用拉丁，程序无从分辨，
     而英文正是定过的兜底（不乱码、外语客户至少读得懂）。
+
+    12-07 补的第三支：**汉字里再分简繁**。繁体句子不带 ``lang`` 时以前落到简体底稿，
+    实测那一屏是「简体问句 + 繁体候选」两样文字混着（``options_display`` 走了本地化、
+    ``reply`` 没走）。命中繁体专属字就按 ``cht`` 服务，屏上那几格跟着改写成繁体。
     """
     t = _to_ascii_digits(text)
     for name, code in TEXT_LANG_BY_SCRIPT:
-        if re.search(SCRIPT_RANGES[name], t):
-            return code
+        if not re.search(SCRIPT_RANGES[name], t):
+            continue
+        if name == "han" and is_traditional(t):
+            return "cht"
+        return code
     return ""
 
 

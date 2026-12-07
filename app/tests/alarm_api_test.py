@@ -4828,14 +4828,26 @@ class AlternativesOutwardTest(_AlarmBase):
             "/api/ai/intent", json={"message": message, "session_id": sid, **over}))
 
     async def test_the_options_are_the_same_words_as_the_sentence(self) -> None:
+        """可点出路那几条，必须和句子里出现的写法逐字同一份（12-07 起这一句走转写）。
+
+        口径变化：这句以前回 ``NOT_SUPPORTED`` + 替代；现在对象认得出、只是判断方式做不到，
+        所以**替客户起好草稿进确认屏**，其余近似说法仍留在 ``alternatives.options`` 里可点。
+        逐字同一份这条不能松 —— 界面点下去回传的是 options 那个值，屏幕上念的是另一串字，
+        客户就会以为点错了行。
+        """
         body = await self._ask("有人在店门口徘徊超过5分钟提醒我", "sess-alt-1")
-        self.assertEqual(body["code"], ec.NOT_SUPPORTED)
+        self.assertEqual(body["code"], ec.SUCCESS, body["code"])
+        self.assertEqual(body["data"]["status"], "pending_confirm", body["data"])
         alt = body["data"]["alternatives"]
         self.assertEqual(alt["options"], ["人员出现", "行人经过"])
-        self.assertIn("「人员出现」", body["data"]["reply"],
-                      "句子里出现的和选项给的不是同一份")
+        chosen = ((body["data"].get("config") or {}).get("focus_events") or [None])[0]
+        self.assertEqual(chosen, "人员出现", "起草稿用的是第一条出路，且要能在 config 里看到")
+        self.assertEqual((body["data"].get("config") or {}).get("approximate"), ["人员出现"],
+                         "转写必须留痕：这一条不是客户原话")
+        note = str(body["data"].get("note") or "")
+        self.assertIn(f"「{chosen}」", note, "留痕那句念的就是存进 config 的那条")
         self.assertIn("差在连续行为要跟踪这一层", alt["note"])
-        self.assertIn(alt["note"], body["data"]["reply"],
+        self.assertIn(alt["note"], note,
                       "note 与句子里那半句不是同一份 —— 界面读哪一处都会对不上")
 
     async def test_no_way_out_gives_no_field(self) -> None:
@@ -4850,23 +4862,26 @@ class AlternativesOutwardTest(_AlarmBase):
                          f"没出路却带了这一格：{body['data'].get('alternatives')}")
 
     async def test_the_failed_step_record_survives_to_the_query_exit(self) -> None:
-        """失败那一步现在落一行正文：按 task_id 查也能拿到同一份选项。
+        """转写那一步的正文要落库：按 task_id 查也能拿到同一份出路，排查才知道为什么选它。
 
-        这一条同时钉住引擎那处改动 —— 以前失败步骤只有 ``{name}__error`` 一行，正文只活在
-        trace 里，而 trace 是异步刷的，``FlowFailure`` 当场抛出时最后那条常常没落库。
+        12-07 前这句是失败出口，正文靠 ``_dead_end`` 落；现在它走成功那一路，
+        但**留痕的要求一模一样** —— 只回一句人话、事后查「为什么给客户设成人员出现」
+        会什么都看不到。以前失败步骤只有 ``{name}__error`` 一行、正文只活在 trace 里，
+        而 trace 是异步刷的，这一条钉的就是那个洞。
         """
         body = await self._ask("有人在店门口徘徊超过5分钟提醒我", "sess-alt-3")
-        self.assertEqual(body["code"], ec.NOT_SUPPORTED)
+        self.assertEqual(body["code"], ec.SUCCESS, body["code"])
         row = await task_repo.get_by_biz_key("alarm_config", "intent:sess-alt-3")
         self.assertIsNotNone(row, "配置流程那条任务行没找到，这一条测线等于没跑")
-        self.assertEqual(row.status, task_db.FAILED)
         step = await task_repo.step_full(row.task_id, "understand")
         self.assertEqual(((step or {}).get("data") or {}).get("alternatives", {})
                          .get("options"), ["人员出现", "行人经过"],
-                         "失败那一步的正文没落库，查询口与回调就读不到这一格")
+                         "转写那一步的正文没落库，查询口与回调就读不到这一格")
+        self.assertEqual(((step or {}).get("data") or {}).get("guided"), "人员出现",
+                         "没记下「这条是转写来的」，事后就分不清是客户说的还是我方挑的")
         names = [s.get("step") for s in await task_repo.step_summaries(row.task_id)]
         self.assertIn("understand", names,
-                      f"步骤表里只有 {names}：失败那一步只剩 __error 那一行，正文没落库")
+                      f"步骤表里只有 {names}：那一步只剩摘要，正文没落库")
 
     async def test_an_english_screen_uses_the_proofed_sentence_not_a_rewrite(self) -> None:
         """英文那一句是校对过的常量（和追问句 ``ASK_*_EN`` 同一套路数），不为此多打一次模型。

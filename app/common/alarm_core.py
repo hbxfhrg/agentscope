@@ -601,7 +601,15 @@ UI_TEXTS = {
               "so the days are stored separately - this one is set to {window}. Say the days "
               "again (e.g. \"Saturday and Sunday\") and it will take effect.",
     },
-    # 法定节假日与调休：不是星期几，我方不认，也不替客户决定哪天算工作日。
+    # 转写落草稿那句（12-07）：必须在确认屏说清「这条不是你原话」。
+    # 不说就等于我方替客户把需求改了，而屏上看着像按他说的设好了 ——
+    # 那比当场拒更糟，因为客户不会去查规则列表里那一条到底是谁的措辞。
+    "guided_note": {
+        "zh": "这句我按「{chosen}」设的。{way}不是你要的就直接说一句，不用重新录；"
+              "点确认就存这一条。",
+        "en": "I set this as \"{chosen}\". {way} If that isn't what you meant, just say so in one "
+              "sentence - no need to start over; confirming saves this version.",
+    },
     # 法定节假日与调休：不是星期几，我方不认，也不替客户决定哪天算工作日。
     "holiday_note": {
         "zh": "「{said}」这种不是星期几：生效日按周一到周日存，法定节假日与调休这一层我方没有，"
@@ -623,6 +631,25 @@ UI_TEXTS = {
               "different devices. What does work is a region - draw the area (e.g. around the "
               "shelf) and say \"alert me when someone is in that area\". Measuring metres would "
               "need a per-camera field-of-view calibration from your side.",
+    },
+    # 「有条件能」那一支的可点降级（12-07 他拍：建议 + 点选，不自动落）。
+    # 这句只说「下面这几个是改成就能直接设的」，不替客户判断该不该改 ——
+    # 不点就照他原话存，这一条与「不影响能不能设」那个既定口径一致。
+    "ask_downgrade": {
+        "zh": "这句里要盯的是按姿态/位置推断出来的，单帧会误判。下面这几个说法是能直接认出的，"
+              "点一个就改成它；不点就照你刚说的存。",
+        "en": "What this rule watches is inferred from posture or position, so a single frame "
+              "can be wrong. The options below are what the frame shows directly - pick one to "
+              "switch to it, or keep your own wording.",
+    },
+    # 「几个人」「3-5 个人」这种没给准数的数量（12-07 他拍：追问一次 + 候选阈值 + 手工输入）。
+    # 那句手工输入的说法必须在问话里出现：只有候选按钮的话，客户心里的数是 8 就没法说，
+    # 而这一问的点选与打字走的是同一条路（回传的都是整句，交模型落阈值）。
+    "ask_count": {
+        "zh": "这句的人数还没给准数。按几个算？可以点下面一个，"
+              "也可以直接回一句，比如「超过 8 个就提醒」。",
+        "en": "The number of people in this rule isn't set yet. How many count as a trigger? "
+              "Pick one below, or say it in one sentence, e.g. \"alert me when more than 8\".",
     },
     # 撤销某一格（12-07 DEV 测试记录：「取消门口的勿扰」被回成「还没听出你要盯哪一类事件」）。
     "retract_done": {
@@ -1326,8 +1353,11 @@ def _prompt_draft(draft: dict) -> dict:
     区域这件事从界面到结果全程走代码：界面圈 → ``config.regions`` → 目标落块 → 事件级区域结论。
     提示词里只留客户**嘴上说**的那句 ``region`` 提示（「院子里」「门口那块」），那才是需要模型
     理解的部分。顺带这条也让正文在没圈框时与今天逐字节相同，基线钉子不受影响。
+
+    ``approximate`` 同样剔掉（12-07 加的那格）：它是**我方的留痕**，不是需求的一部分 ——
+    给模型看只会多一段它要照抄的清单，还会让正文随转写次数漂字节。
     """
-    return {k: v for k, v in draft.items() if k != "regions"}
+    return {k: v for k, v in draft.items() if k not in ("regions", "approximate")}
 
 
 #: 标签这一格的两份填法。``LABEL_SHAPE_ZH`` 与 ``DETAIL_SHAPE_ZH`` 必须逐字节等于加槽位之前
@@ -1450,7 +1480,11 @@ def draft_default() -> dict:
             "mute_abstract": False, "time_range": None, "region": None, "regions": [],
             # 「哪几天生效」：空表 = 每天。与 time_range 一样只有两个方向能存 —— 存的是
             # 具体那几天（周一..周日），不存「工作日」这种符号，理由见 WEEK_DAYS 上面那段。
-            "days": []}
+            "days": [],
+            # 「哪几条是转写来的」（12-07 他拍：能引导完成的就别当成拒绝，但转写得留痕）。
+            # 存的是转写后落进 focus/mute 的那几条写法本身，不是客户原话 —— 原话在
+            # ``reply`` 与任务行正文里都有，这一格只回答「哪几条不是他要的那个」。
+            "approximate": []}
 
 
 def norm_tr(tr) -> dict | None:
@@ -1987,6 +2021,11 @@ def outward_config(draft: dict | None) -> Any:
         out = {k: v for k, v in out.items() if k != "days"}
     elif isinstance(out.get("days"), (list, tuple, set)):
         out = dict(out, days=norm_days(out["days"]))
+    # 「这几条是近似设的」同样「没有就不给」：没转写过 = 回包键集与今天逐字节相同。
+    # 这一格是宏视要在规则列表上标出来的东西（客户原话是「不是家里人」，
+    # 存的是「人员出现」），不标就等于我方悄悄改了需求 —— 见 :func:`guided_downgrade`。
+    if not out.get("approximate"):
+        out = {k: v for k, v in out.items() if k != "approximate"}
     return out
 
 
@@ -2292,6 +2331,11 @@ ASK_EVENTS = "ask_events"
 ASK_REGION = "ask_region"
 #: 说法同时挨上好几块时问的那一句：不是「你说的是哪儿」，是「你圈的那几块里是哪一块」
 ASK_REGION_MULTI = "ask_region_multi"
+
+#: 12-07 他拍的新的一问：「3-5 个人」「几个人聚集」这种**没给准数**的写法，
+#: 以前按下限落一个阈值并说出来（11-26 那条「不拆、不新加一问」的口径）。
+#: 现在改成追问一次：给候选阈值，也给手工输入那条说法。
+ASK_COUNT = "ask_count"
 #: 同一问的另一种说法：客户圈过块、但这句对不上任何一块时用的那一格（见 ask_question）
 ASK_REGION_BLOCKS = "ask_region_blocks"
 #: 点选里的「就这样、不用管」两条：它们是一次合法表态，不是「用户没答」
@@ -3023,6 +3067,9 @@ def ambiguity_kind(draft: dict) -> str:
     # 框本来就在图上标着名字，客户点一下就完事，比让他把全名说全讲道理
     if region and any(len(region_candidates(a, draft)) > 1 for a in _region_parts(region)):
         return ASK_REGION_MULTI
+    # 数量没给准数：这一问放在事件与区域之后，一次运行只问一个歧义的口径不动（11-26 定的）。
+    if vague_count_labels(draft):
+        return ASK_COUNT
     return ""
 
 
@@ -3048,6 +3095,8 @@ def ask_question(kind: str, lang: str = "", draft: dict | None = None) -> str:
     names = {"events": supported_events(),
              "scenes": supported_scenes(),
              "places": place_words()}
+    if kind == ASK_COUNT:
+        return ui_text("ask_count", lang)
     if kind == ASK_REGION_MULTI and draft is not None:
         # 「是哪一块」那一问里，{places} 必须是**撞上的那几块**：客户刚说过这个说法，
         # 再把整个清单重念一遍等于没听他说话（候选项那边已经是这个口径，问话不能是另一份）
@@ -3096,6 +3145,8 @@ def ask_options(kind: str, draft: dict) -> list[str]:
         # 清单的位置词，否则一句 7 块、下面 21 个按钮，客户对不上号。
         # 没圈过块才摆清单里的位置词（那时它们才是认得出的地方）。
         return (boxes + [NO_REGION]) if boxes else (region_words(draft) + [NO_REGION])
+    if kind == ASK_COUNT:
+        return count_options()
     if kind == ASK_REGION_MULTI:
         # 撞了几块就把那几块摆出来，别把整个清单再念一遍 —— 客户刚才说的就是这些里的某一块
         hit: list[str] = []
@@ -3135,6 +3186,10 @@ def apply_choice(kind: str, answer: str, draft: dict) -> dict | None:
             d["mute_events"] = [e for e in rec["mute_events"]
                                 if e in supported_events()]
             return d
+        return None
+    if kind == ASK_COUNT:
+        # 点的是「至少 5 个」这种整句，落的是阈值而不是清单里的词：猜错一次就是
+        # 客户配了「超过 3 个」却按 5 判，屏上还看不出异样。回 None 让它走模型那一路。
         return None
     if kind == ASK_REGION:
         if answer == NO_REGION:
@@ -3514,6 +3569,80 @@ def change_unsupported(text: str, lang: str = "") -> tuple[str, dict]:
     _labels, way = _nearest_way_out(ext, lang)
     block = alternatives_block({"nearest": labels, "gap": gap}, "cn") or {}
     return head + way, block
+
+
+def suspicious_labels(draft: dict | None) -> list[str]:
+    """草稿里那些「看着像规则、其实单帧判不了」的写法，转写时要摘掉的就是它们。
+
+    三把尺子共用：绝对距离（``货架两米内人员出现``）、变化与意图类（``物品被移动``、
+    ``人员结账``）、没给准数的数量（``3-5个人``）。命中哪一把都算可疑 —— 它们共同点是
+    **标签起得出来，判的时候没有依据**，留着就会和转写那条并存成两条规则。
+    """
+    out: list[str] = []
+    for key in ("focus_events", "mute_events"):
+        for item in (draft or {}).get(key) or []:
+            label = str(item.get("label") if isinstance(item, dict) else item or "").strip()
+            if not label or label in out:
+                continue
+            if (distance_said(label) or unreadable_change(label)[0] or is_vague_count(label)):
+                out.append(label)
+    return out
+
+
+def guided_downgrade(ext: dict, draft: dict, *, drop: list[str] | None = None,
+                     lang: str = "") -> dict | None:
+    """把「这句做不到」转写成一条**能设上的规则**，回新草稿；转写不了回 ``None``。
+
+    12-07 他拍的口径：正常的输入都该引导客户把规则录完，「真正被拒」不该是终态。
+    三条边界一条都不松：
+
+    * 出路只吃模型给的 ``nearest``，**不建映射表** —— 「结账→人员出现」那种对应一旦写死，
+      乘上 24 种语言就维护不动，而这也正是之前被否过的老路。``nearest`` 空 = 转写不了；
+    * ``drop`` 是那些「看着像规则其实判不了」的写法（变化类、意图类、区间数量）。
+      不摘就会和新那条并存成两条规则，而客户说的是同一件事；
+    * 转写来的条目一律记进 ``approximate``，确认屏必须说清「这条不是你原话」。
+      **转写是替客户起好草稿，不是替他改完需求**：他不点确认就什么都没存。
+    """
+    labels, _way = _nearest_way_out(ext or {}, lang)
+    if not labels:
+        return None
+    chosen = labels[0]
+    d = dict(draft or {})
+    drop_set = {str(x or "").strip() for x in (drop or [])}
+    for key in ("focus_events", "mute_events"):
+        keep = []
+        for item in d.get(key) or []:
+            label = str(item.get("label") if isinstance(item, dict) else item or "").strip()
+            if label and label in drop_set:
+                continue
+            keep.append(item)
+        d[key] = keep
+    have = {str(i.get("label") if isinstance(i, dict) else i)
+            for i in (d.get("focus_events") or [])}
+    if chosen not in have:
+        d["focus_events"] = (d.get("focus_events") or []) + [chosen]
+    d["approximate"] = sorted({*(d.get("approximate") or []), chosen})
+    return d
+
+
+def way_out(nearest: list | None, gap: str, lang: str = "") -> str:
+    """「最接近、而且能设上的有这几个：…（差在…）」那一句，唯一一处造。
+
+    出口（判不支持）、转写留痕、``alternatives.note`` 三处读的都是这一句 ——
+    各拼一遍就会出现「界面拿 note、气泡拿 reply，两句念的是同一件事但字不一样」。
+    """
+    _labels, way = _nearest_way_out({"nearest": nearest or [], "gap": gap or ""}, lang)
+    return way
+
+
+def guided_note(chosen: str, way: str, lang: str = "") -> str:
+    """确认屏那句「这条是按近似设的」：按什么设的、还能改成什么、怎么改回，三件都在。
+
+    ``way`` 传的是 :func:`way_out` 那一句**原文**，不是另写一遍的理由 ——
+    12-07 测线照出来的：留痕那句自己解释「差在连续行为要跟踪」，而 ``alternatives.note``
+    说的是另一串字，界面读哪一处都会跟气泡上那句对不上。
+    """
+    return ui_text("guided_note", lang, chosen=chosen, way=(str(way or "").strip()))
 
 
 def no_event_text(text: str = "") -> str:
@@ -4483,6 +4612,68 @@ def mentions_count_request(text: str) -> bool:
 def mentions_count_range(text: str) -> bool:
     """这条规则写的是不是一档区间（而不是「超过 N」那种单头阈值）。"""
     return bool(_RANGE_COUNT_RE.search(str(text or "")))
+
+
+#: 没给准数的那几种说法：几/若干/一些/大量/好几个 + 个，或「3-5 个」那种区间。
+#: 与 ``_COUNT_ASK_RE`` 的分工照旧：那条认「问的是数量本身」（要一个数），
+#: 这一条认「要的是阈值，但没说清是几」。
+_VAGUE_COUNT_RE = re.compile(
+    r"(?:几|若干|一些|好几个|很多|大量)\s*个|\d+\s*[-~至到]\s*\d+\s*个")
+
+
+def is_vague_count(text: str) -> bool:
+    """这条规则写法里的数量是不是没给准数（区间或模糊词）。"""
+    body = str(text or "")
+    return bool(_VAGUE_COUNT_RE.search(body) or _RANGE_COUNT_RE.search(body)
+                and "个" in body)
+
+
+def vague_count_labels(draft: dict | None) -> list[str]:
+    """草稿里那些「带数量但没准数」的规则写法。"""
+    out: list[str] = []
+    for key in ("focus_events", "mute_events"):
+        for item in (draft or {}).get(key) or []:
+            label = str(item.get("label") if isinstance(item, dict) else item or "")
+            if label and is_vague_count(label) and label not in out:
+                out.append(label)
+    return out
+
+
+def drop_vague_counts(draft: dict | None) -> dict:
+    """把没准数的那几条摘掉，回新草稿。
+
+    为什么在回答这一问时先摘：并集会把「3-5 个人」和「至少 5 个人」存成**两条规则**，
+    而客户改的是同一件事。摘掉之后由模型按这句回答重新给一条带准数的；
+    万一它没给，下一问就是「要盯哪一类事件」——那是个能答的问题，
+    比留一条永远不响或每次都响的阈值诚实。
+    """
+    d = dict(draft or {})
+    for key in ("focus_events", "mute_events"):
+        keep = []
+        for item in d.get(key) or []:
+            label = str(item.get("label") if isinstance(item, dict) else item or "")
+            if not is_vague_count(label):
+                keep.append(item)
+        d[key] = keep
+    return d
+
+
+def count_options() -> list[str]:
+    """候选阈值，从设置中心那格现读（``ALARM_COUNT_OPTIONS``，默认 3/5/10）。
+
+    给的是**整句**而不是光一个数字：点下去回传的就是这句原话，交模型按它落阈值，
+    与手工输入「超过 8 个」走的是同一条路 —— 两条路必须能说出同一句话，
+    否则点选能用、打字就废，那种洞在界面上看不出来。
+    """
+    raw = settings.get_str("ALARM_COUNT_OPTIONS") or ""
+    if raw.strip() in ("0", "0,"):      # 填 0 = 只留手工输入（留空是「不改」，不是清空）
+        return []
+    out: list[str] = []
+    for part in raw.replace("，", ",").split(","):
+        num = part.strip()
+        if num.isdigit() and 0 < int(num) <= 999 and f"至少 {num} 个" not in out:
+            out.append(f"至少 {num} 个")
+    return out
 
 
 def _count_check(ans: dict, targets: list) -> tuple[str, tuple[int, int, str] | None]:

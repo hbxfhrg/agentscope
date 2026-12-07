@@ -556,7 +556,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-06 R37";
+const BUILD = "2026-12-07 R38";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1530,7 +1530,10 @@ function renderChat() {
             }())
           + "</div>";
       }
-      if (st === "clarify" && m.clarify && m.clarify.options && m.clarify.options.length) {
+      /* 可点选项两屏都画：追问屏给的是「这个问题的答案」，确认屏给的是「改成能直接认的说法」
+         （12-07 拍的「建议 + 点选」）。点下去走的是同一条 answerOpt：回传规范值、续同一轮会话。 */
+      if ((st === "clarify" || st === "pending_confirm")
+          && m.clarify && m.clarify.options && m.clarify.options.length) {
         const shown = m.clarify.options_display || [];
         html += '<div class="optrow">' + m.clarify.options.map((o, j) =>
           '<button class="chip small" data-opt="' + i + ":" + j + '">' + esc(shown[j] || o) + "</button>").join("") + "</div>";

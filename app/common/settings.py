@@ -479,6 +479,15 @@ SPEC: dict[str, dict[str, Any]] = {
                 "模型怎么判「人员聚集」这个标签。用户想按别的人数设，让他在需求里直接说"
                 "数字（「超过 5 个人算聚集」），那句话优先。",
     },
+    "ALARM_COUNT_OPTIONS": {
+        "label": "数量候选阈值", "group": "AI值守", "kind": "text",
+        "default": "3,5,10", "hot": True,
+        "desc": "客户说「几个人」「3-5 个人」这种没给准数的数量时，追问那一屏摆的候选阈值"
+                "（逗号分隔的正整数，最多 3 个）。点下去回传的是整句「至少 N 个」，"
+                "与客户自己打一句「超过 8 个」走的是同一条路 —— 两条路必须能说出同一句话，"
+                "否则点选能用、打字就废。填 0 = 不给候选按钮，只留手工输入那句说法；"
+                "**留空是「不改」**（和全平台每一格一样，空串删的是覆盖行，不是把候选清空）。",
+    },
     "ALARM_SUSPECT_CONFIDENCE": {
         "label": "低于这个置信度就按「疑似」说", "group": "AI值守", "kind": "float",
         "default": 0.5, "min": 0.1, "max": 0.95, "hot": True,
@@ -623,7 +632,7 @@ TENANT_KEYS: tuple[str, ...] = (
     "ALARM_FALLBACK_MODEL", "ALARM_VL_FALLBACK_MODEL", "ALARM_VL_THINKING",
     "ALARM_MAX_FRAME_PIXELS",
     # 判据：多密算聚集、多虚算可疑、对话多少轮、时段按哪个钟
-    "ALARM_CROWD_MIN", "ALARM_SUSPECT_CONFIDENCE", "ALARM_TURNS_MAX", "ALARM_TIMEZONE",
+    "ALARM_CROWD_MIN", "ALARM_COUNT_OPTIONS", "ALARM_SUSPECT_CONFIDENCE", "ALARM_TURNS_MAX", "ALARM_TIMEZONE",
     # 清单：这一家认哪些场景/事件、哪些明确不做、哪几类是推断的、标签怎么说
     "ALARM_SCENES", "ALARM_EVENTS", "ALARM_UNSUPPORTED", "ALARM_CAVEAT_EVENTS",
     "ALARM_LABEL_I18N",

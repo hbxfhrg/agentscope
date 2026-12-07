@@ -132,14 +132,19 @@ check("✎ 与 × 各自是一块够大的热区，删除还进撤销历史", ()
 });
 
 // —— ⑨ 追问候选那一排 ——
-check("clarify 那排可点选项真能画出来（渲染读的字段，构造那条气泡时就得给）", () => {
-  const render = js.match(/if \(st === "clarify" && m\.clarify[\s\S]*?\n      \}/);
-  assert.ok(render, "找不到 clarify 候选项的渲染分支");
+check("可点选项两屏都画：追问屏与确认屏（12-07「建议 + 点选」）", () => {
+  const render = js.match(/if \(\(st === "clarify" \|\| st === "pending_confirm"\)[\s\S]*?\n      \}/);
+  assert.ok(render, "确认屏那一支没接可点选项：模型给了 nearest 也画不出来");
+  assert.match(render[0], /m\.clarify\.options\.map/, "选项没被映射成按钮");
+  assert.match(render[0], /data-opt=/, "按钮要带 data-opt，answerOpt 才认得出点的是哪一个");
+});
+
+check("clarify 那一格在构造气泡时真的给了（渲染读的是它）", () => {
   const build = js.match(/const m = \{role: "ai"[\s\S]*?\};/);
   assert.ok(build, "找不到成功那一趟的气泡构造点（这一条要跟着改写法）");
-  // 12-05 宏视 DEV 第 6 条「调试窗口有 option，为什么 demo 没有」：渲染与点选两处都读
-  // m.clarify.options，而构造那处从来没给过这一格 —— 于是那一排一次都没画出来过，
-  // 页面不报错、接口也回了，缺的只是中间那一格。
+  // 渲染分支那一半由上面那条「两屏都画」管；这里只钉 12-05 那个真 bug：
+  // 接口回了 data.clarify.options、渲染也读 m.clarify.options，但构造时从来没给过这一格，
+  // 于是那一排一次都没画出来过 —— 页面不报错、接口也没错，缺的只是中间那一格。
   assert.match(build[0], /clarify:\s*d\.clarify/,
     "渲染读 m.clarify，构造却没给这一格 = 候选项永远不画（接口回了也没用）");
 });

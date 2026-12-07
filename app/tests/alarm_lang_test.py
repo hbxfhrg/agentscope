@@ -143,7 +143,8 @@ class LangRulesTest(unittest.TestCase):
         # 1f0810f3679d/5551 = 12-03：正文加了第 9 条那六格判定（外语句子也判得出时段方向、
         #   代称、推断类、格序），中文线索退成先判的快路径与回落（与 prompts 测线同一枚）
         # 911c06b435bd/6159 = 12-06：第 9 条多出 days 那一格（「哪几天生效」，DEV 清单第 13 条）
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "911c06b435bd")
+        # 8b3376957ed1/6317 = 12-07：inferred_events 那一句要求同时给 nearest（可点降级）
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "8b3376957ed1")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")

@@ -105,10 +105,12 @@ class ChainTest(ScopeBase):
                             "API_KEY", "FLOW_TASK_RETENTION_DAYS", "CALLBACK_POLL_INTERVAL",
                             "ALARM_QUEUE_WARN"):
             self.assertNotIn(machine_key, allowed, f"{machine_key} 是这台机器怎么跑的")
-        # 25 格：原来 24 格，12-02 加了「哪几类是按推断识别的」这一格（ALARM_CAVEAT_EVENTS）
+        # 26 格：原来 24 格，12-02 加了「哪几类是按推断识别的」这一格（ALARM_CAVEAT_EVENTS）
         # —— 它和 ALARM_EVENTS / ALARM_UNSUPPORTED 同组，是一家认哪些场景的事。
+        # 12-07 再加「数量候选阈值」（ALARM_COUNT_OPTIONS）：一家习惯按几个算聚集，
+        # 是这一家自己的事，不该被平台默认值绑住。
         # 第二批（ASR / 标签提取）再加之前先让宏视用这一批
-        self.assertEqual(len(allowed), 25)
+        self.assertEqual(len(allowed), 26)
 
     async def test_blank_value_undoes_the_override(self) -> None:
         """留空 = 撤掉这一格（删行），不是「存了个空值」。"""

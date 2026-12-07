@@ -130,23 +130,12 @@ async def understand(ctx: dict) -> StepResult:
         out = _capability_answer(ctx, lang, text)
         if out is not None:
             return out
-    dist = core.distance_said(text)
-    if dist:
-        # 绝对距离那一刀也走在抽取之前：抽取会把「离货架两米内」起成「货架两米内人员出现」
-        # 这种标签，标签一旦成形，后面每一刀都照它走，再没人知道原始那句要的是米数。
-        # 12-07 DEV 测试记录里「绝对距离/深度标定」4/4 全失败，失败点正是这个（当时能设进去）。
-        return StepResult.fail(
-            f"{ec.NOT_SUPPORTED}: {core.ui_text('distance_unsupported', lang, said=dist)}",
-            valuetype="json", data=billed({"calls": 0}))
-    ch_said, ch_kind = core.unreadable_change(text)
-    if ch_kind:
-        # 「一张画面看不出来的事」那一刀（变化/位移/停转，以及意图与状态判断）：判据与
-        # 为什么拦在抽取之前见 :func:`common.alarm_core.unreadable_change`。
-        # 12-07 DEV 测试记录里这一类 24 条，全部是「存得下、判不了」，测试期望就是拒绝。
-        sentence, block = core.change_unsupported(text, lang)
-        return StepResult.fail(
-            f"{ec.NOT_SUPPORTED}: {sentence}", valuetype="json",
-            data={**billed({"calls": 0}), "alternatives": block})
+    # 两把尺子在这里**只标记，不当场拒**（12-07 他拍的口径：正常的输入都该引导客户把规则
+    # 录完，「真正被拒」不该是终态）。要给出「改成什么就能设」，那条出路是模型给的
+    # （``nearest``，判据见 :func:`common.alarm_core.guided_downgrade`），所以必须先让它跑一遍。
+    # 代价说清：这类句子从「零调用当场拒」变成「一次调用后转写进确认屏」，
+    # 每句多约 0.03 元，换来的是客户拿到一条能确认的规则，而不是一句不行。
+    flagged = bool(core.distance_said(text) or core.unreadable_change(text)[0])
     # 确认屏上说的「修改」句子会带着上一份草稿重跑这一步（路由在 ``api/intent.py``）。
     # 没有这一格就是新会话，草稿从默认值起；seed 先过一遍 merge_draft，顺手把老库里
     # 的 "8:00" 补成 "08:00"（:func:`common.alarm_core.norm_tr`），改完存回去的是规整那份。
@@ -181,6 +170,37 @@ async def understand(ctx: dict) -> StepResult:
         if out is not None:
             return out
     if not ext.get("understood") or not ext.get("supported"):
+        # 先试转写：这句做不到、但模型给了「改成什么就能设」，那就替客户起好草稿、
+        # 进确认屏（12-07 他拍：能引导完成的就别当拒绝）。转写不了才回不支持。
+        draft0 = core.merge_draft(base, ext)
+        drop = core.suspicious_labels(draft0) or core.rule_labels(ext.get("focus_events") or [])
+        guided = core.guided_downgrade(ext, draft0, drop=drop, lang=lang)
+        if guided is not None:
+            return StepResult.success({"draft": guided,
+                                       "summary": ext.get("summary", ""),
+                                       "signals": core.signals(ext),
+                                       "nearest": ext.get("nearest") or [],
+                                       "gap": ext.get("gap") or "",
+                                       "guided": (guided.get("approximate") or [""])[0],
+                                       # 其余几条近似说法照旧带出去（11-30 那个接口变更不缩）：
+                                       # 转写只替客户起了一条，别的还在 ``alternatives.options`` 里，
+                                       # 客户不认可点另一条，不用重录
+                                       "alternatives": core.alternatives_block(ext, "cn"),
+                                       "alternatives_screen_note": (
+                                           str((core.alternatives_block(ext, lang) or {}).get("note") or "")
+                                           if core.wants_display(lang) else ""),
+                                       "usage": usage}, valuetype="json")
+        if flagged:
+            # 尺子命中而模型没给出路：这才回真正的那句「做不到」。句子按哪一把尺子分开说，
+            # 米数和「东西被移动」不是一回事，混成一句客户就不知道下一步该做什么。
+            dist = core.distance_said(text)
+            if dist:
+                return StepResult.fail(
+                    f"{ec.NOT_SUPPORTED}: {core.ui_text('distance_unsupported', lang, said=dist)}",
+                    valuetype="json", data=billed(usage))
+            sentence, block = core.change_unsupported(text, lang)
+            return StepResult.fail(f"{ec.NOT_SUPPORTED}: {sentence}", valuetype="json",
+                                   data={**billed(usage), "alternatives": block})
         # 「这句不支持」是模型答完才判的，那一次调用的钱照样花出去了 —— 语料里三成输入
         # 走的就是这条出口，不带上账就成了「越多人问不支持，越说不清烧了多少」。
         # 带 NOT_SUPPORTED 码：宏视那句「按异常状态做业务兜底」要的是能判值的码，
@@ -221,6 +241,23 @@ async def understand(ctx: dict) -> StepResult:
         fell = core.days_from_text(text)
         if fell:
             draft = dict(draft, days=fell)
+    guided_from = ""
+    if flagged:
+        # 尺子命中而模型说「能设」：它按字面起出了标签（「货架两米内人员出现」「人员结账」），
+        # 存下来就是「配好了，但每一帧都给一个没依据的命中」。转写成它能给的近似说法并留痕；
+        # 给不出路时才回那句「做不到」（同一句为什么做不到，两把尺子分开说）。
+        guided = core.guided_downgrade(ext, draft, drop=core.suspicious_labels(draft), lang=lang)
+        if guided is None:
+            dist = core.distance_said(text)
+            if dist:
+                return StepResult.fail(
+                    f"{ec.NOT_SUPPORTED}: {core.ui_text('distance_unsupported', lang, said=dist)}",
+                    valuetype="json", data=billed(usage))
+            sentence, block = core.change_unsupported(text, lang)
+            return StepResult.fail(f"{ec.NOT_SUPPORTED}: {sentence}", valuetype="json",
+                                   data={**billed(usage), "alternatives": block})
+        draft = guided
+        guided_from = (draft.get("approximate") or [""])[0]
     # 「8点到10点不要提醒，14点到16点也不要提醒」这类**判不准的否定**：模型给的 time_range
     # 正是被排除的那一段，留着它往下走，挂起屏与确认屏都会带着一个反了的窗（用户点确认就存进去）。
     # 所以在这一步、草稿刚成形的时候就摘掉 —— 后面 clarify_scope 与 clarify_time 各有多条出口，
@@ -228,9 +265,18 @@ async def understand(ctx: dict) -> StepResult:
     if core.negated_window(ctx.get("text") or "")[2]:
         draft = dict(draft, time_range=None)
     return StepResult.success({"draft": draft, "summary": ext.get("summary", ""),
+                               # 「这句是按姿态推断的」那一类，模型同时给的可设写法也要带下去：
+                               # 确认屏要把它们做成可点选项（12-07 他拍的「建议 + 点选」）。
+                               # 存的是模型那两份原文，出口那一条路（判不支持）读的是同一份，
+                               # 不在这里做形状闸 —— 闸在 alternatives_block 那一处，只有一处。
+                               "nearest": ext.get("nearest") or [],
+                               "gap": ext.get("gap") or "",
                                # 模型判的那六格（时段方向、代称、推断类…）随正文带下去，
                                # clarify_time 与出口都读这一份，不各自再问一遍模型
                                "signals": core.signals(ext),
+                               # 转写来的那条是哪一条（出口那句「这条不是你原话」读它，
+                               # 没有转写就是空，出口不加那一句）
+                               "guided": guided_from,
                                "usage": usage}, valuetype="json")
 
 
@@ -273,6 +319,10 @@ async def clarify_scope(ctx: dict) -> StepResult:
     ctx.pop("__decision__", None)  # 已消费，防同次续跑里后面的步骤误读为已确认
     answer = str(decision)
     usage: dict = {}
+    if kind == core.ASK_COUNT:
+        # 回答这一问时先把没准数那几条摘掉：并集会把「3-5 个人」和「至少 5 个人」存成
+        # 两条规则，而客户改的是同一件事（判据与摘错的风险见 core.drop_vague_counts）
+        draft = core.drop_vague_counts(draft)
     picked = core.apply_choice(kind, answer, draft) if kind else None
     if picked is not None:
         return StepResult.success({"draft": picked, "asked": kind, "via": "choice",

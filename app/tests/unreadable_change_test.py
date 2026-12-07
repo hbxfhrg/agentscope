@@ -74,20 +74,41 @@ class ChangeExitTest(unittest.TestCase):
 class ChangeApiTest(_AlarmBase):
     """接口上真走这一刀：当场拒、一个标签都不存、可点替代带出去、不花模型。"""
 
-    async def test_displacement_is_refused_with_a_pickable_way_out(self) -> None:
-        chat = self.script_chat(_intent_json(focus_events=["货架物品被移动"]))
+    async def test_displacement_is_guided_into_a_confirmable_rule(self) -> None:
+        """12-07 口径：做不到但能给出路的那句，转写成草稿进确认屏，并留下「这是近似」的痕。
+
+        这一条以前钉的是「零调用当场拒」；他拍的终态是「正常的输入都该引导客户把规则录完」，
+        出路必须由模型给（不建映射表），代价是这类句子多打一次调用。
+        """
+        chat = self.script_chat(_intent_json(supported=False, focus_events=["货架物品被移动"],
+                                             mute_events=[], nearest=["人员出现", "物品出现"],
+                                             gap="前后两帧之间的变化"))
         d = self.data(await self.client.post("/api/ai/intent", json={
             "message": "货架上的物品被动了告诉我", "wait_secs": 60,
             "session_id": "sess-chg-1"}))
-        self.assertEqual(d.get("status"), "unsupported", d)
         cfg = d.get("config") or {}
-        self.assertEqual(cfg.get("focus_events") or [], [],
-                         "标签一旦存进去，后面每一刀都照它走")
-        opts = ((d.get("clarify") or {}).get("options")
-                or (d.get("alternatives") or {}).get("options") or [])
-        self.assertIn("人员出现", opts, f"可点替代没带出去：{d}")
-        # 接口一的响应里没有 usage 这格（记账在任务行上），所以直接数替身被打了几次
-        self.assertEqual(chat.n, 0, "这一刀走在抽取之前，一次模型都不该打")
+        self.assertEqual(d.get("status"), "pending_confirm", d)
+        self.assertEqual(cfg.get("focus_events"), ["人员出现"], f"没转写成能设的那条：{cfg}")
+        self.assertNotIn("货架物品被移动", str(cfg),
+                         "旧的判不了标签要摘掉，不能和新那条并存成两条规则")
+        self.assertEqual(cfg.get("approximate"), ["人员出现"],
+                         "转写要留痕：宏视规则列表要能标出这条不是客户原话")
+        note = str(d.get("note") or "")
+        self.assertIn("这句我按「人员出现」设的", note)
+        self.assertIn("不是你要的就直接说", note, "留痕那句要给一条改回的说法")
+        self.assertEqual(chat.n, 1, "出路是模型给的，这一族现在是一次调用后转写")
+
+    async def test_no_way_out_still_refuses_with_the_reason(self) -> None:
+        """模型给不出出路时才回「做不到」，而且按哪一把尺子分开说。"""
+        self.script_chat(_intent_json(supported=False, focus_events=["货架物品被移动"],
+                                      mute_events=[], nearest=[], gap=""))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "货架上的物品被动了告诉我", "wait_secs": 60,
+            "session_id": "sess-chg-1b"}))
+        self.assertEqual(d.get("status"), "unsupported", d)
+        self.assertIn("前后两帧", str(d.get("reply") or ""))
+        self.assertEqual((d.get("config") or {}).get("focus_events") or [], [],
+                         "转写不了时一个标签都不该存")
 
     async def test_standard_event_still_settable(self) -> None:
         """对照组：同一批里「车辆离开」这种标准事件不许被这一刀带走。"""

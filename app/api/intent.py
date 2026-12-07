@@ -179,6 +179,15 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
             parts_disp.append(str(((result.get(step) or {}).get("note_display")) or "").strip())
             break
     signals = (result.get("understand") or {}).get("signals") or {}
+    # 转写留痕那句（12-07）：这句做不到、我方按近似的那条起了草稿 —— 必须在确认屏说清
+    # 「这条不是你原话」，否则客户读到的是「按我说的设好了」，存的却是我方挑的写法。
+    guided = str((result.get("understand") or {}).get("guided") or "")
+    if guided:
+        near = (result.get("understand") or {}).get("nearest") or []
+        gap = str((result.get("understand") or {}).get("gap") or "")
+        # 出路那一句只有一处造：留痕这句复用它，``alternatives.note`` 也读它
+        parts.append(core.guided_note(guided, core.way_out(near, gap, "cn"), "cn"))
+        parts_disp.append(core.guided_note(guided, core.way_out(near, gap, lang), lang))
     frame_said = core.frame_phrase(signals, text)
     if dups:
         parts.append(core.dup_block_note(dups, "cn"))
@@ -215,6 +224,47 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
     if out and core.wants_display(lang):
         out["note_display"] = " ".join(p for p in parts_disp if p).strip()
     return out
+
+
+def _conditional_options(result: dict, draft: dict | None, lang: str) -> dict | None:
+    """「有条件能」那一支的可点出路（12-07 他拍的：降级是「建议 + 点选」，不自动落）。
+
+    判据只有两条：这句里存下来的事件确实被模型标成**推断类**（``inferred_events``），
+    而且它同时给了 ``nearest``（改成什么说法就能直接设）。两条都成立才给选项 ——
+    没标推断类就挂一排「人员出现」，等于我方替客户把他说明白的需求改窄了。
+
+    两份出路走两个格子，是刻意的：
+      * 确认屏（``pending_confirm``）没有别的问题要问 → 选项进 ``clarify.options``，
+        与追问屏同一格、前端只认一处；
+      * 追问屏（``clarify``）那一排选项是**当前这个问题的答案**（时段、哪一块），
+        把降级写法混进去会出现「全天」和「人员出现」并排，客户点哪个算哪个意思。
+        这一支的降级写法进顶层 ``alternatives``（判不支持那条路早就在用这一格）。
+    """
+    u = result.get("understand") or {}
+    labels = core.rule_labels((draft or {}).get("focus_events") or []) + \
+        core.rule_labels((draft or {}).get("mute_events") or [])
+    if not core.inferred_events(u.get("signals") or {}, labels):
+        return None
+    return core.alternatives_block({"nearest": u.get("nearest") or [],
+                                   "gap": u.get("gap") or ""}, "cn")
+
+
+def _guided_alternatives(result: dict, lang: str) -> dict | None:
+    """转写那一路的可点出路（12-07）。
+
+    转写只替客户起了 ``nearest`` 的第一条，其余几条仍然要能点 —— 11-30 那个接口变更
+    （近似说法给结构化的一份，别让 APP 切中文句子）不能因为"改成引导完成"就缩掉：
+    引导是**少一步拒绝**，不是**少一条出路**。
+    """
+    u = result.get("understand") or {}
+    alt = u.get("alternatives")
+    if not isinstance(alt, dict) or not alt.get("options"):
+        return None
+    return {"note": str(alt.get("note") or ""),
+            "options": [str(x) for x in alt["options"]],
+            "options_display": _options_display(alt["options"], lang),
+            **({"note_display": str(u.get("alternatives_screen_note") or "")}
+               if core.wants_display(lang) and u.get("alternatives_screen_note") else {})}
 
 
 def _alternatives(ctx: dict, lang: str) -> dict | None:
@@ -526,6 +576,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                      or (result.get("clarify_scope") or {}).get("draft")
                      or (result.get("understand") or {}).get("draft")
                      or core.draft_default())
+            cond = _conditional_options(result, draft, lang)
             payload = {
                 "status": "clarify", "reply": reason,
                 "config": core.outward_config(draft),
@@ -536,6 +587,10 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 "confirm_text": None,
                 "lang": lang or "cn",
                 **({"display": _display(draft, lang)} if _display(draft, lang) else {}),
+                # 这一屏那一排选项属于当前这个问题，降级写法另走顶层 alternatives
+                # （转写那一路的出路也在这一格，两条路不会同时给：转写成功就不会挂 cond）
+                **({"alternatives": cond} if cond and cond.get("options")
+                   else ({"alternatives": ga} if (ga := _guided_alternatives(result, lang)) else {})),
                 **_note(result, lang, dups, draft, req.message),
             }
             # 问话的两版由挂起那一步一起带下来（同一张表算的两版，不是回炉翻的）
@@ -545,13 +600,20 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 payload["clarify"]["question_display"] = disp
         else:  # confirm_save
             cfg = (result.get("clarify_time") or {}).get("draft") or core.draft_default()
+            cond = _conditional_options(result, cfg, lang)
             payload = {
                 "status": "pending_confirm",
                 "reply": core.confirm_text(cfg, "cn"),
                 "config": core.outward_config(cfg),
-                "clarify": None, "confirm_text": core.confirm_text(cfg, "cn"),
+                # 推断类那句：确认屏没有别的问题要问，可点的降级写法就进同一格 clarify.options
+                "clarify": ({"question": core.ui_text("ask_downgrade", "cn"),
+                             "options": cond["options"],
+                             "options_display": _options_display(cond["options"], lang)}
+                            if cond and cond.get("options") else None),
+                "confirm_text": core.confirm_text(cfg, "cn"),
                 "lang": lang or "cn",
                 **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
+                **({"alternatives": ga} if (ga := _guided_alternatives(result, lang)) else {}),
                 **_note(result, lang, dups, cfg, req.message),
             }
             _disps(payload, lang,

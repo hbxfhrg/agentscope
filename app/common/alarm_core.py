@@ -627,12 +627,17 @@ UI_TEXTS = {
         "en": "I set this as \"{chosen}\". {way} If that isn't what you meant, just say so in one "
               "sentence - no need to start over; confirming saves this version.",
     },
-    # 客户对同一个对象明说了"不要监控"：那条从关注里摘掉（判据见 drop_conflicting_focus），
-    # 摘了哪几条必须说出来，不然客户以为自己说过的话没生效。
+    # 客户对同一个对象说了"不要监控"：那条已从关注里摘掉（判据见 drop_conflicting_focus）
     "conflict_dropped": {
         "zh": "（{names} 已从关注里摘掉：你说了不要监控它，勿扰里保留。）",
         "en": " ({names} was removed from the events to watch - you asked not to monitor it, "
               "and it stays in the ignore list.)",
+    },
+    # 一句里说了四段以上时间：前三段存下了，剩下的**没存**，不说等于替客户丢了需求
+    "time_overflow": {
+        "zh": "（这句里的时间段超过 {max} 段，只按前 {max} 段配；剩下那 {extra} 段请另配一条规则。）",
+        "en": " (This sentence has more than {max} time ranges, so only the first {max} are set; "
+              "please put the other {extra} in a separate rule.)",
     },
     # 法定节假日与调休：不是星期几，我方不认，也不替客户决定哪天算工作日。
     "holiday_note": {
@@ -1417,7 +1422,8 @@ def _prompt_draft(draft: dict) -> dict:
     给模型看只会多一段它要照抄的清单，还会让正文随转写次数漂字节。
     """
     return {k: v for k, v in draft.items()
-            if k not in ("regions", "approximate", "time_said", "conflict_dropped")}
+            if k not in ("regions", "approximate", "time_said", "conflict_dropped",
+                        "time_overflow")}
 
 
 #: 标签这一格的两份填法。``LABEL_SHAPE_ZH`` 与 ``DETAIL_SHAPE_ZH`` 必须逐字节等于加槽位之前
@@ -1554,7 +1560,9 @@ def draft_default() -> dict:
             "conflict_dropped": [],
             # 「时段这一格客户到底说没说」：内部记账，不进提示词也不进出参
             # （判要不要追问时段用，判据见 :func:`norm_window` / :func:`all_day_said`）
-            "time_said": False}
+            "time_said": False,
+            # 一句里超出三段的那几段没存下来（确认屏要说破），也是内部记账
+            "time_overflow": 0}
 
 
 def norm_tr(tr) -> dict | None:
@@ -1745,7 +1753,10 @@ def norm_days(raw: Any) -> list[str]:
         m = _DAY_RE.search(token)
         if m:
             picked.add(_DAY_CHARS[m.group(1)])
-    return [WEEK_DAYS[i] for i in sorted(picked)]
+    days = [WEEK_DAYS[i] for i in sorted(picked)]
+    # 七天全给 = 每天 = 没限定日子，与空表是同一件事（12-08 他拍：等价写法只留一种）。
+    # 留着七天，回包就多一种"看着像客户说过日子"的形状，跟 00:00~23:59 那个伪窗同族。
+    return [] if len(days) == len(WEEK_DAYS) else days
 
 
 def days_from_text(text: str) -> list[str]:
@@ -2249,7 +2260,8 @@ def outward_config(draft: dict | None) -> Any:
     # 「时段这一格是不是客户说过的」与「哪几条从关注里摘掉了」是我方内部的记账
     # （判要不要追问那一句、以及在确认屏说清这一跳用），不是契约字段：
     # 宏视读 config 时不该看见它们（与 regions/approximate 同一取舍）
-    return {k: v for k, v in out.items() if k not in ("time_said", "conflict_dropped")}
+    return {k: v for k, v in out.items()
+            if k not in ("time_said", "conflict_dropped", "time_overflow")}
 
 
 async def extract_intent(message: str, draft=None, pending=None, *,
@@ -2421,6 +2433,8 @@ def merge_draft(draft: dict, ext: dict) -> dict:
     if wins:
         draft["time_ranges"] = wins[:TIME_RANGE_MAX]
         draft["time_said"] = True
+        # 客户一句里说了四段以上：只留前三段是**替客户丢了东西**，必须记下来由确认屏说出来
+        draft["time_overflow"] = max(0, len(wins) - TIME_RANGE_MAX)
     elif ext.get("time_said"):
         # 「答过时段那一问」这个记号要能跟着会话里的草稿走：确认屏上改一句时
         # 草稿是从步骤表里现读回来的，那一格里的记账不能在这次合并里丢掉
@@ -4186,7 +4200,8 @@ def _clean_count(raw: Any) -> dict | None:
     if need <= 0 or need > EVENT_MAX_COUNT * 100:      # 明显不是个阈值的就是乱填
         return None
     mode = str(raw.get("mode") or "").strip()
-    return {"base": base, "need": need, "mode": mode if mode in ("超过", "至少") else "至少"}
+    return {"base": base, "need": need,
+            "mode": mode if mode in ("超过", "至少", "正好") else "至少"}
 
 
 def _clean_targets_attr(raw, allowed: set[str], n_targets: int,
@@ -5309,8 +5324,13 @@ def _count_check(ans: dict, targets: list) -> tuple[str, tuple[int, int, str] | 
     if need <= 0:
         return "ok", None
     seen = sum(1 for t in targets if str(t.get("base") or "").strip() == base)
-    mode = "超过" if str(want.get("mode") or "").strip() == "超过" else "至少"
-    if (seen > need) if mode == "超过" else (seen >= need):
+    mode = str(want.get("mode") or "").strip()
+    mode = mode if mode in ("超过", "至少", "正好") else "至少"
+    # 「正好 N 个」以前被归成「至少」，多一个也算命中 —— 客户配「正好5个人开会」，
+    # 6 个人时也报，那一条的语义就不是他要的那条了（12-08 他拍：放开）
+    hit = (seen == need) if mode == "正好" else \
+        (seen > need) if mode == "超过" else (seen >= need)
+    if hit:
         return "ok", None
     return "short", (seen, need, mode)
 
@@ -5774,7 +5794,7 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
             # 不说等于让他以为漏报（12-02 放开这一层之前，这种句子根本进不来）。
             reason += "".join(
                 reason_text("count_short", lang, label=w, seen=v[0], need=v[1],
-                            mode=("多于" if v[2] == "超过" else "至少"))
+                            mode={"超过": "多于", "正好": "刚好"}.get(v[2], "至少"))
                 for w, v in focus_short.items())
     else:
         suggest, reason = True, reason_text("no_focus_cfg", lang)

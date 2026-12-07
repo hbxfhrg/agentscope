@@ -335,7 +335,8 @@ class AlarmConfig(BaseModel):
         if len(out) > core.TIME_RANGE_MAX:
             raise PydanticCustomError(
                 "time_ranges_too_many",
-                "config.time_ranges 最多 {lim} 段；要更多时间分开配，或把这几段并成一段",
+                "config.time_ranges 最多 {lim} 段；要更多时间请分几条规则各配一段，"
+                "或把这几段并成一段（一条规则只能带 {lim} 段）",
                 {"lim": core.TIME_RANGE_MAX})
         return out
 

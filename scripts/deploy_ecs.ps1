@@ -11,10 +11,12 @@
     powershell -File scripts\deploy_ecs.ps1              # 快照 → 打包 → 覆盖 → 重启 → 逐样回读
     powershell -File scripts\deploy_ecs.ps1 -Status      # 只比对三样，不动任何东西
     powershell -File scripts\deploy_ecs.ps1 -DryRun      # 说要做什么，不真做
+    powershell -File scripts\deploy_ecs.ps1 -AllowDirty  # 明知要带未提交改动上台时才用
 #>
 param(
   [switch]$Status,
   [switch]$DryRun,
+  [switch]$AllowDirty,
   [int]$Keep = 2
 )
 
@@ -23,6 +25,7 @@ if (-not (Test-Path $Bash)) { $Bash = "bash.exe" }
 $Args2 = @()
 if ($Status) { $Args2 += "--status" }
 if ($DryRun) { $Args2 += "--dry-run" }
+if ($AllowDirty) { $Args2 += "--allow-dirty" }
 $Args2 += @("--keep", "$Keep")
 
 $Script = (Join-Path $PSScriptRoot "deploy_ecs.sh") -replace "\\", "/"

@@ -575,7 +575,7 @@ async def confirm_save(ctx: dict) -> StepResult:
     # ``time_said`` / ``conflict_dropped`` 是我方记账（判要不要追问、说清刚摘掉哪几条），
     # 不跟着存进配置：存下去就有了「库里的一格」和「对客没有的一格」两套说法，早晚漂
     saved = {k: v for k, v in c["draft"].items()
-             if k not in ("time_said", "conflict_dropped")}
+             if k not in ("time_said", "conflict_dropped", "time_overflow")}
     return StepResult.success({"config": saved,
                                # 存的是中文底稿（这一屏读的那一版由出口按 config 现算）
                                "confirm_text": core.confirm_text(c["draft"], "cn"),

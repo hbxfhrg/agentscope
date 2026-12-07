@@ -196,6 +196,12 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         names = "、".join(clash)
         parts.append(core.ui_text("conflict_dropped", "cn", names=names))
         parts_disp.append(core.ui_text("conflict_dropped", lang, names=names))
+    # 一句里说了四段以上时间：前三段存了、剩下的没存 —— 不说就是替客户丢了需求
+    extra = int((draft or {}).get("time_overflow") or 0)
+    if extra:
+        for sink, code in ((parts, "cn"), (parts_disp, lang)):
+            sink.append(core.ui_text("time_overflow", code,
+                                     max=core.TIME_RANGE_MAX, extra=extra))
     if dups:
         parts.append(core.dup_block_note(dups, "cn"))
         parts_disp.append(core.dup_block_note(dups, lang))

@@ -35,11 +35,12 @@ PARTS=("app" "scripts" "$H5_REL")
 # 远端 app/ 下这些是运行期数据，覆盖发布必须原地保回来
 KEEP=("uploads" "data" "blobs")
 
-MODE="deploy"; KEEP_N=2
+MODE="deploy"; KEEP_N=2; ALLOW_DIRTY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --status) MODE="status" ;;
     --dry-run) MODE="dry" ;;
+    --allow-dirty) ALLOW_DIRTY=1 ;;
     --keep) KEEP_N="${2:-2}"; shift ;;
     *) echo "未知参数：$1"; exit 2 ;;
   esac
@@ -50,6 +51,19 @@ cd "$(dirname "$0")/.." || exit 1
 ROOT_WIN="$(pwd -W 2>/dev/null || pwd)"
 PY_LOCAL=".venv/Scripts/python.exe"
 PKG="logs/ecs_release.tgz"
+
+# --- 发布只发已提交的内容 ------------------------------------------------------
+# 打包是从磁盘取的，所以「磁盘上有、仓库里没有」的那一份会跟着上台：12-08 就这么把
+# 另一路正在写的 297 行发到了 ECS，结果台上跑的代码在仓库里找不到对应提交，回滚点也混着
+# 这一份。现在默认拦住：要先提交（或明确知道自己为什么要带未提交改动，用 --allow-dirty）。
+dirty="$(git status --porcelain -- app scripts "$H5_REL" 2>/dev/null \
+         | grep -vE "app/data/tasks\.db|app/static/web/assets/.*\.js$" || true)"
+if [ -n "$dirty" ] && [ "$MODE" != "status" ]; then
+  echo "[deploy] 工作树里有未提交的发布内容，先提交再发（真要带就加 --allow-dirty）："
+  echo "$dirty" | sed 's/^/    /'
+  [ "$ALLOW_DIRTY" = "1" ] || exit 3
+  echo "[deploy] --allow-dirty：这批未提交改动会一起上台，仓库里没有对应提交"
+fi
 
 # --- 远端探针：只回内容标记，密钥一个字符都不落到本机 ---------------------------
 PROBE_PY='
@@ -116,7 +130,10 @@ report() {
   case "$contract" in *"fields_ok=True object_rules_ok=True pixel_bbox_ok=True"*) ;; *) GAP="$GAP 契约字段" ;; esac
   # 第四格：对客稿里写着「代码口径 XXXX」那枚号。它跟着每次发布都要换，
   # 而这一步以前全靠人记得去改 —— 12-02 一天就漏了两次，客户照稿子核对会发现我们连
-  # 自己发的版本都对不上。现在由这里报出来：号不一致就是稿子没跟上这次发布。
+  # 自己发的版本都对不上。
+  # **只提示、不判失败**：那两份稿子按 12-02 的口径根本不上服务器（发布包只有 app +
+  # scripts + H5 那一份），所以这里对不上是常态，把它算成「没发对」会让每次发布都红一次，
+  # 而真正的失败混在里面就没人看了。
   docbad=""
   for d in "$ROOT_WIN/deliverables/AI值守-接口文档-1201.html" \
            "$ROOT_WIN/deliverables/AI值守-已实现功能说明与待确认清单-1129.html"; do
@@ -126,12 +143,12 @@ report() {
     [ -n "$found" ] || continue
     [ "$found" = "${LOCAL_CODE%% *}" ] || docbad="$docbad $(basename "$d")"
   done
-  [ -z "$docbad" ] || GAP="$GAP 对客稿指纹（$docbad）"
   if [ -z "$GAP" ]; then
-    printf '  => 三样全部对上，对客稿那枚号也跟上\n'
+    printf '  => 三样全部对上\n'
   else
     printf '  => 不一致：%s\n' "$GAP"
   fi
+  [ -z "$docbad" ] || printf '  提示：对客稿里那枚「代码口径」还没跟上这次发布（%s）\n' "$docbad"
 }
 
 local_state

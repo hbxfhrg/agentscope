@@ -121,5 +121,47 @@ class WindowsApiTest(_AlarmBase):
         self.assertNotIn("time_range", d.get("config") or {}, d)
 
 
+class TooManyRangesTest(unittest.TestCase):
+    def test_the_fourth_range_is_kept_out_loudly(self) -> None:
+        """模型一句里回了四段：存前三段，但要把"第四段没存"记下来由确认屏说。
+
+        静默截断就是替客户丢了需求 —— 与「一句两个时段只落第一个」是同一个错，只是方向反过来。
+        """
+        four = [{"start": "0%d:00" % i, "end": "0%d:30" % i} for i in range(1, 5)]
+        d = core.merge_draft(core.draft_default(), {"time_ranges": four})
+        self.assertEqual(len(d["time_ranges"]), core.TIME_RANGE_MAX)
+        self.assertEqual(d["time_overflow"], 1, d)
+        # 这一格是内部记账：不进对客 config，也不进提示词
+        self.assertNotIn("time_overflow", core.outward_config(d))
+        self.assertNotIn("time_overflow", core._prompt_draft(d))
+
+    def test_the_gate_tells_them_how_to_fix_it(self) -> None:
+        from api.recognize import AlarmConfig
+        with self.assertRaises(Exception) as ctx:
+            AlarmConfig(time_ranges=[{"start": "0%d:00" % i, "end": "0%d:30" % i}
+                                     for i in range(1, 5)])
+        self.assertIn("分几条规则", str(ctx.exception))
+
+
+class AllSevenDaysTest(unittest.TestCase):
+    def test_seven_days_is_the_same_as_no_days(self) -> None:
+        """七天全给 = 每天 = 没限定日子（12-08 他拍：等价写法只留一种）。
+
+        留着七天，回包就多一种"看着像客户说过日子"的形状，跟 00:00~23:59 那个伪窗同族。
+        """
+        self.assertEqual(core.norm_days(core.WEEK_DAYS), [])
+        self.assertEqual(core.norm_days(["工作日", "周末"]), [])
+        d = core.outward_config(dict(core.draft_default(), days=core.WEEK_DAYS))
+        self.assertNotIn("days", d, "空表这一格整个不给，与没说日子时逐字节相同")
+        # 判定不变：七天与没配必须是同一个结果（这里不比具体 true/false，比的是两写法等价）
+        for tr in (None, {"start": "22:00", "end": "08:00"}):
+            for stamp in ("2026-12-08T10:00:00+08:00", "2026-12-08T23:30:00+08:00",
+                          "2026-12-09T01:00:00+08:00"):
+                with self.subTest(tr=tr, stamp=stamp):
+                    self.assertEqual(
+                        core.in_window(stamp, tr, core.WEEK_DAYS, "Asia/Shanghai"),
+                        core.in_window(stamp, tr, [], "Asia/Shanghai"))
+
+
 if __name__ == "__main__":
     unittest.main()

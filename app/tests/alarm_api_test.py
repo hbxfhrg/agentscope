@@ -2166,7 +2166,7 @@ class RuleHitJudgmentTest(_AlarmBase):
         self.assertNotIn("rule_hits", q)
         self.assertEqual(len(q), 17, sorted(q))
 
-    async def _counted(self, focus, n_people, hits_extra=None, targets_extra=None):
+    async def _counted(self, focus, n_people, hits_extra=None, targets_extra=None, tag=""):
         """一张「数得清」的回包：n_people 个 base=人 的目标 + 模型给的 count 那格。"""
         tg = [{"label": f"人{i}", "base": "人", "bbox": [0.05 * i, 0.1, 0.05 * i + 0.05, 0.5]}
               for i in range(n_people)]
@@ -2177,7 +2177,7 @@ class RuleHitJudgmentTest(_AlarmBase):
         self.script_vl(_perception_json(detected_events=["人员出现"], targets=tg,
                                         rule_hits=hits))
         body = self.body_of(await self.client.post("/api/ai/recognize", json={
-            "image_url": "http://img.invalid/x.jpg", "event_id": "cnt-" + focus[0],
+            "image_url": "http://img.invalid/x.jpg", "event_id": "cnt-" + focus[0] + tag,
             "captured_at": "2026-12-02T10:00:00+08:00",
             "config": {"focus_events": focus}}))
         self.assertTrue(body["ok"], body.get("error"))
@@ -2204,6 +2204,23 @@ class RuleHitJudgmentTest(_AlarmBase):
              "count": {"base": "人", "need": 3, "mode": "超过"}}])
         self.assertEqual(d["focus_hit"], ["超过3个人出现"])
         self.assertTrue(d["suggest_alarm"])
+
+    async def test_an_exact_count_rule_does_not_match_when_over(self) -> None:
+        """「正好5个人」：6 个人不算命中（12-08 他拍放开这一族）。
+
+        以前 mode 只有「超过 / 至少」两值，等值说法被归成「至少」—— 客户配「正好5个人开会」，
+        6 个人时也报，那条规则已经不是他要的那条。归因句要说清是"多了"不是"少了"。
+        """
+        hit = {"rule": "正好5个人出现", "kind": "focus", "hit": True, "basis": "人员出现",
+               "count": {"base": "人", "need": 5, "mode": "正好"}}
+        six = await self._counted(["正好5个人出现"], 6, hits_extra=[hit], tag="-6")
+        self.assertEqual(six["focus_hit"], [], six["business_reason"])
+        self.assertIn("刚好5", six["business_reason"], six["business_reason"])
+        self.assertIn("可见 6 个", six["business_reason"], six["business_reason"])
+        five = await self._counted(["正好5个人出现"], 5, hits_extra=[hit], tag="-5")
+        self.assertEqual(five["focus_hit"], ["正好5个人出现"], five)
+        four = await self._counted(["正好5个人出现"], 4, hits_extra=[hit], tag="-4")
+        self.assertEqual(four["focus_hit"], [], four["business_reason"])
 
     async def test_a_missing_count_does_not_invent_a_miss(self) -> None:
         """模型漏给 count 那一格时**不压**：宁可照今天的行为命中，也不凭空多一条不报警。

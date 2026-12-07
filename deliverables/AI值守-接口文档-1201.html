@@ -887,7 +887,7 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
 <pre class="json">// 原文（对一条已成功的任务打）
 {"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
  "data": {"task_id": "cbb2310db5de4977bbe7e9b01041df9c", "status": "succeeded"}}</pre>
-<p class="legend">取消是协作式的：正在跑的那一步跑完才落 <code>canceled</code>。<b>每两步之间都查一次取消，所以通常几秒内就停</b>；「约 40 秒」是<b>最坏情况</b>（正好卡在一次最慢的模型调用中间，那一档的等待上限），不是每次都要等这么久。<code>awaiting_input</code>（等人回答）的一撤即终态。同一 <code>event_id</code> 撤过之后再推不会重跑（§1 幂等），要重算换新键。</p>
+<p class="legend">取消是协作式的：worker 的心跳循环里<b>每一轮都查一次取消</b>，所以取消请求通常一两秒内就被看到；但<b>正在跑的那一步要等它跑完才落 <code>canceled</code></b> —— 那一步里含一次模型调用时，等待上限就是那一档调用的超时（约 40 秒），这是最坏情况不是常态。<b>已经跑完并落终态的任务撤不动</b>：一条只有一两步的短任务很可能在您点撤销之前就成了 <code>succeeded</code>，这时撤销返回“来晚了”，结果照原样有效。<code>awaiting_input</code>（等人回答）的一撤即终态。同一 <code>event_id</code> 撤过之后再推不会重跑（§1 幂等），要重算换新键。</p>
 
 <h3>6.8 <code>GET /api/tenant/me</code>：这把钥匙是谁家的 + 全部时间的账</h3>
 <pre class="json">// 原文（flows 与 usage_means 之外都在下面这份里）
@@ -1173,7 +1173,7 @@ X-Task-Signature = hex( HMAC-SHA256( 共享密钥, 待签字符串 ) )</pre>
     <tr><td><code>RATE_LIMITED</code></td><td>调用频率超出本服务限额</td><td>12-03 加的按家限流：这一把钥匙这一分钟的调用数用完（阈值见 §8.1）。<b>HTTP 200 + <code>ok:false</code></b>，<code>data</code> 带 <code>limit_per_min</code> 与 <code>retry_after</code>；这次没跑模型也没入队。</td><td>按 <code>retry_after</code> 退避后重推（同 <code>event_id</code> 幂等）。<b>与网关无关</b>，别按供应商故障告警。</td></tr>
   </tbody>
 </table>
-<p class="legend">另有三类是<b>非信封</b>、没有 <code>code</code>：未带/带错钥匙与无权限（<b>401 / 403</b>，<code>{"detail":…}</code>，§1）、方法不对（<b>405</b>）、路径不存在（<b>404</b>，含 <code>/docs</code> 与 <code>/openapi.json</code>，§1）。<b>限流也不返回 429</b>：被挡照样是 HTTP 200 + 信封（§8.1），你们按 <code>code</code> 分支就够了，不用为状态码多写一条路。排队与取消的口径：取消是<b>协作式</b>的（在跑的那一步跑完才落 <code>canceled</code>），40 秒内生效。</p>
+<p class="legend">另有三类是<b>非信封</b>、没有 <code>code</code>：未带/带错钥匙与无权限（<b>401 / 403</b>，<code>{"detail":…}</code>，§1）、方法不对（<b>405</b>）、路径不存在（<b>404</b>，含 <code>/docs</code> 与 <code>/openapi.json</code>，§1）。<b>限流也不返回 429</b>：被挡照样是 HTTP 200 + 信封（§8.1），你们按 <code>code</code> 分支就够了，不用为状态码多写一条路。排队与取消的口径：取消是<b>协作式</b>的（在跑的那一步跑完才落 <code>canceled</code>，最坏约 40 秒；已落终态的任务撤不动）。</p>
 <h3 id="s8-1">8.1 按家限流</h3>
 <p>12-03 加的，是全平台除后台登录之外的第一道频率闸门。三条要点：</p>
 <ul>

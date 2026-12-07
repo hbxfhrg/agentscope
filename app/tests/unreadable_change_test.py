@@ -109,8 +109,39 @@ class ChangeExitTest(unittest.TestCase):
                          "点选回传仍是中文规范值")
 
 
-class ChangeApiTest(_AlarmBase):
+    def test_posture_alone_is_not_a_change(self) -> None:
+        """补词不能补过头：「躺卧」单独出现是姿态（画面看得见），只有跟「不动」连用才是持续判断。
+
+        12-07 复跑后我自己第一版就把「躺卧」当变化词，会把「羊躺卧出现」这种合法请求一起挡掉。
+        """
+        self.assertTrue(core.unreadable_change("羊躺卧不动")[0])
+        self.assertEqual(core.unreadable_change("羊躺卧出现"), ("", ""))
+        self.assertEqual(core.unreadable_change("有人摔倒在地"), ("", ""))
+        self.assertTrue(core.unreadable_change("那个东西动了告诉我")[0])
+
+
+class GuidedDaysTest(_AlarmBase):
+    async def test_guided_path_still_lands_the_weekday_field(self) -> None:
+        """转写那一路也得过一遍常规收尾，否则「工作日早上」被转写后 days 是空的。
+
+        12-07 复跑第 4 条：同一件收尾写在两条路上，迟早只有一条走到 —— 现在抽成一处。
+        """
+        self.script_chat(_intent_json(supported=False, focus_events=["工作日人员出现"],
+                                      mute_events=[], nearest=["人员出现"],
+                                      gap="按工作日生效这一层要名单"))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "只在工作日早上有人通知我", "wait_secs": 60,
+            "session_id": "sess-gdays-1"}))
+        cfg = d.get("config") or {}
+        self.assertEqual(cfg.get("approximate"), ["人员出现"], d)
+        self.assertEqual(cfg.get("days"), ["周一", "周二", "周三", "周四", "周五"],
+                         f"转写路径把生效日兜底跳过了：{cfg}")
+
+
     """接口上真走这一刀：当场拒、一个标签都不存、可点替代带出去、不花模型。"""
+
+class ChangeApiTest(_AlarmBase):
+    """两个接口上的实际出口：转写、留痕、给不出路时才拒。"""
 
     async def test_displacement_is_guided_into_a_confirmable_rule(self) -> None:
         """12-07 口径：做不到但能给出路的那句，转写成草稿进确认屏，并留下「这是近似」的痕。

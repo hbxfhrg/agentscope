@@ -30,6 +30,31 @@ class CountQuestionUnitTest(unittest.TestCase):
                          "region": None, "regions": []}
                 self.assertEqual(core.ambiguity_kind(draft), want)
 
+    def test_a_time_window_is_never_read_as_a_headcount(self) -> None:
+        """12-07 全量报的红就在这一条上：「8-10不要提醒」撞「有人进店」的「人」。
+
+        判据原来是"句中有区间 + 句中有量词"，两头分属两件事也算命中 ——
+        客户刚把静音时段说清，就被问「按几个算」。量词必须紧贴区间。
+        """
+        draft = {"focus_events": ["人员进店"], "mute_events": [],
+                 "region": None, "regions": []}
+        for text in ["有人进店提醒我，8-10不要提醒", "晚上10点到早上8点",
+                     "22:00~08:00 以外都提醒", "12~13号"]:
+            with self.subTest(text=text):
+                self.assertEqual(core.ambiguity_kind(draft, text), "")
+
+    def test_crowd_words_ask_too(self) -> None:
+        """「人群」「成群」说的是很多，一个准数都没给 —— DEV 清单 TC-INT-053 要这一问。"""
+        draft = {"focus_events": ["人群聚集"], "mute_events": [],
+                 "region": None, "regions": []}
+        for text in ["门口人群聚集就通知我", "一群人进店就提醒"]:
+            with self.subTest(text=text):
+                self.assertEqual(core.ambiguity_kind(draft, text), core.ASK_COUNT)
+        # 但已经给了准数的不许多问
+        self.assertEqual(core.ambiguity_kind(
+            {"focus_events": ["人群聚集"], "mute_events": [], "region": None, "regions": []},
+            "人群聚集超过5个就提醒"), "")
+
     def test_options_are_whole_sentences_from_the_setting(self) -> None:
         self.assertEqual(core.count_options(), ["至少 3 个", "至少 5 个", "至少 10 个"])
         self.assertEqual(core.apply_choice(core.ASK_COUNT, "至少 5 个",

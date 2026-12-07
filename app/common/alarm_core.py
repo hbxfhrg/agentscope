@@ -3049,8 +3049,13 @@ def _spoken_region_collides(ext: dict, draft: dict) -> bool:
                               for p in _region_parts(said))
 
 
-def ambiguity_kind(draft: dict) -> str:
-    """下一个该追问的歧义类；空串表示没有歧义（或该问的已经问完）。"""
+def ambiguity_kind(draft: dict, text: str = "") -> str:
+    """下一个该追问的歧义类；空串表示没有歧义（或该问的已经问完）。
+
+    ``text`` 是用户那句原话，只有数量那一问用得到：模型会把「几个人聚集」洗成
+    「人员聚集出现」——标签里一个准数都没有，光看草稿就永远不触发追问（12-07 复跑
+    照出的两条都是这个形状）。其余几问仍只看草稿，免得把"该问什么"变成看措辞猜。
+    """
     if (not draft.get("focus_events") and not draft.get("mute_events")
             and not draft.get("mute_abstract")):
         return ASK_EVENTS
@@ -3068,7 +3073,11 @@ def ambiguity_kind(draft: dict) -> str:
     if region and any(len(region_candidates(a, draft)) > 1 for a in _region_parts(region)):
         return ASK_REGION_MULTI
     # 数量没给准数：这一问放在事件与区域之后，一次运行只问一个歧义的口径不动（11-26 定的）。
-    if vague_count_labels(draft):
+    # 判据同时看草稿标签和原话：只看其中一头都会漏（标签会被模型洗干净，原话有时没写量词）。
+    # 「给了准数就不问」这一条对两头都成立：客户说「人群聚集超过5个」，标签是「人群聚集」
+    # 也不算没准数 —— 只豁免原话那一头会凭空多问一句（12-07 补「人群」时照出来的）。
+    if (vague_count_labels(draft) or (text and is_vague_count(text))) \
+            and not re.search(r"超过\s*\d+|至少\s*\d+|不少于\s*\d+|\d+\s*个以上", text):
         return ASK_COUNT
     return ""
 
@@ -3505,7 +3514,8 @@ def stop_text(text: str, turn: int, kind: str = "", lang: str = "",
 _CHANGE_RE = re.compile(
     r"被动了|被(?:移动|搬走|拿走|打开|翻|碰|拿|剐蹭|刮蹭|砸)|拿走了?|不见了|消失|缺失|丢失|不见"
     r"|有变动|变动了?|位移|位置变化|变化了?"
-    r"|移动了?|(?:躺着|趴着|倒下)[^，,]{0,3}不动|一直?在动|动着|停转|停止运转|停了")
+    r"|移动了?|动了|动了一下|(?:躺着|趴着|躺卧|卧着|倒下|躺下|倒了)[^，,]{0,3}不动"
+    r"|一直?在动|动着|停转|停止运转|停了")
 # 偷那一族归"意图判断"而不是"变化"：「有人偷摘果实」要判的是"偷"这个意图，
 # 画面能看见的是"有人在摘" —— 宏视测试同学给的说法也正是「只能判断只要有人摘就算」。
 # 放在变化那一组还会撞进「偷懒」这种词里（12-07 实测撞上过）。
@@ -4594,6 +4604,11 @@ _FRAME_ORDER_RE = re.compile(
 _RANGE_COUNT_RE = re.compile(
     r"[0-9〇一二两三四五六七八九十]+\s*(?:到|至|~|-|—|以上|以内)\s*[0-9〇一二两三四五六七八九十]+")
 
+#: 区间**紧跟**量词的那种（「3到5个人」「三至五人」）：这才是一个没给准数的数量。
+#: 不能再退一步写成"句中有区间 + 句中有量词"——「有人进店提醒我，8-10不要提醒」
+#: 两头各自命中，时段被读成人数，凭空多问一句「按几个算」（12-07 全量照出来的）。
+_RANGE_UNIT_RE = re.compile(_RANGE_COUNT_RE.pattern + r"\s*[人个辆只位头台]")
+
 #: 要的是「一个数」而不是「一个阈值」的那几种说法（多少辆、几个、数一下、统计、一共、累计）。
 #: 这种句子走的是「问句只答不存」那条出口，出路话术要跟着换一句（语料 #14）。
 _COUNT_ASK_RE = re.compile(r"(?:多少|几)\s*[辆个只位台头]|数[一一]?下|统计|一共|总共|累计")
@@ -4633,7 +4648,10 @@ _VAGUE_COUNT_RE = re.compile(
     # 当成"没给准数的数量"会凭空多问一句，客户刚说清时间就被问「按几个算」
     r"|(?:\d+|[一二两三四五六七八九十])\s*[-~至到]\s*(?:\d+|[一二两三四五六七八九十])\s*[人个辆只位头台]"
     # 「五六个人」「三四辆车」：两个中文数字连着写，没有分隔符，同样没给准数
-    r"|[一二两三四五六七八九十]{2}\s*(?=[人个辆只位头台])")
+    r"|[一二两三四五六七八九十]{2}\s*(?=[人个辆只位头台])"
+    # 「人群」「成群」「一群人」：说的是"很多"，一个准数都没给 —— DEV 清单 TC-INT-053
+    # 要的就是这一问。这一族和 :data:`CAVEAT_EVENTS` 里「人数推断」那批字同源
+    r"|(?:人群|成群|[一二两三四五六七八九十几]大?群)")
 
 
 def is_vague_count(text: str) -> bool:
@@ -4642,12 +4660,13 @@ def is_vague_count(text: str) -> bool:
     12-07 线上复验撞出的漏网：原判据要求句子里有「个」，而模型把「门口3到5个人」
     写成「三至五人出现」——量词换成了「人」，那一问就没触发，客户要的区间被当成
     一个阈值直接存下来。量词按画面里真会数的那几类列（人/个/辆/只/位/头/台），
-    区间本身命中就算，不再绑死某一个量词。
+    但**必须紧贴区间**：放宽成"句中有区间 + 句中有量词"之后，「8-10不要提醒」
+    撞上「有人进店」那个「人」，时段被当成没给准数的人数（同一轮全量报的红）。
     """
     body = str(text or "")
     if _VAGUE_COUNT_RE.search(body):
         return True
-    return bool(_RANGE_COUNT_RE.search(body) and re.search(r"[人个辆只位头台]名?", body))
+    return bool(_RANGE_UNIT_RE.search(body))
 
 
 def vague_count_labels(draft: dict | None) -> list[str]:

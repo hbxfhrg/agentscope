@@ -50,6 +50,26 @@ def _dead_end(usage: dict, ext: dict, lang: str = "") -> dict:
                 if core.wants_display(lang) else "")}
 
 
+def _finalize_draft(draft: dict, text: str) -> dict:
+    """草稿成形后的两件常规收尾：生效日兜底、判不准的否定摘窗。
+
+    抽成一处是因为转写那一路也要过（12-07 复跑照出：「只在工作日早上」被转写之后
+    跳过了生效日兜底，``days`` 落成空的 —— 同一件常规收尾写在两条路上，迟早只有一条走到）。
+    """
+    if not draft.get("days"):
+        # 模型漏给 ``days`` 那一格时按原话兜一层：客户说的是「周六」「工作日」，
+        # 配出来的却是每天，钟点那半看着完全合理，没人会去翻
+        fell = core.days_from_text(text)
+        if fell:
+            draft = dict(draft, days=fell)
+    # 「8点到10点不要提醒，14点到16点也不要提醒」这类**判不准的否定**：模型给的 time_range
+    # 正是被排除的那一段，留着它往下走，挂起屏与确认屏都会带着一个反了的窗。
+    # 能确定取补集的那种不摘，交给 clarify_time 补 note。
+    if core.negated_window(text)[2]:
+        draft = dict(draft, time_range=None)
+    return draft
+
+
 def _stop_asking(ctx: dict, kind: str = ""):
     """问到上限还问不清时该回的那一句；没到上限回 ``None``（照今天继续问）。
 
@@ -176,6 +196,9 @@ async def understand(ctx: dict) -> StepResult:
         drop = core.suspicious_labels(draft0) or core.rule_labels(ext.get("focus_events") or [])
         guided = core.guided_downgrade(ext, draft0, drop=drop, lang=lang)
         if guided is not None:
+            # 转写那一路也要过一遍常规收尾：以前只有正常路径过，于是「只在工作日早上」
+            # 这种句子被转写之后就跳过了生效日兜底，days 落成空的（12-07 复跑照出的第 4 条）
+            guided = _finalize_draft(guided, text)
             return StepResult.success({"draft": guided,
                                        "summary": ext.get("summary", ""),
                                        "signals": core.signals(ext),
@@ -232,15 +255,7 @@ async def understand(ctx: dict) -> StepResult:
             ext["region"], text, base.get("regions")):
         ext = {**ext, "region": None}
     ext = _keep_spoken_region(ext, text, base)
-    draft = core.merge_draft(base, ext)
-    if not draft.get("days"):
-        # 模型漏给 ``days`` 那一格时按原话兜一层。这一维犯的错和 DEV 清单第 13 条同源：
-        # 客户说的是「周六」「工作日」，配出来的却是每天 —— 钟点那半看着完全合理，
-        # 没人会去翻。兜底放在合并之后、而不是提示词里多写一句，是因为模型给空数组
-        # 与没给这一格在正文里分不出来。
-        fell = core.days_from_text(text)
-        if fell:
-            draft = dict(draft, days=fell)
+    draft = _finalize_draft(core.merge_draft(base, ext), text)
     guided_from = ""
     if flagged:
         # 尺子命中而模型说「能设」：它按字面起出了标签（「货架两米内人员出现」「人员结账」），
@@ -258,12 +273,6 @@ async def understand(ctx: dict) -> StepResult:
                                    data={**billed(usage), "alternatives": block})
         draft = guided
         guided_from = (draft.get("approximate") or [""])[0]
-    # 「8点到10点不要提醒，14点到16点也不要提醒」这类**判不准的否定**：模型给的 time_range
-    # 正是被排除的那一段，留着它往下走，挂起屏与确认屏都会带着一个反了的窗（用户点确认就存进去）。
-    # 所以在这一步、草稿刚成形的时候就摘掉 —— 后面 clarify_scope 与 clarify_time 各有多条出口，
-    # 挨个摘要改四处，而这里只有一处。能确定取补集的那种不摘，交给 clarify_time 补 note。
-    if core.negated_window(ctx.get("text") or "")[2]:
-        draft = dict(draft, time_range=None)
     return StepResult.success({"draft": draft, "summary": ext.get("summary", ""),
                                # 「这句是按姿态推断的」那一类，模型同时给的可设写法也要带下去：
                                # 确认屏要把它们做成可点选项（12-07 他拍的「建议 + 点选」）。
@@ -295,7 +304,8 @@ async def clarify_scope(ctx: dict) -> StepResult:
     ``{pending}``，模型才知道这句是在回答什么）。
     """
     draft = ctx["understand"]["draft"]
-    kind = core.ambiguity_kind(draft)
+    # 原话一起传：模型会把「几个人聚集」洗成「人员聚集出现」，只看标签就永远不触发数量那一问
+    kind = core.ambiguity_kind(draft, str(ctx.get("text") or ""))
     decision = ctx.get("__decision__")
     if decision is None:
         if not kind:

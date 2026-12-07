@@ -172,7 +172,9 @@ class LangRulesTest(unittest.TestCase):
         #   代称、推断类、格序），中文线索退成先判的快路径与回落（与 prompts 测线同一枚）
         # 911c06b435bd/6159 = 12-06：第 9 条多出 days 那一格（「哪几天生效」，DEV 清单第 13 条）
         # 8b3376957ed1/6317 = 12-07：inferred_events 那一句要求同时给 nearest（可点降级）
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "8b3376957ed1")
+        # e69e682a993b/6511 = 12-07 晚：Schema 多出 time_ranges 那格（一句里几段要提醒的时间
+        #   都能存下，DEV 清单 D 那一族；老字段 time_range 照给第一段，程序两处都读）
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "e69e682a993b")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")

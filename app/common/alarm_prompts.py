@@ -309,10 +309,13 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
   "scene": "{scene_enum}|未提及",
   "focus_events": ["事件写法；这一条只在某几块检测区域里算时写成 {{\"label\": \"事件写法\", \"regions\": [\"检测区域名\"]}}"],
   "mute_events": [同上两种写法都行],
-  "mute_abstract": false, "time_range": null, "region": null, "region_scope": "add|replace",
+  "mute_abstract": false, "time_range": null, "time_ranges": [], "region": null, "region_scope": "add|replace",
   "intent_kind": "set|ask|reset", "asks_count": false, "time_scope": "include|exclude",
   "time_alias": "", "days": [], "inferred_events": [], "frame_said": "",{region_pick} "summary": ""}}
 time_range 结构：{{"start": "HH:MM", "end": "HH:MM"}} 或 null。
+time_ranges：一句里说了**几段**要提醒的时间就给几段（最多 3 段），每段同上结构，按客户说的顺序排。
+             一段时这里也照给一份，time_range 同时给那一段（老字段，两处都给是为了不出现
+             「这里有一段、那里有另一段」）；超过 3 段只给前 3 段，并在 summary 里说一句。
 
 【输出写法】""" + NO_PLACEHOLDER_RULE + """
 unsupported_reason 和 summary 是客户在手机上直接读的那两句，改一句话术不许带出内部记法。"""

@@ -1010,13 +1010,14 @@ def _clocks_match(text, want: set[tuple[int, int]]) -> bool:
 
 
 def _tr_clocks(cfg: dict) -> set[tuple[int, int]]:
-    tr = (cfg or {}).get("time_range") or {}
+    """配置里出现过的钟点（几个窗都算）：本地化那一步拿它核对译文里的时刻没被改写。"""
     out: set[tuple[int, int]] = set()
-    for side in ("start", "end"):
-        v = _to_ascii_digits(tr.get(side) or "")
-        m = re.match(r"(\d{1,2})[:：.](\d{1,2})", v)
-        if m:
-            out.add((int(m.group(1)), int(m.group(2))))
+    for tr in windows_of(cfg):
+        for side in ("start", "end"):
+            v = _to_ascii_digits(tr.get(side) or "")
+            m = re.match(r"(\d{1,2})[:：.](\d{1,2})", v)
+            if m:
+                out.add((int(m.group(1)), int(m.group(2))))
     return out
 
 
@@ -1215,7 +1216,7 @@ async def localize_screen(payload: dict, lang: str, *, usage_out: dict | None = 
     for attempt in (1, 2):
         body = {
             "target_language": label,
-            "keep": {"time_range": cfg.get("time_range"),
+            "keep": {"time_ranges": windows_of(cfg),
                      "focus_events": cfg.get("focus_events") or [],
                      "mute_events": cfg.get("mute_events") or [],
                      "scene": cfg.get("scene"),
@@ -1517,7 +1518,11 @@ def draft_default() -> dict:
     # 必然断成两套状态（手机圈的手机圈的，接口回的接口回的）。现在它进草稿、进确认复述、
     # 进出参 config（没圈时这一格整个不给，老调用方形状不变，见 :func:`outward_config`）。
     return {"scene": "未提及", "focus_events": [], "mute_events": [],
-            "mute_abstract": False, "time_range": None, "region": None, "regions": [],
+            "mute_abstract": False,
+            # 「每天的那几个时间段」：12-07 起一份状态是 ``time_ranges``（最多 3 段，
+            # 空表 = 不限定）。以前只有 ``time_range`` 一格，客户说「早上9点到11点、
+            # 晚上8点到10点」时第二段被静默丢掉，屏上看着像都配好了。
+            "time_ranges": [], "region": None, "regions": [],
             # 「哪几天生效」：空表 = 每天。与 time_range 一样只有两个方向能存 —— 存的是
             # 具体那几天（周一..周日），不存「工作日」这种符号，理由见 WEEK_DAYS 上面那段。
             "days": [],
@@ -2042,14 +2047,17 @@ def alias_tr(text: str) -> tuple[dict | None, str, str]:
     return None, "", ""
 
 
-def negated_note(word: str, tr: dict, lang: str = "") -> str:
+def negated_note(word: str, tr, lang: str = "") -> str:
     """取了补集之后要念的那一句，和 :func:`alias_note` 同一个道理、同一处出口。
 
     这句比代称默认值那句更要紧：代称是「用户没说的钟点我方补一个」，这里是
     **「用户说的意思被我方翻了一面」**——不说出来，他看到 10:00~08:00 只会以为设错了。
+
+    ``tr`` 可以给一个窗，也可以给一组（客户说了两段被排除的时间时，两段都念出来，
+    少念一段等于我方翻了两段只报一段）。
     """
     return ui_text("time_negated_window", lang).format(
-        word=word, window=tr_text(tr, lang))
+        word=word, window=windows_text(tr if isinstance(tr, list) else [tr], lang))
 
 
 def alias_note(word: str, tr: dict, note: str = "", lang: str = "") -> str:
@@ -2081,20 +2089,22 @@ def tr_text(tr, lang: str = "") -> str:
 
 
 def with_cross_day(config):
-    """返回给宏视的 config 里，给 time_range 补一格 ``cross_day``（起点晚于终点 = 跨天）。
+    """返回给宏视的 config 里，时段统一成 ``time_ranges``，每段补一格 ``cross_day``。
 
-    只补在**响应出口**，落库和任务入参那份仍然只有两个钟点：这一格是 start/end 的派生值，
-    存起来就有了「存的」和「算的」两套说法，所以每次现算。宏视推识别任务时带不带这一格
-    都不看 —— 判定只认钟点，写错也不会把窗读反。APP 侧要显示跨天，读它比字符串可靠。
+    只补在**响应出口**，落库和任务入参那份仍然只有两个钟点：``cross_day`` 是 start/end 的
+    派生值，存起来就有了「存的」和「算的」两套说法，所以每次现算。宏视推识别任务时带不带
+    这一格都不看 —— 判定只认钟点，写错也不会把窗读反。APP 侧要显示跨天，读它比字符串可靠。
+
+    12-07 起出参只有 ``time_ranges``（最多 3 段，按客户说的顺序）：入参继续兼容单个
+    ``time_range``，两处都给就会出现「这里一段、那里另一段」。整窗（``00:00~23:59``）
+    和没填是同一件事，统一给空表 —— 留着伪窗，界面上就像客户说过时间，时段那一问还被它顶掉。
     """
     if not isinstance(config, dict):
         return config
-    tr = norm_window(config.get("time_range"))
-    if not (tr and tr.get("start") and tr.get("end")):
-        # 整窗（``00:00~23:59``）和没填是同一件事，回包统一给「没填」：留着一个伪窗，
-        # 界面上就像客户说过时间，而时段那一问被它顶掉（12-07 他拍：还是改成追问）
-        return dict(config, time_range=None) if config.get("time_range") else config
-    return dict(config, time_range=dict(tr, cross_day=str(tr["start"]) > str(tr["end"])))
+    wins = windows_of(config)
+    out = {k: v for k, v in config.items() if k not in ("time_range", "time_ranges")}
+    return dict(out, time_ranges=[
+        dict(w, cross_day=str(w["start"]) > str(w["end"])) for w in wins])
 
 
 def outward_config(draft: dict | None) -> Any:
@@ -2284,10 +2294,16 @@ def merge_draft(draft: dict, ext: dict) -> dict:
                                       replace=scope_replace)
     if ext.get("mute_abstract"):
         draft["mute_abstract"] = True
-    tr = norm_window(ext.get("time_range"))
-    if tr:
-        # 整窗（``00:00~23:59``）在这里就退成「没填」：界面上带的默认值不该被当成客户说过时间
-        draft["time_range"] = tr
+    # 时段这一格从 12-07 起只有一份状态：``time_ranges``（最多 3 段，按客户说的顺序）。
+    # 模型两个字段都给（老字段 ``time_range`` 就是第一段），这里以 ``time_ranges`` 为准、
+    # 只给了老字段时折进来 —— 两处都存迟早出现「这里一段、那里另一段」。
+    # 整窗（``00:00~23:59``）同样退成「没填」：界面上带的默认值不该被当成客户说过时间。
+    wins = [w for w in (norm_window(t) for t in (ext.get("time_ranges") or [])) if w]
+    if not wins:
+        one = norm_window(ext.get("time_range"))
+        wins = [one] if one else []
+    if wins:
+        draft["time_ranges"] = wins[:TIME_RANGE_MAX]
         draft["time_said"] = True
     elif ext.get("time_said"):
         # 「答过时段那一问」这个记号要能跟着会话里的草稿走：确认屏上改一句时
@@ -2403,7 +2419,8 @@ def confirm_text(draft: dict, lang: str = "") -> str:
     「屏上英文、库里中文」那套风险并不存在，存在的只有客户读不懂。
     """
     en = base_lang(lang_of(lang)) == "en"
-    t = tr_text(draft.get("time_range"), lang)
+    # 几个窗念成一句（「09:00~11:00、当天 22:00 至次日 08:00」），出处只有 windows_text
+    t = windows_text(windows_of(draft), lang)
     note = conflict_note(draft, lang)
     # 标点也跟着语言：全角冒号和顿号混进英文句子里，读起来就是机器拼的
     colon, sep = (": ", ", ") if en else ("：", "、")
@@ -2665,6 +2682,24 @@ def excluded_window(sig: dict | None, given: dict | None) -> tuple[dict | None, 
     return (comp, tr_text(given)) if comp else (None, "")
 
 
+def excluded_windows(sig: dict | None, windows: list | None) -> tuple[list[dict], str]:
+    """几个被排除的窗 → 逐个取补集；**有一段取不出就整条不猜**（回空表，交回追问）。
+
+    为什么不做"能取几段取几段"：客户说「9-12 和 14-18 都别吵我」，其中一段恰好是全天
+    那种取不出补集的形状，只把另一段翻过去 = 客户两段静音里的一段被存成了提醒段，
+    而屏上念出来像都处理过了。
+    """
+    if _word_signal(sig, "time_scope") != "exclude" or not windows:
+        return [], ""
+    out: list[dict] = []
+    for w in windows:
+        comp = complement_tr(w)
+        if not comp:
+            return [], ""
+        out.append(comp)
+    return out, windows_text(windows)
+
+
 def inferred_events(ext: dict | None, labels: list | None) -> list[str]:
     """模型标的「推断类」事件，只留**真在这批标签里**的那几个。
 
@@ -2808,8 +2843,10 @@ def apply_retract(draft: dict, slot: str, qualifier: str = "") -> tuple[dict, in
         removed = len(d.get(key) or []) - len(keep)
         d[key] = keep
     elif slot == "时间段":
-        removed = 1 if d.get("time_range") else 0
-        d["time_range"] = None
+        # 「把时间段去掉」撤的是全部几段，不是只撤第一段 —— 客户说"去掉"时没打算留一段
+        removed = len(windows_of(d))
+        d["time_ranges"] = []
+        d["time_said"] = False
     elif slot == "生效日":
         removed = len(d.get("days") or []) and 1 or 0
         d["days"] = []
@@ -4589,6 +4626,64 @@ def in_window(captured_at: str | None, tr: dict | None, days: Any = None,
     return weekday_of(owner) in want
 
 
+#: 一句里能存下的提醒窗个数上限（12-07 他拍：「一句里两个以上时段现在只落第一个」改成支持三个）。
+#: 超过就是配错了，**当场 400 说清**，不悄悄丢掉第三个 —— 丢掉等于客户配了三段时间、
+#: 系统只按两段响，而屏上看着完全合理，那种洞没人会去翻。
+TIME_RANGE_MAX = 3
+
+
+def windows_of(cfg: dict | None) -> list[dict]:
+    """配置里的提醒窗列表：``time_ranges`` 优先，退回单个 ``time_range``。
+
+    整窗（``00:00~23:59``）在这里同样退成「没限定」（:func:`norm_window` 那一把尺子），
+    两格都给时以 ``time_ranges`` 为准 —— 不合并、不取并集，并起来等于替客户判断他说的
+    第二个窗是不是包住第一个。
+    """
+    cfg = cfg or {}
+    raw = cfg.get("time_ranges")
+    if isinstance(raw, (list, tuple)) and raw:
+        out: list[dict] = []
+        for tr in raw:
+            n = norm_window(tr)
+            if n and n not in out:
+                out.append(n)
+        return out[:TIME_RANGE_MAX]
+    one = norm_window(cfg.get("time_range"))
+    return [one] if one else []
+
+
+def in_windows(captured_at: str | None, windows: list | None, days: Any = None,
+               tz: str | None = None) -> bool | None:
+    """落在**任一**提醒窗 + 生效日里就算命中；三态与 :func:`in_window` 一致。
+
+    一个窗都没有 = 全天，只判日子（与单窗那条同一个口径，11-27 定死）。
+    判不了的那一窗不许被别的窗盖成 ``False``：客户配了三段，其中一段的时刻读不出来，
+    回「不命中」就是悄悄不报 —— 这种必须回 ``None`` 让调用方看出来是没判成，而不是判成不在。
+    """
+    ws = list(windows or [])
+    if not ws:
+        return in_window(captured_at, None, days, tz)
+    res = [in_window(captured_at, tr, days, tz) for tr in ws]
+    if True in res:
+        return True
+    if None in res:
+        return None
+    return False
+
+
+def windows_text(windows: list | None, lang: str = "") -> str:
+    """几个窗念成一句：``09:00~11:00、当天 22:00 至次日 08:00``；没有窗念「全天」。
+
+    每个窗还是走 :func:`tr_text` 那一处（跨天必须写「次日」的理由在那边），这里只负责连读，
+    免得确认屏、界面、对客稿三处各拼一遍拼出三种说法。
+    """
+    ws = list(windows or [])
+    if not ws:
+        return tr_text(None, lang)
+    sep = ", " if base_lang(lang_of(lang)) == "en" else "、"
+    return sep.join(tr_text(tr, lang) for tr in ws)
+
+
 def is_abstract_mute(mute_events: list) -> bool:
     """勿扰事件里写了环境/画面质量类的词（起雾、反光、风吹草动…）。
 
@@ -5335,21 +5430,21 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
         focus_cfg, detected, answered["focus"], targets)
     mute_hit, mute_basis, _mute_short, _mute_unverified = _hit_rules(
         mute_cfg, detected, answered["mute"], targets)
-    tir = in_time_range(captured_at, cfg.get("time_range"), tz)
+    wins = windows_of(cfg)
+    tir = in_windows(captured_at, wins, None, tz)
     # 「哪几天」是第二刀，与钟点那刀合起来才叫「这次该不该报」。归属口径（跨天窗的后半段
-    # 算前一天那个晚上）只写在 :func:`in_window` 一处。
+    # 算前一天那个晚上）只写在 :func:`in_window` 一处，几个窗都是这一条。
     days_want = norm_days(cfg.get("days"))
-    dir_ = in_window(captured_at, cfg.get("time_range"), days_want, tz)
+    dir_ = in_windows(captured_at, wins, days_want, tz)
     day_miss = bool(days_want) and dir_ is False and tir is True
     # 关键词要拿**归一前**的原始列表去认：起雾、反光这些写法千奇百怪（「镜头起雾」「有雾」），
     # 归一/过滤后再猜等于永远猜不中，宏视直传的「镜头起雾」会被静默丢掉。
     abstract_mute = bool(cfg.get("mute_abstract")) or is_abstract_mute(raw_mute)
-    tr = cfg.get("time_range") or {}
     # 括弧里放时段：这句会拼成「…不在检测时间段 当天 22:00 至次日 08:00 内」那种两个「内」叠在一起
-    # 的读法，跨天串本身已经带了「当天」。
+    # 的读法，跨天串本身已经带了「当天」。几个窗就念几个窗（顿号连读，出处只有 windows_text）。
     lsep = reason_text("list_sep", lang)
-    window = reason_text("window_out", lang, tr=tr_text(tr, lang))
-    window_clause = reason_text("window_out_clause", lang, tr=tr_text(tr, lang))
+    window = reason_text("window_out", lang, tr=windows_text(wins, lang))
+    window_clause = reason_text("window_out_clause", lang, tr=windows_text(wins, lang))
     # 对不上的是日子时，那两句换成「生效日」那一版；两句都从同一个 dir_ 出，
     # 不会出现归因说时段、判定却按日子这种两套账。
     off_reason = (reason_text("day_out", lang, days=days_text(days_want, lang))

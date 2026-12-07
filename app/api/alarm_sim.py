@@ -6,6 +6,8 @@
 
 /common/alarm_sim.py 里写清了替身为什么不算第二条判定链。
 """
+import json
+
 from fastapi import APIRouter, Depends
 
 from ._auth import require_feature
@@ -44,12 +46,18 @@ async def sim_scripts(scene: str | None = None) -> dict:
 
 
 @router.get("/api/ai/sim/times", dependencies=[Depends(require_feature("sim"))])
-async def sim_times(start: str | None = None, end: str | None = None) -> dict:
+async def sim_times(start: str | None = None, end: str | None = None,
+                    ranges: str | None = None) -> dict:
     """按时间段给出「时段内」「时段外」两个可点的时间戳（判定用的还是 core 那把尺子）。
 
     两个都不给 = 用户还没配时间段，按全天摊开算；只给一个是不完整的输入，说清哪儿缺。
+    配了几段时用 ``ranges``（JSON 数组，如 ``[{"start":"09:00","end":"11:00"},…]``），
+    内/外按**任一段内**算；``start``/``end`` 留着是给单段的老写法，不用改调用方。
     """
     try:
-        return ok_envelope(sim.times_for({"start": start, "end": end}), valuetype="json")
+        want = json.loads(ranges) if ranges else {"start": start, "end": end}
+        return ok_envelope(sim.times_for(want), valuetype="json")
     except ValueError as e:
         return fail_envelope(str(e))
+    except Exception as e:      # ranges 不是合法 JSON：说清哪儿不对，别回一句「内部错误」
+        return fail_envelope(f"config.ranges 不是 JSON 数组：{type(e).__name__}: {str(e)[:80]}")

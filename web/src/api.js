@@ -582,7 +582,12 @@ export async function simScripts(scene) {
 
 // 按当前时间段给出「时段内 / 时段外」两个可点的时间戳（判定规则只在后端那一处）。
 export async function simTimes(start, end) {
-  const { data } = await client.get("/api/ai/sim/times", { params: { start, end } });
+  // 一段时走 start/end（老写法）；几段时第一参数直接传数组，走 ranges ——
+  // 「时段内/时段外」那个探针要按**任一段内**算，只喂第一段会给出错的时刻
+  const params = Array.isArray(start)
+    ? { ranges: JSON.stringify(start.filter((w) => w && w.start && w.end)) }
+    : { start, end };
+  const { data } = await client.get("/api/ai/sim/times", { params });
   return data;
 }
 

@@ -184,14 +184,14 @@ async def perceive_image(ctx: dict) -> StepResult:
 async def check_time_window(ctx: dict) -> StepResult:
     a = ctx["receive_alarm"]
     cfg = a["config"] or {}
-    tr = cfg.get("time_range")
-    out: dict = {"time_in_range": core.in_time_range(a.get("captured_at"), tr, _tz())}
+    wins = core.windows_of(cfg)
+    out: dict = {"time_in_range": core.in_windows(a.get("captured_at"), wins, None, _tz())}
     # 生效日是第二刀，单独一格：配了才给（没配时步骤正文与今天逐字节相同）。
     # 两刀分开记是因为「这次没报」的成因有两种，混在一格里就没法回答客户那句
-    # 「我配的是周六，画面是周三晚上拍的，为什么没报」。
+    # 「我配的是周六，画面是周三晚上拍的，为什么没报」。几个窗都是这两刀：任一窗内就算时段命中。
     days = core.norm_days(cfg.get("days"))
     if days:
-        out["days_in_range"] = core.in_window(a.get("captured_at"), tr, days, _tz())
+        out["days_in_range"] = core.in_windows(a.get("captured_at"), wins, days, _tz())
         out["days_configured"] = days
     return StepResult.success(out, valuetype="json")
 

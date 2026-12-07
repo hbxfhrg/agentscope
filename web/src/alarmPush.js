@@ -13,7 +13,7 @@ export function alarmConfigPayload(config) {
     focus_events: c.focus_events || [],
     mute_events: c.mute_events || [],
     mute_abstract: !!c.mute_abstract,
-    time_range: c.time_range || null,
+    time_ranges: winsOf(c),
     region: c.region || null,
     // 几何区域：模拟页今天没有画框的地方，所以是 null；键必须带 —— 后端加了一格而前端
     // 忘了带，用户那一项设置就在页面里静默消失了（这条测线 test_sim_page_sends_every_config_field
@@ -31,6 +31,21 @@ export function timeText(tr) {
   // 与后端 common/alarm_core.py 的 tr_text 同一口径：跨天写「次日」，不写「08:00~22:00」的反面窗。
   if (!tr) return "全天";
   return tr.start > tr.end ? `当天 ${tr.start} 至次日 ${tr.end}` : `${tr.start}~${tr.end}`;
+}
+
+/** 配置里的时段只有一份读法：新字段 time_ranges，老字段 time_range 折成一段。
+ *  两处各读各的就会出现「界面上有一段、后端算的是另一段」。 */
+export function winsOf(config) {
+  const c = config || {};
+  const list = Array.isArray(c.time_ranges) ? c.time_ranges
+    : (c.time_range ? [c.time_range] : []);
+  return list.filter((w) => w && w.start && w.end).map((w) => ({ start: w.start, end: w.end }));
+}
+
+/** 几段时间念成一句（与后端 windows_text 同一顿号）。 */
+export function winsText(config) {
+  const ws = winsOf(config);
+  return ws.length ? ws.map(timeText).join("、") : "全天";
 }
 
 /**
@@ -52,18 +67,20 @@ export function mergeTimeRange(config, shown, which, value) {
   const prev = shown || { start: "", end: "" };
   const draft = { start: prev.start || "", end: prev.end || "", [which]: value };
   if (draft.start && draft.end) {
-    return { draft: null, config: { ...config, time_range: draft } };
+    // ② 这一栏的输入框只有一对，改完就是「这一段」——其余几段会被替掉，
+    // 所以界面上配过多段时那一栏要当场说出来（AlarmSim 里挂那句提示），不能让它静默少一段
+    return { draft: null, config: { ...config, time_ranges: [draft] } };
   }
   // 只有一边：配置回到「没设时段」，但草稿保住用户填的那些值
-  return { draft, config: config.time_range ? { ...config, time_range: null } : config };
+  return { draft, config: winsOf(config).length ? { ...config, time_ranges: [] } : config };
 }
 
 export function shownTimeRange(config, draft) {
-  return (config && config.time_range) || draft || { start: "", end: "" };
+  return winsOf(config)[0] || draft || { start: "", end: "" };
 }
 
 export function clearTimeRange(config) {
-  return { ...config, time_range: null };
+  return { ...config, time_ranges: [] };
 }
 
 /** 一条规则的显示写法。
@@ -88,7 +105,7 @@ export function configSummary(config) {
   const list = (a) => (a.length ? a.map(ruleText).join("、") : "（空）");
   return `带出去的配置：重点关注 ${list(c.focus_events)}；勿扰 ${list(c.mute_events)}；`
     + `环境类干扰 ${c.mute_abstract ? "无有效目标时不提醒" : "不额外压"}；`
-    + `时间段 ${timeText(c.time_range)}；`
+    + `时间段 ${winsText(c)}；`
     + `区域 ${c.region || "（不限）"}`
     + (c.regions && c.regions.length
       // 带几何区域时要把「不过滤」说一句：这一格只报目标落在哪块区域里，推不推由宏视判

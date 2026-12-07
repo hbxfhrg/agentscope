@@ -339,9 +339,10 @@
             <button class="sw" id="swAllDay" role="switch" aria-checked="true" aria-label="全天检测"></button>
           </div>
           <div class="timerow" id="timeRow" hidden>
-            <input type="time" id="tStart" value="22:00" aria-label="开始时间">
-            <span class="sep">至</span>
-            <input type="time" id="tEnd" value="08:00" aria-label="结束时间">
+            <!-- 几段时间就几行（最多三行）：以前只有一行，客户说「早上9点到11点、晚上8点到10点」
+                 第二段在界面上根本无处安放，存下来也只剩第一段 -->
+            <div id="timeRows"></div>
+            <div><button class="btn gray sm" id="btnTimeAdd">加一段时间</button></div>
           </div>
           <div class="crossday" id="crossHint" hidden></div>
           <!-- 这句跟着时间框一起藏：留着就成了「全天开着、下面还在讲起止时间」 -->
@@ -539,7 +540,7 @@ const S = {
   local: {img: "", name: ""}, aiNote: "", aiBusy: false,
   justHit: [], addRow: null,   // 刚被这句话点亮的块 / 从「新增一块」等出来的那次拉框
   scene: "未提及",
-  ev: {}, evScope: {}, abstract: false, allDay: true, tStart: "22:00", tEnd: "08:00",
+  ev: {}, evScope: {}, abstract: false, allDay: true, wins: [],
   /* 生效日（哪几天）：空表 = 每天。值域与后端 alarm_core.WEEK_DAYS 同一份（周一..周日），
      页面不另列一套英文/数字写法 —— 两套值域迟早会在「保存下来的是什么」上对不上。 */
   days: [],
@@ -556,7 +557,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-07 R40";
+const BUILD = "2026-12-07 R41";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -594,7 +595,7 @@ function draft(onlyChosen) {
     focus_events: mk(focus),
     mute_events: mk(mute),
     mute_abstract: S.abstract,
-    time_range: S.allDay ? null : {start: S.tStart, end: S.tEnd},
+    time_ranges: S.allDay ? [] : S.wins.map(w => ({start: w.start, end: w.end})),
     /* 生效日：空表也照样给（后端 outward_config 那一步按「没有就不给」剔掉，
        老回包形状不变），这里给出去是为了让 ② 那一栏拿到的是同一份事实。 */
     days: S.days.slice(),
@@ -626,10 +627,23 @@ function trText(tr) {
   if (!tr) return "全天";
   return tr.start > tr.end ? "当天 " + tr.start + " 至次日 " + tr.end : tr.start + "~" + tr.end;
 }
+/* 几段时间念成一句（与后端 alarm_core.windows_text 同一读法、同一个顿号）：
+   界面自己拼一套、后端念一套，客户就会看到两种说法。 */
+function winsText(list) {
+  const ws = (list || []).filter(w => w && w.start && w.end);
+  return ws.length ? ws.map(trText).join("、") : "全天";
+}
+/* 配置里的时段只有一份读法：新字段 time_ranges，老字段 time_range 折成一段。
+   两处各读各的，就会出现「界面上有一段、后端算的是另一段」。 */
+function winsOf(cfg) {
+  const c = cfg || {};
+  const list = Array.isArray(c.time_ranges) ? c.time_ranges
+    : (c.time_range ? [c.time_range] : []);
+  return list.filter(w => w && w.start && w.end).map(w => ({start: w.start, end: w.end}));
+}
 function trOpt(a, b) { return trText({start: a, end: b}); }
 function restate(d) {
-  const tr = d.time_range;
-  const t = trText(tr);
+  const t = winsText(d.time_ranges || (d.time_range ? [d.time_range] : []));
   const parts = [];
   if (d.focus_events.length) parts.push("重点关注：" + d.focus_events.join("、"));
   if (d.mute_events.length) parts.push("勿扰事件：" + d.mute_events.join("、"));
@@ -1329,22 +1343,63 @@ function renderEvents() {
   $("swAbstract").setAttribute("aria-checked", String(S.abstract));
 }
 $("swAbstract").addEventListener("click", () => { S.abstract = !S.abstract; renderEvents(); renderSaveBar(); });
+const TIME_MAX = 3;   // 与后端 alarm_core.TIME_RANGE_MAX 同一格，两处不许各写一个数
 function renderTime() {
   $("swAllDay").setAttribute("aria-checked", String(S.allDay));
   $("timeRow").hidden = S.allDay;
   $("timeHint").hidden = S.allDay;
-  $("tStart").value = S.tStart; $("tEnd").value = S.tEnd;
+  const box = $("timeRows");
+  box.innerHTML = "";
+  S.wins.forEach((w, i) => {
+    const row = document.createElement("div");
+    row.className = "timerow";
+    row.innerHTML = '<input type="time" value="' + esc(w.start) + '" data-w="' + i
+      + '" data-side="start" aria-label="第' + (i + 1) + '段时间的开始">'
+      + '<span class="sep">至</span>'
+      + '<input type="time" value="' + esc(w.end) + '" data-w="' + i
+      + '" data-side="end" aria-label="第' + (i + 1) + '段时间的结束">'
+      + '<button class="btn gray sm" data-wdel="' + i + '">删掉这段</button>';
+    box.appendChild(row);
+  });
+  const add = $("btnTimeAdd");
+  add.disabled = S.wins.length >= TIME_MAX;
+  add.title = add.disabled ? "最多三段；要更多时间分开配，或把这几段并成一段" : "再加一段时间";
+  // 跨天那句按段说：三段里有一段跨天，藏起来就成了「屏上没提、判定却按次日算」
   const hint = $("crossHint");
-  if (!S.allDay && S.tStart && S.tEnd) {
-    if (S.tStart > S.tEnd) { hint.hidden = false; hint.textContent = "跨天：当天 " + S.tStart + " 至次日 " + S.tEnd + "。"; }
-    else if (S.tStart === S.tEnd) { hint.hidden = false; hint.textContent = "起止时间相同，请确认是否想设全天。"; }
-    else hint.hidden = true;
+  const cross = S.wins.filter(w => w.start && w.end && w.start > w.end);
+  const same = S.wins.filter(w => w.start && w.start === w.end);
+  if (!S.allDay && cross.length) {
+    hint.hidden = false;
+    hint.textContent = cross.map(w => "跨天：当天 " + w.start + " 至次日 " + w.end).join("；") + "。";
+  } else if (!S.allDay && same.length) {
+    hint.hidden = false; hint.textContent = "有一段起止时间相同，请确认是否想设全天。";
   } else hint.hidden = true;
   renderDays();
 }
-$("swAllDay").addEventListener("click", () => { S.allDay = !S.allDay; renderTime(); renderSaveBar(); });
-$("tStart").addEventListener("change", e => { S.tStart = e.target.value || "00:00"; renderTime(); renderSaveBar(); });
-$("tEnd").addEventListener("change", e => { S.tEnd = e.target.value || "00:00"; renderTime(); renderSaveBar(); });
+$("swAllDay").addEventListener("click", () => {
+  S.allDay = !S.allDay;
+  // 关掉「全天检测」时给一段现成的，别留一个空表：空表就是全天，开关一关屏上却没变
+  if (!S.allDay && !S.wins.length) S.wins = [{start: "22:00", end: "08:00"}];
+  renderTime(); renderSaveBar();
+});
+$("timeRows").addEventListener("change", e => {
+  const i = +e.target.dataset.w;
+  if (!e.target.dataset.side || isNaN(i) || !S.wins[i]) return;
+  S.wins[i][e.target.dataset.side] = e.target.value || "00:00";
+  renderTime(); renderSaveBar();
+});
+$("timeRows").addEventListener("click", e => {
+  const b = e.target.closest("[data-wdel]");
+  if (!b) return;
+  S.wins.splice(+b.dataset.wdel, 1);
+  if (!S.wins.length) S.allDay = true;   // 最后一段删掉就是全天，开关跟着走，不留「开着全天却没有窗」
+  renderTime(); renderSaveBar();
+});
+$("btnTimeAdd").addEventListener("click", () => {
+  if (S.wins.length >= TIME_MAX) return;
+  S.wins.push({start: "09:00", end: "18:00"});
+  renderTime(); renderSaveBar();
+});
 
 /* 生效日这一行：值域抄后端那一处（alarm_core.WEEK_DAYS），两词组是 DAY_ALIASES 的展开。
    「每天」不是一个值，是「一个都没选」的读法 —— 所以它是一颗清空键，不是一枚选中态。 */
@@ -1372,7 +1427,9 @@ function renderDays() {
           && S.days.length === DAY_GROUPS[g].length, "group", g));
   WEEK.forEach(d => mk(d, S.days.indexOf(d) >= 0, "day", d));
   $("daysSum").textContent = S.days.length ? S.days.join("、") : "每天";
-  $("dayHint").hidden = !(S.days.length && !S.allDay && S.tStart > S.tEnd);
+  // 生效日那句提醒讲的是「配了日子又跨天」——几段里有一段跨天就要说
+  $("dayHint").hidden = !(S.days.length && !S.allDay
+                          && S.wins.some(w => w.start && w.end && w.start > w.end));
 }
 $("dayChips").addEventListener("click", e => {
   const b = e.target.closest("button[data-day-kind]");
@@ -1394,7 +1451,7 @@ $("dayChips").addEventListener("click", e => {
 
 function renderSaveBar() {
   const d = draft();
-  const t = trText(d.time_range);
+  const t = winsText(winsOf(d));
   $("saveSum").innerHTML = "关注 <b>" + d.focus_events.length + "</b> · 勿扰 <b>" + d.mute_events.length + "</b>"
     + (d.mute_abstract ? " · 环境干扰不提醒" : "") + "<br>" + esc(t)
     + (d.days && d.days.length ? " · " + esc(d.days.join("、")) : "")
@@ -1419,7 +1476,7 @@ $("btnSave").addEventListener("click", () => {
   $("layerSaved").querySelector("header b").textContent = "已保存";
   $("saveRestate").textContent = restate(d);
   $("saveJson").textContent = JSON.stringify(d, null, 2);
-  $("saveNote").textContent = "模拟保存：配置写库接口在需求文档 §7.1 的嵌入表格中，尚未拿到；此处只展示将写入的契约字段（scene / focus_events / mute_events / mute_abstract / time_range / region / regions）。time_range 只填 start / end 两个钟点，且两位小时、两位分钟都要写满（跨天由「起点晚于终点」表示，我方在返回里补一格 cross_day 供界面直接渲染，APP 不必填、回传了也不参与判定）。region 与 regions 是同一件事的两种写法：前者是一句话提示，后者是勾选区域的几何框（bbox = [x1,y1,x2,y2]，按拼接整图 0~1 归一化，最多 8 块）；regions 只用来告诉我们每个目标落在哪块区域里，不参与任何过滤，是否推送由宏视规则引擎判断。";
+  $("saveNote").textContent = "模拟保存：配置写库接口在需求文档 §7.1 的嵌入表格中，尚未拿到；此处只展示将写入的契约字段（scene / focus_events / mute_events / mute_abstract / time_ranges / region / regions）。time_ranges 是最多三段要提醒的时间，每段只填 start / end 两个钟点，且两位小时、两位分钟都要写满（跨天由「起点晚于终点」表示，我方在返回里按段补一格 cross_day 供界面直接渲染，APP 不必填、回传了也不参与判定）；只有一段时也可以继续用老字段 time_range，两个都给以 time_ranges 为准。region 与 regions 是同一件事的两种写法：前者是一句话提示，后者是勾选区域的几何框（bbox = [x1,y1,x2,y2]，按拼接整图 0~1 归一化，最多 8 块）；regions 只用来告诉我们每个目标落在哪块区域里，不参与任何过滤，是否推送由宏视规则引擎判断。";
   openLayer("layerSave");
 });
 $("btnConfirmSave").addEventListener("click", () => {
@@ -1495,7 +1552,7 @@ const EXAMPLES = [
   {t: "镜头起雾、反光的时候不要提醒我。", k: "A 环境类勿扰"},
 ];
 function emptyDraft() {
-  return {scene: "未提及", focus_events: [], mute_events: [], mute_abstract: false, time_range: null, region: null};
+  return {scene: "未提及", focus_events: [], mute_events: [], mute_abstract: false, time_ranges: [], region: null};
 }
 
 /* ---------- 自然语言：对话渲染 ---------- */
@@ -1532,7 +1589,7 @@ function renderChat() {
       const dv = (key, i, v) => { const a = m.display && m.display[key]; return (Array.isArray(a) && a[i]) || v; };
       // 这两格是回包里的数组：少给一格就当作没有，别让 .length 抛出去把整屏白掉
       const fcs = (cfg && cfg.focus_events) || [], mts = (cfg && cfg.mute_events) || [];
-      if (cfg && (fcs.length || mts.length || cfg.mute_abstract || cfg.time_range)) {
+      if (cfg && (fcs.length || mts.length || cfg.mute_abstract || winsOf(cfg).length)) {
         html += '<div class="cfgline">'
           + (cfg.scene && cfg.scene !== "未提及" ? '<span class="tg m">' + esc((m.display && m.display.scene) || cfg.scene) + "</span>" : "")
           + fcs.map((e, i) => '<span class="tg f">关注 ' + esc(dv("focus_events", i, rLabel(e)))
@@ -1540,7 +1597,7 @@ function renderChat() {
           + mts.map((e, i) => '<span class="tg m">勿扰 ' + esc(dv("mute_events", i, rLabel(e)))
             + (rScope(e).length ? "（仅 " + esc(rScope(e).join("、")) + "）" : "") + "</span>").join("")
           + (cfg.mute_abstract ? '<span class="tg m">环境干扰不提醒</span>' : "")
-          + '<span class="tg m">' + esc(trText(cfg.time_range)) + "</span>"
+          + '<span class="tg m">' + esc(winsText(winsOf(cfg))) + "</span>"
           // 圈过的框必须在这一条里露出来：这一条就是接口回的那份 config，
           // 客户要能看出「我圈的这两块还在、这句话只改了时间」
           + (function () {
@@ -1609,8 +1666,8 @@ function applyToScene(i) {
   cfg.focus_events.forEach(e => { const w = rLabel(e); if (w in S.ev) { S.ev[w] = "focus"; if (rScope(e).length) S.evScope[w] = rScope(e); } });
   cfg.mute_events.forEach(e => { const w = rLabel(e); if (w in S.ev) { S.ev[w] = "mute"; if (rScope(e).length) S.evScope[w] = rScope(e); } });
   S.abstract = !!cfg.mute_abstract;
-  S.allDay = !cfg.time_range;
-  if (cfg.time_range) { S.tStart = cfg.time_range.start; S.tEnd = cfg.time_range.end; }
+  S.wins = winsOf(cfg);
+  S.allDay = !S.wins.length;
   // 生效日跟着接口那份 config 走（后端已按 WEEK_DAYS 洗过），页面不猜、不并集
   S.days = WEEK.filter(d => (cfg.days || []).indexOf(d) >= 0);
   renderScenes(); renderRecommend(); renderEvents(); renderTime(); renderSaveBar();
@@ -1623,10 +1680,10 @@ async function answerOpt(key) {
   // 回传用规范值（那是精确比对的键），气泡上给人看的是这一语言下的显示名
   pushMsg({role: "me", text: (m.clarify.options_display || [])[j] || opt});
   const cfg = JSON.parse(JSON.stringify(m.config || emptyDraft()));
-  if (opt === "全天都提醒") cfg.time_range = null;
+  if (opt === "全天都提醒") cfg.time_ranges = [];
   else {
     const mm = opt.match(/(\d{2}:\d{2})\s*(?:~|至次日)\s*(\d{2}:\d{2})/);
-    if (mm) cfg.time_range = {start: mm[1], end: mm[2]};
+    if (mm) cfg.time_ranges = [{start: mm[1], end: mm[2]}];
   }
   await sendLive(opt, cfg);
 }
@@ -1712,7 +1769,7 @@ function currentForTurn(onlyChosen) {
   if (S.tabBase === null) S.tabBase = JSON.parse(JSON.stringify(tab));
   if (!S.nlCfg) { S.tabBase = JSON.parse(JSON.stringify(tab)); return tab; }
   const changed = {};
-  ["scene", "focus_events", "mute_events", "mute_abstract", "time_range"].forEach(k => {
+  ["scene", "focus_events", "mute_events", "mute_abstract", "time_ranges"].forEach(k => {
     if (JSON.stringify(tab[k]) !== JSON.stringify(S.tabBase[k])) changed[k] = tab[k];
   });
   const cur = Object.assign(JSON.parse(JSON.stringify(S.nlCfg)), changed);

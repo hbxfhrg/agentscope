@@ -284,6 +284,13 @@ class AlarmConfig(BaseModel):
         default=False,
         description="环境类干扰勿扰（起雾/反光等）：画面无有效目标时不告警，不压掉真实目标")
     time_range: Optional[TimeRange] = None
+    # 「一句里可以说几个要提醒的时段」：12-07 他拍的口径 —— 以前两个以上只落第一个，
+    # 客户说「早上9点到11点、晚上8点到10点都提醒我」，存下来只按一段响，而屏上看着完全合理。
+    # 超过三个是配错了，**当场 400**，不悄悄丢掉第四个。
+    time_ranges: list[TimeRange] = Field(
+        default_factory=list,
+        description="要提醒的时间段，最多 3 个；每个都可以跨天（start > end）。"
+                    "只有一段时间时继续用 ``time_range`` 也可以，两个都给以这一格为准。")
     # 「哪几天生效」：与 time_range 是两把尺子（一个管每天的那几个小时，一个管哪几天）。
     # 值域外的写法**当场 400**而不是丢掉：丢掉就成了「贵方配了节假日、我方按每天算」，
     # 那正是 DEV 清单第 13 条照出来的那种静默降级，而且这一路没有自然语言可以再问一句。
@@ -311,6 +318,38 @@ class AlarmConfig(BaseModel):
             raise PydanticCustomError("days_too_many", "config.days 最多 {lim} 项",
                                       {"lim": len(core.WEEK_DAYS)})
         return want
+
+    @field_validator("time_ranges")
+    @classmethod
+    def _ranges_shape(cls, v: list):
+        """几个窗都收成两位小时的 ``HH:MM``，超过三个当场拒。
+
+        整窗（``00:00~23:59``）与"没限定"是同一件事，和单窗那一格用同一把尺子
+        （:func:`common.alarm_core.norm_window`）：留着伪窗，界面上看着像客户说过时间。
+        """
+        out: list = []
+        for tr in v:
+            one = core.norm_window(tr.model_dump() if hasattr(tr, "model_dump") else tr)
+            if one and one not in out:
+                out.append(one)
+        if len(out) > core.TIME_RANGE_MAX:
+            raise PydanticCustomError(
+                "time_ranges_too_many",
+                "config.time_ranges 最多 {lim} 段；要更多时间分开配，或把这几段并成一段",
+                {"lim": core.TIME_RANGE_MAX})
+        return out
+
+    @model_validator(mode="after")
+    def _fold_single_range(self):
+        """只给 ``time_range`` 时折进 ``time_ranges``，两格从此只有一份说法。
+
+        两个都给以 ``time_ranges`` 为准 —— 不合并、不取并集，并起来等于替客户判断他说的
+        第二段是不是包住第一段。
+        """
+        if not self.time_ranges and self.time_range is not None:
+            one = core.norm_window(self.time_range.model_dump())
+            self.time_ranges = [one] if one else []
+        return self
     region: Optional[str] = Field(
         default=None, max_length=core.REGION_HINT_MAX_CHARS,
         description="区域的一句话提示（如「院子」）。只拼进视觉提示词做关注提示，"

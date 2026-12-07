@@ -211,15 +211,15 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
     cycle_said = core.cycle_phrase(signals, text) or core.days_from_text(text)
     if cycle_said and draft is not None and not landed_days:
         parts.append(core.ui_text("cycle_note", "cn", said=cycle_said,
-                                  window=core.tr_text(draft.get("time_range"), "cn")))
+                                  window=core.windows_text(core.windows_of(draft), "cn")))
         parts_disp.append(core.ui_text("cycle_note", lang, said=cycle_said,
-                                       window=core.tr_text(draft.get("time_range"), lang)))
+                                       window=core.windows_text(core.windows_of(draft), lang)))
     holiday_said = core.holiday_said(text)
     if holiday_said and draft is not None:
         parts.append(core.ui_text("holiday_note", "cn", said=holiday_said,
-                                  window=core.tr_text(draft.get("time_range"), "cn")))
+                                  window=core.windows_text(core.windows_of(draft), "cn")))
         parts_disp.append(core.ui_text("holiday_note", lang, said=holiday_said,
-                                       window=core.tr_text(draft.get("time_range"), lang)))
+                                       window=core.windows_text(core.windows_of(draft), lang)))
     if draft is not None:
         labels = core.rule_labels(draft.get("focus_events") or []) + \
             core.rule_labels(draft.get("mute_events") or [])
@@ -516,6 +516,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             "mute_events": cur.get("mute_events") or [],
             "mute_abstract": bool(cur.get("mute_abstract")),
             "time_range": cur.get("time_range"),
+            "time_ranges": cur.get("time_ranges") or [],
             "region": cur.get("region"),
             "regions": cur.get("regions") or [],
         })

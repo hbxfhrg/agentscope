@@ -186,16 +186,20 @@ def times_for(time_range: dict | None) -> dict:
     按星期判会得出「周几都算/都不算」的无意义结论。要看生效日请用接口二推一条真时间戳，
     或看 ``/api/ai/intent`` 回包里的 ``config.days``。
     """
-    tr = dict(time_range or {})
-    start, end = tr.get("start"), tr.get("end")
-    all_day = not start and not end
-    if bool(start) != bool(end):
-        raise ValueError("时间段不完整："
-                         f"start={start} end={end}，两个都要 HH:MM（或都不给 = 全天）")
-    probe = {"start": start or "00:00", "end": end or "23:59"}
+    wins = list(time_range) if isinstance(time_range, list) else [time_range]
+    wins = [dict(w or {}) for w in wins if (w or {}).get("start") or (w or {}).get("end")]
+    for w in wins:
+        if bool(w.get("start")) != bool(w.get("end")):
+            raise ValueError("时间段不完整："
+                             f"start={w.get('start')} end={w.get('end')}，"
+                             "两个都要 HH:MM（或都不给 = 全天）")
+    all_day = not wins
+    probes = [{"start": w["start"], "end": w["end"]} for w in wins]
     inside = outside = None
     for m in range(1440):
-        hit = core.in_time_range(f"2000-01-01T{_fmt(m)}:00", probe)
+        # 几个窗按**任一窗内**算，判据仍是 core 那一把尺子（in_windows），
+        # 本模块不自己比字符串：跨天与多窗这两种情形就不需要在这里再写一遍规则
+        hit = core.in_windows(f"2000-01-01T{_fmt(m)}:00", probes) if probes else True
         if hit and inside is None:
             inside = m
         elif hit is False and outside is None:
@@ -214,8 +218,7 @@ def times_for(time_range: dict | None) -> dict:
     return {
         # cross_day 走 core 那一处派生，本模块不自己比字符串：界面拿它显示跨天，
         # 与 /api/ai/intent 返回里的同一格必须是同一个算法。
-        "time_range": core.with_cross_day(
-            {"time_range": {"start": start, "end": end}})["time_range"] if not all_day else None,
+        "time_ranges": core.with_cross_day({"time_ranges": wins})["time_ranges"],
         "displayed_as": None if not all_day else {"start": "00:00", "end": "23:59"},
         "in_range": item(inside, True),
         "out_of_range": item(outside, False),

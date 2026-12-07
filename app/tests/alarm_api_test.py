@@ -95,6 +95,16 @@ class _Scripted:
         return " ".join([str(a) for a in args] + [str(v) for v in kwargs.values()])
 
 
+def tr_of(cfg):
+    """回包 config 里的第一段时段；没配就是 ``None``。
+
+    12-07 起出参那份时段是 ``time_ranges``（最多三段），老键 ``time_range`` 不再回。
+    测线读这一处而不是自己再拆列表，键名再变时只改这里。
+    """
+    wins = (cfg or {}).get("time_ranges") or []
+    return wins[0] if wins else None
+
+
 def _intent_json(**over) -> str:
     base = {"understood": True, "supported": True, "unsupported_reason": "",
             "scene": "商铺/门店", "focus_events": ["人员进入"], "mute_events": ["宠物出现"],
@@ -355,7 +365,7 @@ class IntentContractTest(_AlarmBase):
         self.assertIn("勿扰事件：宠物出现", data["confirm_text"])
         self.assertEqual(data["config"]["focus_events"], ["人员进入"])
         self.assertEqual(data["config"]["mute_events"], ["宠物出现"])
-        self.assertEqual(data["config"]["time_range"],
+        self.assertEqual(tr_of(data["config"]),
                          {"start": "22:00", "end": "08:00", "cross_day": True})
         self.assertTrue(data["task_id"])
         self.assertIsInstance(data["elapsed_ms"], int)
@@ -379,7 +389,7 @@ class IntentContractTest(_AlarmBase):
                                     "session_id": "sess-clarify"}))
         self.assertEqual(second["status"], "pending_confirm")
         self.assertEqual(second["task_id"], first["task_id"])
-        self.assertEqual(second["config"]["time_range"],
+        self.assertEqual(tr_of(second["config"]),
                          {"start": "20:00", "end": "06:00", "cross_day": True})
         # 挂起前那句 understand 已经被步骤表缓存，续跑多打的是澄清那一遍 + 补抽那一遍
         self.assertEqual(time_called.n, 2)
@@ -442,7 +452,7 @@ class IntentContractTest(_AlarmBase):
         data = self.data(await self.client.post("/api/ai/intent", json={
             "message": "打烊后有人进店提醒我", "session_id": "sess-alias"}))
         self.assertEqual(data["status"], "pending_confirm", "代称该直接套默认值，不该再追问")
-        self.assertEqual(data["config"]["time_range"],
+        self.assertEqual(tr_of(data["config"]),
                          {"start": "22:00", "end": "08:00", "cross_day": True})
         self.assertIn("打烊后", data["note"])
         self.assertIn("要改的话直接说改成几点到几点", data["note"])
@@ -454,7 +464,7 @@ class IntentContractTest(_AlarmBase):
         data = self.data(await self.client.post("/api/ai/intent", json={
             "message": "晚上10点后有人进店提醒我", "session_id": "sess-alias2"}))
         self.assertEqual(data["status"], "clarify", "只给起点，仍然该追问另一端")
-        self.assertIsNone(data["config"]["time_range"])
+        self.assertIsNone(tr_of(data["config"]))
         self.assertNotIn("note", data, "没套默认值就不该有那一格（老形状零变化）")
 
     async def test_a_counting_question_offers_a_settable_alternative(self) -> None:
@@ -553,7 +563,7 @@ class IntentContractTest(_AlarmBase):
         chat = self.script_chat(_intent_json(time_range={"start": "08:00", "end": "10:00"}))
         data = self.data(await self.client.post("/api/ai/intent", json={
             "message": "有人进店提醒我，8-10不要提醒", "session_id": "sess-neg-win"}))
-        self.assertEqual(data["config"]["time_range"],
+        self.assertEqual(tr_of(data["config"]),
                          {"start": "10:00", "end": "08:00", "cross_day": True},
                          "被排除的时段没换成补集")
         self.assertIn("8-10", data["note"])
@@ -580,9 +590,9 @@ class IntentContractTest(_AlarmBase):
         data = self.data(await self.client.post("/api/ai/intent", json={
             "message": "no alerts between 9 and 18, notify me otherwise",
             "session_id": "sess-neg-en", "lang": "en"}))
-        self.assertEqual(data["config"]["time_range"],
+        self.assertEqual(tr_of(data["config"]),
                          {"start": "18:00", "end": "09:00", "cross_day": True},
-                         f"模型说了方向、程序没算补集：{data['config']['time_range']}")
+                         f"模型说了方向、程序没算补集：{tr_of(data['config'])}")
         self.assertIn("09:00~18:00", data.get("note") or "", "中文底稿要念用户说的那一段")
         self.assertIn("取反", data.get("note") or "")
         self.assertIn("complement", data.get("note_display") or "",
@@ -664,7 +674,7 @@ class IntentContractTest(_AlarmBase):
         chat = self.script_chat(_intent_json(time_range={"start": "08:00", "end": "12:00"}))
         data = self.data(await self.client.post("/api/ai/intent", json={
             "message": "打烊后有人进店提醒我", "session_id": "sess-alias-guess"}))
-        self.assertEqual(data["config"]["time_range"],
+        self.assertEqual(tr_of(data["config"]),
                          {"start": "22:00", "end": "08:00", "cross_day": True},
                          "代称的默认值来自表，不来自模型的猜测")
         self.assertIn("打烊后", data["note"])
@@ -675,7 +685,7 @@ class IntentContractTest(_AlarmBase):
         self.script_chat(_intent_json(time_range={"start": "20:00", "end": "08:00"}))
         got = self.data(await self.client.post("/api/ai/intent", json={
             "message": "打烊后到早上8点之间有人进店就提醒我", "session_id": "sess-alias-clock"}))
-        self.assertEqual(got["config"]["time_range"],
+        self.assertEqual(tr_of(got["config"]),
                          {"start": "20:00", "end": "08:00", "cross_day": True})
         self.assertNotIn("note", got, "有钟点时不查表，也就不该有「按默认值填」这句话")
 
@@ -2040,7 +2050,12 @@ class StandInRecognizeTest(_AlarmBase):
         js = (Path(_APP_ROOT).parent / "web" / "src" / "alarmPush.js").read_text("utf-8")
         body = js.split("export function alarmConfigPayload", 1)[1]
         body = body.split("export function", 1)[0]
+        # ``time_range`` 是老键：alarmPush 读它（winsOf 折进 time_ranges），但不再单独发出去
+        # —— 两处都给迟早出现「这里一段、那里另一段」
         for name in AlarmConfig.model_fields:
+            if name == "time_range":
+                self.assertIn("time_ranges:", body, "老键只读不发，发的是 time_ranges")
+                continue
             self.assertIn(f"{name}:", body, f"模拟页推送没带 {name}")
 
 
@@ -2814,7 +2829,7 @@ class ConfigGateTest(_AlarmBase):
             "message": "把摸鱼的人提醒我", "session_id": "sess-amend2"}))
         self.assertEqual(body["data"]["status"], "unsupported")
         self.assertEqual(body["data"]["config"]["focus_events"], ["人员进入"])
-        self.assertEqual(body["data"]["config"]["time_range"],
+        self.assertEqual(tr_of(body["data"]["config"]),
                          {"start": "22:00", "end": "08:00", "cross_day": True})
 
     async def test_confirm_step_only_lists_two_answers(self) -> None:
@@ -3009,8 +3024,8 @@ class RuleRulerTest(unittest.TestCase):
 
     def test_cross_day_flag_follows_the_padded_window(self) -> None:
         cfg = core.with_cross_day({"time_range": {"start": "22:00", "end": "8:00"}})
-        self.assertTrue(cfg["time_range"]["cross_day"], "改造前这里是 False：22:00~8:00 不跨天")
-        self.assertEqual(cfg["time_range"]["end"], "08:00")
+        self.assertTrue(tr_of(cfg)["cross_day"], "改造前这里是 False：22:00~8:00 不跨天")
+        self.assertEqual(tr_of(cfg)["end"], "08:00")
 
     def test_confirm_text_flags_only_a_self_contradictory_rule(self) -> None:
         ok = {"scene": "院子/庭院", "focus_events": ["人员进入"],
@@ -3039,7 +3054,8 @@ class RuleRulerTest(unittest.TestCase):
             "time_range": {"start": "8:00", "end": "18:00"}})
         self.assertEqual(len(draft["region"]), core.REGION_HINT_MAX_CHARS)
         cfg = AlarmConfig.model_validate(draft)   # 不该抛：接口一的产出必须是接口二的合法入参
-        self.assertEqual(cfg.time_range.start, "08:00", "老库里的一位小时进得来，也会被补成两位")
+        self.assertEqual(cfg.time_ranges[0]["start"], "08:00",
+                         "老库里的一位小时进得来，也会被补成两位")
 
     def test_clean_events_keeps_new_labels_and_only_rejects_shapes(self) -> None:
         """11-23 起这把尺子量写法，不量清单：新标签照收，空/非字符串/超长才出局。
@@ -3213,12 +3229,14 @@ class AlarmSimCatalogTest(_AlarmBase):
         self.assertEqual(core.tr_text({"start": "09:00", "end": "18:00"}), "09:00~18:00")
         self.assertEqual(core.tr_text({"start": "22:00", "end": "08:00"}),
                          "当天 22:00 至次日 08:00")
-        self.assertEqual(core.with_cross_day({"time_range": None}), {"time_range": None})
+        # 没配时段：出口给的是空表这一格，老键 time_range 不再回
+        self.assertEqual(core.with_cross_day({"time_range": None}), {"time_ranges": []})
+        self.assertEqual(core.with_cross_day({"time_ranges": []}), {"time_ranges": []})
         self.assertEqual(
-            core.with_cross_day({"time_range": {"start": "22:00", "end": "08:00"}})["time_range"],
+            core.with_cross_day({"time_range": {"start": "22:00", "end": "08:00"}})["time_ranges"][0],
             {"start": "22:00", "end": "08:00", "cross_day": True})
         data = self.data(await self.client.get("/api/ai/sim/times?start=22:00&end=08:00"))
-        self.assertIs(data["time_range"]["cross_day"], True)
+        self.assertIs(tr_of(data)["cross_day"], True)
 
     async def test_all_day_range_has_no_outside_timestamp(self) -> None:
         """全天时段本来就无所谓内外：给原因，而不是硬凑一个假时间。"""
@@ -3231,7 +3249,7 @@ class AlarmSimCatalogTest(_AlarmBase):
     async def test_no_time_range_is_shown_as_the_window_it_was_expanded_to(self) -> None:
         """用户还没配时间段：回参要既说「你没配」，又说「按 00:00~23:59 算的」。"""
         data = self.data(await self.client.get("/api/ai/sim/times"))
-        self.assertIsNone(data["time_range"])
+        self.assertIsNone(tr_of(data))
         self.assertEqual(data["displayed_as"], {"start": "00:00", "end": "23:59"})
         self.assertIsNone(data["out_of_range"])
         self.assertIn("全天", data["note"])
@@ -3972,7 +3990,7 @@ class CurrentConfigTest(_AlarmBase):
             "message": "晚上10点到早上8点", "session_id": "cur-2",
             "current": {"regions": self.BOXES, "focus_events": ["人员出现"]}}))
         cfg = data["config"]
-        self.assertEqual(cfg["time_range"]["start"], "22:00")
+        self.assertEqual(tr_of(cfg)["start"], "22:00")
         self.assertEqual([r["name"] for r in cfg["regions"]], ["门口", "店前"],
                          "这句话没提区域，那两块就该还在")
         self.assertEqual(cfg["focus_events"], ["人员出现"], "起点里已有的事件不该掉")
@@ -3988,18 +4006,21 @@ class CurrentConfigTest(_AlarmBase):
         self.script_chat(_time_json("22:00", "08:00"), _no_new_events_json())
         second = self.data(await self.client.post(
             "/api/ai/intent", json={"message": "晚上10点到早上8点", "session_id": "cur-2b"}))
-        self.assertEqual(second["config"]["time_range"]["start"], "22:00")
+        self.assertEqual(tr_of(second["config"])["start"], "22:00")
         self.assertEqual([r["name"] for r in second["config"]["regions"]], ["门口", "店前"])
 
     async def test_no_current_means_the_old_shape_byte_for_byte(self) -> None:
-        """不带 current：回包 config 里没有 regions 这一格，形状与今天完全一致。"""
+        """不带 current：回包 config 里没有 regions 这一格，形状与今天完全一致。
+
+        12-07 起 config 里那格时段是 ``time_ranges``（列表，最多三段），老键 ``time_range``
+        不再回 —— 这是这一版唯一变掉的键，其余逐字节照旧。"""
         self.script_chat(_intent_json())
         data = self.data(await self.client.post(
             "/api/ai/intent", json={"message": "晚上10点以后有人进店提醒我", "session_id": "cur-3"}))
         self.assertNotIn("regions", data["config"])
         self.assertEqual(set(data["config"]),
                          {"scene", "focus_events", "mute_events", "mute_abstract",
-                          "time_range", "region", "cross_day"} - {"cross_day"} | set())
+                          "time_ranges", "region", "cross_day"} - {"cross_day"} | set())
 
     async def test_an_empty_selection_clears_the_blocks(self) -> None:
         """「全不选」要能真的清空：显式给空列表 = 变化，不给 = 没变化，两者得分开。"""
@@ -4111,7 +4132,7 @@ class LocalizeGateTest(_AlarmBase):
         self.assertNotIn("你希望设置为", str(data["reply_display"]))
         # 取值一个字不动：那是落库的键，也是回传要精确比对的键
         self.assertEqual(data["config"]["focus_events"], ["人员进入"])
-        self.assertEqual(data["config"]["time_range"]["start"], "22:00")
+        self.assertEqual(tr_of(data["config"])["start"], "22:00")
 
     async def test_the_display_layer_follows_the_screen_too(self) -> None:
         """整屏翻了、display 留中文 = 同一屏两种语言（11-25 首测漏在这一格）。"""
@@ -4324,7 +4345,8 @@ class RecognizeLocalizeTest(_AlarmBase):
         if lang is not None:
             body["lang"] = lang
         if time_range is not None:
-            body["config"]["time_range"] = time_range
+            # 这个辅助函数一直收的是单个窗；发出去时按新契约给列表
+            body["config"]["time_ranges"] = [time_range]
         return self.data(await self.client.post("/api/ai/recognize", json=body))
 
     async def test_the_chinese_sentence_is_untouched_and_costs_nothing(self) -> None:
@@ -5544,9 +5566,9 @@ class DaysContractTest(_AlarmBase):
         self.assertIn("不是星期几", note, f"节假日这一层没说破：{note}")
         # 那句里必须带上**这次真正落成的窗口**：写死一句「当天 22:00 至次日 08:00」会把
         # 这句测线钉在自己的假设上 —— 这句里「晚上」套的是代称默认窗，不是 22:00。
-        landed = (data.get("config") or {}).get("time_range")
+        landed = (data.get("config") or {}).get("time_ranges")
         from common import alarm_core as core
-        self.assertIn(core.tr_text(landed), note, f"那句里没带这次落成的窗口：{note}")
+        self.assertIn(core.windows_text(landed), note, f"那句里没带这次落成的窗口：{note}")
 
     async def test_recognize_suppresses_on_the_wrong_weekday(self) -> None:
         """接口二：日子不对时，归因要说「不在生效日」而不是「不在时间段」。

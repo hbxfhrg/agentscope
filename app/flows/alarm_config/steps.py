@@ -61,17 +61,17 @@ def _finalize_draft(draft: dict, text: str) -> dict:
         fell = core.days_from_text(text)
         if fell:
             draft = dict(draft, days=fell)
-    # 「8点到10点不要提醒，14点到16点也不要提醒」这类**判不准的否定**：模型给的 time_range
+    # 「8点到10点不要提醒，14点到16点也不要提醒」这类**判不准的否定**：模型给的窗
     # 正是被排除的那一段，留着它往下走，挂起屏与确认屏都会带着一个反了的窗。
     # 能确定取补集的那种不摘，交给 clarify_time 补 note。
     negated = core.negated_window(text)[2]
     if negated:
-        draft = dict(draft, time_range=None)
+        draft = dict(draft, time_ranges=[])
     # 这句说了「全天」：合并规则是"没给值就留草稿那份"，而"全天"给的正是个整窗
     # （退成没填之后就是没给值）——不主动摘掉，客户说「把时间段改成全天」就会存下改动前
     # 那个 22:00~08:00，正是这条测线当年盯的那个「改动被静默吞掉」的形状。
     if core.all_day_said(text):
-        draft = dict(draft, time_range=None)
+        draft = dict(draft, time_ranges=[])
     # 「不要监控宠物」这种句子：同一个对象不该既在关注又在勿扰。摘掉并记下摘了哪几条，
     # 由确认屏那句说出来（判据与为什么不靠那句提示兜着，见 core.drop_conflicting_focus）
     draft, _dropped = core.drop_conflicting_focus(draft)
@@ -79,7 +79,7 @@ def _finalize_draft(draft: dict, text: str) -> dict:
     # 连"说过"这一条一起撤销 —— 模型给过窗不等于客户定过窗，那种窗恰恰是要问清楚的那一段
     # （全量照出来的：不撤销就变成"多段否定不再追问时段"，直接进确认屏）。
     # 判据三条凑一条即算说过：给了真窗、这句里出现「全天」那一族代称、上一轮答过时段那一问。
-    return dict(draft, time_said=(bool(draft.get("time_range")) or core.all_day_said(text)
+    return dict(draft, time_said=(bool(core.windows_of(draft)) or core.all_day_said(text)
                                  or bool(draft.get("time_said"))) and not negated)
 
 
@@ -401,7 +401,7 @@ async def clarify_time(ctx: dict) -> StepResult:
         tr, word, inote = core.alias_from_model((ctx.get("understand") or {}).get("signals"))
     if tr:
         return StepResult.success(
-            {"draft": dict(draft, time_range=tr), "clarified": True, "alias": word,
+            {"draft": dict(draft, time_ranges=[tr]), "clarified": True, "alias": word,
              **_pair("note", core.alias_note(word, tr, inote, "cn"),
                      core.alias_note(word, tr, inote, core.lang_of(ctx.get("lang"))),
                      core.lang_of(ctx.get("lang"))),
@@ -413,7 +413,7 @@ async def clarify_time(ctx: dict) -> StepResult:
     neg, neg_word, _ambiguous = core.negated_window(ctx.get("text") or "")
     if neg:
         return StepResult.success(
-            {"draft": dict(draft, time_range=neg), "clarified": True, "alias": neg_word,
+            {"draft": dict(draft, time_ranges=[neg]), "clarified": True, "alias": neg_word,
              "negated": True,
              **_pair("note", core.negated_note(neg_word, neg, "cn"),
                      core.negated_note(neg_word, neg, lang), lang),
@@ -422,15 +422,15 @@ async def clarify_time(ctx: dict) -> StepResult:
     # 量不出来 —— 于是模型填的正是被排除的那一段，而我们照存，客户要夜间、存成只推白天。
     # 这一跳由模型判方向（提示词第 9 条 time_scope），补集仍旧查表算，两处都不猜。
     sig = (ctx.get("understand") or {}).get("signals") or {}
-    neg2, neg2_word = core.excluded_window(sig, draft.get("time_range"))
+    neg2, neg2_word = core.excluded_windows(sig, core.windows_of(draft))
     if neg2:
         return StepResult.success(
-            {"draft": dict(draft, time_range=neg2), "clarified": True, "alias": neg2_word,
+            {"draft": dict(draft, time_ranges=neg2), "clarified": True, "alias": neg2_word,
              "negated": True,
              **_pair("note", core.negated_note(neg2_word, neg2, "cn"),
                      core.negated_note(neg2_word, neg2, lang), lang),
              "answer": "", "usage": {"calls": 0}}, valuetype="json")
-    if draft.get("time_range") or draft.get("time_said"):
+    if core.windows_of(draft) or draft.get("time_said"):
         # 时间说了（真窗）或这格已经答过时段那一问，就不打扰：这一步没惊动模型，
         # 写 0 次而不是不给这格，「确实没花钱」和「这一路没记账」在报表上得是两个值。
         # 光看 ``time_range`` 有过一次事故：接口带进来的整窗 ``00:00~23:59`` 被当成
@@ -453,12 +453,12 @@ async def clarify_time(ctx: dict) -> StepResult:
     if answer == "全天（每天24小时）":
         # 存「没限定」而不是一个 00:00~23:59 的伪窗：判定等价（:func:`common.alarm_core.in_window`
         # 里没配时段就是全天），而伪窗会让下一轮以为客户说过时间，把时段那一问顶掉
-        return StepResult.success({"draft": dict(draft, time_range=None, time_said=True),
+        return StepResult.success({"draft": dict(draft, time_ranges=[], time_said=True),
                                    "clarified": True, "note": "", "answer": answer,
                                    "usage": {"calls": 0}}, valuetype="json")
     if answer == "晚上10点到早上8点":
         night = {"start": "22:00", "end": "08:00"}
-        return StepResult.success({"draft": dict(draft, time_range=night, time_said=True),
+        return StepResult.success({"draft": dict(draft, time_ranges=[night], time_said=True),
                                    "clarified": True, "note": "", "answer": answer,
                                    "usage": {"calls": 0}}, valuetype="json")
     tr = await core.extract_time(answer, usage_out=usage,
@@ -481,17 +481,18 @@ async def clarify_time(ctx: dict) -> StepResult:
         usage[k] = usage.get(k, 0) + v if isinstance(v, (int, float)) else v
     draft = core.merge_draft(draft, ext2)
     # 时间抽取器答「全天」时给的就是 00:00~23:59（它的正文写着「全天为 00:00~23:59」）。
-    # 这一格必须过 norm_window 再进草稿：不然确认句念着 00:00~23:59、回包 config 却是 null，
-    # 同一件事两种说法（12-07 台上照出来的：「把时间段改成全天」那一屏就是这么混的）
-    tr = core.norm_window(tr)
-    if tr is None:
-        tr = draft.get("time_range")
-        missing = not tr
+    # 这一格必须过 norm_window 再进草稿：不然确认句念着 00:00~23:59、回包 config 却是空表，
+    # 同一件事两种说法（12-07 台上照出来的：「把时间段改成全天」那一屏就是这么混的）。
+    # 抽取器的 Schema 只给一段，所以这里是一段；客户一句里说了几段的形状走 understand 那一步。
+    one = core.norm_window(tr)
+    wins = [one] if one else core.windows_of(draft)
+    if not one:
+        missing = not wins
         note = core.ui_text("time_unrecognized", lang) if missing else ""
         note_cn = core.ui_text("time_unrecognized", "cn") if missing else ""
     # 客户已经答过这一问，不管抽出来的是窗还是「没抽出来」，都记成说过 ——
     # 否则下一句改成别的，时段那一问会再来一遍（他答过一次就是答案）
-    draft = dict(draft, time_range=tr, time_said=True)
+    draft = dict(draft, time_ranges=wins, time_said=True)
     return StepResult.success({"draft": draft, "clarified": True,
                                **_pair("note", note_cn, note, lang),
                                "answer": str(decision), "usage": usage}, valuetype="json")

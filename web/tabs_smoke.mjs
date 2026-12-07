@@ -19,7 +19,7 @@ import { effectNote, promptTabLabel, tabView } from "./src/mainTabs.js";
 import { CUSTOM, modelHint, modelOptions, optionLabel } from "./src/modelOptions.js";
 import {
   alarmConfigPayload, clearTimeRange, configSummary, hostEvent, mergeTimeRange, ruleText,
-  shownTimeRange,
+  shownTimeRange, winsOf, winsText,
 } from "./src/alarmPush.js";
 
 const cases = [];
@@ -444,13 +444,16 @@ check("继续跟随只对还在动的任务；取消对一切没落定的状态�
 check("推送带出去的配置：八个键一个不少，环境类干扰那一条真在里面", () => {
   const p = alarmConfigPayload({
     scene: "园区", focus_events: ["人员进入"], mute_events: ["宠物出现"],
-    mute_abstract: true, time_range: { start: "22:00", end: "08:00" }, region: "东门",
+    mute_abstract: true, time_ranges: [{ start: "22:00", end: "08:00" }], region: "东门",
     regions: [{ name: "门口", bbox: [0, 0, 0.5, 0.5] }],
     watch_objects: ["电动车"], days: ["周六", "周日"],
   });
   assert.deepEqual(Object.keys(p).sort(),
                    ["days", "focus_events", "mute_abstract", "mute_events", "region",
-                    "regions", "time_range", "watch_objects"]);
+                    "regions", "time_ranges", "watch_objects"]);
+  // 老字段那一格仍要折得进来：界面上任何一处还在写 time_range 时，配置不能变成没设时段
+  assert.deepEqual(alarmConfigPayload({ time_range: { start: "09:00", end: "11:00" } })
+                     .time_ranges, [{ start: "09:00", end: "11:00" }]);
   assert.deepEqual(p.regions, [{ name: "门口", bbox: [0, 0, 0.5, 0.5] }],
                    "几何区域原样带出去：后端拿它算 targets[].in_region");
   assert.deepEqual(p.watch_objects, ["电动车"],
@@ -465,7 +468,7 @@ check("没勾 / 没配过的格子给得出确定值，不带 undefined 出去",
   const p = alarmConfigPayload({});
   assert.deepEqual(p, {
     focus_events: [], mute_events: [], mute_abstract: false,
-    time_range: null, region: null, regions: null, watch_objects: null, days: [],
+    time_ranges: [], region: null, regions: null, watch_objects: null, days: [],
   });
   assert.equal(alarmConfigPayload(undefined).mute_abstract, false);
   assert.deepEqual(alarmConfigPayload(undefined).days, [],
@@ -517,32 +520,38 @@ check("规则是对象写法（{label, regions}）时，那句里不许出现 [o
 check("时间段只填一边：值留在屏幕上，配置仍是没设时段", () => {
   // 这条钉的是 11-25 报的「时间框没法选」：判据本身没错（半条规则不能发给后端），
   // 错在把「不发」实现成「抹掉」—— 填完开始时间，配置被写回 null，重绘把那一格抹回 --:--。
-  const empty = { time_range: null };
+  const empty = { time_ranges: [] };
 
   // 第一步：只填开始。值必须留在草稿里，配置仍是没设时段
   const a = mergeTimeRange(empty, shownTimeRange(empty, null), "start", "22:00");
   assert.deepEqual(a.draft, { start: "22:00", end: "" }, "填过的那一格没留在草稿里，屏幕上就会自己消失");
-  assert.equal(a.config.time_range, null, "只填一边不该发半条规则");
+  assert.deepEqual(a.config.time_ranges, [], "只填一边不该发半条规则");
   assert.equal(shownTimeRange(a.config, a.draft).start, "22:00");
 
   // 第二步：再填结束。上一格在**草稿**里，不在配置里 —— 判据若从 config 读就会把 22:00 丢掉
   const b = mergeTimeRange(a.config, shownTimeRange(a.config, a.draft), "end", "08:00");
   assert.equal(b.draft, null, "两边齐了就该提交，不留草稿");
-  assert.deepEqual(b.config.time_range, { start: "22:00", end: "08:00" });
+  assert.deepEqual(b.config.time_ranges, [{ start: "22:00", end: "08:00" }]);
 
   // 清空：配置与草稿一起归零，不能留个半截草稿让输入框显示旧值
   const c = clearTimeRange(b.config);
-  assert.equal(c.time_range, null);
+  assert.deepEqual(c.time_ranges, []);
   assert.deepEqual(shownTimeRange(c, null), { start: "", end: "" });
 
   // 反向：已经设好的窗，用户清掉其中一格 → 配置回到没设时段，屏幕仍显示他改剩下的那格
   const d = mergeTimeRange(b.config, shownTimeRange(b.config, null), "start", "");
-  assert.equal(d.config.time_range, null);
+  assert.deepEqual(d.config.time_ranges, []);
   assert.deepEqual(d.draft, { start: "", end: "08:00" });
 
   // 跨天与全天两种写法都由 timeText 说破，这里只确认提交出去的是原始两个钟点
   assert.deepEqual(mergeTimeRange(empty, { start: "08:00", end: "" }, "end", "22:00")
-                     .config.time_range, { start: "08:00", end: "22:00" });
+                     .config.time_ranges, [{ start: "08:00", end: "22:00" }]);
+  // 几段时间念成一句（与后端 windows_text 同一顿号），② 那一栏摘要与推送出去的是同一份
+  assert.equal(winsText({ time_ranges: [{ start: "09:00", end: "11:00" },
+                                         { start: "22:00", end: "08:00" }] }),
+               "09:00~11:00、当天 22:00 至次日 08:00");
+  assert.deepEqual(winsOf({ time_range: { start: "09:00", end: "11:00" } }),
+                   [{ start: "09:00", end: "11:00" }]);
 });
 
 // —— ① 那一屏（H5）跨窗口发上来的消息 ——

@@ -217,7 +217,7 @@
   "config": {
    "scene": "未提及",
    "focus_events": [{"label": "车辆出现", "regions": ["路边停车区"]}],
-   "mute_events": [], "mute_abstract": false, "time_range": null,
+   "mute_events": [], "mute_abstract": false, "time_ranges": [],
    "region": "路边停车区",
    "regions": [
     {"name": "路边停车区", "bbox": [0.0, 0.2, 0.5, 0.6]},
@@ -238,17 +238,17 @@
   "session_id": "doc-1201-a", "task_id": "87da21fc9d0e482e8a24d04db7f77941",
   "elapsed_ms": 5751, "status": "pending_confirm", "lang": "cn",
   "note": "未能识别时间段，已默认全天",
-  "reply": "你希望设置为：00:00~23:59，重点关注：车辆出现，检测区域：路边停车区、电动车停放区。",
+  "reply": "你希望设置为：全天，重点关注：车辆出现，检测区域：路边停车区、电动车停放区。",
   "config": {
    "scene": "未提及",
    "focus_events": [{"label": "车辆出现", "regions": ["路边停车区", "电动车停放区"]}],
    "mute_events": [], "mute_abstract": false,
-   "time_range": {"start": "00:00", "end": "23:59", "cross_day": false},
+   "time_ranges": [],
    "region": "路边停车区、电动车停放区",
    "regions": [ …同上三块，原样带回… ]
   },
   "clarify": null,
-  "confirm_text": "你希望设置为：00:00~23:59，重点关注：车辆出现，检测区域：路边停车区、电动车停放区。"
+  "confirm_text": "你希望设置为：全天，重点关注：车辆出现，检测区域：路边停车区、电动车停放区。"
  }
 }</pre>
 <p class="legend">这一句把第二个区域并进了同一条关注事件（客户说的是一件叠加的事）。客户回「可以」或直接发 <code>action:"confirm"</code> 才落库。带 <code>note</code> 时请一并显示给客户（这里是客户那句「有车也要通知我」没带时间，我们按全天兜）。</p>
@@ -271,7 +271,7 @@
  "data": {
   "session_id": "doc-1201-b", "elapsed_ms": 8770, "status": "unsupported", "lang": "cn",
   "reply": "徘徊超过十分钟需要连续跟踪人员轨迹和时长，当前只能识别画面中出现的对象或事件；建议改为有人出现在画面中时提醒。最接近、而且能设上的有这几个：「人员出现」、「人员进入」（差在连续行为要跟踪这一层）。",
-  "config": {"scene": "未提及", "focus_events": [], "mute_events": [], "mute_abstract": false, "time_range": null, "region": null},
+  "config": {"scene": "未提及", "focus_events": [], "mute_events": [], "mute_abstract": false, "time_ranges": [], "region": null},
   "clarify": null, "confirm_text": null,
   "alternatives": {"note": "最接近、而且能设上的有这几个：「人员出现」、「人员进入」（差在连续行为要跟踪这一层）。",
                    "options": ["人员出现", "人员进入"], "options_display": []}
@@ -284,7 +284,7 @@
   <thead><tr><th style="width:190px">格</th><th>是什么</th></tr></thead>
   <tbody>
     <tr><td><span class="k">focus_events</span> / <span class="k">mute_events</span></td><td>重点关注 / 忽略的事件。<b>每条可以是裸字符串，也可以是对象</b>，见 §2.6。入参两种形式都收（数组，或逗号分隔的字符串），<b>回包统一给列表</b>。</td></tr>
-    <tr><td><span class="k">time_range</span></td><td>生效时段（<code>start</code> / <code>end</code> / <code>cross_day</code>）。<b>只有一格</b>：一句话提到多个时段时取首个，其余按「一句配置一件事」丢掉，并把整句原文显示给客户；要多个时段请分几次配（§13）。</td></tr>
+    <tr><td><span class="k">time_ranges</span></td><td>要提醒的时间段，<b>最多三段</b>（12-07 加）：每段 <code>{start, end}</code>，<code>start &gt; end</code> 表示跨天；回包里每段另补一格 <code>cross_day</code>（派生值，回传了也不参与判定）。<b>空表 = 全天</b>；<code>00:00~23:59</code> 这种整窗等同于空表，我方统一给空表，不留一个看着像客户说过的伪窗。入参也可以继续只给 <code>time_range</code>（一段），两个都给时以 <code>time_ranges</code> 为准。判定是<b>任一段内</b>算时段命中；一段的时刻读不出来时回 <code>null</code> 而不是 <code>false</code>。</td></tr>
     <tr><td><span class="k">days</span></td><td><b>生效日</b>（12-06 加）：哪几天才算，值只认 <code>周一</code>…<code>周日</code> 这七个，空表或不传 = <b>每天</b>。贵方可以传集合词（<code>工作日</code> / <code>周末</code>）或英文（<code>Saturday</code> / <code>weekdays</code>），我方<b>当场展开成具体几天</b>再存 —— 回包与库里都是那几天，不留符号。<b>跨天时段算的是窗起点那一天</b>：配 <code>days=["周六"] + 22:00~08:00</code> 管的是周六 22:00 起到次日早上 08:00 那一段，周日 22:00 起不算。写这七个之外的值（<code>节假日</code>、<code>调休</code>、<code>春节</code>）直接 400 —— 法定节假日与调休因地区、因年份而异，我方不替贵方决定哪天算工作日；自然语言里说到这类说法时回包会当场说一句「这一层没有」。</td></tr>
     <tr><td><span class="k">region</span> / <span class="k">regions</span></td><td>检测区域。客户这句话说的区域名（<code>region</code>，多块以顿号连成一句），和画面上画好的<b>全部</b>候选区域清单（<code>regions</code>，含名字和框）。<b>只有用户说过/画过才有值</b>——不会因为画面里有个店面就自动填「店铺」，没提就是 <code>null</code>。接口二取图那一次也要带（§4.2），否则这一帧分不出框内框外。<b>块名是按块筛规则的键，两块同名只认第一块</b>，这种报文我们会在 <code>note</code> 里说一声（§9.1），不做拒收。</td></tr>
     <tr><td><span class="k">watch_objects</span></td><td>客户点名要盯的对象（如「白色的狗」「穿红衣服的人」），字符串数组，最多 20 条、每条 ≤12 字 / 6 词。</td></tr>
@@ -372,14 +372,14 @@
             "options": ["全天（每天24小时）", "晚上10点到早上8点"],
             "options_display": ["All day (24 hours)", "10 PM to 8 AM"]},
 "config": {"scene": "商铺/门店", "focus_events": ["人员出现"], "mute_events": [],
-           "mute_abstract": false, "time_range": null, "region": null}</pre>
+           "mute_abstract": false, "time_ranges": [], "region": null}</pre>
 <p class="legend">这一屏三组句子都是同一形状：<b>主格中文、<code>_display</code> 是英文</b>；<code>options</code> 仍是回传键（不翻译），显示读 <code>options_display</code>。<code>config</code> 里的取值一格没动。带 <code>lang=th</code> 时 <code>_display</code> 那几格会被整屏改写一次成泰文（12-03 现打：13.8 秒那一屏，<code>reply_display</code> 是「คุณต้องการกำหนดช่วงเวลา…」），<b>主格仍是这句中文</b>。</p>
 
 <p>外语屏要显示给客户的规范词（场景名、事件清单词）在回包多一个 <code>display</code> 分组（逐字段，<b>原字段仍是规范值，照常存和回传</b>）：</p>
 <pre class="json">// lang=en，客户说「店铺门口有人出现提醒我」，图上已圈三块（块名是客户自己起的中文名）
 "display": {"scene": "Shop / Store", "focus_events": ["Person detected"]}
 "config": {"focus_events": [{"label": "人员出现", "regions": ["店铺门口"]}], "scene": "商铺/门店"}
-// 上面是节选：config 的其余键（mute_events / mute_abstract / time_range / region / regions）
+// 上面是节选：config 的其余键（mute_events / mute_abstract / time_ranges / region / regions）
 // 照 §2.5 那份原样带着，取值一个都不翻</pre>
 <p class="legend">这是同一段对话的真回包：客户用英文说，事件仍落规范值「人员出现」并绑到中文块名那一块，反问句与候选显示值出英文。<code>display</code> 里只出这次有值的字段，所以「店铺门口」这个自造名不在 <code>display</code> 里——它原样在 <code>config</code> 里回显。整屏已实测：中、英、日、韩、俄、阿拉伯、法、西、德、葡（24 个客户场景 × 10 屏，按客户话术口径达标率 96.2%）。识别接口侧的语言口径见 §5.7。</p>
 
@@ -984,16 +984,16 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
   </tbody>
 </table>
 
-<h3>6.13 <code>GET /api/ai/sim/times?start=&amp;end=</code>：时段内/外两个可点时间戳</h3>
-<p>给定时间段，回两个当场能用的 <code>captured_at</code>：一个落在时段内、一个落在时段外。判定用的尺子与 §5.6 完全同一个，所以拿它配出来的两条测试帧一定能验出 <code>true</code> / <code>false</code>。</p>
+<h3>6.13 <code>GET /api/ai/sim/times?start=&amp;end= | ?ranges=</code>：时段内/外两个可点时间戳</h3>
+<p>给定时间段，回两个当场能用的 <code>captured_at</code>：一个落在时段内、一个落在时段外。判定用的尺子与 §5.6 完全同一个，所以拿它配出来的两条测试帧一定能验出 <code>true</code> / <code>false</code>。一段时用 <code>start</code>/<code>end</code>；几段时用 <code>ranges</code>（JSON 数组），<b>任一段内</b>都算时段内。</p>
 <pre class="json">// GET /api/ai/sim/times?start=22:00&amp;end=08:00  —— 原文（跨天）
 {"ok": true, "valuetype": "json", "code": "SUCCESS", "error": null,
- "data": {"time_range": {"start": "22:00", "end": "08:00", "cross_day": true},
+ "data": {"time_ranges": [{"start": "22:00", "end": "08:00", "cross_day": true}],
   "displayed_as": null,
   "in_range":  {"time": "00:00", "captured_at": "2026-12-01T00:00:00", "time_in_range": true},
   "out_of_range": {"time": "08:01", "captured_at": "2026-12-01T08:01:00", "time_in_range": false},
   "note": ""}}</pre>
-<p class="legend">两个都不给 = 按全天算：<code>time_range:null</code>、<code>out_of_range</code> 是 <code>null</code>、<code>displayed_as</code> 回 <code>{"start":"00:00","end":"23:59"}</code>、<code>note</code> 说明「全天本来就没有时段外」。<b>只给一个</b>是不完整输入：回 HTTP 200 + <code>ok:false</code> + <code>error:"时间段不完整：start=25:00 end=None，两个都要 HH:MM（或都不给 = 全天）"</code>。</p>
+<p class="legend">两个都不给 = 按全天算：<code>time_ranges:[]</code>、<code>out_of_range</code> 是 <code>null</code>、<code>displayed_as</code> 回 <code>{"start":"00:00","end":"23:59"}</code>、<code>note</code> 说明「全天本来就没有时段外」。<b>只给一个</b>是不完整输入：回 HTTP 200 + <code>ok:false</code> + <code>error:"时间段不完整：start=25:00 end=None，两个都要 HH:MM（或都不给 = 全天）"</code>。</p>
 
 <h3>6.14 <code>POST /api/upload</code>：上传一张本地图换 <code>file_id</code></h3>
 <p>不是 JSON，是 <b>multipart/form-data</b>，字段名固定 <code>file</code>。带 <code>X-API-Key</code>。</p>
@@ -1560,7 +1560,7 @@ type AlarmConfig struct {
 	FocusEvents  []RuleEvent `json:"focus_events,omitempty"`
 	MuteEvents   []RuleEvent `json:"mute_events,omitempty"`
 	MuteAbstract bool        `json:"mute_abstract,omitempty"` // 整类环境干扰直接静音
-	TimeRange    *TimeRange  `json:"time_range,omitempty"`
+	TimeRanges   []TimeRange `json:"time_ranges,omitempty"` // 最多三段；空 = 全天
 	Days         []string    `json:"days,omitempty"` // 生效日：周一…周日；空 = 每天（跨天窗算窗起点那天）
 	Region       string      `json:"region,omitempty"` // 自然语言的范围描述
 	Regions      []Region    `json:"regions,omitempty"`

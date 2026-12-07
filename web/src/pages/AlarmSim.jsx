@@ -18,6 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api.js";
 import {
   alarmConfigPayload, clearTimeRange, configSummary, hostEvent, mergeTimeRange, shownTimeRange, timeText,
+  winsOf, winsText,
 } from "../alarmPush.js";
 import TaskRunLayer from "../TaskRunLayer.jsx";
 import { Badge, Btn, C, Field, KV, STATUS_META, inputStyle } from "../ui.jsx";
@@ -79,7 +80,7 @@ const sub = { fontSize: 11, color: C.mute };
 
 const EMPTY_CONFIG = {
   scene: "未提及", focus_events: [], mute_events: [], mute_abstract: false,
-  time_range: null, region: null,
+  time_ranges: [], region: null,
 };
 
 function shortId() {
@@ -490,26 +491,32 @@ function ConfigPane({ catalog, config, setConfig, saved, receipt, fileId, lang }
           <span style={sub}>到</span>
           <input type="time" value={tr.end} onChange={(e) => setTime("end", e.target.value)}
             style={inputStyle} />
-          {(config.time_range || trDraft) && <Btn onClick={clearTime}>清空</Btn>}
+          {(winsOf(config).length || trDraft) && <Btn onClick={clearTime}>清空</Btn>}
         </div>
         {/* 原生时间框只能一格一格敲，这里给两个常用窗点一下就填好 —— 与对话那一屏
             「打烊后」套出来的默认值是同一个数，别两处各演一套 */}
         <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
           {[{ s: "22:00", e: "08:00", t: "夜间 22:00 至次日 08:00" },
             { s: "08:00", e: "22:00", t: "白天 08:00 至 22:00" }].map((q) => (
-            <Chip key={q.s} text={q.t} on={!!config.time_range
-              && config.time_range.start === q.s && config.time_range.end === q.e}
+            <Chip key={q.s} text={q.t} on={winsOf(config).some(
+              (w) => w.start === q.s && w.end === q.e)}
               tone={C.blue} onClick={() => { setTrDraft(null);
-                setConfig({ ...config, time_range: { start: q.s, end: q.e } }); }} />
+                setConfig({ ...config, time_ranges: [{ start: q.s, end: q.e }] }); }} />
           ))}
         </div>
-        {!config.time_range && (tr.start || tr.end) && (
+        {!winsOf(config).length && (tr.start || tr.end) && (
           <div style={{ ...hint, color: C.amber, marginTop: 4 }}>
             {`还差${tr.start ? "结束" : "开始"}时间。只填一边不算设了时段，也不会发给后端。`}
           </div>
         )}
-        {!config.time_range && !tr.start && !tr.end && (
+        {!winsOf(config).length && !tr.start && !tr.end && (
           <div style={{ ...hint, color: C.amber, marginTop: 4 }}>没填时间段 = 全天都检测。</div>
+        )}
+        {winsOf(config).length > 1 && (
+          // 这一栏的输入框只有一对：配置里原本有几段时，改这一段会替掉其余几段，必须当场说
+          <div style={{ ...hint, color: C.amber, marginTop: 4 }}>
+            {`配置里有 ${winsOf(config).length} 段时间，这一栏一次只编辑一段；改完会只剩这一段。要配多段请用 ① 那一栏（APP 侧那份）。`}
+          </div>
         )}
       </Field>
 
@@ -637,11 +644,11 @@ function PushPane({
   // 清单还没读回来时不写数字，免得前端自己演一个「8MB」。
   const maxImgMb = Math.round((catalog?.max_image_bytes || 0) / 1024 / 1024) || null;
   // 把「按哪个窗算的」写在时间戳旁边：界面显示 22:00~08:00 而算的却是全天，
-  // 是这一屏最容易骗人的一处，所以由后端把两件事分开回（time_range / displayed_as）。
+  // 是这一屏最容易骗人的一处，所以由后端把两件事分开回（time_ranges / displayed_as）。
   const windowText = !times
     ? "时间段窗口还在读…"
-    : times.time_range
-      ? `这两个时间戳按 ${timeText(times.time_range)} 算出来`
+    : (times.time_ranges || []).length
+      ? `这两个时间戳按 ${winsText({ time_ranges: times.time_ranges })} 算出来（任一段内都算时段内）`
       : `还没配时间段，按全天摊开（${times.displayed_as.start}~${times.displayed_as.end}）算出来`;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -962,14 +969,14 @@ export default function AlarmSim() {
   // 时段内/时段外两个时间戳由后端按当前时间段算 —— 判定规则只写在 alarm_core 那一处。
   // 还没配时间段也照算：后端会按全天摊开，并把「按什么窗算的」回给你（见下面那条窗口说明）。
   useEffect(() => {
-    const tr = config.time_range || {};
+    const wins = winsOf(config);
     let live = true;
     (async () => {
-      const r = await api.simTimes(tr.start || "", tr.end || "");
+      const r = await api.simTimes(wins);
       if (live && r.ok) setTimes(r.data);
     })();
     return () => { live = false; };
-  }, [config.time_range]);
+  }, [config.time_ranges]);
 
   useEffect(() => {
     localStorage.setItem(STORE, JSON.stringify({ session_id: sessionId, config, saved, lang }));
@@ -1150,7 +1157,7 @@ export default function AlarmSim() {
         </span>
         <span style={{ marginLeft: "auto", ...sub }}>
           {`关注 ${config.focus_events.length} 项 · 勿扰 ${config.mute_events.length} 项 · 时段 ${
-            timeText(config.time_range)}`}
+            winsText(config)}`}
         </span>
       </div>
 

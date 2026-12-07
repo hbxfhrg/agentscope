@@ -2931,6 +2931,17 @@ class RuleRulerTest(unittest.TestCase):
         self.assertEqual(core.negated_window("9点到18点，其他时候不要提醒")[:2], (None, ""))
         # 「删除/去除」里那个「除」不是排除时段，别被单字判据骗进去
         self.assertEqual(core.negated_window("删除9点到18点的提醒")[:2], (None, ""))
+        # 12-07 客户原话照出来的第三种"看着像排除"：否定词离钟点只有四个字，
+        # 但它管的是后面那个**对象**（宠物），不是这段时间。旧判据只看八个字内有没有「不要」，
+        # 于是「14到19点，不要监控宠物」被翻成「当天 19:00 至次日 14:00」——
+        # 客户要的下午窗变成了夜里到下午，而屏上那句取反说明看着还挺讲道理。
+        for s in ("广场有人出现提醒我，14到19点，不要监控宠物，你直接去掉监控宠物",
+                  "14到19点不要管宠物", "有人出现就提醒，14到19点，别监控车"):
+            self.assertEqual(core.negated_window(s)[:2], (None, ""), s)
+        # 但「不要」后面跟的是通知类说法，或干脆没宾语，仍算排除这段时间
+        for s, want in (("14到19点，不要提醒", {"start": "19:00", "end": "14:00"}),
+                        ("8点到10点不用管", {"start": "10:00", "end": "08:00"})):
+            self.assertEqual(core.negated_window(s)[0], want, s)
         # 判不准的三种：多段 / 全天 / 两点相同
         self.assertEqual(core.negated_window("8点到10点不要提醒，14点到16点也不要提醒")[2], "多段")
         self.assertEqual(core.negated_window("00:00到24:00不要提醒")[2], "全天")

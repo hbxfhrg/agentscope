@@ -4643,6 +4643,93 @@ def dup_block_note(names: list[str], lang: str = "") -> str:
     return f"（注意：{shown} 这个名字有不止一块在用，保存时只认第一块 —— 要分开管就给多出来那块换个名）"
 
 
+#: 拼接图最多切几格。双目/三目/四目是现有形态；再多就不是同一台设备的画面了。
+PANEL_MAX = 4
+#: 一格的最小边长（归一化）：rows/cols 大到让某格细成一条线，就是拿布局当借口塞垃圾
+PANEL_MIN_EDGE = 0.02
+
+
+def panel_layout(raw: Any) -> tuple[int, int] | None:
+    """报文里的 ``frame_layout`` → ``(rows, cols)``；``None`` = 单画面，没有"第几格"可说。
+
+    等分是 12-08 定死的口径（素材里 640×720=竖向两格、640×1080=竖向三格，每格 640×360，
+    无黑边无间距）：2 目 2×1、3 目 3×1、4 目 2×2。**不等分那种机型真遇到再补每格矩形**，
+    不在这里猜。
+    """
+    if raw is None:
+        return None
+    data = raw if isinstance(raw, dict) else (
+        raw.model_dump() if hasattr(raw, "model_dump") else None)
+    if not isinstance(data, dict):
+        return None
+    try:
+        rows = int(data["rows"]) if data.get("rows") is not None else 1
+        cols = int(data["cols"]) if data.get("cols") is not None else 1
+    except (TypeError, ValueError):
+        return None
+    if rows < 1 or cols < 1 or rows * cols > PANEL_MAX:
+        return None
+    if 1.0 / rows < PANEL_MIN_EDGE or 1.0 / cols < PANEL_MIN_EDGE:
+        return None
+    if rows == 1 and cols == 1:
+        return None
+    return rows, cols
+
+
+def panel_rect(rows: int, cols: int, index: int) -> list[float] | None:
+    """第 ``index`` 格（从 1 开始）在整图上的 0~1 矩形。
+
+    **行优先**：每一行从左到右、行与行从上到下 —— 4 目就是 1=左上、2=右上、3=左下、4=右下，
+    这是 12-08 与客户对定的数法，不是我方推的。
+    """
+    if not rows or not cols or index < 1 or index > rows * cols:
+        return None
+    r, c = divmod(index - 1, cols)
+    return [round(c / cols, 4), round(r / rows, 4),
+            round((c + 1) / cols, 4), round((r + 1) / rows, 4)]
+
+
+def panel_regions(rows: int, cols: int) -> list[dict]:
+    """把拼接图切成几块可绑的检测区域：``[{"name": "第1格", "bbox": [...]}, ...]``。
+
+    格与格之间用现有的 ``regions`` 那一套（0~1 归一化、块名当键），判定链路一行都不用改；
+    换布局时这些矩形按 ``frame_layout`` 现算，不留一个飘掉的旧框。
+    """
+    out: list[dict] = []
+    for i in range(1, rows * cols + 1):
+        rect = panel_rect(rows, cols, i)
+        if rect:
+            out.append({"name": f"第{i}格", "bbox": rect})
+    return out
+
+
+def panel_of_bbox(bbox: Any, rows: int, cols: int) -> int | None:
+    """一个目标框落在第几格（按中心点）；布局没传或框读不出来回 ``None``。"""
+    if not rows or not cols:
+        return None
+    try:
+        x1, y1, x2, y2 = (float(v) for v in bbox[:4])
+    except (TypeError, ValueError, IndexError):
+        return None
+    cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+    c = min(max(int(cx * cols), 0), cols - 1)
+    r = min(max(int(cy * rows), 0), rows - 1)
+    return r * cols + c + 1
+
+
+def frame_index_said(text) -> int | None:
+    """客户这句点到的**第几格**（「第3个画面」「第2路」「屏3」）；没说或数不出回 ``None``。
+
+    只从现有那把尺子 :data:`_FRAME_ORDER_RE` 上取序号，不在别处再抄一遍写法；
+    「两个屏都看得到」这种没有序号的说法回 None —— 那是去重需求，不是点某一格。
+    """
+    m = _FRAME_ORDER_RE.search(str(text or ""))
+    if not m:
+        return None
+    n = _cn_num(m.group(1))
+    return n if n and 1 <= n <= PANEL_MAX else None
+
+
 async def suggest_regions(image_src: str, *,
                           model: str | None = None,
                           enable_thinking: bool | None = None,
@@ -5015,7 +5102,10 @@ _COUNT_HINT_RE = re.compile(
 #: （格序还在宏视那一格待定，见对客稿 §13.2 第 2 条）。以前这种句子会静默丢掉那半句、
 #: 只落下「人员出现」，客户以为配好了，实际整张图都在报。
 _FRAME_ORDER_RE = re.compile(
-    r"第\s*[0-9〇一二两三四五六七八九十]+\s*(?:个|路|屏)?\s*(?:画面|镜头|通道|通道画面|格)")
+    # 「第2路」「第3格」「第3个画面」「第3画面」都算点某一格；
+    # 「第3个人」不算 —— 那是数量那一族，所以「个」后面必须真跟一个画面类名词
+    r"第\s*([0-9〇一二两三四五六七八九十]+)\s*"
+    r"(?:路|屏|画面|镜头|通道|格|个\s*(?:画面|镜头|通道|格))")
 
 #: 数量区间那一档的形状（「3到5个人」「两三个」这种两头都写了数）。
 #: 宏视语料 #20 的期望是「有条件能·追问后设（区间要拆成两条规则）」—— 我方不拆、也不新加一问

@@ -69,17 +69,22 @@ class StopAtApiTest(_AlarmBase):
     """接口上真走到上限那一支：收口那句要带原话。"""
 
     async def test_cap_sentence_quotes_the_user(self) -> None:
-        """上限只咬在「又新说一句」那一路：回答追问那一路上不该收口（那是在答它）。"""
+        """上限只咬在「又新说一句」那一路：回答追问那一路上不该收口（那是在答它）。
+
+        12-07 起这一条要先把替身准备好再发第一句：距离那句不再"抽取前当场拒"，
+        它也会跑一次抽取去拿出路，拿不到才回做不到 —— 所以两轮都真打替身。
+        """
         await settings.set_many({"ALARM_TURNS_MAX": "1"})
         sid = "sess-stop-1"
-        # 第 1 轮：绝对距离那句，当场拒（不花模型），会话里留下一行
-        first = self.data(await self.client.post("/api/ai/intent", json={
-            "message": "离货架两米内有人就提醒", "wait_secs": 60, "session_id": sid}))
+        self.script_chat(
+            # 第 1 轮：距离那句，且模型没给出路 → 回做不到，会话里留下一行（不挂起）
+            _intent_json(supported=False, focus_events=[], mute_events=[], nearest=[], gap=""),
+            # 第 2 轮：又新说一句，抽不出事件 → 该到收口，而不是再追问一次
+            _intent_json(focus_events=[], mute_events=[]),
+            _events_none())
+        first = await self._ask("离货架两米内有人就提醒", sid)
         self.assertEqual(first.get("status"), "unsupported", first)
-        # 第 2 轮：又新说一句，抽不出事件 → 该到收口，而不是再追问一次
-        self.script_chat(_intent_json(focus_events=[], mute_events=[]), _events_none())
-        second = self.data(await self.client.post("/api/ai/intent", json={
-            "message": "有人在结账", "wait_secs": 60, "session_id": sid}))
+        second = await self._ask("有人在结账", sid)
         self.assertEqual(second.get("status"), "unsupported", second)
         said = str(second.get("reply") or "")
         self.assertIn("结账", said, f"收口那句没带回客户说的话：{said}")
@@ -87,6 +92,10 @@ class StopAtApiTest(_AlarmBase):
         self.assertIn("要盯哪一类事件", said, f"那句该点名还差哪一格：{said}")
         self.assertNotIn(GENERIC, said, "有具体出路时不该再摆通用例子")
         await settings.set_many({"ALARM_TURNS_MAX": "0"})
+
+    async def _ask(self, msg, sid):
+        return self.data(await self.client.post("/api/ai/intent", json={
+            "message": msg, "wait_secs": 60, "session_id": sid}))
 
 
 def _events_none() -> str:

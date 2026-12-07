@@ -3503,7 +3503,8 @@ def stop_text(text: str, turn: int, kind: str = "", lang: str = "",
 #: 标签一旦成形，后面每一刀都照它走，识别侧每次都给一个没依据的命中 —— 客户看到的是
 #: 「配好了并且会报」，那比当场说不行糟得多。
 _CHANGE_RE = re.compile(
-    r"被动了|被(?:移动|搬走|拿走|打开|翻|碰|拿|剐蹭|刮蹭|砸)|拿走了?|不见了|消失|有变动|变动了?"
+    r"被动了|被(?:移动|搬走|拿走|打开|翻|碰|拿|剐蹭|刮蹭|砸)|拿走了?|不见了|消失|缺失|丢失|不见"
+    r"|有变动|变动了?|位移|位置变化|变化了?"
     r"|移动了?|(?:躺着|趴着|倒下)[^，,]{0,3}不动|一直?在动|动着|停转|停止运转|停了")
 # 偷那一族归"意图判断"而不是"变化"：「有人偷摘果实」要判的是"偷"这个意图，
 # 画面能看见的是"有人在摘" —— 宏视测试同学给的说法也正是「只能判断只要有人摘就算」。
@@ -3604,9 +3605,18 @@ def guided_downgrade(ext: dict, draft: dict, *, drop: list[str] | None = None,
       **转写是替客户起好草稿，不是替他改完需求**：他不点确认就什么都没存。
     """
     labels, _way = _nearest_way_out(ext or {}, lang)
-    if not labels:
+    # 候选自己也得过同一把尺子（12-07 线上复验撞出的）：模型给「物品被动了」的出路时
+    # 回过「货架物品缺失」「货架物品倾倒」——那两条照样要靠前后帧比，存下来就是换个马甲
+    # 继续给一个没依据的命中。被挡光的候选不转写，回那句「做不到」比转写成另一条假的诚实。
+    ok = [x for x in labels
+          if not (distance_said(x) or unreadable_change(x)[0] or is_vague_count(x))]
+    if not ok:
         return None
-    chosen = labels[0]
+    # 剩下的里优先挑画面直接认得出的那一类（标准事件写法），其次才是第一条
+    visible = set(supported_events())
+    chosen = next((x for x in ok if x in visible), ok[0])
+    # ``_way`` 那句念的必须是真被存下来的那条，否则界面点的是「缺失」、存的是「人员出现」
+    _labels, _way = _nearest_way_out({**ext, "nearest": ok}, lang)
     d = dict(draft or {})
     drop_set = {str(x or "").strip() for x in (drop or [])}
     for key in ("focus_events", "mute_events"):
@@ -4618,14 +4628,26 @@ def mentions_count_range(text: str) -> bool:
 #: 与 ``_COUNT_ASK_RE`` 的分工照旧：那条认「问的是数量本身」（要一个数），
 #: 这一条认「要的是阈值，但没说清是几」。
 _VAGUE_COUNT_RE = re.compile(
-    r"(?:几|若干|一些|好几个|很多|大量)\s*个|\d+\s*[-~至到]\s*\d+\s*个")
+    r"(?:几|若干|一些|好几个|很多|大量)\s*[个人]"
+    # 区间必须紧跟量词：不带量词的「22:00~08:00」「12~13」是时段写法，
+    # 当成"没给准数的数量"会凭空多问一句，客户刚说清时间就被问「按几个算」
+    r"|(?:\d+|[一二两三四五六七八九十])\s*[-~至到]\s*(?:\d+|[一二两三四五六七八九十])\s*[人个辆只位头台]"
+    # 「五六个人」「三四辆车」：两个中文数字连着写，没有分隔符，同样没给准数
+    r"|[一二两三四五六七八九十]{2}\s*(?=[人个辆只位头台])")
 
 
 def is_vague_count(text: str) -> bool:
-    """这条规则写法里的数量是不是没给准数（区间或模糊词）。"""
+    """这条规则写法里的数量是不是没给准数（区间或模糊词）。
+
+    12-07 线上复验撞出的漏网：原判据要求句子里有「个」，而模型把「门口3到5个人」
+    写成「三至五人出现」——量词换成了「人」，那一问就没触发，客户要的区间被当成
+    一个阈值直接存下来。量词按画面里真会数的那几类列（人/个/辆/只/位/头/台），
+    区间本身命中就算，不再绑死某一个量词。
+    """
     body = str(text or "")
-    return bool(_VAGUE_COUNT_RE.search(body) or _RANGE_COUNT_RE.search(body)
-                and "个" in body)
+    if _VAGUE_COUNT_RE.search(body):
+        return True
+    return bool(_RANGE_COUNT_RE.search(body) and re.search(r"[人个辆只位头台]名?", body))
 
 
 def vague_count_labels(draft: dict | None) -> list[str]:

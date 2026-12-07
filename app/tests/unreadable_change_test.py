@@ -35,6 +35,44 @@ PASS = ["车辆离开告诉我", "人员离开提醒我", "有人离开画面告
 
 
 class ChangeRulerTest(unittest.TestCase):
+    """两把尺子本身：什么该拦、什么绝不能拦，以及拦下之后给的路不能还是同一条死路。"""
+
+    def test_a_way_out_that_is_itself_unreadable_is_not_chosen(self) -> None:
+        """12-07 线上复验撞出的：模型给的两条出路自己还踩同一把尺子。
+
+        「物品被动了」→「货架物品缺失」/「货架物品倾倒」：缺失照样要靠前后帧比，
+        候选要过同一把尺子：全被挡就不转写（回「做不到」比转写成另一条假的诚实）。
+        「倾倒」这类**不在要挡之列** —— 倒着的瓶子是画面里直接看得见的状态，
+        它是合法降级；「缺失/丢失/不见了」才是要靠前后帧比的。
+        """
+        base = {"focus_events": ["货架物品被移动"], "mute_events": [], "scene": "仓库",
+                "time_range": None, "region": None, "regions": [], "days": [],
+                "approximate": []}
+        ext = {"supported": False, "focus_events": ["货架物品被移动"], "mute_events": [],
+               "scene": "仓库", "time_range": None, "region": None,
+               "nearest": ["货架物品缺失"], "gap": "要比较位置变化"}
+        self.assertIsNone(core.guided_downgrade(ext, base, drop=["货架物品被移动"]),
+                          "候选全都判不了时不该硬转写")
+        ext2 = dict(ext, nearest=["货架物品缺失", "人员出现"])
+        got = core.guided_downgrade(ext2, base, drop=["货架物品被移动"])
+        self.assertEqual(got["focus_events"], ["人员出现"],
+                         "候选里要挑画面直接认得出的那条（标准事件优先）")
+        self.assertEqual(got["approximate"], ["人员出现"])
+        ext3 = dict(ext, nearest=["货架物品倾倒"])
+        got3 = core.guided_downgrade(ext3, base, drop=["货架物品被移动"])
+        self.assertEqual(got3["focus_events"], ["货架物品倾倒"],
+                         "「倾倒」是画面直接看得见的状态，属于合法降级，不该被尺子挡掉")
+
+    def test_time_ranges_are_not_count_ranges(self) -> None:
+        """「22:00~08:00」是时段，不是"没给准数的数量"——误伤会凭空多问一句。"""
+        for ok in ("22:00~08:00", "12~13", "早上6点到8点有人出现", "超过5个人", "至少3个人"):
+            with self.subTest(text=ok):
+                self.assertFalse(core.is_vague_count(ok))
+        for vague in ("三至五人出现", "3-5个人", "五六个人出现", "三四辆车进出", "几个人聚集"):
+            with self.subTest(text=vague):
+                self.assertTrue(core.is_vague_count(vague),
+                                f"这句的数量没给准数，该追问：{vague}")
+
     def test_displacements_are_caught_as_changes(self) -> None:
         for s in CHANGE:
             with self.subTest(text=s):

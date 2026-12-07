@@ -484,13 +484,24 @@ UI_TEXTS = {
     },
     # 问到上限还问不清时收口那一句（ALARM_TURNS_MAX，11-28 加）。三件事都要在里面：
     # 说清「这次没设上」、给一条能照着说的例子、给一个结束的说法。
+    # 12-07 宏视调试台照出来的问题：这句以前是**一整句写死的模板**，客户说「有人在结账」，
+    # 回的句子讲的是「晚上10点到早上8点有人进店里」—— 跟他说的话一点关系都没有，
+    # 而且模型明明给过可设的近似说法，那句出路被模板盖掉了。现在收口那句由
+    # :func:`stop_text` 现拼：带回客户原话 + 第几轮 + 还差哪一格 + 能怎么补；
+    # **有具体出路时不再摆通用例子**（那条例子只在什么都不知道时用）。
     "ask_stop": {
-        "zh": "我们先聊到这儿吧，这句我还没把握设成规则。想再试的话说具体一点，"
-              "比如「晚上10点到早上8点，有人进店里就提醒我」；不想设了回一句「先不设」就行。",
-        "en": "Let's stop here for now — I am not confident about turning this into a rule "
-              "yet. To try again, be more specific, e.g. "
-              "\"between 22:00 and 08:00, alert me when someone enters the shop\". "
-              "If you do not want a rule, just say \"no thanks\".",
+        "zh": "这句「{said}」聊到第 {turn} 轮，还是没把握设成规则{missing}。",
+        "en": "After {turn} turns I still cannot turn \"{said}\" into a rule{missing}.",
+    },
+    # 什么都问不出来时的那条通用例子（有具体出路时这一句不出现）
+    "ask_stop_generic": {
+        "zh": "想再试的话说具体一点，比如「晚上10点到早上8点，有人进店里就提醒我」；",
+        "en": "To try again, be more specific, e.g. \"between 22:00 and 08:00, alert me when "
+              "someone enters the shop\"; ",
+    },
+    "ask_stop_end": {
+        "zh": "不想设了回一句「先不设」就行。",
+        "en": "If you do not want a rule, just say \"no thanks\".",
     },
     # 这两句以前是硬编在步骤里的字面量：模型生成的文案跟着 lang 走了、它们不跟，
     # 于是英文会话里夹着一句中文追问 —— 11-19 在那台部署机上第一轮就撞出来了。
@@ -2673,6 +2684,9 @@ LABEL_I18N_DEFAULT = {
         "人员出现": "Person detected", "车辆出现": "Vehicle detected",
         "车辆离开": "Vehicle leaving", "宠物出现": "Pet detected",
         "包裹出现": "Parcel detected",
+        # 「物品出现」不是八个标准事件之一，但它是这一刀给的可设替代（12-07 变化类），
+        # 表里没有它，英文会话里那句出路就会掉回汉字。
+        "物品出现": "Item detected",
         # 「哪几天生效」那七个规范值：库里存中文，外语会话念出来要走这张表，
         # 漏了它们英文屏上就是「周一、周六」这种夹汉字（事件标签当年就是这么补进去的）。
         "周一": "Monday", "周二": "Tuesday", "周三": "Wednesday", "周四": "Thursday",
@@ -3364,13 +3378,155 @@ def unsupported_text(ext: dict, lang: str = "") -> str:
             + "。把这一层去掉、只说画面里要盯什么，就能设上（比如「这个区域有人出现就提醒」）。")
 
 
-def no_event_text() -> str:
+#: 收口那句里「还差哪一格 + 能怎么补」这两截，按追问类给。写在这一处是为了让收口句
+#: 和追问句说的是同一件事：追问时问的是「要盯哪一类事件」，收口时不能改口成「说具体一点」。
+STOP_PARTS: dict[str, dict[str, tuple[str, str]]] = {
+    ASK_EVENTS: {
+        "zh": ("，还差的是「要盯哪一类事件」",
+               "画面里认得出的说法都行，常见的有「人员出现」「人员进入」「车辆出现」；"
+               "照这个再说一句就能设上。"),
+        "en": (" - what is still missing is which event to watch",
+               " Anything the frame can see works; common ones are \"person detected\", "
+               "\"person entering\", \"vehicle detected\". Say one of those and it can be set."),
+    },
+    ASK_REGION: {
+        "zh": ("，还差的是「在哪一块画面」",
+               "先在画面上框出那一块，再说一句「在那块里有人就提醒」就行。"),
+        "en": (" - what is still missing is which part of the frame",
+               " Draw the area on the frame first, then say \"alert me when someone is in that area\"."),
+    },
+    ASK_REGION_MULTI: {
+        "zh": ("，还差的是「这几块里你指哪一块」",
+               "框都标在画面上，点一下那一块就行。"),
+        "en": (" - what is still missing is which of those areas you mean",
+               " The areas are labelled on the frame; just pick one."),
+    },
+    "time": {
+        "zh": ("，还差的是「哪一段时间」",
+               "说个钟点就行，比如「晚上10点到早上8点」；不想限定就回「全天」。"),
+        "en": (" - what is still missing is which time window",
+               " Give the hours, e.g. \"22:00 to 08:00\"; say \"all day\" if you do not want one."),
+    },
+}
+
+
+def stop_text(text: str, turn: int, kind: str = "", lang: str = "",
+              way_out: str = "") -> str:
+    """问到上限收口那一句：带回客户原话、第几轮、还差哪一格、能怎么补。
+
+    12-07 调试台照出来的是「有人在结账」收到一句跟他说的话毫无关系的通用例子 ——
+    模板整个写死，谁问都是那一句。现在：
+      ① 客户那句原话进句子（超过 24 字截断，那是给他认自己说的哪句用的，不是复述需求）；
+      ② 知道差哪一格就点名那一格，并把**能照着说的写法**给出来（有出路时不再摆通用例子）；
+      ③ 什么都不知道才退回那条通用例子；
+      ④ 结束的说法（回一句「先不设」）永远在。
+    """
+    en = base_lang(lang_of(lang)) == "en"
+    said = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(said) > 24:
+        said = said[:24] + ("…" if not en else "...")
+    missing, way = "", ""
+    parts = STOP_PARTS.get(kind or "")
+    if parts:
+        missing, way = parts["en"] if en else parts["zh"]
+    head = ui_text("ask_stop", lang, said=said, turn=int(turn or 1), missing=missing)
+    if way_out and not way:
+        way = way_out
+    tail = ui_text("ask_stop_end", lang)
+    if way:
+        return head + way + tail
+    return head + ui_text("ask_stop_generic", lang) + tail
+
+
+#: 「一张画面看不出来的事」那两类说法（12-07 他拍的：当场拒 + 给可设替代）。
+#:
+#: 为什么不能按动词一刀切：「人员离开」是八个标准事件之一，说的是人走出去这个**直接看得见**
+#: 的动作；「东西不见了」要的是前后两帧比。两者字面只差一个对象，判据必须落在
+#: "变化要不要靠两帧"和"意图看不看得见"上，不是落在动词表里。
+#:
+#: 为什么拦在抽取之前（与绝对距离同一刀）：抽取会把「货架物品被移动」起成一个标签存进配置，
+#: 标签一旦成形，后面每一刀都照它走，识别侧每次都给一个没依据的命中 —— 客户看到的是
+#: 「配好了并且会报」，那比当场说不行糟得多。
+_CHANGE_RE = re.compile(
+    r"被动了|被(?:移动|搬走|拿走|打开|翻|碰|拿|剐蹭|刮蹭|砸)|拿走了?|不见了|消失|有变动|变动了?"
+    r"|移动了?|(?:躺着|趴着|倒下)[^，,]{0,3}不动|一直?在动|动着|停转|停止运转|停了")
+# 偷那一族归"意图判断"而不是"变化"：「有人偷摘果实」要判的是"偷"这个意图，
+# 画面能看见的是"有人在摘" —— 宏视测试同学给的说法也正是「只能判断只要有人摘就算」。
+# 放在变化那一组还会撞进「偷懒」这种词里（12-07 实测撞上过）。
+_SUBJECTIVE_RE = re.compile(
+    r"偷懒|摸鱼|困人|被困|吵架|打架|聊天|讨论|可疑|鬼鬼祟祟|形迹|故意|意图"
+    r"|没人陪|孤独|喝醉|受伤|生病|死亡|情绪|偷摘|偷拿|偷走|偷东西|偷窃|在偷|被偷|小偷|贼")
+
+#: 这两类各自「能设上的说法」：给的是**画面里直接看得见**的写法，点下去回传的就是它。
+CHANGE_WAY_OUT = ("人员出现", "物品出现")
+SUBJECTIVE_WAY_OUT = ("人员出现", "人员进入")
+
+
+def unreadable_change(text: str) -> tuple[str, str]:
+    """这句要的判断是不是单帧看不出来 → ``(命中的那段说法, 哪一类)``；没命中回 ``("", "")``。
+
+    类别只有两种：``change``（要靠前后两帧的变化/位移/停转）与
+    ``subjective``（要靠意图、状态或情绪判断：偷懒、摸鱼、困人、没人陪）。
+    """
+    body = str(text or "")
+    m = _CHANGE_RE.search(body)
+    if m:
+        return m.group(0), "change"
+    m = _SUBJECTIVE_RE.search(body)
+    if m:
+        return m.group(0), "subjective"
+    return "", ""
+
+
+def change_unsupported(text: str, lang: str = "") -> tuple[str, dict]:
+    """这一刀的出口：回「给人念的那句」+「可点的那份出路」。
+
+    出路走的是既有那套 ``alternatives`` 形状（11-30 宏视要的接口变更），所以 APP 侧不用改：
+    ``options`` 里是能直接设上的写法，``gap`` 说清差在哪一层。
+    句子里引的是**客户那句原话**（超 24 字截断），不是命中的那两个字的碎片 ——
+    「『在偷』这一类看不出来」这种读着像机器在解释自己的正则；与收口那句同一口径。
+    出路那几个写法也不在这句里点名，点名交给 ``_nearest_way_out``，两处都写就是自己念自己。
+    """
+    said, kind = unreadable_change(text)
+    en = base_lang(lang_of(lang)) == "en"
+    quoted = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(quoted) > 24:
+        quoted = quoted[:24] + ("…" if not en else "...")
+    if kind == "change":
+        labels = list(CHANGE_WAY_OUT)
+        gap = "前后两帧之间的变化" if not en else "a before/after frame comparison"
+        head = (f"这句「{quoted}」单张画面看不出来：要判断的是变化，得靠前后两帧比。"
+                if not en else
+                f"\"{quoted}\" cannot be told from a single frame - it is a change, "
+                f"which needs two frames to compare. ")
+    else:
+        labels = list(SUBJECTIVE_WAY_OUT)
+        gap = "意图或状态判断" if not en else "intent or condition judgement"
+        head = (f"这句「{quoted}」要判断的是意图或状态，单张画面看不出来。"
+                if not en else f"\"{quoted}\" needs an intent/condition judgement, "
+                               f"which a single frame cannot give. ")
+    ext = {"nearest": labels, "gap": gap}
+    # 外语屏上那句出路得用那一门语言的写法（11-26 定的口径：规范值中文、显示名跟着 lang）；
+    # 结构化那份 options 照旧回中文规范值 —— 点下去回传的是它，不是给人读的那一版
+    shown = [display_of(x, lang) or x for x in labels]
+    if base_lang(lang_of(lang)) != "zh":
+        ext = {"nearest": shown, "gap": gap}
+    _labels, way = _nearest_way_out(ext, lang)
+    block = alternatives_block({"nearest": labels, "gap": gap}, "cn") or {}
+    return head + way, block
+
+
+def no_event_text(text: str = "") -> str:
     """追问都答了还是落不到任何事件上：这句既要说清没认出来，也要把可挑的列出来。
 
     列出来的是**常见写法**，不是允许清单（11-23 起事件标签开放），所以这句同时给出路：
     直接说画面里认得出的别的对象也行。
+    12-07 起带上客户那句原话（同一个理由：整句写死的话，谁问都是那一句，读着像没听懂）；
+    原话只截 24 字，用来让他认出说的是自己刚才那句，不是复述需求。
     """
-    return ("未识别到需要关注或勿扰的事件。常见的这些可以直接挑："
+    said = re.sub(r"\s+", " ", str(text or "")).strip()
+    head = f"这句「{said[:24]}」还没落到一个可监控的事件上。" if said else ""
+    return (head + "未识别到需要关注或勿扰的事件。常见的这些可以直接挑："
             + "、".join(supported_events())
             + "；说别的也行，只要画面里认得出来（如「火焰出现」「电动车进电梯」）。")
 

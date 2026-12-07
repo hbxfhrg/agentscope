@@ -633,10 +633,16 @@ class TurnCapTest(_Clean):
             self._time(2)
 
     def test_one_round_past_the_limit_closes_politely(self) -> None:
+        """收口那句要礼貌、要给出口、还要说清这是第几轮 —— 12-07 起它不再是一句写死的模板。
+
+        以前这句是「我们先聊到这儿吧…比如『晚上10点到早上8点有人进店里』」：客户说「有人在结账」，
+        回的句子跟他说的话毫无关系。现在钉的是新形状：带回原话 + 第几轮 + 还差哪一格。
+        """
         for got in (self._scope(3), self._time(3)):
             self.assertFalse(got.ok)
             self.assertIn("NEED_MORE_INFO", got.error)
-            self.assertIn("先聊到这儿", got.error)
+            self.assertIn("没把握设成规则", got.error)
+            self.assertIn("第 3 轮", got.error, "要说清聊到第几轮，别只说「先聊到这儿」")
             self.assertIn("先不设", got.error, "收尾那句要给一个结束的说法")
             self.assertEqual(got.data["usage"]["calls"], 0, "收口这一步不该打模型")
 

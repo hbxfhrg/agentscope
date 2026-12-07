@@ -50,19 +50,24 @@ def _dead_end(usage: dict, ext: dict, lang: str = "") -> dict:
                 if core.wants_display(lang) else "")}
 
 
-def _stop_asking(ctx: dict):
+def _stop_asking(ctx: dict, kind: str = ""):
     """问到上限还问不清时该回的那一句；没到上限回 ``None``（照今天继续问）。
 
     上限判的是会话累计轮数（``ALARM_TURNS_MAX``，由 ``api/intent.py`` 数任务行带进来）。
     确认屏**不在**这里管：那一屏问的是「按不按保存」，不是「还要问几轮」—— 在它上面收口
     等于让人永远存不下。
+
+    ``kind`` 是这一步正打算追问的那一类（事件/区域/时段）。收口句必须带上它：12-07 调试台
+    照出来的是「有人在结账」收到一句写死的通用例子（讲的是「晚上10点到早上8点有人进店里」），
+    跟客户那句话一点关系都没有，判据见 :func:`common.alarm_core.stop_text`。
     """
     limit = core.turn_limit()
     if limit <= 0 or int(ctx.get("turn") or 1) <= limit:
         return None
     lang = core.lang_of(ctx.get("lang"))
-    return StepResult.fail(f"{ec.NEED_MORE_INFO}: {core.ui_text('ask_stop', lang)}",
-                           valuetype="json", data={"usage": {"calls": 0}})
+    return StepResult.fail(
+        f"{ec.NEED_MORE_INFO}: {core.stop_text(ctx.get('text') or '', ctx.get('turn') or 1, kind, lang)}",
+        valuetype="json", data={"usage": {"calls": 0}})
 
 
 def _keep_spoken_region(ext: dict, text: str, draft: dict) -> dict:
@@ -132,7 +137,16 @@ async def understand(ctx: dict) -> StepResult:
         # 12-07 DEV 测试记录里「绝对距离/深度标定」4/4 全失败，失败点正是这个（当时能设进去）。
         return StepResult.fail(
             f"{ec.NOT_SUPPORTED}: {core.ui_text('distance_unsupported', lang, said=dist)}",
-            valuetype="json", data=billed({}))
+            valuetype="json", data=billed({"calls": 0}))
+    ch_said, ch_kind = core.unreadable_change(text)
+    if ch_kind:
+        # 「一张画面看不出来的事」那一刀（变化/位移/停转，以及意图与状态判断）：判据与
+        # 为什么拦在抽取之前见 :func:`common.alarm_core.unreadable_change`。
+        # 12-07 DEV 测试记录里这一类 24 条，全部是「存得下、判不了」，测试期望就是拒绝。
+        sentence, block = core.change_unsupported(text, lang)
+        return StepResult.fail(
+            f"{ec.NOT_SUPPORTED}: {sentence}", valuetype="json",
+            data={**billed({"calls": 0}), "alternatives": block})
     # 确认屏上说的「修改」句子会带着上一份草稿重跑这一步（路由在 ``api/intent.py``）。
     # 没有这一格就是新会话，草稿从默认值起；seed 先过一遍 merge_draft，顺手把老库里
     # 的 "8:00" 补成 "08:00"（:func:`common.alarm_core.norm_tr`），改完存回去的是规整那份。
@@ -249,7 +263,7 @@ async def clarify_scope(ctx: dict) -> StepResult:
             return StepResult.success({"draft": draft, "asked": kind, "via": "",
                                        "note": "", "usage": {"calls": 0}},
                                       valuetype="json")
-        stopped = _stop_asking(ctx)
+        stopped = _stop_asking(ctx, kind)
         if stopped is not None:
             return stopped
         raise FlowSuspend(core.ask_question(kind, "cn", draft),
@@ -287,7 +301,7 @@ async def clarify_scope(ctx: dict) -> StepResult:
         # 追问都答了还是落不到任何事件上 —— 这才回那句「挑一个再说一句」（带上事件清单），
         # 不再一上来就判不支持。NEED_MORE_INFO 和 NOT_SUPPORTED 的差别就是宏视要的那一步：
         # 前者该把问题问回用户、等他补一句，后者只能显示「这句我们做不到」。
-        return StepResult.fail(f"{ec.NEED_MORE_INFO}: {core.no_event_text()}",
+        return StepResult.fail(f"{ec.NEED_MORE_INFO}: {core.no_event_text(ctx.get('text') or '')}",
                                valuetype="json", data=billed(usage))
     return StepResult.success({"draft": merged, "asked": kind, "via": "model",
                                "answer": answer, "note": "", "usage": usage},
@@ -348,7 +362,7 @@ async def clarify_time(ctx: dict) -> StepResult:
                                    "usage": {"calls": 0}}, valuetype="json")
     decision = ctx.get("__decision__")
     if decision is None:
-        stopped = _stop_asking(ctx)
+        stopped = _stop_asking(ctx, "time")
         if stopped is not None:
             return stopped
         raise FlowSuspend(core.ui_text("ask_time", "cn"),

@@ -38,7 +38,7 @@ import time
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, case, func, literal_column, select, update
+from sqlalchemy import Integer, and_, case, cast, func, literal_column, select, update
 
 from common import task_db
 from common.task_db import (
@@ -502,8 +502,19 @@ def _duration_ms():
             literal_column("MICROSECOND"),
             FlowTaskRow.started_at, FlowTaskRow.finished_at,
         ) / 1000.0
-    return (func.julianday(FlowTaskRow.finished_at)
-            - func.julianday(FlowTaskRow.started_at)) * 86400000.0
+    # SQLite 不能用 julianday 相减：那是个 ~2.46e6 的浮点日数，双精度只有 15~16 位有效数字，
+    # 换算回毫秒后单行误差就有 ±0.1ms，报表里四行相加能差到 0.6ms —— 测线上表现为
+    # 「50000 偶尔读成 49999」这种查半天的假故障（全量里撞过一次，单跑三条全绿）。
+    # 换成秒数 ×1000 加毫秒段，全程整数，读一次准一次。
+    def _ms(col: Any):
+        # %s 是整秒（小数部分截断），%f 是「SS.SSS」—— 取后三位当毫秒，全程整数。
+        # 不用 %L：那不是 SQLite 的替换码，SQLite 给它返回 NULL，整条表达式跟着变 NULL
+        # （12-08 我先试了 %L，报表那一格直接读成 0，测线当场照出来）。
+        secs = cast(func.strftime("%s", col), Integer)
+        milli = cast(func.substr(func.strftime("%f", col), 4, 3), Integer)
+        return secs * 1000 + milli
+
+    return _ms(FlowTaskRow.finished_at) - _ms(FlowTaskRow.started_at)
 
 
 def _range_cond(created_from: datetime | None,

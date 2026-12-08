@@ -151,6 +151,34 @@ async def fetch_image_bytes(image_url: str, image_file_id: str = "") -> bytes:
     return body
 
 
+#: 图片文件头 → (规范扩展名, mime)。只认这五种，视觉接口才收；其余一律不当图。
+_IMAGE_MAGIC: tuple[tuple[bytes, str, str], ...] = (
+    (b"\xff\xd8\xff", "jpg", "image/jpeg"),
+    (b"\x89PNG\r\n\x1a\n", "png", "image/png"),
+    (b"GIF87a", "gif", "image/gif"),
+    (b"GIF89a", "gif", "image/gif"),
+    (b"BM", "bmp", "image/bmp"),
+)
+
+
+def sniff_image(data: bytes) -> tuple[str, str] | None:
+    """从**文件头**认这张图的真格式，回 ``(扩展名, mime)``；认不出回 ``None``。
+
+    为什么放在这里而不是上传口自己写一份：抓取那一路（:func:`fetch`）已经按内容判过，
+    上传口以前只看扩展名 —— 于是空文件、`not an image` 改名 .jpg、纯 .txt 全被收下并
+    拿到 ``file_id``（12-08 DEV 用例 TC-IFC-040 实测三个都 ``ok=true``）。坏图落盘之后
+    才在识别那一步炸，钱已经花了、盘也占了，而调用方拿到的是一个"成功"的 file_id。
+    WebP 不在内：它要求 ``RIFF....WEBP`` 八个字节两头都算，单独走下面那条分支。
+    """
+    head = bytes(data or b"")[:12]
+    for magic, ext, mime in _IMAGE_MAGIC:
+        if head.startswith(magic):
+            return ext, mime
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp", "image/webp"
+    return None
+
+
 def data_url(jpeg_bytes: bytes, mime: str = "image/jpeg") -> str:
     """字节 → 视觉接口认的 base64 内联图片（切片那层送每片时也用它）。"""
     return f"data:{mime};base64," + base64.b64encode(jpeg_bytes).decode()

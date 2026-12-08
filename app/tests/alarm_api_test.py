@@ -4235,6 +4235,26 @@ class ResetTurnTest(_AlarmBase):
         self.assertEqual(row.status, task_db.CANCELED,
                          "旧挂起行必须当场关掉，不然是它在占这个会话")
 
+    async def test_confirming_an_already_saved_turn_replays_the_same_result(self) -> None:
+        """已保存的会话再点「确认」：重放同一份 saved，不再开一轮（12-08 DEV TC-IFC-010）。
+
+        以前第三句「确认」因为会话里没有挂起行，被当成**新需求**送去抽取，回的是
+        ``clarify`` 又问一遍 —— 同一个动作两次结果不一样，而点确认这件事本身不带新信息。
+        用例期望写得很具体：第3步仍 ``saved``、两次 ``config`` 完全一致、不产生新规则。
+        """
+        self.script_chat(_intent_json())
+        await self.client.post("/api/ai/intent", json={
+            "message": "晚上10点以后有人进店提醒我", "session_id": "sess-dup-confirm"})
+        first = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "确认", "action": "confirm", "session_id": "sess-dup-confirm"}))
+        self.assertEqual(first["status"], "saved", first)
+
+        again = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "确认", "action": "confirm", "session_id": "sess-dup-confirm"}))
+        self.assertEqual(again["status"], "saved", f"重复确认被当成新需求：{again}")
+        self.assertEqual(again["config"], first["config"],
+                         "两次确认返回的 config 必须一致（用例原话：无漂移）")
+
     async def test_reset_leaves_a_saved_turn_alone(self) -> None:
         """已保存的那一份不受影响：我方不落规则库，保存动作只把契约字段回给调用方。"""
         self.script_chat(_intent_json())

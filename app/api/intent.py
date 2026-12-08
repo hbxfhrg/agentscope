@@ -501,6 +501,38 @@ async def _retract_screen(sid: str, base: dict, slot: str, qual: str,
     return await _ok(payload, lang)
 
 
+async def _resaved_screen(sess, sid: str, start: float, lang: str) -> dict | None:
+    """已经保存过的会话再点一次「确认」：重放上一次的结果，不再开一轮。
+
+    12-08 DEV 用例 TC-IFC-010 实测：第 2 步 ``saved``，第 3 步再点确认变成 ``clarify``
+    又问一遍 —— 因为已保存的会话没有挂起行，这句「确认」被当成**新需求**送去抽取了。
+    点确认这个动作本身不带新信息，重放才是它该有的语义，而且一次模型都不该再花。
+
+    取不到"确实保存过"那份时回 ``None``，让正常路径照走 —— 不硬造一个 ``saved``。
+    """
+    from common import step_view
+
+    raw = await task_repo.step_full(sess.task_id, "confirm_save")
+    data = step_view.unwrap(raw) if raw is not None else None
+    if not isinstance(data, dict) or not data.get("saved"):
+        return None
+    cfg = data.get("config")
+    if not isinstance(cfg, dict):
+        return None
+    payload = {
+        "session_id": sid, "task_id": sess.task_id, "status": "saved",
+        "reply": core.ui_text("saved", "cn"),
+        "config": core.outward_config(cfg), "clarify": None,
+        "confirm_text": data.get("confirm_text"),
+        "lang": lang or "cn",
+        **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
+        "elapsed_ms": int((time.time() - start) * 1000),
+    }
+    _disps(payload, lang, reply=core.ui_text("saved", lang),
+           confirm_text=core.confirm_text(cfg, lang))
+    return await _ok(payload, lang)
+
+
 @router.post("/api/ai/intent", dependencies=[Depends(require_feature("sim"))])
 async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问额度：这一条被打掉时连任务都没登记，也就没有「跑了一半才发现没额度」那种半成品。
     blocked = rate.guard(request, "config", {"lang": req.lang, "message": req.message})
@@ -538,6 +570,11 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         return await _retract_screen(sid, base, slot, qual, start, lang)
 
     is_confirm = req.action == "confirm" or core.is_confirm_word(req.message)
+    if is_confirm and sess is not None and not resume:
+        # 这一句是「确认」而会话已经没有挂起行 = 上一轮已经保存过了
+        again = await _resaved_screen(sess, sid, start, lang)
+        if again is not None:
+            return again
     decision = req.message if resume else None
     if resume and is_confirm:
         decision = "确认"

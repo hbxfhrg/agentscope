@@ -40,6 +40,10 @@ MAX_SIZE = 50 * 1024 * 1024  # 50MB 上限
 #: 边读边封顶时的分块大小：一次最多占这么多内存。
 _CHUNK = 1024 * 1024
 
+#: 后缀里「声称是图片」的那些 —— 只有这些要走文件头校验（判据见 uploads.sniff_image）。
+#: 名单外的一律当材料件：`.txt`/`.docx`/录音是 pia_docs 与 ASR 真在收的，不能按图片标准拒。
+_IMAGE_SUFFIXES = {"jpg", "jpeg", "png", "gif", "bmp", "webp"}
+
 #: 落盘侧的后缀黑名单。判据不是「危险后缀大全」，而是「这条链路上没有任何一环会读它」：
 #: pia_docs 收 office/文本/图片，ASR 收录音，模拟页收图片 —— 下面这些一个都不在里面，
 #: 而 uploads/ 与服务同源，落一个 .html 进去就是给 XSS 备好的料。
@@ -84,6 +88,30 @@ async def upload(request: Request, file: UploadFile = File(...)) -> dict:
         if len(buf) > MAX_SIZE:
             return fail_envelope(f"文件过大（>{MAX_SIZE // 1024 // 1024}MB）")
     data = bytes(buf)
+
+    # 内容校验在落盘之前（12-08 DEV 用例 TC-IFC-040 备注：「空文件/伪装扩展名被接受，
+    # 服务端未做文件校验」）。坏图一旦落盘就拿到一个「成功」的 file_id，等到识别那步才炸
+    # —— 钱花了、盘占了、调用方还以为传对了。
+    # 范围按用例期望收：**只在后缀声称是图片时**才查文件头。.txt / .docx / 录音是
+    # pia_docs 与 ASR 真要收的材料件，拒掉就是拿一条用例把另一条链路砸了；
+    # 读侧本来就只白名单图片，材料件落在那儿也读不出来。
+    if not data:
+        return fail_envelope("文件是空的（0 字节）：空件不落 uploads/，链路上没有一环会读它")
+    claims_image = (suffix or "").lower().lstrip(".") in _IMAGE_SUFFIXES
+    if claims_image:
+        sniffed = uploads.sniff_image(data)
+        if sniffed is None:
+            return fail_envelope("后缀写的是图片，文件头却不是：这里只收 jpg / png / gif / "
+                                 "bmp / webp（改扩展名不算，请按真实格式命名后再传）")
+        real_ext = sniffed[0]
+        want = (suffix or "").lower().lstrip(".")
+        want = "jpg" if want == "jpeg" else want
+        if want != real_ext:
+            # 不「好心」替他改名：他以为传的是 .jpg、实际是 png 这件事本来就该他自己知道，
+            # 下游按扩展名挑解码器的地方会错
+            return fail_envelope(f"扩展名写的是 .{want}，文件头实际是 .{real_ext}："
+                                 f"请按真实格式命名后再传")
+        suffix = f".{real_ext}"
 
     file_id = uuid.uuid4().hex
     save_path = uploads.UPLOAD_DIR / f"{file_id}{suffix}"

@@ -102,6 +102,42 @@ class _UploadBase(unittest.IsolatedAsyncioTestCase):
         return r.json()
 
 
+class TestUploadContentGate(_UploadBase):
+    """12-08 DEV 用例 TC-IFC-040 的备注：「空文件/伪装扩展名被接受，服务端未做文件校验」。
+
+    范围按那条用例的期望收：只在**后缀声称是图片**时查文件头。材料件（.txt/.docx/录音）
+    是 pia_docs 与 ASR 真在收的，不能拿图片标准拒 —— 那是一条用例砸掉另一条链路。
+    """
+
+    async def test_empty_file_is_refused(self) -> None:
+        body = await self._post("抓图.jpg", b"", "image/jpeg")
+        self.assertFalse(body["ok"], body)
+        self.assertIn("空", str(body.get("error") or ""))
+
+    async def test_non_image_bytes_named_as_image_are_refused(self) -> None:
+        body = await self._post("抓图.jpg", b"this is not an image at all", "image/jpeg")
+        self.assertFalse(body["ok"], body)
+        self.assertIn("文件头", str(body.get("error") or ""))
+
+    async def test_suffix_lying_about_the_format_is_refused(self) -> None:
+        """真 PNG 内容改名 .jpg：不替他改成 .png，也不放过 —— 他自己得知道传的是什么。"""
+        body = await self._post("抓图.jpg", _PNG, "image/jpeg")
+        self.assertFalse(body["ok"], body)
+        err = str(body.get("error") or "")
+        self.assertIn("png", err, err)
+        self.assertIn("jpg", err, err)
+
+    async def test_material_files_are_not_held_to_the_image_rule(self) -> None:
+        """.txt 是材料件：按用例期望它不在拒的范围里（读侧本来也不serve 非图片）。"""
+        body = await self._post("说明.txt", b"hello", "text/plain")
+        self.assertTrue(body["ok"], body)
+
+    async def test_real_image_still_gets_a_file_id(self) -> None:
+        body = await self._post("抓图.png", _PNG, "image/png")
+        self.assertTrue(body["ok"], body)
+        self.assertRegex(body["data"]["file_id"], r"\A[0-9a-f]{32}\Z")
+
+
 class TestUploadFetch(_UploadBase):
     async def test_image_roundtrip_is_byte_identical(self) -> None:
         """传进去的图和取回来的图一模一样，且只带图片该有的类型。"""
@@ -162,9 +198,13 @@ class TestUploadFetch(_UploadBase):
 
     async def test_material_suffixes_still_get_through(self) -> None:
         """黑名单只挡脚本/可执行：客户真要传的材料（表格、文档、录音、图）不能跟着一起被挡。"""
-        for name in ("规则表.xlsx", "方案.docx", "现场录音.wav", "抓图.png", "说明.md"):
+        for name in ("规则表.xlsx", "方案.docx", "现场录音.wav", "说明.md"):
             body = await self._post(name, b"payload", "application/octet-stream")
             self.assertTrue(body["ok"], f"{name} 被误拒：{body}")
+        # 图片件走的是另一道闸（12-08 DEV TC-IFC-040：后缀说是图、文件头不是图要拒），
+        # 所以这里必须用真图字节，不能跟着材料件一起塞假 payload
+        body = await self._post("抓图.png", _PNG, "image/png")
+        self.assertTrue(body["ok"], f"抓图.png 被误拒：{body}")
 
     async def test_non_image_upload_is_not_served(self) -> None:
         """非图片后缀的上传件不许被当内容取回 —— 这条一松就是上传即 XSS。

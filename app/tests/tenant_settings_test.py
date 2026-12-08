@@ -111,8 +111,11 @@ class ChainTest(ScopeBase):
         # 是这一家自己的事，不该被平台默认值绑住。
         # 12-08 再加两格（ALARM_PLATE_LIST / ALARM_PLATE_MATCH）：车牌名单与比对口径是
         # "这一家要认哪几辆车"的事，平台默认值绑不住它；名单没定之前默认留空 = 不判归属。
+        # 12-08 再加「配置链路开不开思考」（ALARM_LLM_THINKING）：和 ALARM_VL_THINKING 同一族，
+        # 一家换了自己的模型档，慢不慢这件事也该它自己说了算。名单里那格 PLATE_MATCH 后来
+        # 随松口径一起撤了，所以这里是 28 而不是 29。
         # 第二批（ASR / 标签提取）再加之前先让宏视用这一批
-        self.assertEqual(len(allowed), 27)
+        self.assertEqual(len(allowed), 28)
 
     async def test_blank_value_undoes_the_override(self) -> None:
         """留空 = 撤掉这一格（删行），不是「存了个空值」。"""

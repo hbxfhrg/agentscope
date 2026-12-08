@@ -30,6 +30,10 @@ _cfg = RuntimeNodes(
     flow_desc="改这里一次管到 understand 与 clarify_time；节点自己写过覆盖以节点为准。"
               "同步接口 /api/ai/intent 跑的也是这条流程，所以这一档对它同样生效。",
     fallback_key="ALARM_FALLBACK_MODEL",
+    # 思考这一格 12-08 才接上：识别链路早就显式关了（ALARM_VL_THINKING 默认关），配置链路
+    # 没有专属键，于是这一路压根不发 enable_thinking 那个键 —— qwen3.8-flash 的默认是**开**，
+    # 台上实测一句「周六周日全天…别管猫狗和车辆」先想 5,134 个 token、60.9 秒。
+    thinking_key="ALARM_LLM_THINKING",
     # 正文按结点分格（意图理解三格、时间澄清一格），没有公共档：这两句话本来就说的是
     # 两件事，做成「改一处管两步」只会让业务以为它们联动。
     # 同步接口 /api/ai/intent 跑的也是这条流程，所以台上改的这句话，宏视的看板对话

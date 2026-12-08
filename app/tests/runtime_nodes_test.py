@@ -539,7 +539,7 @@ class AlarmConfigWiringTest(_CaptureCall):
     核心），所以不用 :meth:`_CaptureCall.capture` 那套按模块替的写法。
     """
 
-    def _run(self, coro):
+    def _run(self, coro, model: str = "qwen-max"):
         import asyncio
 
         from common import alarm_core
@@ -551,11 +551,20 @@ class AlarmConfigWiringTest(_CaptureCall):
             return ('{"understood": true, "supported": true, '
                     '"scene": "家庭", "summary": "s"}')
 
+        # ALARM_LLM_THINKING 在这里显式留空：这台机器的 .env 万一写着 true，
+        # 「默认关」那两条断言会红在环境上而不是红在代码上。
         with mock.patch.object(alarm_core, "chat_completion", fake), \
                 mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": "k",
-                                             "DASHSCOPE_MODEL": "qwen-max"}):
+                                             "DASHSCOPE_MODEL": model,
+                                             "ALARM_LLM_THINKING": ""}):
             asyncio.run(coro)
         return seen
+
+    @staticmethod
+    def _box_env(model: str):
+        """把这两格钉死在环境上：这台机器的 .env 可能写着别的模型，读数就跟着漂。"""
+        return mock.patch.dict(os.environ, {"DASHSCOPE_MODEL": model,
+                                            "ALARM_LLM_THINKING": ""})
 
     def test_understand_passes_the_tier_into_alarm_core(self):
         from flows.alarm_config import steps
@@ -583,6 +592,45 @@ class AlarmConfigWiringTest(_CaptureCall):
             asyncio.run(alarm_core.extract_intent("晚上10点后提醒我有人进门"))
         self.assertIsNone(seen.get("model"))
         self.assertIsNone(seen.get("enable_thinking"))
+
+    # ---- 12-08：配置链路那两步必须**明确说关**思考 ----------------------------
+    #
+    # 慢的根因不是排队（台上量的排队 P90=1 秒），是这个键压根没发：qwen3.8-flash 的默认
+    # 就是开思考，同一句「周六周日全天，出现陌生人就叫人，别管猫狗和车辆」先想 5,134 个
+    # token、60.9 秒，而真正答题的正文只有 261 个。识别链路早就关了（ALARM_VL_THINKING），
+    # 这两条断言钉的是「配置链路不再吃模型默认」。
+
+    def test_understand_declares_thinking_off_without_any_setting(self):
+        from flows.alarm_config import steps
+
+        seen = self._run(steps.understand({"text": "家里有宠物就提醒我"}),
+                         model="qwen3.8-flash")
+        self.assertIs(seen["enable_thinking"], False, seen)
+
+    def test_both_llm_steps_read_that_box(self):
+        # 调用点吃的是 llm_args 那一份，两步都得关上；漏一步等于那一半时间还在
+        with self._box_env("qwen3.8-flash"):
+            self.assertIs(alarm_pp.llm_args("understand")["enable_thinking"], False)
+            self.assertIs(alarm_pp.llm_args("clarify_time")["enable_thinking"], False)
+
+    def test_the_box_can_turn_it_back_on(self):
+        with self._box_env("qwen3.8-flash"):
+            st._vals["ALARM_LLM_THINKING"] = "true"
+            rt = alarm_pp.resolved_runtime("understand")
+        self.assertIs(rt["thinking"], True, rt)
+        self.assertEqual(rt["thinking_from"], "settings", rt)
+        self.assertEqual(rt["thinking_from_key"], "ALARM_LLM_THINKING", rt)
+
+    def test_the_node_override_beats_the_box(self):
+        with self._box_env("qwen3.8-flash"):
+            po._vals[("alarm_config", "understand", "thinking")] = "on"
+            self.assertIs(alarm_pp.llm_args("understand")["enable_thinking"], True)
+            self.assertIs(alarm_pp.llm_args("clarify_time")["enable_thinking"], False)
+
+    def test_a_model_that_ignores_the_switch_still_gets_no_key(self):
+        """qwen-max 收到这个参数实测拖到 210 秒并回非法 JSON：不认就一个字都不发。"""
+        with self._box_env("qwen-max"):
+            self.assertIsNone(alarm_pp.llm_args("understand")["enable_thinking"])
 
 
 if __name__ == "__main__":

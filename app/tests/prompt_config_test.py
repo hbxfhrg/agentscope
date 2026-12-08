@@ -1243,6 +1243,18 @@ class ApiTest(IsolatedAsyncioTestCase):
                  )["data"]
         self.assertIn("ALARM_VL_THINKING", throw["follow_label"])
 
+        # 配置链路那两步 12-08 也接上了同一格：以前压根不发 enable_thinking，
+        # 而 qwen3.8-flash 的默认是开思考 —— 台上实测一句难句先想 5,134 个 token、60.9 秒。
+        with mock.patch.dict(os.environ, {"DASHSCOPE_MODEL": "qwen3.8-flash",
+                                          "ALARM_LLM_THINKING": ""}):
+            st._vals.pop("ALARM_LLM_THINKING", None)
+            cpv = (await self.get("/api/flow/config/prompt/preview"
+                                  "?type=alarm_config&node=understand"))["data"]
+            crow = (await self.get("/api/flow/config/prompt"
+                                   "?type=alarm_config&node=understand&part=thinking"))["data"]
+        self.assertIs(cpv["runtime"]["thinking"], False, cpv["runtime"])
+        self.assertIn("ALARM_LLM_THINKING", crow["follow_label"])
+
     async def test_the_data_self_check_travels_with_the_node_list(self):
         """清单接口顺带回一份「这份数据现在讲不讲得圆」，页面不用另开接口。
 

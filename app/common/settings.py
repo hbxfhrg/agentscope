@@ -543,6 +543,19 @@ SPEC: dict[str, dict[str, Any]] = {
                 "失败直接按七类异常码出去。纪要技术接口段：「模型调用异常或限额时自动切换"
                 "备用模型，不触发重试」。图片下载不到、鉴权失败不换档 —— 换模型治不了这两种。",
     },
+    "ALARM_LLM_THINKING": {
+        "label": "值守配置调用开思考", "group": "AI值守", "kind": "bool", "default": False,
+        "hot": True,
+        "desc": "配置链路那两步（意图理解、时间条件澄清）要不要让模型先思考再作答。"
+                "默认关，而且必须由程序明确说关：配置链路用的 qwen3.8-flash **默认是开思考的**，"
+                "12-08 台上实测同一句「周六周日全天，出现陌生人就叫人，别管猫狗和车辆」，"
+                "不显式关时它先想 5,134 个 token、花 60.9 秒；明确关后 3.2 秒，答题的正文只 "
+                "261~263 个 token、前后几乎不变。十句难句（多规则/否定/跨天/数量/外语）逐一比过，"
+                "关思考没有丢场景、事件、时段、生效日任何一格，事件写法反而更贴清单原词。"
+                "打开它买到的是等待和账单，不是新的格子。这一格要真发到网关，模型名还得在我方"
+                "清单里标成「认这个参数」（qwen-max 那代收到它反而拖到 210 秒）；编排台上"
+                "「意图理解」「时间条件澄清」两个节点也能各自盖掉这一格。",
+    },
     "LLM_COOLDOWN_SECS": {
         "label": "主档打不通后绕开多久", "group": "模型调用", "kind": "int", "default": 60,
         "min": 0, "max": 3600, "unit": "秒", "hot": True,
@@ -637,8 +650,9 @@ TENANT_KEYS: tuple[str, ...] = (
     # 回调：投哪儿、怎么签、失败怎么退
     "CALLBACK_URL_DEFAULT", "CALLBACK_SIGN_SECRET", "CALLBACK_TIMEOUT",
     "CALLBACK_MAX_ATTEMPTS", "CALLBACK_RETRY_BACKOFF",
-    # 值守链路的模型备档与图片上限
+    # 值守链路的模型备档、思考开关与图片上限
     "ALARM_FALLBACK_MODEL", "ALARM_VL_FALLBACK_MODEL", "ALARM_VL_THINKING",
+    "ALARM_LLM_THINKING",
     "ALARM_MAX_FRAME_PIXELS",
     # 判据：多密算聚集、多虚算可疑、对话多少轮、时段按哪个钟
     "ALARM_CROWD_MIN", "ALARM_COUNT_OPTIONS", "ALARM_PLATE_LIST", "ALARM_SUSPECT_CONFIDENCE", "ALARM_TURNS_MAX", "ALARM_TIMEZONE",

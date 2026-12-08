@@ -1526,7 +1526,67 @@ def _intent_system(draft: dict | None, pending: Any, lang: str = "") -> str:
     return f"{body}{lang_rule(lang)}"
 
 
-def _perceive_system(lang: str = "") -> str:
+#: 牌面原文的形状：省份汉字 + 字母 + 4~6 位字母数字（允许中间的点/空格）。
+#: 只用来**归一**（去掉模型爱加的空格与全角点），不用来删目标 —— 删一个框比留一个
+#: 长得不太像的框更危险，宏视那边拿到的还是同一个目标同一条数。
+_PLATE_SHAPE_RE = re.compile(r"^[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤"
+                             r"青藏川险琼港澳台使领军A-Z0-9·•\s]{2,12}$")
+_PLATE_STRIP = " \t·•．."
+
+#: 「提到车牌」的说法表：配置侧判这条规则要不要读牌，用的就是它（判据只有一处）。
+#: 「无牌」也在里面 —— 判「没有车牌的车」同样要先去读牌，读不到牌才是这条规则成立的样子。
+PLATE_WORDS = ("车牌", "牌照", "号牌", "牌号", "无牌")
+
+
+def plate_label_clean(raw: Any) -> str:
+    """牌面原文的归一：去空格与各种点、拉丁字母转大写、超形状闸的退回原样。
+
+    不猜、不补全：模型给「桂D JG627」和「桂D·JG627」归一后是同一个串，比对才不会被
+    一个空格绊倒；给的是「车牌：见车上」这种不是牌号的文本，原样留着（它仍是一个
+    ``base=车牌`` 的目标，宏视看得见，我方不替它决定要不要）。
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    squeezed = "".join(ch for ch in text if ch not in _PLATE_STRIP)
+    cleaned = "".join(ch.upper() if ch.isascii() else ch for ch in squeezed)
+    if len(cleaned) > 12 or not _PLATE_SHAPE_RE.match(cleaned):
+        return text[:24]
+    return cleaned
+
+
+def need_plates(cfg: dict | None) -> bool:
+    """这条设备的规则里有没有要读车牌的：有一句提到车牌，才让模型去读牌。
+
+    **这是成本闸门**：读牌那句 prompt 只在这种请求里拼进去（12-08 他拍「一次能搞定就是一次」，
+    但实测同一帧加读牌要多花 4~21 秒、token 约 +9%）。没提车牌的设备，感知正文与今天
+    逐字节相同、时延一点不涨。
+    """
+    for key in ("focus_events", "mute_events"):
+        for item in (cfg or {}).get(key) or []:
+            word = str(item.get("label") if isinstance(item, dict) else item or "")
+            if any(w in word for w in PLATE_WORDS):
+                return True
+    return any(w in str((cfg or {}).get("watch_objects") or "") for w in PLATE_WORDS)
+
+
+def plate_matches(text: Any, allowlist: list | None) -> bool:
+    """牌面原文在不在名单里。**比对在代码侧**，模型只给原文（语义让模型判、依据由代码校验）。
+
+    口径只有一条，12-08 定死：**整串逐字比，省份算在内** —— 「桂A12345」与「京A12345」
+    不是同一辆车。所以没有"忽略省份"那种松口径，也不留那个设置格：留着就是一天
+    有人图省事把它打开，然后拿邻省同号的陌生车当自己人。
+    归一（去空格与点、拉丁大写）之后比，比对本身不做模糊。
+    """
+    if not allowlist:
+        return False
+    mine = plate_label_clean(text)
+    if not mine:
+        return False
+    return any(plate_label_clean(want) == mine for want in allowlist if str(want or "").strip())
+
+
+def _perceive_system(lang: str = "", cfg: dict | None = None) -> str:
     body = ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "system",
                    detail_shape=_detail_shape(lang),
                    labels="、".join(supported_events()),
@@ -1534,14 +1594,33 @@ def _perceive_system(lang: str = "") -> str:
                    scenes="、".join(supported_scenes() + ["其他"]),
                    # 聚集的人数阈值走设置中心：宏视改口不用发版，也不在提示词里写死第二份
                    crowd_min=str(crowd_min()))
+    # 读牌那一句只在「这条规则提到车牌」时才拼（成本闸门与不涨时延的理由见
+    # :func:`need_plates`）；放在正文之后是为了让没配车牌的请求逐字节不变，
+    # 钉「零覆盖逐字节相同」的两枚基线号不用跟着换
+    plate_line = PLATE_LINE_EN if base_lang(lang_of(lang)) == "en" else PLATE_LINE_ZH
     if not lang_rule(lang):
-        return body
+        return body + (plate_line if need_plates(cfg) else "")
     # 视觉这一路：说给人看的两句和细节层标签跟着语言走；规范层四个词、scene 与 Schema
     # 一个字节都不改 —— 规范层是「同一张图反复识别写法不漂」那把锚，锚换成自由写法就漂回去。
     return (body + "\n补充：summary 与 rationale 用 "
             + lang_label(lang_of(lang))
             + " 写；规范层那四个词（人员出现、车辆出现、宠物出现、包裹出现）、scene "
-            "和 JSON 结构一律保持上面中文清单与 Schema 的原样。")
+            "和 JSON 结构一律保持上面中文清单与 Schema 的原样。"
+            + (plate_line if need_plates(cfg) else ""))
+
+
+#: 只在「这条规则提到车牌」时才拼上去的那一句（判据见 :func:`need_plates`）。
+#: 放正文之后而不是并进 Schema：没配车牌的请求正文逐字节不变，钉「零覆盖
+#: 逐字节相同」的两枚基线号不用跟着换；实测同一帧加读牌多花 4~21 秒、token
+#: 约 +9%，那笔代价只该落在要这个功能的设备上。
+PLATE_LINE_ZH = ("\n这一条规则要看车牌：画面里读得清的车牌，请各列一个目标，"
+                 "base 填「车牌」、label 填牌面原文（如「桂D·JG627」）；"
+                 "读不清、被挡住、距离太远的**不要编**，也不要补全成你觉得像的"
+                 "号码，宁可少列一条。")
+PLATE_LINE_EN = ("\nThis rule needs license plates: for every plate you can actually "
+                 "read, list one target with base \"车牌\" and label set to the plate "
+                 "text exactly as shown (e.g. \"粤B·DX777\"). If it is blurry, occluded "
+                 "or too far away, do NOT invent or complete a number - list fewer.")
 
 
 #: 「第N格」这一层的内部记账与入参事实：提示词、对客 config、存进规则三处都不给
@@ -4370,7 +4449,12 @@ def validate_perception(d, *, watch: list[str] | None = None) -> dict:
             continue
         conf = t.get("confidence", 0.5)
         base_cn, base_code = target_base_of(t.get("base"), t.get("label", ""))
-        targets.append({"label": str(t.get("label", "")),
+        raw_label = str(t.get("label", ""))
+        if base_cn == "车牌":
+            # 牌面原文归一（去空格与各种点、拉丁大写）：比对不能靠一个空格绊倒。
+            # 只归一不删：删一个框比留一个长得不太像的框更危险，宏视拿到的还是同一条目标
+            raw_label = plate_label_clean(raw_label) or raw_label
+        targets.append({"label": raw_label,
                         "base": base_cn, "base_code": base_code,
                         "bbox": vals,
                         "confidence": round(float(conf), 4) if 0 <= conf <= 1 else 0.5})
@@ -4463,7 +4547,7 @@ async def perceive(image_url: str, region: str | None = None,
     但钱是三遍真花出去的。桶在调用方手里，异常照样把账留在原地，步骤的失败信封得以带上它。
     不传就是自己记一笔、只随成功返回体出去（同步接口那条路今天就这样）。
     """
-    system = _perceive_system(lang)
+    system = _perceive_system(lang, rules)
     user = ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "user")
     if region:
         note = ap.body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "region_note", region=region)

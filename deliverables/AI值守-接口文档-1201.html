@@ -632,7 +632,8 @@
   <thead><tr><th style="width:150px">字段</th><th>说明</th></tr></thead>
   <tbody>
     <tr><td><span class="k">targets[].label</span></td><td>具体描述：「白色SUV」「长发女子」「黄色拉布拉多犬」。</td></tr>
-    <tr><td><span class="k">targets[].base</span> / <span class="k">base_code</span></td><td>基础类别：<code>人</code>/<code>宠</code>/<code>车</code>/<code>包裹</code>，稳定英文码 <code>Person</code>/<code>Pet</code>/<code>Vehicle</code>/<code>Package</code>。<b>要按类别画框、做统计，取这两个，别解析 <code>label</code> 文本</b>。</td></tr>
+    <tr><td><span class="k">targets[].base</span> / <span class="k">base_code</span></td><td>基础类别（你们 11-27 那份清单）：<code>人</code>/<code>宠</code>/<code>车</code>/<code>包裹</code>/<code>车牌</code>/<code>火焰</code>/<code>烟雾</code>/<code>无</code>，稳定英文码 <code>Person</code>/<code>Pet</code>/<code>Vehicle</code>/<code>Package</code>。<b>要按类别画框、做统计，取这两个，别解析 <code>label</code> 文本</b>。</td></tr>
+    <tr><td><span class="k">base="车牌"</span> 的那几项</td><td><b>只在规则里提到车牌时才读</b>（「陌生车牌进院」「无牌车辆」这类）。<code>label</code> 是牌面原文，我方只归一（去空格与各种点、拉丁字母转大写），<b>读不清、被挡住、距离太远时不列这一项</b> —— 不编、也不补全成觉得像的号码。归属判定的<b>口径已经定死</b>：整串逐字比，<b>省份算在内</b>（「桂A12345」与「京A12345」<b>不是</b>同一辆车），比对前我方只抹掉空格与点、拉丁字母统一大写，不做任何模糊匹配。名单本身还没给 —— 名单来源（配置里带还是接口取）一到，我方在代码侧比，模型只给原文。</td></tr>
     <tr><td><span class="k">targets[].bbox</span></td><td><b>0~1 归一化</b>，<code>[x1, y1, x2, y2]</code>，左上角原点。相对<b>送进来的那一张整图</b>（拼接图也是整张）。可能贴着画面分隔缝（我们按整张量框，不强行压回子画面内）。</td></tr>
     <tr><td><span class="k">targets[].pixel_bbox</span></td><td><b>同一框的像素值</b>：我方下载后自己量了图的实际宽高，用那两个数乘出来的（本例 <code>[922, 519, 1495, 1078]</code>），<b>你们不用自己换算，也别拿图的原生尺寸再算一遍</b>（同一张图可能有缩放版本）。只在图真取到并量出尺寸时才有这一格；取不到尺寸时只有 <code>bbox</code>。</td></tr>
     <tr><td><span class="k">image_width</span> / <span class="k">image_height</span></td><td>量的那两个数（<b>出参</b>，不是入参）。自己换算时用它俩：<code>round(x1 × image_width)</code>。本例 <code>measured_size = [2048, 1365]</code> 与这两个数是同一份。你们那边只需要按<b>显示分辨率</b>做一次等比映射即可（本文样例显示宽 920 → 系数 <code>920/2048</code>）。</td></tr>
@@ -1638,7 +1639,8 @@ func IntentTurn(sessionID, text string, current *AlarmConfig, lang string) (*Int
 
 type Target struct {
 	Label         string    `json:"label"` // 细节层描述，如「黄色拉布拉多犬」
-	Base          string    `json:"base"`  // 规范层单字：人 / 车 / 包 / 宠
+	Base          string    `json:"base"`  // 规范层单字：人 / 车 / 宠 / 包裹 / 车牌 / 火焰 / 烟雾 / 无
+	// base=="车牌" 时 Label 就是牌面原文（已归一）；规则没提车牌时不会出现这一类
 	BaseCode      string    `json:"base_code"`
 	Confidence    float64   `json:"confidence"`
 	BBox          []float64 `json:"bbox"`       // 0~1

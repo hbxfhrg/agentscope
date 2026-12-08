@@ -109,8 +109,10 @@ class ChainTest(ScopeBase):
         # —— 它和 ALARM_EVENTS / ALARM_UNSUPPORTED 同组，是一家认哪些场景的事。
         # 12-07 再加「数量候选阈值」（ALARM_COUNT_OPTIONS）：一家习惯按几个算聚集，
         # 是这一家自己的事，不该被平台默认值绑住。
+        # 12-08 再加两格（ALARM_PLATE_LIST / ALARM_PLATE_MATCH）：车牌名单与比对口径是
+        # "这一家要认哪几辆车"的事，平台默认值绑不住它；名单没定之前默认留空 = 不判归属。
         # 第二批（ASR / 标签提取）再加之前先让宏视用这一批
-        self.assertEqual(len(allowed), 26)
+        self.assertEqual(len(allowed), 27)
 
     async def test_blank_value_undoes_the_override(self) -> None:
         """留空 = 撤掉这一格（删行），不是「存了个空值」。"""

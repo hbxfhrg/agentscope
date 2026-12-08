@@ -470,6 +470,14 @@ SPEC: dict[str, dict[str, Any]] = {
                 "【11-23 起休眠】识别流程改成「整张图按一张算一次」，双目三目都不切，"
                 "所以这一格今天不在任何活路径上；哪天切片回来，它才重新变成护栏。",
     },
+    "ALARM_PLATE_LIST": {
+        "label": "车牌名单（比对用）", "group": "AI值守", "kind": "text",
+        "default": "", "hot": True,
+        "desc": "「陌生车牌进院才提醒」这类规则要比对的名单，逗号分隔的牌面原文"
+                "（如「桂DJG627,粤BDX777」）；空格与中间的点我方自己抹掉，大小写不敏感。"
+                "**默认留空 = 不判归属**：识别只回传读到的车牌原文，不因此多推或少推一条 —— "
+                "名单来源与比对口径还没和宏视定死，先接了就是拿一个没定过的口径去推报警。",
+    },
     "ALARM_CROWD_MIN": {
         "label": "几个人算聚集", "group": "AI值守", "kind": "int",
         "default": 3, "min": 2, "max": 20, "unit": "人", "hot": True,
@@ -633,7 +641,7 @@ TENANT_KEYS: tuple[str, ...] = (
     "ALARM_FALLBACK_MODEL", "ALARM_VL_FALLBACK_MODEL", "ALARM_VL_THINKING",
     "ALARM_MAX_FRAME_PIXELS",
     # 判据：多密算聚集、多虚算可疑、对话多少轮、时段按哪个钟
-    "ALARM_CROWD_MIN", "ALARM_COUNT_OPTIONS", "ALARM_SUSPECT_CONFIDENCE", "ALARM_TURNS_MAX", "ALARM_TIMEZONE",
+    "ALARM_CROWD_MIN", "ALARM_COUNT_OPTIONS", "ALARM_PLATE_LIST", "ALARM_SUSPECT_CONFIDENCE", "ALARM_TURNS_MAX", "ALARM_TIMEZONE",
     # 清单：这一家认哪些场景/事件、哪些明确不做、哪几类是推断的、标签怎么说
     "ALARM_SCENES", "ALARM_EVENTS", "ALARM_UNSUPPORTED", "ALARM_CAVEAT_EVENTS",
     "ALARM_LABEL_I18N",

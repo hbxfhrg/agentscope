@@ -285,6 +285,13 @@ def _guided_alternatives(result: dict, lang: str) -> dict | None:
     u = result.get("understand") or {}
     alt = u.get("alternatives")
     if not isinstance(alt, dict) or not alt.get("options"):
+        # 「尺子命中 → 转写」那一路只带了模型的 nearest/gap（note 就是从它造的），
+        # 没带结构化的那一份。这里按同一把尺子现算，而不是要每条路都记得带 ——
+        # 两处各带过一次就漏过：note 里列出「羊出现」「羊躺卧」「羊倒地」，
+        # 屏上却一个都点不到，等于我方念了一遍就替客户定了。
+        alt = core.alternatives_block({"nearest": u.get("nearest") or [],
+                                       "gap": u.get("gap") or ""}, "cn")
+    if not isinstance(alt, dict) or not alt.get("options"):
         return None
     return {"note": str(alt.get("note") or ""),
             "options": [str(x) for x in alt["options"]],

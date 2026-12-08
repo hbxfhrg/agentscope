@@ -557,7 +557,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-08 R42";
+const BUILD = "2026-12-08 R43";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1632,6 +1632,17 @@ function renderChat() {
         html += '<div class="optrow">' + m.clarify.options.map((o, j) =>
           '<button class="chip small" data-opt="' + i + ":" + j + '">' + esc(shown[j] || o) + "</button>").join("") + "</div>";
       }
+      /* 出路那一排两屏都画（与上面「这一问的答案」分开一排，点下去是两件不同的事）：
+         note 里念了「最接近、而且能设上的有这几个」却一个都点不到，等于我方念一遍就替客户定了。
+         点了其中一条 = 拿这句说法再走一遍，与客户自己打字说同一说法同一条路。 */
+      const al = m.alternatives || {};
+      if ((st === "clarify" || st === "pending_confirm") && al.options && al.options.length) {
+        const ashown = al.options_display || [];
+        html += '<div class="cfgline"><span class="tg m">换成这些说法试试</span></div>'
+          + '<div class="optrow">' + al.options.map((o, j) =>
+            '<button class="chip small" data-alt="' + i + ":" + j + '">'
+            + esc(ashown[j] || o) + "</button>").join("") + "</div>";
+      }
       if (st === "pending_confirm") {
         /* 这一屏的三个动作就是客户的全部出路：亮着的几块就这样（确认）、还要再管一块（新增）、
            亮错了或框要动（改）。一句话都没点到时一块都不亮，那句提示必须当场说清「确认=整张图都算」。 */
@@ -1657,6 +1668,7 @@ function renderChat() {
     wrap.appendChild(div);
   });
   wrap.querySelectorAll("[data-opt]").forEach(b => b.addEventListener("click", () => answerOpt(b.dataset.opt)));
+  wrap.querySelectorAll("[data-alt]").forEach(b => b.addEventListener("click", () => answerAlt(b.dataset.alt)));
   wrap.querySelectorAll("[data-confirm]").forEach(b => b.addEventListener("click", () => confirmNl(+b.dataset.confirm)));
   wrap.querySelectorAll("[data-edit]").forEach(b => b.addEventListener("click", () => applyToScene(+b.dataset.edit)));
   wrap.querySelectorAll("[data-add]").forEach(b => b.addEventListener("click", () => addRegionFor(+b.dataset.add)));
@@ -1693,6 +1705,18 @@ async function answerOpt(key) {
     if (mm) cfg.time_ranges = [{start: mm[1], end: mm[2]}];
   }
   await sendLive(opt, cfg);
+}
+async function answerAlt(key) {
+  /* 点出路那条 = 拿这个说法再说一句，与客户自己打字说同一说法走同一条路：
+     不改草稿、不本地落阈值，让后端按这句重新抽一遍。 */
+  const [i, j] = key.split(":").map(Number);
+  const m = S.chat[i];
+  const alt = (m.alternatives || {}).options || [];
+  const shown = (m.alternatives || {}).options_display || [];
+  const opt = alt[j];
+  if (!opt) return;
+  pushMsg({role: "me", text: shown[j] || opt});
+  await sendLive(opt, JSON.parse(JSON.stringify(m.config || emptyDraft())));
 }
 async function confirmNl(i) {
   const m = S.chat[i];
@@ -1820,6 +1844,9 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
          以前这里没带这一格，选项行**一次都没画出来过** —— 宏视 12-05 DEV 清单第 6 条
          「调试窗口有 option，为什么 demo 没有」量的就是这一处，不是样式问题。 */
       clarify: d.clarify || null,
+      /* 出路那几条（note 里念出来的「最接近、而且能设上的有这几个」）必须同时是可点的。
+         只在说明里出现、屏上一个都点不到，等于我方念一遍就替客户定了。 */
+      alternatives: d.alternatives || null,
       // 这一屏读的那一版一起带上（接口文档 §2.8：有 _display 用它，没有用主格）
       reply_display: d.reply_display, note_display: d.note_display,
       confirm_text: d.confirm_text, confirm_text_display: d.confirm_text_display,

@@ -167,6 +167,25 @@ class ChangeApiTest(_AlarmBase):
         self.assertIn("不是你要的就直接说", note, "留痕那句要给一条改回的说法")
         self.assertEqual(chat.n, 1, "出路是模型给的，这一族现在是一次调用后转写")
 
+    async def test_the_alternatives_named_in_the_note_are_clickable(self) -> None:
+        """note 里念出来的那几条必须同时是可点选项 —— 念一遍就定了，等于没给客户选。
+
+        12-08 客户在 H5 上照出来的：note 写着「最接近、而且能设上的有这几个：羊出现、羊躺卧、
+        羊静止」，而回包里 ``alternatives`` 是 null、屏上只有时段那一问的按钮。
+        根因是「尺子命中 → 转写」那一路只带了 nearest/gap（note 从它造），没带结构化那一份。
+        """
+        self.script_chat(_intent_json(supported=False, focus_events=["羊躺卧不动"],
+                                      mute_events=[], nearest=["羊出现", "羊躺卧", "羊倒地"],
+                                      gap="姿态需按画面推断，单帧可能误判"))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "羊躺着不动提醒我", "wait_secs": 60, "session_id": "sess-chg-alt"}))
+        al = d.get("alternatives") or {}
+        self.assertEqual(al.get("options"), ["羊出现", "羊躺卧", "羊倒地"],
+                         f"出路只在说明里出现、点不到：{d.get('alternatives')}")
+        note = str(d.get("note") or "")
+        for word in al.get("options") or []:
+            self.assertIn(word, note, f"选项与 note 不是同一份（{word}）：{note}")
+
     async def test_no_way_out_still_refuses_with_the_reason(self) -> None:
         """模型给不出出路时才回「做不到」，而且按哪一把尺子分开说。"""
         self.script_chat(_intent_json(supported=False, focus_events=["货架物品被移动"],

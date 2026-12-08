@@ -1,0 +1,75 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 值守 · 我方语种码表现状（12-08）</title>
+<style>
+:root{--ink:#12181c;--muted:#5c6b73;--line:#dfe5e3;--teal:#0f766e;--soft:#f7faf9;--bad:#b42318;--badsoft:#fdf1f0}
+*{box-sizing:border-box}body{margin:0;padding:26px 18px 60px;font:15px/1.7 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink)}
+.wrap{max-width:1080px;margin:0 auto}h1{font-size:21px;margin:0 0 6px}
+h2{font-size:16px;margin:24px 0 6px;padding-bottom:5px;border-bottom:2px solid var(--line)}
+p{margin:6px 0}.sub{color:var(--muted);font-size:13px}
+table{border-collapse:collapse;width:100%;font-size:12.8px;margin:8px 0}th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+th{background:var(--soft)}td.bad{background:var(--badsoft);color:var(--bad);font-weight:600}
+code{font-family:ui-monospace,Consolas,monospace}
+.note{border-left:4px solid var(--teal);background:var(--soft);padding:8px 12px;border-radius:0 8px 8px 0;font-size:14px}
+</style></head><body><div class="wrap">
+<h1>我方语种码表现状</h1>
+<p class="sub">这一页是我方<b>今天在跑的那套</b>，逐行从代码里读出来生成（<code>common/alarm_core.py</code> 的语种白名单与别名表），不是整理稿。
+用途：两边对着这张表定最终写法。口径已定为<b>以 ISO 639-1 为准</b>，差异行请你们定义。</p>
+
+<h2>一、这套码在接口里怎么生效</h2>
+<p class="note">三件事先说清，避免把"清单"读成"门槛"：<br>
+1. <b>不传 <code>lang</code></b> = 现状基线：回包只有中文那一份，<code>xxx_display</code> 那几格整个不出现，老报文逐字节不变；<br>
+2. <b>传表外的码不拒收</b>（11-26 起）：形状像一个语言码就收下，整屏按那一门语言出，模型认不出时才回英文；
+   同时设置接口回包里写明「这一档我们没校对过、建议换成已支持的语言」；<br>
+3. <b>出站发的是本表左列那套</b>：回包 <code>lang</code>、<code>xxx_display</code>、界面选的语言都按它走。
+   入站已经认标准写法（见"入站别名"那一列），所以你们改报文不会改出"读不到"。</p>
+
+<h2>二、24 个码逐行对照</h2>
+<table><thead><tr><th>我方码</th><th>语言</th><th>写进提示词时对那种语言的人的称呼</th>
+<th>ISO 639-1 / BCP-47</th><th>结论</th><th>入站还认这些写法（别名）</th></tr></thead><tbody>
+<tr><td><code>cn</code></td><td>简体中文</td><td>简体中文</td><td><code>zh</code></td><td class="bad">不一致</td><td><code>zh</code>、<code>zh-cn</code></td></tr>
+<tr><td><code>cht</code></td><td>繁体中文</td><td>繁體中文</td><td><code>zh-Hant（或 zh-TW）</code></td><td class="bad">不一致</td><td><code>zh-hant</code>、<code>zh-tw</code></td></tr>
+<tr><td><code>en</code></td><td>英语</td><td>English</td><td><code>en</code></td><td>一致</td><td>—</td></tr>
+<tr><td><code>ja</code></td><td>日语</td><td>日本語</td><td><code>ja</code></td><td>一致</td><td>—</td></tr>
+<tr><td><code>ar</code></td><td>阿拉伯语</td><td>العربية</td><td><code>ar</code></td><td>一致</td><td>—</td></tr>
+<tr><td><code>ru</code></td><td>俄语</td><td>русский</td><td><code>ru</code></td><td>一致</td><td>—</td></tr>
+<tr><td><code>pt</code></td><td>葡萄牙语</td><td>português</td><td><code>pt</code></td><td>一致</td><td><code>pt-br</code></td></tr>
+<tr><td><code>th</code></td><td>泰语</td><td>ไทย</td><td><code>th</code></td><td>一致</td><td>—</td></tr>
+<tr><td><code>vi</code></td><td>越南语</td><td>Tiếng Việt</td><td><code>vi</code></td><td>一致</td><td>—</td></tr>
+<tr><td><code>fa</code></td><td>波斯语</td><td>فارسی</td><td><code>fa</code></td><td>一致</td><td>—</td></tr>
+<tr><td><code>es</code></td><td>西班牙语</td><td>español</td><td><code>es</code></td><td>一致</td><td><code>es-mx</code></td></tr>
+<tr><td><code>de</code></td><td>德语</td><td>Deutsch</td><td><code>de</code></td><td>一致</td><td>—</td></tr>
+<tr><td><code>ko</code></td><td>韩语</td><td>한국어</td><td><code>ko</code></td><td>一致</td><td>—</td></tr>
+<tr><td><code>pl</code></td><td>波兰语</td><td>polski</td><td><code>pl</code></td><td>一致</td><td>—</td></tr>
+<tr><td><code>fr</code></td><td>法语</td><td>français</td><td><code>fr</code></td><td>一致</td><td>—</td></tr>
+<tr><td><code>ita</code></td><td>意大利语</td><td>italiano</td><td><code>it</code></td><td class="bad">不一致</td><td><code>it</code></td></tr>
+<tr><td><code>tr</code></td><td>土耳其语</td><td>Türkçe</td><td><code>tr</code></td><td>一致</td><td>—</td></tr>
+<tr><td><code>hu</code></td><td>匈牙利语</td><td>magyar</td><td><code>hu</code></td><td>一致</td><td>—</td></tr>
+<tr><td><code>ro</code></td><td>罗马尼亚语</td><td>română</td><td><code>ro</code></td><td>一致</td><td>—</td></tr>
+<tr><td><code>id</code></td><td>印尼语</td><td>Bahasa Indonesia</td><td><code>id</code></td><td>一致</td><td><code>in</code></td></tr>
+<tr><td><code>kd</code></td><td>丹麦语</td><td>dansk</td><td><code>da</code></td><td class="bad">不一致</td><td><code>da</code></td></tr>
+<tr><td><code>cs</code></td><td>捷克语</td><td>čeština</td><td><code>cs</code></td><td>一致</td><td>—</td></tr>
+<tr><td><code>sk</code></td><td>斯洛伐克语</td><td>slovenčina</td><td><code>sk</code></td><td>一致</td><td>—</td></tr>
+<tr><td><code>uk</code></td><td>乌克兰语</td><td>українська</td><td><code>uk</code></td><td>一致</td><td>—</td></tr>
+</tbody></table>
+<p class="sub">20 行本来就与 ISO 639-1 一致；标红那 4 行不一致，其中 <code>cht</code> 特殊：
+ISO 639-1 只到语言层，表示不了简繁，标准写法必须带文字子标签（<code>zh-Hant</code>，或带地区的
+<code>zh-TW</code>），请你们选一种。印尼语 <code>id</code> 是现行码，<code>in</code> 是废弃旧码，
+你们若还在传 <code>in</code>，我方照收。</p>
+
+<h2>三、定下来之后我方要动的三处</h2>
+<p>1. <b>回包 <code>lang</code> 那一格</b>换成新码；<br>
+2. <b>历史任务行</b>里存的仍是旧码 —— 读侧要长期兼容旧值，不做数据迁移（迁移会把历史报表和
+对账断在中间）；<br>
+3. <b>界面上的语言选择器</b>：现在那 24 项是按这张表生成的，改码时同步改，不另写一份。</p>
+<p class="sub">切换顺序建议：你们先改出站报文（<code>lang</code> 传新码），我方跟着改回包与界面；
+这期间入站两套都认（别名表已经在跑），所以不会出现"改了就读不到"。<b>在你们定下来之前我方不改出站码</b>
+—— 那是契约变更，不是文案调整。</p>
+
+<h2>四、这一页的依据</h2>
+<p class="sub">实测留档：2026-11-29 测试环境真链路，24 码 × 10 屏 = 240 屏，96.2% 的屏使用了对应语种的文字；
+输入理解层 24/24（2026-11-19，48 次调用，两种方向都过）。个别语言出现回落属设计内行为：
+模型认不出时回英文，英文是兜底、不会乱码。
+<b>缺的一份原件</b>：你们系统里语种字段的取值枚举（需求文档里那几处嵌入表格我方读不到文本层）。
+这一页是我方现状，不是你们那份的抄件 —— 要定最终写法，请把那份给我们。</p>
+</div></body></html>

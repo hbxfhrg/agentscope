@@ -533,6 +533,20 @@ async def clarify_time(ctx: dict) -> StepResult:
         return StepResult.success({"draft": dict(draft, time_ranges=[night], time_said=True),
                                    "clarified": True, "note": "", "answer": answer,
                                    "usage": {"calls": 0}}, valuetype="json")
+    # 客户答的是「全天 / 任何时间 / 一整天 / 24小时」这一族：程序那把尺子本来认得
+    # （understand 那一路一直在用 `all_day_said`），**这一问以前没接** —— 于是时间抽取器
+    # 抽不出钟点就挂那句「未能识别时间段，已默认全天」，把客户明说的东西写成了我方的兜底
+    # （12-08 他照出来的：三种答法全中，包括只回「全天」两个字）。
+    # 同一件判据写在两条路上、只有一条走到，这是今天第三次照出来（前两次是半边钟点与换说法）。
+    # 认得的写法不该花钱，所以这一路一次模型都不打。
+    if core.all_day_said(answer):
+        fell = core.days_from_text(answer)     # 「全天，周末也算」这种顺手把日子接住
+        all_day = dict(draft, time_ranges=[], time_said=True)
+        if fell:
+            all_day["days"] = fell
+        return StepResult.success({"draft": all_day, "clarified": True, "note": "",
+                                   "answer": answer, "usage": {"calls": 0}},
+                                  valuetype="json")
     tr = await core.extract_time(answer, usage_out=usage,
                                  **pp.llm_args("clarify_time"))
     note = note_cn = ""   # 两条出口各自覆盖；没走到那条就是空串（_pair 不给第二格）

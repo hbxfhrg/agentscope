@@ -140,6 +140,44 @@ class WindowsApiTest(_AlarmBase):
                       "要说破就得给一句照着说的写法，只说「请另配一条规则」是方向不是动作")
 
 
+    async def test_answering_the_time_question_with_all_day_is_not_called_unrecognized(
+            self) -> None:
+        """答「全天」是**认得的写法**，不许挂那句「未能识别时间段，已默认全天」。
+
+        12-08 台上照出来的：三种答法（「全天」/「任何时间都行」/一整句带全天）全中，
+        因为 `all_day_said` 这把尺子在 understand 那一路用了、在时段这一问没接 ——
+        客户的回答被写成了我方的兜底。这一路现在一次模型都不打。
+        """
+        for i, answer in enumerate(("全天", "任何时间都行", "全天外部行车道有人提醒我")):
+            with self.subTest(answer=answer):
+                chat = self.script_chat(_intent_json(focus_events=["人员出现"],
+                                                     time_range=None))
+                # 每个答法一条独立会话：共用 session_id 会撞在前一轮留下的草稿上，
+                # 第二、三轮第一句就不再问时段了（这条坑今天踩过两次）
+                sid = "sess-win-allday-%d" % i
+                first = self.data(await self.client.post("/api/ai/intent", json={
+                    "message": "外部行车道有人提醒我", "wait_secs": 60, "session_id": sid}))
+                self.assertEqual(first.get("status"), "clarify", first)
+                got = self.data(await self.client.post("/api/ai/intent", json={
+                    "message": answer, "wait_secs": 60, "session_id": sid}))
+                self.assertEqual((got.get("config") or {}).get("time_ranges"), [], got)
+                self.assertNotIn("未能识别", str(got.get("note") or ""), got)
+                self.assertEqual(chat.n, 1, f"认得的答法还打了模型：{answer}")
+
+    async def test_all_day_answer_carrying_days_is_not_dropped(self) -> None:
+        """短路那一刀不能把客户顺手说的日子一起丢掉（半边钟点同族的错）。"""
+        self.script_chat(_intent_json(focus_events=["人员出现"], time_range=None))
+        sid = "sess-win-allday2"
+        await self.client.post("/api/ai/intent", json={
+            "message": "外部行车道有人提醒我", "wait_secs": 60, "session_id": sid})
+        got = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "全天，周末有人就提醒", "wait_secs": 60, "session_id": sid}))
+        cfg = got.get("config") or {}
+        self.assertEqual(cfg.get("time_ranges"), [], cfg)
+        self.assertEqual(cfg.get("days"), ["周六", "周日"],
+                         f"日子被短路那一刀丢了：{cfg}")
+
+
 class TooManyRangesTest(unittest.TestCase):
     def test_the_fourth_range_is_kept_out_loudly(self) -> None:
         """模型一句里回了四段：存前三段，但要把"第四段没存"记下来由确认屏说。

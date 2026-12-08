@@ -651,6 +651,11 @@ UI_TEXTS = {
         "en": " (Replaced the earlier \"{names}\" with the \"{keep}\" you picked - nothing was "
               "added on top of it. To keep both, just say \"alert me for {names} and {keep}\".)",
     },
+    # 推断类那句后面接的动作（只在同一屏有可点替代说法时才跟，判据见 api/intent._note）
+    "caveat_action": {
+        "zh": "想只收确定能认的，点下面那条直接看得见的说法换掉就行。",
+        "en": " To keep only what is directly visible, tap one of the wording below.",
+    },
     # 客户对同一个对象说了"不要监控"：那条已从关注里摘掉（判据见 drop_conflicting_focus）
     "conflict_dropped": {
         "zh": "（{names} 已从关注里摘掉：你说了不要监控它，勿扰里保留。）",
@@ -2530,6 +2535,11 @@ def _way_out_missing(message: str, cand: dict) -> bool:
         return False
     if not unreadable_change(message)[0]:
         return False
+    # 12-08 补的第二种形状：模型把这条判成「能设」，但自己标了「这是推断出来的」
+    # （``inferred_events``），而正文第 3b 条要求这时必须同时给 ``nearest``。
+    # 它没给，客户看到的就是光一句「当作线索用、配合人工复核」——方向话，没有出路。
+    if cand.get("inferred_events"):
+        return True
     labels = rule_labels(cand.get("focus_events")) + rule_labels(cand.get("mute_events"))
     if not labels:
         return True

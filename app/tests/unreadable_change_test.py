@@ -280,6 +280,36 @@ class ChangeExitTest(unittest.TestCase):
         self.assertEqual(chat.n, 1, "已经落得下来，多打一次就是白烧")
 
 
+    async def test_inference_label_comes_with_a_tappable_alternative(self) -> None:
+        """疑似类必须给得出出路：光一句「当作线索用、配合人工复核」是方向话。
+
+        台上实测三句里两句 `alternatives.options = null`（钱箱开启、老人独自），
+        只有「有人吸烟」那次模型自己填了 nearest。正文第 3b 条要求标了 inferred_events
+        就必须同时给 nearest —— 先回灌一次要它补；还不给，程序按同一把尺子的族取那对
+        「直接看得见」的说法顶上（主体不变：钱箱→物品出现、老人→人员出现）。
+        """
+        empty = _intent_json(supported=True, focus_events=["钱箱开启"], mute_events=[],
+                             inferred_events=["钱箱开启"], nearest=[], gap="")
+        chat = self.script_chat(empty, empty)
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "钱箱开启就提醒我", "wait_secs": 60, "session_id": "sess-chg-cav1"}))
+        opts = (d.get("alternatives") or {}).get("options") or []
+        self.assertTrue(opts, f"疑似类没给任何可点替代：{d}")
+        self.assertNotIn("钱箱开启", opts, "别把客户已经存着那条再列一遍当出路")
+        note = str(d.get("note") or "")
+        self.assertIn("点下面", note, f"那句提示没把动作说出来：{note}")
+        self.assertEqual(chat.n, 2, "该先回灌一次要模型补 nearest")
+
+    async def test_no_action_sentence_when_there_is_nothing_to_tap(self) -> None:
+        """反向：这一屏没有可点替代时，不许冒出「点下面那条」——接口二的归因就是这种。"""
+        self.script_chat(_intent_json(supported=True, focus_events=["人员出现"],
+                                      mute_events=[], nearest=[], gap=""))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人出现就提醒我", "wait_secs": 60, "session_id": "sess-chg-cav2"}))
+        note = str(d.get("note") or "")
+        self.assertNotIn("点下面", note, note)
+
+
 class GuidedDaysTest(_AlarmBase):
     async def test_guided_path_still_lands_the_weekday_field(self) -> None:
         """转写那一路也得过一遍常规收尾，否则「工作日早上」被转写后 days 是空的。

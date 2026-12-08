@@ -124,14 +124,16 @@ class GuidanceActionTest(unittest.TestCase):
     """
 
     ACTION = re.compile(
-        r"说一句|说一声|再说一句|回一句|直接说|点一下|点选|点确认|点「|可点|回「|先在画面|框出|"
-        r"框一块|改成|换成|切换|找客服|重说|照这句|换个说法|比如「|例如「|"
-        r"e\.g\.|for example|say something like|just say|check with support|switch to|"
-        r"name the field|name it|approve|reject", re.IGNORECASE)
+        r"说一句|说一声|再说一句|回一句|直接说|点一下|点下面|点这一条|点选|点确认|点「|可点|回「|"
+        r"先在画面|框出|框一块|改成|换成|切换|找客服|重说|照这句|换个说法|比如「|例如「|"
+        r"e\.g\.|for example|say something like|just say|just name|check with support|"
+        r"switch to|name the field|name it|approve|reject|tap", re.IGNORECASE)
     # 每一句都该有动作的引导格（新增引导句时往这里加，别只改文案）
     GUIDANCE = ("time_cycle_only", "time_overflow", "holiday_note", "distance_unsupported",
                 "frame_order_note", "ask_count", "ask_count_manual", "ask_stop_generic",
-                "ask_stop_end", "retract_nothing", "lang_note", "ask_confirm")
+                "ask_stop_end", "retract_nothing", "lang_note", "ask_confirm",
+                # 12-08 补：疑似类那句提示必须带「点下面一条」这个动作（有按钮时才会拼上）
+                "caveat_action")
 
     def test_every_guidance_sentence_offers_a_doable_action(self) -> None:
         missing = []

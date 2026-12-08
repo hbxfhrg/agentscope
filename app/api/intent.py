@@ -254,8 +254,16 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         labels = core.rule_labels(draft.get("focus_events") or []) + \
             core.rule_labels(draft.get("mute_events") or [])
         inferred = core.inferred_events(signals, labels)
-        parts.append(core.caveat_for_draft(draft, "cn", text, inferred))
-        parts_disp.append(core.caveat_for_draft(draft, lang, text, inferred))
+        cav = core.caveat_for_draft(draft, "cn", text, inferred)
+        cav_disp = core.caveat_for_draft(draft, lang, text, inferred)
+        # 12-08 他照出来的：那句「建议当作线索用，配合人工复核再定」是方向话，不是出路。
+        # 这一屏下面正亮着可点的替代说法时，必须把动作一并说出来（没按钮就不加，
+        # 免得接口二那种只有文字的归因里冒出一句「点下面一条」）。
+        if cav and _guided_alternatives(result, lang):
+            cav += core.ui_text("caveat_action", "cn")
+            cav_disp = (cav_disp + core.ui_text("caveat_action", lang)) if cav_disp else ""
+        parts.append(cav)
+        parts_disp.append(cav_disp)
     out = {"note": " ".join(p for p in parts if p).strip()} if any(
         p.strip() for p in parts) else {}
     if out and core.wants_display(lang):
@@ -303,7 +311,24 @@ def _guided_alternatives(result: dict, lang: str) -> dict | None:
         alt = core.alternatives_block({"nearest": u.get("nearest") or [],
                                        "gap": u.get("gap") or ""}, "cn")
     if not isinstance(alt, dict) or not alt.get("options"):
-        return None
+        # 12-08 他照出来的缺口：模型把这条判成「能设」又自己标了「这是推断出来的」，
+        # 却没按正文第 3b 条给出替代说法（回灌一次也没给）—— 客户看到的就只剩一句
+        # 「当作线索用、配合人工复核再定」，那是方向话，不是出路。
+        # 这里按同一把尺子的族取那对现成的「直接看得见」说法：主体不变
+        # （钱箱开启→物品出现、老人独自→人员出现），不是替客户编一个新事件。
+        draft = u.get("draft") or {}
+        words = [str(i.get("label") if isinstance(i, dict) else i)
+                 for key in ("focus_events", "mute_events")
+                 for i in (draft.get(key) or [])]
+        if not core.caveat_matched(words):
+            return None
+        kinds = {core.unreadable_change(w)[1] for w in words}
+        pair = list(core.CHANGE_WAY_OUT if "change" in kinds else core.SUBJECTIVE_WAY_OUT)
+        pair = [w for w in pair if w not in words]      # 别把客户已经存着的那条再列一遍
+        if not pair:
+            return None
+        return {"note": "", "options": pair,
+                "options_display": _options_display(pair, lang)}
     return {"note": str(alt.get("note") or ""),
             "options": [str(x) for x in alt["options"]],
             "options_display": _options_display(alt["options"], lang),

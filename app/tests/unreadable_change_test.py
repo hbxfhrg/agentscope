@@ -193,6 +193,25 @@ class ChangeApiTest(_AlarmBase):
         self.assertIn("不是你要的就直接说", note, "留痕那句要给一条改回的说法")
         self.assertEqual(chat.n, 1, "出路是模型给的，这一族现在是一次调用后转写")
 
+    async def test_transit_without_a_model_way_out_stores_no_unjudgeable_label(self) -> None:
+        """这一改真正的保证不是"一定起草成人员出现"，而是**绝不把「人员经过」原样存下来**。
+
+        12-08 台上实测：模型对「门口有人经过」答 supported=false 且 ``nearest`` 留空，
+        于是走「做不到 + 可点替代」那一屏。我方**不**拿那份不分主体的固定名单替客户起规则
+        —— 「羊躺着不动」起成「人员出现」就是那种错：出路要按主体来，只有模型判得准。
+        客户点一下那排里的「人员出现」照样一条就设上（换说法那条测线钉的是点下去的结果）。
+        """
+        self.script_chat(_intent_json(supported=False, focus_events=["人员经过"],
+                                      mute_events=[], nearest=[],
+                                      gap="前后两帧之间的位置变化"))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "门口有人经过就提醒我", "wait_secs": 60,
+            "session_id": "sess-chg-pass2"}))
+        self.assertEqual(d.get("status"), "unsupported", d)
+        self.assertEqual((d.get("config") or {}).get("focus_events"), [],
+                         f"判不了那条被存进配置了：{d.get('config')}")
+        self.assertIn("人员出现", (d.get("alternatives") or {}).get("options") or [], d)
+
     async def test_transit_sentence_lands_as_appearance_with_a_note(self) -> None:
         """「有人经过」这一族走转写，不走当场拒：落成「人员出现」并说破区分不了经过/停留。
 

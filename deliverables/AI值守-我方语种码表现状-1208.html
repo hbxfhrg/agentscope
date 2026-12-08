@@ -14,7 +14,10 @@ code{font-family:ui-monospace,Consolas,monospace}
 </style></head><body><div class="wrap">
 <h1>我方语种码表现状</h1>
 <p class="sub">这一页是我方<b>今天在跑的那套</b>，逐行从代码里读出来生成（<code>common/alarm_core.py</code> 的语种白名单与别名表），不是整理稿。
-用途：两边对着这张表定最终写法。口径已定为<b>以 ISO 639-1 为准</b>，差异行请你们定义。</p>
+<b>口径（12-08 定）：出站继续用你们系统这套自定义码，我方不改。</b>
+理由很直接：这两个码的消费者都不按 ISO 消费——大模型收到的<b>不是码</b>，是查表取出的语言名（<code>dansk（丹麦语）</code>、<code>ไทย（泰语）</code>），
+传 <code>kd</code> 还是传 <code>da</code> 进到正文里一模一样；而你们系统里本来就认左列这套。
+ISO 那一列留着只作对照，<b>不构成要改的缺陷</b>。要你们确认的只有一件事：这一页的 24 个码，是不是你们 <code>lang</code> 字段的取值全集。</p>
 
 <h2>一、这套码在接口里怎么生效</h2>
 <p class="note">三件事先说清，避免把"清单"读成"门槛"：<br>
@@ -24,11 +27,11 @@ code{font-family:ui-monospace,Consolas,monospace}
 3. <b>出站发的是本表左列那套</b>：回包 <code>lang</code>、<code>xxx_display</code>、界面选的语言都按它走。
    入站已经认标准写法（见"入站别名"那一列），所以你们改报文不会改出"读不到"。</p>
 
-<h2>二、24 个码逐行对照</h2>
+<h2>二、24 个码逐行对照（ISO 列仅作参照）</h2>
 <table><thead><tr><th>我方码</th><th>语言</th><th>写进提示词时对那种语言的人的称呼</th>
 <th>ISO 639-1 / BCP-47</th><th>结论</th><th>入站还认这些写法（别名）</th></tr></thead><tbody>
-<tr><td><code>cn</code></td><td>简体中文</td><td>简体中文</td><td><code>zh</code></td><td class="bad">不一致</td><td><code>zh</code>、<code>zh-cn</code></td></tr>
-<tr><td><code>cht</code></td><td>繁体中文</td><td>繁體中文</td><td><code>zh-Hant（或 zh-TW）</code></td><td class="bad">不一致</td><td><code>zh-hant</code>、<code>zh-tw</code></td></tr>
+<tr><td><code>cn</code></td><td>简体中文</td><td>简体中文</td><td><code>zh</code></td><td>与 ISO 不同（不用改）</td><td><code>zh</code>、<code>zh-cn</code></td></tr>
+<tr><td><code>cht</code></td><td>繁体中文</td><td>繁體中文</td><td><code>zh-Hant（或 zh-TW）</code></td><td>与 ISO 不同（不用改）</td><td><code>zh-hant</code>、<code>zh-tw</code></td></tr>
 <tr><td><code>en</code></td><td>英语</td><td>English</td><td><code>en</code></td><td>一致</td><td>—</td></tr>
 <tr><td><code>ja</code></td><td>日语</td><td>日本語</td><td><code>ja</code></td><td>一致</td><td>—</td></tr>
 <tr><td><code>ar</code></td><td>阿拉伯语</td><td>العربية</td><td><code>ar</code></td><td>一致</td><td>—</td></tr>
@@ -42,12 +45,12 @@ code{font-family:ui-monospace,Consolas,monospace}
 <tr><td><code>ko</code></td><td>韩语</td><td>한국어</td><td><code>ko</code></td><td>一致</td><td>—</td></tr>
 <tr><td><code>pl</code></td><td>波兰语</td><td>polski</td><td><code>pl</code></td><td>一致</td><td>—</td></tr>
 <tr><td><code>fr</code></td><td>法语</td><td>français</td><td><code>fr</code></td><td>一致</td><td>—</td></tr>
-<tr><td><code>ita</code></td><td>意大利语</td><td>italiano</td><td><code>it</code></td><td class="bad">不一致</td><td><code>it</code></td></tr>
+<tr><td><code>ita</code></td><td>意大利语</td><td>italiano</td><td><code>it</code></td><td>与 ISO 不同（不用改）</td><td><code>it</code></td></tr>
 <tr><td><code>tr</code></td><td>土耳其语</td><td>Türkçe</td><td><code>tr</code></td><td>一致</td><td>—</td></tr>
 <tr><td><code>hu</code></td><td>匈牙利语</td><td>magyar</td><td><code>hu</code></td><td>一致</td><td>—</td></tr>
 <tr><td><code>ro</code></td><td>罗马尼亚语</td><td>română</td><td><code>ro</code></td><td>一致</td><td>—</td></tr>
 <tr><td><code>id</code></td><td>印尼语</td><td>Bahasa Indonesia</td><td><code>id</code></td><td>一致</td><td><code>in</code></td></tr>
-<tr><td><code>kd</code></td><td>丹麦语</td><td>dansk</td><td><code>da</code></td><td class="bad">不一致</td><td><code>da</code></td></tr>
+<tr><td><code>kd</code></td><td>丹麦语</td><td>dansk</td><td><code>da</code></td><td>与 ISO 不同（不用改）</td><td><code>da</code></td></tr>
 <tr><td><code>cs</code></td><td>捷克语</td><td>čeština</td><td><code>cs</code></td><td>一致</td><td>—</td></tr>
 <tr><td><code>sk</code></td><td>斯洛伐克语</td><td>slovenčina</td><td><code>sk</code></td><td>一致</td><td>—</td></tr>
 <tr><td><code>uk</code></td><td>乌克兰语</td><td>українська</td><td><code>uk</code></td><td>一致</td><td>—</td></tr>
@@ -70,6 +73,9 @@ ISO 639-1 只到语言层，表示不了简繁，标准写法必须带文字子�
 <p class="sub">实测留档：2026-11-29 测试环境真链路，24 码 × 10 屏 = 240 屏，96.2% 的屏使用了对应语种的文字；
 输入理解层 24/24（2026-11-19，48 次调用，两种方向都过）。个别语言出现回落属设计内行为：
 模型认不出时回英文，英文是兜底、不会乱码。
-<b>缺的一份原件</b>：你们系统里语种字段的取值枚举（需求文档里那几处嵌入表格我方读不到文本层）。
-这一页是我方现状，不是你们那份的抄件 —— 要定最终写法，请把那份给我们。</p>
+唯一还用到 ISO 的地方在<b>我方自己</b>：表外的码（如 <code>fil</code>、<code>yue</code>、<code>my</code>）不拒收，
+正文里会写「这个码不在我们的清单里，按 ISO 639 判断是哪门语言，判不出来用 English」——那是<b>入站兜底</b>，
+跟出站发什么码无关。若将来你们把 <code>lang</code> 直接喂给按 ISO 校验的第三方组件，那时再谈改码，现在不必。
+<b>缺的一份原件</b>：你们系统里 <code>lang</code> 字段的取值枚举（需求文档里那几处嵌入表格我方读不到文本层）——
+只要确认这一页的 24 个码就是它，这张表就闭合了。</p>
 </div></body></html>

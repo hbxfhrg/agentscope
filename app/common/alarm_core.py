@@ -627,6 +627,12 @@ UI_TEXTS = {
         "en": "I set this as \"{chosen}\". {way} If that isn't what you meant, just say so in one "
               "sentence - no need to start over; confirming saves this version.",
     },
+    # 客户在「按整张画面都算吗」那一问里选了「我先去圈一块」：这一轮什么都不存
+    "region_draw_first": {
+        "zh": "好，先在画面上圈一块范围，圈好再说一句就行（这一条我没存，也没按整张画面算）。",
+        "en": "OK - draw an area on the picture first, then say it again. "
+              "Nothing was saved, and this is not set to cover the whole frame.",
+    },
     # 点了上一轮那排出路里的一条：说清这是换说法，不是又加了一条。被换掉的那条可能是
     # 我方起的近似写法，也可能是他上一轮点的另一条 —— 这句得两族都盖得住，别说成「近似」。
     "way_out_replaced": {
@@ -1638,7 +1644,9 @@ _PANEL_INTERNAL_KEYS = ("time_said", "conflict_dropped",
                         "time_overflow", "image_size", "frame_layout",
                         "panel_derived", "panel_bound", "panel_layout",
                         # 上一轮给过的出路 + 刚被换掉的那几条：只用来判"这是换说法不是加一条"
-                        "offered", "replaced")
+                        "offered", "replaced",
+                        # 「按整张画面都算」这一格他答过一次就不再问；GO_DRAW 那条另记一格
+                        "region_whole_ok", "region_draw_first")
 #: 进提示词的那一份还要多剥两格：几何坐标模型读不懂，转写留痕不是需求的一部分
 _PROMPT_HIDDEN_KEYS = _PANEL_INTERNAL_KEYS + ("regions", "approximate")
 
@@ -1671,6 +1679,9 @@ def draft_default() -> dict:
             "time_overflow": 0,
             # 上一轮给过的出路（客户点其中一条 = 换说法）与刚被换掉的那几条：内部记账
             "offered": [], "replaced": [],
+            # 这台设备没圈过块时那一问的账：答过一次「整张画面都算」就不再问第二遍；
+            # 答「我先去圈一块」则这一轮什么都不存。两格都不进对客 config、不进提示词。
+            "region_whole_ok": False, "region_draw_first": False,
             # 「第N格」这一层：image_size/frame_layout 是入参带进来的事实，
             # panel_derived 记着我方算过哪一块（下一句没点格号就撤掉），
             # panel_bound/panel_layout 只用来在确认屏说清这一格是怎么来的。
@@ -2616,7 +2627,8 @@ def merge_draft(draft: dict, ext: dict) -> dict:
     # 这些键不抄过来就出现「上一轮转写过、这一轮不认了」——出路那排的换说法、
     # 摘掉的那几条、超出的时间段，全都会静默失效
     for key in ("approximate", "conflict_dropped", "time_overflow", "time_said",
-                "offered", "replaced", "image_size", "frame_layout", "panel_derived"):
+                "offered", "replaced", "image_size", "frame_layout", "panel_derived",
+                "region_whole_ok"):
         if ext.get(key):
             draft[key] = ext[key]
     # 「改成只看店门口」这类收窄由模型说（它读得懂句子里的「只/改成」），代码只认这个值
@@ -2873,6 +2885,11 @@ ASK_REGION_MULTI = "ask_region_multi"
 ASK_COUNT = "ask_count"
 #: 同一问的另一种说法：客户圈过块、但这句对不上任何一块时用的那一格（见 ask_question）
 ASK_REGION_BLOCKS = "ask_region_blocks"
+#: 这台设备**一块都没圈**、而客户这句说的位置落不成范围时的那一问（12-08 他拍的）：
+#: 不替他自动认候选区域，改成问「按整张画面都算可以吗」。
+ASK_REGION_WHOLE = "ask_region_whole"
+#: 那一问的第二条答案：他要去圈一块。选这条就**这一轮什么都不存**（见 steps.clarify_scope）。
+GO_DRAW = "我先在画面上圈一块"
 #: 点选里的「就这样、不用管」两条：它们是一次合法表态，不是「用户没答」
 NO_REGION = "不区分区域（整个画面都管）"
 #: 问句那一屏给的唯一候选：点了就取消这一轮，什么都不存。
@@ -3304,6 +3321,7 @@ LABEL_I18N_DEFAULT = {
         # scenes 槽位 = 清单 + 其他），漏了它，英文会话里这一格会掉回中文。
         "其他": "Other",
         NO_REGION: "Ignore regions (cover the whole frame)",
+        GO_DRAW: "Draw an area on the picture first",
         # 时间那一问的两条候选：它们是硬编的示例选项，同样既给人看又是要回传的值，
         # 所以也进这张表 —— 漏了它们，英文会话里就会夹着两条中文选项（11-19 公网复验撞出来的）。
         "全天（每天24小时）": "All day (24 hours)",
@@ -3551,6 +3569,31 @@ def region_spoken_phrase(spoken: str, draft: dict) -> tuple[str, list[str]]:
     return best
 
 
+#: 客户嘴上**指着画面上某一处**说的那些写法。判据落在"指示词 + 处所词"这一组合上，
+#: 不是句中有「那」就算：「那个人出现就提醒」里那个「那」指的是人，问一句「按整张画面
+#: 算吗」就成了莫名其妙（与 :func:`_region_parts` 那把剥指示词的尺子同一族）。
+_REGION_POINTING_RE = re.compile(
+    "(?:这|那|该)(?:一)?(?:块|片|处|带|角|侧|边)|"
+    "(?:这|那|哪|什么)(?:个|处)?(?:地方|位置|区域|范围|空地|门口)|"
+    "(?:画面上|图上|镜头里)(?:那|这)?(?:一)?(?:块|片|处|区域)")
+#: 客户已经自己表过态的那几种说法：整张画面都行，就不必再问一遍
+_WHOLE_FRAME_WORDS = ("整个画面", "整张画面", "全部画面", "整幅画面", "画面全部",
+                      "不限区域", "不分区域", "所有区域", "哪里都行", "都可以", "整场")
+
+
+def region_pointing(text: str) -> bool:
+    """这句是不是在指画面上某一处（「那块空地上」「这个位置」「图上那片」）。
+
+    为什么要有这一把：模型会把没把握的位置**整格丢掉**（12-08 本机实测「那块空地上有人
+    出现就提醒我」回的 ``region=null``），于是"草稿里有没有区域"这件事看不出客户其实指了
+    一处 —— 判据挂在草稿上就永远不触发，那句「按整张画面都算吗」一次也没问过。
+    """
+    s = str(text or "")
+    if any(w in s for w in _WHOLE_FRAME_WORDS):
+        return False
+    return bool(_REGION_POINTING_RE.search(s))
+
+
 def region_known(spoken: str, draft: dict) -> bool:
     """说出来的这块，是不是清单里认得出的某一块（可以是好几块，用顿号/逗号/「和」分开）。
 
@@ -3627,7 +3670,23 @@ def ambiguity_kind(draft: dict, text: str = "") -> str:
     # 没提区域是合法选择（整个画面都管），只有「提了但对不上认得出的位置」才问 ——
     # 认得出 = 清单位置词，或客户自己圈的那几块（11-26 现场：说「步行通道」被问「哪块」）
     if region and not region_known(region, draft):
-        return ASK_REGION
+        # 圈过块 → 在他那几块里问「哪一块」；一块都没圈 → 没有可问的块，改问「按整张画面
+        # 都算可以吗」（12-08 他拍的）。以前这里念的是「认得出的位置有：商铺、门店、门口…」
+        # 那 13 个清单词，可这台设备连一块都没圈，念清单等于让他围着一份画不出来的名单打转。
+        if not drawn_region_names(draft):
+            if draft.get("region_whole_ok"):
+                # 他上一轮已经答过「整张画面都算」：这一格不再拦，但该问数量还得问 ——
+                # 在这里 return "" 会把后面几问一起跳过（12-08 自己写错过一次）
+                pass
+            else:
+                return ASK_REGION_WHOLE
+        else:
+            return ASK_REGION
+    # 模型把没把握的位置**整格丢了**（本机实测「那块空地上…」回 region=null）：那种句子
+    # 从草稿上看不出歧义，只能看原话 —— 客户在指某一处、而这台一块都没圈，同样问那一句。
+    if (not region and text and region_pointing(text)
+            and not drawn_region_names(draft) and not draft.get("region_whole_ok")):
+        return ASK_REGION_WHOLE
     # 一句说法同时挨上客户自己圈的两块（「通道」撞上「广场步行通道」和「货运通道」）：
     # 这不是认不出，是认得出好几个 —— 问一句「画面里这几块你指哪一块」，
     # 框本来就在图上标着名字，客户点一下就完事，比让他把全名说全讲道理
@@ -3721,6 +3780,9 @@ def ask_options(kind: str, draft: dict, text: str = "") -> list[str]:
         # 清单的位置词，否则一句 7 块、下面 21 个按钮，客户对不上号。
         # 没圈过块才摆清单里的位置词（那时它们才是认得出的地方）。
         return (boxes + [NO_REGION]) if boxes else (region_words(draft) + [NO_REGION])
+    if kind == ASK_REGION_WHOLE:
+        # 没圈过块，候选里就没有「块名」可摆：能点的只有两件事 —— 按整张画面算，或先去圈一块
+        return [NO_REGION, GO_DRAW]
     if kind == ASK_COUNT:
         return count_options(text, draft)
     if kind == ASK_REGION_MULTI:
@@ -3775,6 +3837,16 @@ def apply_choice(kind: str, answer: str, draft: dict) -> dict | None:
             # 用 region_words 而不是 place_words：候选项里已经排进了客户自己圈的那几块，
             # 判据还停在清单上，点那块名字就等于没点
             d["region"] = answer
+            return d
+    if kind == ASK_REGION_WHOLE:
+        if answer == NO_REGION:
+            # 他点了「整张画面都算」：这一格按全局算，并且**同一会话不再问第二遍**
+            # （记在草稿级内部键上：不进提示词、不进对客 config、不存进规则）
+            d["region"] = None
+            d["region_whole_ok"] = True
+            return d
+        if answer == GO_DRAW:
+            d["region_draw_first"] = True
             return d
     if kind == ASK_REGION_MULTI:
         # 撞选的那几块 = 这句原话挨上的块，也是模型替客户挑的那几块
@@ -4025,6 +4097,14 @@ STOP_PARTS: dict[str, dict[str, tuple[str, str]]] = {
                "先在画面上框出那一块，再说一句「在那块里有人就提醒」就行。"),
         "en": (" - what is still missing is which part of the frame",
                " Draw the area on the frame first, then say \"alert me when someone is in that area\"."),
+    },
+    ASK_REGION_WHOLE: {
+        # 这台设备一块都没圈：缺的不是「哪一块」，是一句表态——整张画面算不算
+        "zh": ("，还差的是「这条按整张画面都算，可以吗」",
+               "回「不区分区域」就按整张画面算；只想盯某一处，先在画面上圈一块再说一句。"),
+        "en": (" - what is still missing is whether this rule should cover the whole frame",
+               " Answer 'ignore regions' to cover the whole frame; to watch one spot only, "
+               "draw an area first and say it again."),
     },
     ASK_REGION_MULTI: {
         "zh": ("，还差的是「这几块里你指哪一块」",

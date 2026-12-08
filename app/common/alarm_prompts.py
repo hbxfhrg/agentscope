@@ -423,6 +423,15 @@ ASK_REGION_BLOCKS_EN = ("I could not tell which of the areas you drew this refer
                         "{places}. Tap that one, or answer 'ignore regions' "
                         "(cover the whole frame).")
 
+#: 这台设备一个框都没圈、而客户这句说的位置落不成范围时问的那一句（12-08 他拍的）。
+#: 不做「我方自动认一遍候选区域」：框是他界面上的东西，替他画一个「门口」，以后他说
+#: 「门口」就永远说不清指哪块。改成一句能点的话：按整张画面都算，可以吗？
+ASK_REGION_WHOLE = ("这台设备还没圈过画面范围，你说的这块落不成具体范围。"
+                    "这条按整张画面都算，可以吗？也可以先在画面上圈一块，圈好再说一句。")
+ASK_REGION_WHOLE_EN = ("This device has no drawn areas yet, so that spot cannot become a "
+                       "range. Should this rule cover the whole frame? You can also draw an "
+                       "area on the picture first, then say it again.")
+
 # ---------------------------------------------------------------------------
 # 二、段清单：一个结点有哪些框、各自填什么槽位
 # ---------------------------------------------------------------------------
@@ -505,6 +514,14 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
             _part("ask_region_blocks.en", "追问：圈过块但对不上是哪一块（英文）", _TEMPLATE, "system",
                   ASK_REGION_BLOCKS_EN, max_chars=500, placeholders=("places",),
                   hint="同一句问话的英文版。{places} 仍是块名原词 —— 候选值同时是回传值。"),
+            _part("ask_region_whole", "追问：这台设备没圈过范围", _TEMPLATE, "system",
+                  ASK_REGION_WHOLE, max_chars=500,
+                  hint="客户说的位置落不成范围、而**这台设备一块都没圈**时问的那一句：不替他"
+                       "自动认候选区域（框是他界面上的东西，画一个「门口」以后就说不清指哪块），"
+                       "改成问一句「按整张画面都算可以吗」。这一格没有槽位 —— 没有块名可念。"),
+            _part("ask_region_whole.en", "追问：这台设备没圈过范围（英文）", _TEMPLATE, "system",
+                  ASK_REGION_WHOLE_EN, max_chars=500,
+                  hint="同一句问话的英文版。"),
             _part("ask_region_multi", "追问：一句说法撞了好几块", _TEMPLATE, "system",
                   ASK_REGION_MULTI, max_chars=500, placeholders=("places",),
                   hint="客户圈了不止一块，而他这句话同时挨上了其中几块时问的那一句 —— "

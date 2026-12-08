@@ -36,6 +36,8 @@ from flows.alarm_config import steps as st           # noqa: E402
 
 EVENTS, REGION = ac.ASK_EVENTS, ac.ASK_REGION
 REGION_MULTI = ac.ASK_REGION_MULTI
+# 12-08：这台设备一块都没圈时不再是那句「认得出的位置有…」，改问「按整张画面算可以吗」
+REGION_WHOLE = ac.ASK_REGION_WHOLE
 
 
 def draft(**over) -> dict:
@@ -95,7 +97,7 @@ class KindTest(_Clean):
         """没提区域是合法选择（整个画面都管）；提了但对不上位置词才该问。"""
         self.assertEqual(ac.ambiguity_kind(draft(region=None)), "")
         self.assertEqual(ac.ambiguity_kind(draft(region="院子东侧")), "")
-        self.assertEqual(ac.ambiguity_kind(draft(region="那块地方")), REGION)
+        self.assertEqual(ac.ambiguity_kind(draft(region="那块地方")), REGION_WHOLE)
 
     def test_drawn_boxes_are_not_an_unmatched_region(self) -> None:
         """客户刚圈好的那几块，不该反过来变成一句「你说的是哪块」。
@@ -110,7 +112,7 @@ class KindTest(_Clean):
         # 「院子里」本来就在位置词表里，所以那句不算对不上；真正该问的是既不在表里、
         # 也不是已圈块名的那种说法
         self.assertEqual(ac.ambiguity_kind(draft(region="机动车道和那块空地", regions=boxes)), REGION)
-        self.assertEqual(ac.ambiguity_kind(draft(region="机动车道")), REGION, "没圈框时照旧追问")
+        self.assertEqual(ac.ambiguity_kind(draft(region="机动车道")), REGION_WHOLE, "没圈框时问的是「按整张画面算吗」")
 
     def test_the_drawn_blocks_are_part_of_the_ruler(self) -> None:
         """客户自己圈的块名，也算「画面里认得出的位置」。
@@ -131,7 +133,7 @@ class KindTest(_Clean):
     def test_nothing_is_recognised_out_of_thin_air(self) -> None:
         """没圈块时不凭空认；一个字都不挨着的说法照旧问；认得出就不算歧义。"""
         boxes = [{"name": "广场步行通道", "bbox": [0.01, 0.24, 0.35, 0.42]}]
-        self.assertEqual(ac.ambiguity_kind(draft(region="步行通道", regions=[])), REGION)
+        self.assertEqual(ac.ambiguity_kind(draft(region="步行通道", regions=[])), REGION_WHOLE)
         self.assertEqual(ac.ambiguity_kind(draft(region="那块空地", regions=boxes)), REGION)
         self.assertEqual(ac.ambiguity_kind(draft(region="通道", regions=boxes)), "",
                          "两个字的重合算同一条通道：宁可认下来，也别把客户刚画的东西说成不认识")
@@ -231,10 +233,30 @@ class KindTest(_Clean):
         # 问话摆的每一条都点得下去
         for o in opts:
             self.assertIsNotNone(ac.apply_choice(REGION, o, d), o)
-        # 没圈块时仍是原来那句（清单位置词就是认得出的地方，那时没有别的东西可指）
-        plain = draft(region="阳台", focus_events=["人员出现"])
-        self.assertIn("认得出的位置有", ac.ask_question(REGION, "cn", plain))
-        self.assertEqual(ac.ask_options(REGION, plain)[:2], ac.place_words()[:2])
+        # 没圈块时不再念那份画不出来的清单（12-08 他拍的）：改问「按整张画面都算可以吗」，
+        # 能点的只有两条 —— 可以（整张画面）/ 我先去圈一块
+        self.assertEqual(ac.ambiguity_kind(draft(region="阳台", focus_events=["人员出现"])),
+                         REGION_WHOLE)
+        whole = draft(region="阳台", focus_events=["人员出现"])
+        q2 = ac.ask_question(REGION_WHOLE, "cn", whole)
+        self.assertIn("整张画面都算", q2)
+        self.assertNotIn("认得出的位置有", q2, "这台连一块都没圈，念清单等于让他对着名单找")
+        opts2 = ac.ask_options(REGION_WHOLE, whole)
+        self.assertEqual(opts2, [ac.NO_REGION, ac.GO_DRAW], opts2)
+        for o in opts2:
+            self.assertIsNotNone(ac.apply_choice(REGION_WHOLE, o, whole), o)
+        # 点了「整张画面都算」：这一格落全局 + 记一次账，同一会话不再问第二遍
+        ok = ac.apply_choice(REGION_WHOLE, ac.NO_REGION, whole)
+        self.assertIsNone(ok["region"], ok)
+        self.assertTrue(ok["region_whole_ok"], ok)
+        self.assertEqual(ac.ambiguity_kind(ok), "", "答过一次还问第二遍就是绕人")
+        # 点了「我先去圈一块」：只记这一格，等 steps 那一层把这一轮空着退回去
+        draw = ac.apply_choice(REGION_WHOLE, ac.GO_DRAW, whole)
+        self.assertTrue(draw["region_draw_first"], draw)
+        self.assertFalse(draw.get("region_whole_ok"), draw)
+        # 英文屏这两条候选也得有显示名，否则选项里夹一条中文（11-19 公网复验撞过的）
+        self.assertNotIn("我先在画面上圈一块",
+                         ac.display_of(ac.GO_DRAW, "en"), ac.display_of(ac.GO_DRAW, "en"))
 
     def test_the_model_picks_the_block_and_code_validates_it(self) -> None:
         """挑块交给模型，代码只验「这块真存在吗」。
@@ -1011,6 +1033,91 @@ class ResetSentenceTest(_Clean):
         """「算了」是确认屏的驳回词（REJECT_WORDS），不能被当成清场——两颗按钮各管各的。"""
         self.assertTrue(ac.is_reject_word("算了"))
         self.assertIsNone(ac._zh_reset_clue("算了"))
+
+
+class RegionWholeScreenTest(_Clean):
+    """这台设备一块都没圈：问「按整张画面都算吗」，两条答案各走各的（12-08 他拍的）。
+
+    以前这句走的是「认得出的位置有：商铺、门店、门口…」那 13 个清单词 —— 可这台连一块都
+    没圈，念清单等于让他围着一份画不出来的名单打转；而"我方替他自动认候选区域"不做（框是
+    他界面上的东西，画一个「门口」以后就说不清指哪块）。
+    """
+
+    def _d(self, **over):
+        return draft(regions=[], **over)
+
+    def _asked(self):
+        ctx = {"understand": {"draft": self._d(region="那块空地")}}
+        with self.assertRaises(st.FlowSuspend) as box:
+            asyncio.run(st.clarify_scope(ctx))
+        return box.exception
+
+    def test_the_question_offers_two_answers_only(self) -> None:
+        q = self._asked()
+        self.assertIn("整张画面都算", q.reason)
+        self.assertEqual(q.options, [ac.NO_REGION, ac.GO_DRAW], q.options)
+
+    def test_whole_frame_answer_lands_and_is_not_asked_twice(self) -> None:
+        boom = mock.AsyncMock(side=AssertionError("点选不该打模型"))
+        d = self._d(region="那块空地")
+        ctx = {"understand": {"draft": d}, "clarify_scope": {"draft": d},
+               "__decision__": ac.NO_REGION}
+        with mock.patch.object(ac, "extract_intent", boom):
+            got = asyncio.run(st.clarify_scope(ctx))
+        self.assertEqual(boom.call_count, 0)
+        self.assertIsNone(got.data["draft"]["region"], got.data["draft"])
+        self.assertTrue(got.data["draft"]["region_whole_ok"], got.data["draft"])
+        # 下一句又说了一个对不上的说法：同一会话不再问第二遍（他刚表过态）
+        nxt = dict(got.data["draft"], region="那块空地")
+        self.assertEqual(ac.ambiguity_kind(nxt), "", nxt)
+
+    def test_draw_first_answer_saves_nothing(self) -> None:
+        """他要去圈一块：这一轮什么都不存 —— 存了就等于替他选了整张画面。"""
+        boom = mock.AsyncMock(side=AssertionError("这一轮不该打模型"))
+        d = self._d(region="那块空地")
+        ctx = {"understand": {"draft": d}, "clarify_scope": {"draft": d},
+               "__decision__": ac.GO_DRAW}
+        with mock.patch.object(ac, "extract_intent", boom):
+            with self.assertRaises(st.FlowSuspend) as box:
+                asyncio.run(st.clarify_scope(ctx))
+        self.assertEqual(boom.call_count, 0)
+        self.assertIn("圈一块", box.exception.reason)
+        self.assertNotIn("整张画面", box.exception.reason.replace("也没按整张画面算", ""),
+                         "退回去时别把「按整张画面算」说成已经定了")
+
+    def test_the_answered_whole_frame_does_not_swallow_the_count_question(self) -> None:
+        """答过「整张画面都算」之后，数量那一问照旧要问 —— 那一格不能把后面的拦掉。"""
+        d = self._d(region="那块空地", focus_events=["人群聚集"], region_whole_ok=True)
+        self.assertEqual(ac.ambiguity_kind(d, "门口人群聚集就通知我"), ac.ASK_COUNT, d)
+
+    def test_pointing_at_a_spot_survives_the_model_dropping_the_cell(self) -> None:
+        """模型把位置整格丢了（本机实测 region=null），判据得从**原话**里认出来。"""
+        self.assertTrue(ac.region_pointing("那块空地上有人出现就提醒我"))
+        self.assertTrue(ac.region_pointing("这个位置有人就来提醒"))
+        self.assertTrue(ac.region_pointing("画面上那片有人出现提醒我"))
+        # 不是句中有「那」就算：那个「那」指的是人，问「按整张画面算吗」是莫名其妙
+        self.assertFalse(ac.region_pointing("那个人出现就提醒我"))
+        self.assertFalse(ac.region_pointing("门口有人出现就提醒我"))
+        # 客户自己已经说了整张都行，就不必再问一遍
+        self.assertFalse(ac.region_pointing("整个画面都可以，有人就提醒"))
+        d = self._d(region=None)
+        self.assertEqual(ac.ambiguity_kind(d, "那块空地上有人出现就提醒我"),
+                         REGION_WHOLE, d)
+        # 圈过块的设备不走这一问（那时该问的是「你圈的这几块里是哪一块」）
+        boxes = [{"name": "广场步行通道", "bbox": [0.01, 0.24, 0.35, 0.42]}]
+        self.assertEqual(ac.ambiguity_kind(draft(region=None, regions=boxes),
+                                           "那块空地上有人出现就提醒我"), "")
+        # 答过一次之后，同一句不再问第二遍
+        self.assertEqual(ac.ambiguity_kind(dict(d, region_whole_ok=True),
+                                           "那块空地上有人出现就提醒我"), "", d)
+
+    def test_the_two_cells_stay_inside(self) -> None:
+        """这两格是程序自己的账：不进提示词、不进对客 config。"""
+        for key in ("region_whole_ok", "region_draw_first"):
+            self.assertIn(key, ac._PANEL_INTERNAL_KEYS, key)
+            self.assertIn(key, ac._PROMPT_HIDDEN_KEYS, key)
+        self.assertNotIn("region_whole_ok",
+                         ac.outward_config(self._d(region_whole_ok=True)))
 
 
 if __name__ == "__main__":

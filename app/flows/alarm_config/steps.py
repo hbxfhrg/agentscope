@@ -390,6 +390,14 @@ async def clarify_scope(ctx: dict) -> StepResult:
         draft = core.drop_vague_counts(draft, ctx["understand"].get("added") or [],
                                        str(ctx.get("text") or ""))
     picked = core.apply_choice(kind, answer, draft) if kind else None
+    if picked is not None and picked.get("region_draw_first"):
+        # 他在「按整张画面都算吗」那一问里选了「我先去圈一块」：这一轮**什么都不存**。
+        # 存了就等于替他选了整张画面 —— 那正是他不要的结果；挂回这一问，圈好再说一句即可。
+        lang = core.lang_of(ctx.get("lang"))
+        raise FlowSuspend(core.ui_text("region_draw_first", "cn"),
+                          options=[core.NO_QUESTION],
+                          display=(core.ui_text("region_draw_first", lang)
+                                   if core.wants_display(lang) else ""))
     if picked is not None:
         return StepResult.success({"draft": picked, "asked": kind, "via": "choice",
                                    "answer": answer, "note": "",

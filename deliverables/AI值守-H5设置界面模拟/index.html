@@ -537,7 +537,7 @@ const S = {
   valueSrc: "演示值域（代码默认）", live: false,
   device: "a", regions: JSON.parse(JSON.stringify(DEVICES.a.regions)),
   customSeq: 0, renaming: null, hist: [],
-  local: {img: "", name: ""}, aiNote: "", aiBusy: false,
+  local: {img: "", name: ""}, aiNote: "", aiBusy: false, imgSize: [],
   justHit: [], addRow: null,   // 刚被这句话点亮的块 / 从「新增一块」等出来的那次拉框
   scene: "未提及",
   ev: {}, evScope: {}, abstract: false, allDay: true, wins: [],
@@ -557,7 +557,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-07 R41";
+const BUILD = "2026-12-08 R42";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1090,6 +1090,13 @@ $("fileImg").addEventListener("change", async e => {
   fr.readAsDataURL(f);
 });
 /* 图取不回来 / 解码不了都得给原因：src 换了但画面上是空的，用户只会认为「又是默认图」 */
+$("shotImg").addEventListener("load", (e) => {
+  /* 这一屏本来就加载着那张图，尺寸是现成的事实：后端拿它推「第几格」的等分布局
+     （640×720=双目上下、640×1080=三目上中下），宏视就不必额外传 frame_layout。
+     推不出唯一布局时后端自己回"没有格可说"，这里不猜。 */
+  const im = e.target;
+  S.imgSize = (im.naturalWidth && im.naturalHeight) ? [im.naturalWidth, im.naturalHeight] : [];
+});
 $("shotImg").addEventListener("error", () => {
   if (S.device !== "local") return;
   if (S.local.uploaded && S.local.bytes) {
@@ -1775,6 +1782,7 @@ function currentForTurn(onlyChosen) {
   const cur = Object.assign(JSON.parse(JSON.stringify(S.nlCfg)), changed);
   cur.regions = tab.regions;
   cur.region = tab.region;
+  if (S.imgSize && S.imgSize.length === 2) cur.image_size = S.imgSize.slice();
   return cur;
 }
 async function sendLive(text, cfgHint, action, onlyChosen) {

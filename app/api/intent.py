@@ -52,6 +52,12 @@ class CurrentConfig(AlarmConfig):
 
     scene: Optional[str] = Field(default=None, max_length=16,
                                  description="界面上选中的使用场景；不在场景清单里的值按没给处理")
+    # 这一格只有配置这一路用得上：客户说「第3格」时，我方要知道这张拼接图是几乘几。
+    # 让界面带尺寸而不是让宏视传 frame_layout（12-08 他拍 (a)）：界面本来就加载着那张图。
+    image_size: Optional[list[int]] = Field(
+        default=None, max_length=2,
+        description="界面上那张抓图的像素尺寸 ``[宽, 高]``；用来把「第3格」这种说法换算成"
+                    "整图上的那一路。推不出等分布局（单画面、非整除）时这一格等于没给")
 from common import task_db, task_repo
 from common.flow_runner import FlowTimeout, run_flow
 
@@ -202,6 +208,13 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         for sink, code in ((parts, "cn"), (parts_disp, lang)):
             sink.append(core.ui_text("time_overflow", code,
                                      max=core.TIME_RANGE_MAX, extra=extra))
+    # 那一格是我方按布局算的，不是客户圈的：不说清，他会以为屏上那个框是他画的
+    bound = int((draft or {}).get("panel_bound") or 0)
+    layout = list((draft or {}).get("panel_layout") or [])
+    if bound and len(layout) == 2:
+        for sink, code in ((parts, "cn"), (parts_disp, lang)):
+            sink.append(core.ui_text("panel_bound_note", code, index=bound,
+                                     rows=layout[0], cols=layout[1]))
     if dups:
         parts.append(core.dup_block_note(dups, "cn"))
         parts_disp.append(core.dup_block_note(dups, lang))
@@ -523,6 +536,8 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             "mute_abstract": bool(cur.get("mute_abstract")),
             "time_range": cur.get("time_range"),
             "time_ranges": cur.get("time_ranges") or [],
+            # 尺寸与布局只用来算格，不进对客 config、不进提示词（见 alarm_core.bind_panel）
+            "image_size": cur.get("image_size") or [],
             "region": cur.get("region"),
             "regions": cur.get("regions") or [],
         })

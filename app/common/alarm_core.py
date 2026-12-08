@@ -633,6 +633,15 @@ UI_TEXTS = {
         "en": " ({names} was removed from the events to watch - you asked not to monitor it, "
               "and it stays in the ignore list.)",
     },
+    # 「第N格」是我方按拼接布局算出来的，不是客户圈的 —— 不说清这一条，客户会以为
+    # 屏上那个框是他自己画的那一块，也会以为它一直在那儿
+    "panel_bound_note": {
+        "zh": "（「第{index}格」是按这张图 {rows}×{cols} 的拼接布局算出来的那一路画面，"
+              "不是你圈的框；换机型或改布局时这一格会重算。）",
+        "en": (" (\"Panel {index}\" is one view of this camera's {rows}x{cols} stitched "
+               "layout, computed by us - not a box you drew; it is recomputed if the "
+               "layout changes.)"),
+    },
     # 一句里说了四段以上时间：前三段存下了，剩下的**没存**，不说等于替客户丢了需求
     "time_overflow": {
         "zh": "（这句里的时间段超过 {max} 段，只按前 {max} 段配；剩下那 {extra} 段请另配一条规则。）",
@@ -1421,9 +1430,7 @@ def _prompt_draft(draft: dict) -> dict:
     ``approximate`` 同样剔掉（12-07 加的那格）：它是**我方的留痕**，不是需求的一部分 ——
     给模型看只会多一段它要照抄的清单，还会让正文随转写次数漂字节。
     """
-    return {k: v for k, v in draft.items()
-            if k not in ("regions", "approximate", "time_said", "conflict_dropped",
-                        "time_overflow")}
+    return {k: v for k, v in draft.items() if k not in _PROMPT_HIDDEN_KEYS}
 
 
 #: 标签这一格的两份填法。``LABEL_SHAPE_ZH`` 与 ``DETAIL_SHAPE_ZH`` 必须逐字节等于加槽位之前
@@ -1537,6 +1544,17 @@ def _perceive_system(lang: str = "") -> str:
             "和 JSON 结构一律保持上面中文清单与 Schema 的原样。")
 
 
+#: 「第N格」这一层的内部记账与入参事实：提示词、对客 config、存进规则三处都不给
+#: （同一份名单在这一模块里被剥三次，早晚会漏一处 —— 漏一次就是宏视看见我方内部键名）。
+#: ``regions`` 与 ``approximate`` **不在这里**：它们是对客字段（客户圈的框要原样带回去、
+#: 转写留痕按「没有就不给」出），只有提示词那一头不给。
+_PANEL_INTERNAL_KEYS = ("time_said", "conflict_dropped",
+                        "time_overflow", "image_size", "frame_layout",
+                        "panel_derived", "panel_bound", "panel_layout")
+#: 进提示词的那一份还要多剥两格：几何坐标模型读不懂，转写留痕不是需求的一部分
+_PROMPT_HIDDEN_KEYS = _PANEL_INTERNAL_KEYS + ("regions", "approximate")
+
+
 def draft_default() -> dict:
     # regions 是 11-26 补的一格：客户在界面上圈的那几块几何范围。以前配置这一路只有
     # region 那句文字，圈框这件事在接口上无处安放 —— 于是「先圈范围再说一句」在 demo 里
@@ -1562,7 +1580,13 @@ def draft_default() -> dict:
             # （判要不要追问时段用，判据见 :func:`norm_window` / :func:`all_day_said`）
             "time_said": False,
             # 一句里超出三段的那几段没存下来（确认屏要说破），也是内部记账
-            "time_overflow": 0}
+            "time_overflow": 0,
+            # 「第N格」这一层：image_size/frame_layout 是入参带进来的事实，
+            # panel_derived 记着我方算过哪一块（下一句没点格号就撤掉），
+            # panel_bound/panel_layout 只用来在确认屏说清这一格是怎么来的。
+            # 这几格都不进对客 config、不进提示词、不跟着存进规则。
+            "image_size": [], "frame_layout": None,
+            "panel_derived": "", "panel_bound": 0, "panel_layout": []}
 
 
 def norm_tr(tr) -> dict | None:
@@ -2284,8 +2308,7 @@ def outward_config(draft: dict | None) -> Any:
     # 「时段这一格是不是客户说过的」与「哪几条从关注里摘掉了」是我方内部的记账
     # （判要不要追问那一句、以及在确认屏说清这一跳用），不是契约字段：
     # 宏视读 config 时不该看见它们（与 regions/approximate 同一取舍）
-    return {k: v for k, v in out.items()
-            if k not in ("time_said", "conflict_dropped", "time_overflow")}
+    return {k: v for k, v in out.items() if k not in _PANEL_INTERNAL_KEYS}
 
 
 async def extract_intent(message: str, draft=None, pending=None, *,
@@ -2446,6 +2469,12 @@ def merge_draft(draft: dict, ext: dict) -> dict:
                                       replace=scope_replace)
     if ext.get("mute_abstract"):
         draft["mute_abstract"] = True
+    # 这张图是几乘几、布局怎么数：这两格是**入参带进来的事实**，不是需求的一部分，
+    # 但合并时得跟着走 —— 不抄过来，「第N格」这一层在第二轮就不知道自己算过哪一块，
+    # 撤不掉上一轮那块临时区域
+    for key in ("image_size", "frame_layout", "panel_derived"):
+        if ext.get(key):
+            draft[key] = ext[key]
     # 时段这一格从 12-07 起只有一份状态：``time_ranges``（最多 3 段，按客户说的顺序）。
     # 模型两个字段都给（老字段 ``time_range`` 就是第一段），这里以 ``time_ranges`` 为准、
     # 只给了老字段时折进来 —— 两处都存迟早出现「这里一段、那里另一段」。
@@ -4785,6 +4814,111 @@ def frame_index_said(text) -> int | None:
         return None
     n = _cn_num(m.group(1))
     return n if n and 1 <= n <= PANEL_MAX else None
+
+
+def panel_block_name(index: int) -> str:
+    """算出来的那一格在 ``regions`` 里的块名 —— 客户听得懂的说法，也是回传比对的键。"""
+    return f"第{index}格"
+
+
+def _drop_panel_block(draft: dict, name: str, rect: list | None = None) -> dict:
+    """撤掉我方算出来的那一格：块本身 + 规则里对它的引用一起撤。
+
+    撤的判据是**签名**而不是记账：块名是「第N格」这种形状、且矩形等于按当前布局算出来的那一个。
+    记账（``panel_derived``）在这一层靠不住 —— 界面每轮都把上一轮的回包原样放进 ``current``
+    送回来，那块临时区域会跟着一起回来，只看记账就会撤不掉，客户清单里从此多一块他没画过的框。
+    矩形不等的一律当客户自己圈的，不碰。
+    """
+    def is_ours(r: dict) -> bool:
+        if str(r.get("name") or "").strip() != name:
+            return False
+        return rect is not None and [round(float(v), 4) for v in (r.get("bbox") or [])] == rect
+
+    regions = [r for r in (draft.get("regions") or []) if not is_ours(r)]
+    out = dict(draft, regions=regions)
+    for key in ("focus_events", "mute_events"):
+        fixed = []
+        for item in draft.get(key) or []:
+            if isinstance(item, dict):
+                regs = [x for x in (item.get("regions") or []) if x != name]
+                item = dict(item, regions=regs) if regs else item.get("label")
+            fixed.append(item)
+        out[key] = fixed
+    out["panel_derived"] = ""
+    return out
+
+
+def _rebind_rule(item: Any, block: str) -> Any:
+    """把一条规则绑到那一格：字符串写法换成 ``{label, regions}`` 对象写法。"""
+    label = str(item.get("label") if isinstance(item, dict) else item or "").strip()
+    if not label:
+        return item
+    regs = list((item or {}).get("regions") or []) if isinstance(item, dict) else []
+    if block not in regs:
+        regs.append(block)
+    return {"label": label, "regions": regs}
+
+
+def _drop_derived_blocks(draft: dict, layout, keep: str = "") -> dict:
+    """把这张布局下**所有我方算出来的格块**撤干净（可以留一格不动）。
+
+    布局一变（换机型、2×1 变 2×2）旧格号算出来的矩形就不是原来那个了，
+    留着就是拿一个飘掉的框判客户的规则在不在那一路。
+    """
+    rows, cols = layout
+    for i in range(1, rows * cols + 1):
+        name = panel_block_name(i)
+        if name == keep:
+            continue
+        rect = panel_rect(rows, cols, i)
+        if any(str(r.get("name") or "").strip() == name for r in (draft.get("regions") or [])):
+            draft = _drop_panel_block(draft, name, rect)
+    return draft
+
+
+def bind_panel(draft: dict, text: str, fresh_labels: list | None = None) -> dict:
+    """客户这句点了「第N格」→ 把那一格算成一块检测区域，并把**这句带来的**规则绑上去。
+
+    格 = 几幅整图里的第几幅（12-08 与客户对定），不是拼接图上的一块几何区域；所以这块是
+    **按布局算出来的临时块**，不是客户圈的。三条护栏（这条链路今天已经出过三次"静默丢东西"）：
+
+    - 只绑这句带来的那几条规则，客户原有的绑定一个字不动；
+    - 这句没再点格号（或换了机型/布局）就把上一轮算出来的那一块连同它的引用一起撤掉，
+      不留一个飘在 ``regions`` 里的临时块；
+    - 客户自己圈过一块也叫「第N格」时，**以他圈的为准**，不拿算出来的矩形覆盖，
+      也不把它当临时块撤走。
+
+    布局推不出（单画面、非整除、超四格）时什么都不做：那句「这一层还没接上」照旧发得出去。
+    """
+    layout = panel_layout_of({"frame_layout": draft.get("frame_layout")},
+                             draft.get("image_size"))
+    if not layout:
+        return draft
+    index = frame_index_said(text)
+    name = panel_block_name(index) if index else ""
+    if not index:
+        # 这句没点格号：上一轮算出来的那几块按签名撤掉，不留在客户的区域清单里
+        return _drop_derived_blocks(draft, layout)
+    draft = _drop_derived_blocks(draft, layout, keep=name)
+    rect = panel_rect(layout[0], layout[1], index)
+    if not rect:
+        return draft
+    # 客户自己圈过一块也叫这个名字：以他圈的为准，不覆盖、也不当临时块撤走
+    if not any(str(r.get("name") or "").strip() == name
+               for r in (draft.get("regions") or [])):
+        draft = dict(draft, regions=list(draft.get("regions") or [])
+                     + [{"name": name, "bbox": rect}], panel_derived=name)
+    want = {norm_label(x) for x in (fresh_labels or [])}
+    if want:
+        # 只绑关注那几条：**勿扰只到标签级**（11-23 定的口径），客户说「第2格有人出现就提醒」
+        # 不是把勿扰也收到那一格里 —— 上一版这里把 focus 和 mute 一起绑了，测线照出来的
+        for key in ("focus_events",):
+            draft = dict(draft, **{key: [_rebind_rule(i, name)
+                                         if norm_label(i.get("label") if isinstance(i, dict)
+                                                 else i) in want else i
+                                         for i in (draft.get(key) or [])]})
+    draft = dict(draft, panel_bound=index, panel_layout=list(layout))
+    return draft
 
 
 async def suggest_regions(image_src: str, *,

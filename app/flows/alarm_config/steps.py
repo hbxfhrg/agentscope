@@ -298,6 +298,9 @@ async def understand(ctx: dict) -> StepResult:
                                    data={**billed(usage), "alternatives": block})
         draft = guided
         guided_from = (draft.get("approximate") or [""])[0]
+    # 「第N格」这一层：这句点了格号且布局推得出来时，把那一格算成一块临时检测区域，
+    # 只绑**这句带来的**那几条规则（三条护栏与撤块时机见 core.bind_panel）
+    draft = core.bind_panel(draft, text, core.labels_added(base_labels, draft))
     return StepResult.success({"draft": draft, "summary": ext.get("summary", ""),
                                # 这一句新带进来的那几个写法：回答数量那一问时要摘的就是它们
                                # （模型洗干净标签之后，光看写法认不出"这句没给准数"，判据见
@@ -581,10 +584,10 @@ async def confirm_save(ctx: dict) -> StepResult:
                                                core.lang_of(ctx.get("lang")))
                           if core.wants_display(core.lang_of(ctx.get("lang"))) else "")
     c = ctx["clarify_time"]
-    # ``time_said`` / ``conflict_dropped`` 是我方记账（判要不要追问、说清刚摘掉哪几条），
-    # 不跟着存进配置：存下去就有了「库里的一格」和「对客没有的一格」两套说法，早晚漂
+    # 内部记账（时段说没说、摘了哪几条、格号算出的那一块…）不跟着存进配置：
+    # 存下去就有了「库里的一格」和「对客没有的一格」两套说法，早晚漂
     saved = {k: v for k, v in c["draft"].items()
-             if k not in ("time_said", "conflict_dropped", "time_overflow")}
+             if k not in core._PANEL_INTERNAL_KEYS}
     return StepResult.success({"config": saved,
                                # 存的是中文底稿（这一屏读的那一版由出口按 config 现算）
                                "confirm_text": core.confirm_text(c["draft"], "cn"),

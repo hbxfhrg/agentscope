@@ -15,8 +15,8 @@
 from typing import Any
 from uuid import uuid4
 
-from common import (flow_store, outward, result_refs, runtime, step_view, task_db,
-                    task_repo)
+from common import (error_codes, flow_store, outward, result_refs, runtime, step_view,
+                    task_db, task_repo)
 from flows import get_flow
 
 
@@ -117,7 +117,12 @@ async def _to_ctx_dict(row: Any, key: str) -> dict:
     # 大正文在主表里只是引用，老调用方读的是 ctx["步骤名"]["字段"]，这里换回全文
     result = await result_refs.expand(row.result or {}, row.task_id)
     out: dict[str, Any] = dict(result.get("steps") or {})
-    if not out and row.status in (task_db.AWAITING, task_db.FAILED):
+    # 「这句做不到」现在记 succeeded（status 只说跑没跑成，业务结论由 code 说，见
+    # ``error_codes.BUSINESS_CODES``），可它照样没有 ``result`` 正文 —— 那格只有
+    # ``finish_succeeded`` 才写。所以这一刀判据不能停在 status 上，要跟着码走，
+    # 否则同步接口读到的 ctx 是空的，11-30 那 1~3 个可点的近似说法就又没了。
+    business = error_codes.is_business_conclusion(row.error)
+    if not out and (row.status in (task_db.AWAITING, task_db.FAILED) or business):
         # 主表那格 ``result`` 只有 ``finish_succeeded`` 才写 —— 挂起和失败两种终态都只有
         # 步骤表里有正文。不补这一刀，``/api/ai/intent`` 在 clarify / pending_confirm 两态
         # 读到的就是空 ctx（回给调用方永远是「一份空配置 + 你希望设置为：全天」），而失败
@@ -150,6 +155,10 @@ async def _to_ctx_dict(row: Any, key: str) -> dict:
             out["_suspend_reason"] = ""
             out["_suspend_reason_display"] = ""
             out["_suspend_options"] = None
-    elif row.status == task_db.FAILED:
+    elif row.status == task_db.FAILED or (
+            row.status == task_db.SUCCEEDED and business):
+        # 业务结论（做不到 / 没听清）落的是 succeeded，但调用方要的那一格是「这句为什么没设上」
+        # 加可点替代 —— 那条路一直是 FlowFailed 分支。这里按码判，不按 status 判：
+        # status 说跑没跑成，code 说业务答不答应，两格各管一件事（12-08 定案）。
         raise FlowFailed(row.error or "流程执行失败", out["_usage"], out)
     return out

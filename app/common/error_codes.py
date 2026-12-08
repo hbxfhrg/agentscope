@@ -132,6 +132,26 @@ RETRY_MAY_HELP: frozenset[str] = frozenset({
     RATE_LIMITED,
 })
 
+#: 业务结论：执行跑完了、模型也答对了，只是这件事我方做不到 / 还没听清。
+#: 判据只在这一格（与 :data:`RETRY_MAY_HELP` 同一处说话，别在第二个地方再列一遍）。
+#:
+#: **为什么写成显式列举而不是「非瞬时即业务」**：``FIELD_MISSING`` 是调用方入参错了、
+#: ``RESULT_INVALID`` 是我方结果不合约定、``AI_PARSE_FAILED`` 是模型答得不像话 ——
+#: 那三类都是"这次没跑成"，对外要说 failed。只有"做不到 / 没听清"这两类是跑成了但有结论。
+#: 新加的码默认落回 failed，谁确认过它属于业务结论再进这一格，反过来默认会让更多行被
+#: 记成成功而没人复核。
+BUSINESS_CODES: frozenset[str] = frozenset({NOT_SUPPORTED, NEED_MORE_INFO})
+
+
+def is_business_conclusion(text: str | None) -> bool:
+    """这句失败原因是不是业务结论（从 ``CODE: 原因`` 里取码判，取不出码就算失败）。
+
+    库里那一列存的是引擎包装过的整句（``步骤[understand]重试 1 次仍失败: NOT_SUPPORTED: …``），
+    :func:`split` 本来就能从中间取到码，这里不另写一套解析。
+    """
+    code, _detail = split(text)
+    return code in BUSINESS_CODES
+
 
 #: 网关回「这个账号没钱了 / 额度用尽」的原文特征（百炼 ``Arrearage``、
 #: ``Throttling.AllocationQuota``、OpenAI 兼容模式的 ``insufficient_quota`` 都在这儿）。

@@ -595,8 +595,14 @@ async def finish_failed(task_id: str, node_id: str, error: str, *,
                 next_retry_at=_plus(now, retry_delay(row.attempt)),
             )
         else:
+            # 「这句做不到」不是这次跑坏了：模型答完了、流程走完了，只是业务上没答应。
+            # 这种行记 failed 有两处会咬人 —— 回调体里 ``status`` 和 ``code`` 是同时发的，
+            # 接收方按 status 兜底就会去重推一条我们自己在 FALLBACK_HINT 里写着「不重推」的
+            # 结果；另外看板和验收稿的失败率会被这类正常答复灌满（12-08 台上量的：两天 4224 轮
+            # 里 582 记 failed，全是业务结论）。所以 status 只说跑没跑成，业务结论由 code 说。
+            terminal = (SUCCEEDED if ec.is_business_conclusion(error) else FAILED)
             values.update(
-                status=FAILED,
+                status=terminal,
                 finished_at=now,
                 callback_status=CALLBACK_PENDING if row.callback_url else CALLBACK_SKIPPED,
                 callback_next_at=now,
@@ -607,7 +613,7 @@ async def finish_failed(task_id: str, node_id: str, error: str, *,
             .values(**values)
         )
         await s.commit()
-        return PENDING if can_retry else FAILED
+        return PENDING if can_retry else values["status"]
 
 
 async def _finish(

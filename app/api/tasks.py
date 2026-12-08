@@ -273,13 +273,32 @@ async def _pending_view(row) -> dict:
         out["question_display"] = str(data.get("reason_display") or "")
         out["options"] = list(data.get("options") or [])
         break
+    draft: dict = {}
     for step in ("clarify_time", "clarify_scope", "understand"):
         raw = await task_repo.step_full(row.task_id, step)
         data = step_view.unwrap(raw) if raw is not None else None
-        draft = data.get("draft") if isinstance(data, dict) else None
-        if isinstance(draft, dict) and draft:
+        candidate = data.get("draft") if isinstance(data, dict) else None
+        if isinstance(candidate, dict) and candidate:
+            draft = candidate
             out["config"] = core.outward_config(draft)
             break
+    # note 与出路那两条：走**出口同一份函数**现算，不在这里另写一遍措辞。
+    # 不补这两样，「超时后自动接回那一屏」就比正常回包少东西 —— 客户看到的是同一个问题，
+    # 却有一屏不给解释、不给可换的说法（12-08 客户照出来的正是这个缺口）。
+    from common import flow_runner
+    from . import intent as intent_api
+
+    inp = row.input or {}
+    lang = core.lang_of(str(inp.get("lang") or ""))
+    result = await flow_runner.suspended_steps(row.task_id)
+    packed = intent_api._note(result, lang, [], draft, str(inp.get("text") or ""))
+    if packed.get("note"):
+        out["note"] = packed["note"]
+    if packed.get("note_display"):
+        out["note_display"] = packed["note_display"]
+    ga = intent_api._guided_alternatives(result, lang)
+    if ga:
+        out["alternatives"] = ga
     return out
 
 

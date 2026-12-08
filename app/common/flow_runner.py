@@ -95,6 +95,16 @@ async def run_flow(
     return await _to_ctx_dict(finished, key)
 
 
+async def suspended_steps(task_id: str) -> dict[str, Any]:
+    """挂起中任务的 ``{步骤名: 输出}``（公开入口）。
+
+    业务口取回「等人」那一屏时要按同一份函数现算 ``note`` 与出路那几条
+    （见 :func:`api.intent._note` / :func:`api.intent._guided_alternatives`）——
+    那些函数吃的就是这个 ctx 形状，不该为了拿它去复制一遍拼装逻辑。
+    """
+    return await _suspended_steps(task_id)
+
+
 async def _suspended_steps(task_id: str) -> dict[str, Any]:
     """挂起中的任务：把步骤表拼回 ctx 形状（``步骤名 -> 输出``），与终态读法一致。"""
     data = await flow_store.get_store().snapshot(task_id)

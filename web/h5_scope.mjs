@@ -162,7 +162,19 @@ check("note 在构造气泡时给了、渲染两版任一非空都画", () => {
     "渲染只判 m.note：外语那一屏只回 note_display 时同样画不出来");
 });
 
-// —— ⑪ 生效日那一行 ——
+// —— ⑪ 超时接回那一屏：内容与正常回包同源 ——
+check("接回那一屏也带 note 与出路那排", () => {
+  const poll = js.match(/async function pollTask\(i\)[\s\S]*?\n    \}/);
+  assert.ok(poll, "找不到 pollTask：超时接回那条路没了");
+  // 12-08 客户照出来的缺口：慢的那一次接回来只有问句和候选，
+  // 「这句我按 X 设的」与「换成这些说法试试」两样都不见 —— 同一个问题两屏不一样。
+  assert.match(poll[0], /note:\s*p\.note \|\| null/,
+    "接回那一屏没带 note：慢轮次少一句解释");
+  assert.match(poll[0], /alternatives:\s*p\.alternatives \|\| null/,
+    "接回那一屏没带出路那排：慢轮次少一排可换的说法");
+});
+
+// —— ⑫ 生效日那一行 ——
 check("生效日这一行有渲染、有点击处理、也真进了 draft()", () => {
   assert.match(js, /function renderDays\(\)/, "renderDays 不见了：那一排 chip 没人画");
   assert.match(js, /\$\("dayChips"\)\.addEventListener\("click"/,

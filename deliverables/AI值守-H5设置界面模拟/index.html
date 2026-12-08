@@ -557,7 +557,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-08 R44";
+const BUILD = "2026-12-08 R45";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1893,6 +1893,10 @@ async function pollTask(i) {
       Object.assign(m, {
         status: p.step === "confirm_save" ? "pending_confirm" : "clarify",
         reply: p.question, reply_display: p.question_display || null,
+        /* 接回来那一屏与正常回包同一份内容：note 与出路那排都要带上，
+           否则"慢的那一次"客户就少了一句解释、少了一排可换的说法 */
+        note: p.note || null, note_display: p.note_display || null,
+        alternatives: p.alternatives || null,
         clarify: {question: p.question, question_display: p.question_display || "",
                   options: p.options || [], options_display: []},
         config: p.config || m.config, task_id: null});

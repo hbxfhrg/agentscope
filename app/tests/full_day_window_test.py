@@ -166,6 +166,27 @@ class PendingScreenTest(_AlarmBase):
         self.assertEqual((p.get("config") or {}).get("focus_events"),
                          (d.get("config") or {}).get("focus_events"))
 
+    async def test_the_recovered_screen_carries_note_and_way_out(self) -> None:
+        """接回来的那一屏不能比正常回包少东西：note 与出路那排都得在 ``pending`` 里。
+
+        12-08 客户照出来的缺口：慢轮次靠任务号取回那一屏时，只有问句和候选，
+        「这句我按 X 设的」和「换成这些说法试试」两样都不见了 —— 同一个问题两屏不一样，
+        客户只会认为慢的那一次没听懂。
+        """
+        self.script_chat(_intent_json(supported=False, focus_events=["羊躺卧不动"],
+                                      mute_events=[], nearest=["羊只出现"],
+                                      gap="躺卧不动属于姿态推断"))
+        d = await self._intent("羊躺着不动提醒我", "sess-pend-3")
+        self.assertIn(d.get("status"), ("clarify", "pending_confirm"), d)
+        row = await self._intent_task(d["task_id"])
+        p = row.get("pending") or {}
+        self.assertIn("这句我按", str(p.get("note") or ""),
+                      f"接回那一屏没有留痕那句：{list(p)}")
+        self.assertEqual((p.get("alternatives") or {}).get("options"), ["羊只出现"], p)
+        # 同源：出路那几条必须逐字出现在那句 note 里（两处各写一份就红）
+        for word in (p.get("alternatives") or {}).get("options") or []:
+            self.assertIn(word, str(p.get("note")), f"选项与 note 不是同一份：{word}")
+
     async def test_a_finished_task_does_not_carry_one(self) -> None:
         """谈完了就没有这一格：别在别人的状态上多挂一个空对象。"""
         self.script_chat(_intent_json(focus_events=["人员出现"],

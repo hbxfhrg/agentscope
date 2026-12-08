@@ -134,8 +134,10 @@ class WindowsApiTest(_AlarmBase):
             "message": "早上7点到9点、中午12点到14点、晚上8点到10点、凌晨0点到2点有人出现提醒我",
             "wait_secs": 60, "session_id": "sess-win-4"}))
         self.assertEqual(len((d.get("config") or {}).get("time_ranges") or []), 3, d)
-        self.assertIn("另配一条规则", str(d.get("note") or ""),
+        self.assertIn("再说一句", str(d.get("note") or ""),
                       f"第四段丢了却没说：{d.get('note')}")
+        self.assertIn("晚上8点到10点", str(d.get("note") or ""),
+                      "要说破就得给一句照着说的写法，只说「请另配一条规则」是方向不是动作")
 
 
 class TooManyRangesTest(unittest.TestCase):

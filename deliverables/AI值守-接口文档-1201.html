@@ -1086,6 +1086,7 @@ cy := (b[1]+b[3]) / 2 * float64(r.ImageHeight)  // 画框直接用 pixel_bbox，
   <li>你们从回调里拿 <code>result.event_id</code> 对回自己那条告警。<b>回调没收到时先用 §6.1 那个口按 <code>event_id</code> 补查</b>，别靠重推同一 <code>event_id</code> 拿结果（同值只会回第一次那条，取不到新结果，§4.1）。</li>
   <li><code>usage</code> 这一格是记账用的真账：失败也带（回灌重试烧掉的 token 记进去）。<code>result</code> 为 <code>null</code> 时别去读 <code>result.*</code>，按 <code>code</code> 走。</li>
   <li>三种终态都回调。<b>投递失败不回滚任务状态</b>：任务行仍是 <code>succeeded</code>，只是回调没送到——所以<b>你们的 2xx 应答只代表「收到了」</b>；这种情况用 §6.1 那个口按 <code>event_id</code> 补查即可拿到同一份结果。</li>
+  <li><b><code>status</code> 与 <code>code</code> 各说一件事，请按 <code>code</code> 分支</b>：<code>status</code> 只说这一次执行跑没跑成（<code>succeeded</code> / <code>failed</code> / <code>canceled</code>），<code>code</code> 才说业务上答不答应。接口一里「这句做不到」（<code>NOT_SUPPORTED</code>）和「还没听清」（<code>NEED_MORE_INFO</code>）<b>算跑成了</b>：模型答完了、流程走完了，只是这件事我方给不出规则，所以这两类 <code>status=succeeded</code> + 对应 <code>code</code>，<code>error</code> 带那句中文原因（含替代建议，可直接显示给用户）。<code>failed</code> 只留给真出问题的那几类（模型打不通、超时、图取不到、结果不合约定）和你们入参错了（<code>FIELD_MISSING</code>）。注意别和 §8 的「重投建议」混读：那张表里写「不重推」的码不止业务结论（<code>FIELD_MISSING</code>、<code>RESULT_INVALID</code> 也不重推），<b>但只有 <code>NOT_SUPPORTED</code> / <code>NEED_MORE_INFO</code> 这两类业务结论落 <code>succeeded</code></b>，其余不重推的码照样是 <code>failed</code> —— 它们说的是"这次没跑成"或"请求不对"，不是"跑成了但做不到"。</li>
   <li>回调里<b>不含图片正文、不含我们内部步骤名与请求号</b>。</li>
 </ul>
 <h3>7.3 请求头与验签</h3>

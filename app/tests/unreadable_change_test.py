@@ -27,11 +27,18 @@ CHANGE = ["货架上的物品被动了告诉我", "东西被人拿走提醒我",
           "增氧机停了告诉我", "钱箱被打开提醒我"]
 SUBJECTIVE = ["员工在偷懒", "有人在摸鱼", "电梯困人了提醒我", "老人在家没人陪",
               "有人偷摘果实通知我", "有人在偷东西", "这个人看起来很可疑",
-              "帮我判断这个人是不是小偷"]
+              "帮我判断这个人是不是小偷",
+              # 12-08 他定的原则移进来的：能落库的必须能实现。「结账」要判的是这笔钱付了没有，
+              # 画面里没有这个事实 —— 12-07 那次把它放在 PASS 那组是按「姿态可判」算的，
+              # 现在按这条原则翻掉（同批进来的还有买单/付款/扫码那一族，见下面 ruler 的注释）。
+              "有人在结账", "有人来买单就提醒我"]
 # 必须放过的：标准事件与直接看得见的动作
 PASS = ["车辆离开告诉我", "人员离开提醒我", "有人离开画面告诉我", "包裹出现就提醒",
         "宠物出现不要提醒", "有人进店提醒我", "有人翻墙进院子了", "早上6点到8点有人出现提醒",
-        "有人在结账", "门口有人出现提醒我"]
+        "门口有人出现提醒我",
+        # 姿态与外观推断：单帧看得见，宏视 v3.1 改判成「能识别，受精度/条件影响」——
+        # 这些是能实现的，照旧入库，只是要挂那句精度提示
+        "有人摔倒在走道", "有人在吸烟", "钱箱开着提醒我", "有人拿着包裹出门"]
 
 
 class ChangeRulerTest(unittest.TestCase):
@@ -144,6 +151,56 @@ class ChangeExitTest(unittest.TestCase):
                   "钱箱开启告诉我", "后备箱打开报警", "牛走出围栏"):
             with self.subTest(text=t):
                 self.assertEqual(core.unreadable_change(t), ("", ""), t)
+
+
+    def test_pay_family_now_lands_on_the_rule_not_on_the_model_answer(self) -> None:
+        """交易那一族现在由判据管，不再看模型这次怎么答。
+
+        台上原来三句同族走两条路：「有人来买单」模型自己答做不到 → 转写；「有人结账」模型
+        答能设 → 原样存成「人员结账」。后者入库后识别侧每次给一个没依据的命中，正是他否掉的
+        那种「为了落库而落库」。现在两句都命中尺子 → 都走转写 + 说破。
+        """
+        for t in ("有人结账就提醒我", "有人来买单就提醒我", "客人来买单了通知我",
+                  "有人付款就提醒我", "有人扫码就提醒我"):
+            with self.subTest(text=t):
+                self.assertEqual(core.unreadable_change(t)[1], "subjective", t)
+        # 姿态那一档不许被一起带走：这些是能实现的，入库 + 精度提示
+        for t in ("有人摔倒在走道", "有人在吸烟", "钱箱开着提醒我", "有人拿着包裹出门"):
+            with self.subTest(passage=t):
+                self.assertEqual(core.unreadable_change(t), ("", ""), t)
+        # 「买东西」按词组收，不是裸「买」：而「这个人不像是来买东西的」本来就是一句意图判断
+        # （怀疑他不是顾客），该拦 —— 它和「看起来很可疑」同一档，不是误伤
+        self.assertEqual(core.unreadable_change("这个人不像是来买东西的人")[1], "subjective",
+                         "那句是在猜意图，画面给不出依据")
+        self.assertEqual(core.unreadable_change("货架上买的东西出现"), ("", ""),
+                         "「买的东西」只是物件，不该被交易尺子咬住")
+
+    def test_no_user_facing_sentence_names_the_client(self) -> None:
+        """发给最终用户的句子不许出现品牌名或"贵方/你们"（12-08 客户口径）。
+
+        这一屏的读者是宏视 App 的用户，不是宏视的开发：「是否提醒由宏视规则引擎判定」
+        「需要贵方给一份视野标定」「要先和你们约定格序」那种写法，用户既做不了也看不懂找谁。
+        统一说法是「建议找客服确认」。契约本身照旧写在接口文档里，只是不搬到用户屏幕上。
+        两张表都扫：``UI_TEXTS`` 是拼在 note/reply 里的，``REASON_TEXTS`` 是 business_reason 用的。
+        """
+        bad = []
+        for table in (core.UI_TEXTS, core.REASON_TEXTS):
+            for key, val in table.items():
+                for lang in ("zh", "en"):
+                    text = (val or {}).get(lang) or ""
+                    hit = [w for w in ("宏视", "Hongshi", "贵方", "你们") if w in text]
+                    if hit:
+                        bad.append("%s/%s 带「%s」" % (key, lang, "、".join(hit)))
+        self.assertEqual(bad, [], "对外句子出现品牌名或第二人称：\n  " + "\n  ".join(bad))
+
+    def test_the_three_rewritten_sentences_say_what_the_user_can_do(self) -> None:
+        """改过的那三句逐个钉住：说清现在配成什么了，也给一句能照着做的说法。"""
+        self.assertIn("建议找客服确认",
+                      core.ui_text("frame_order_note", "cn", said="第2格"))
+        self.assertIn("系统规则判定", core.reason_text("by_hongshi", "cn"))
+        dist = core.ui_text("distance_unsupported", "cn", said="离货架两米内")
+        self.assertIn("建议找客服确认", dist)
+        self.assertIn("先在画面上框出那一块", dist, "唯一真能落地的出路还得留在句子里")
 
 
 class GuidedDaysTest(_AlarmBase):

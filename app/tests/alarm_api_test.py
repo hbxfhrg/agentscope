@@ -1167,7 +1167,7 @@ class RecognizeContractTest(_AlarmBase):
         self.assertEqual(data["mute_hit"], ["宠物出现"])
         self.assertIn("命中重点关注事件", data["business_reason"])
         self.assertIn("命中勿扰事件", data["business_reason"])
-        self.assertIn("宏视规则引擎", data["business_reason"])
+        self.assertIn("系统规则判定", data["business_reason"])
 
     async def test_low_confidence_hit_is_marked_uncertain(self) -> None:
         """命中了但整帧最确定的目标只有 0.31：结论要写明「疑似」，不能当确定的发出去。
@@ -1243,7 +1243,7 @@ class RecognizeContractTest(_AlarmBase):
         self.assertTrue(data["suggest_alarm"])
         self.assertIs(False, data["time_in_range"])
         self.assertIn("不在检测时间段内（当天 22:00 至次日 08:00）", data["business_reason"])
-        self.assertIn("宏视规则引擎", data["business_reason"])
+        self.assertIn("系统规则判定", data["business_reason"])
 
     async def test_time_window_allows_inside_cross_day(self) -> None:
         """跨天窗口的凌晨要放行 —— 这条判反了就是「设了夜间告警结果白天狂推」。"""
@@ -4359,7 +4359,7 @@ class RecognizeLocalizeTest(_AlarmBase):
 
     #: 程序写的中文骨架，出现在外语屏上就是没翻
     ZH_SKELETON = ("命中重点关注事件", "命中勿扰事件", "拍摄时间不在检测时间段内",
-                   "未命中任何重点关注事件", "未配置关注事件", "是否提醒由宏视规则引擎判定",
+                   "未命中任何重点关注事件", "未配置关注事件", "是否提醒由系统规则判定",
                    "画面无有价值目标")
 
     async def _recognize(self, *, lang=None, focus=("人员进入",), time_range=None,

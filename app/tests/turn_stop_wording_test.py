@@ -6,6 +6,7 @@
 判据钉三件事：**带回原话**、**点名还差哪一格并给能照着说的写法**、**有具体出路时不再摆通用例子**。
 """
 import os
+import re
 import sys
 import unittest
 
@@ -84,10 +85,14 @@ class StopAtApiTest(_AlarmBase):
             _events_none())
         first = await self._ask("离货架两米内有人就提醒", sid)
         self.assertEqual(first.get("status"), "unsupported", first)
-        second = await self._ask("有人在结账", sid)
+        # 第 2 轮：又新说一句，抽不出事件 → 该到收口，而不是再追问一次
+        # 例句 12-08 从「结账」换成「值班」：结账那一句现在命中交易尺子，走的是「做不到 +
+        # 出路」那一路，到不了收口；这一条要钉的是「抽不出事件时收口那句带谁的话」，
+        # 得用一句不踩任何尺子的。
+        second = await self._ask("有人值班就提醒我", sid)
         self.assertEqual(second.get("status"), "unsupported", second)
         said = str(second.get("reply") or "")
-        self.assertIn("结账", said, f"收口那句没带回客户说的话：{said}")
+        self.assertIn("值班", said, f"收口那句没带回客户说的话：{said}")
         self.assertIn("第 2 轮", said, f"那句该说清聊到第几轮：{said}")
         self.assertIn("要盯哪一类事件", said, f"那句该点名还差哪一格：{said}")
         self.assertNotIn(GENERIC, said, "有具体出路时不该再摆通用例子")
@@ -105,6 +110,50 @@ def _events_none() -> str:
                        "mute_abstract": False, "time_range": None, "region": None,
                        "nearest": [], "gap": "", "summary": "这句没落到事件上"},
                       ensure_ascii=False)
+
+
+class GuidanceActionTest(unittest.TestCase):
+    """提示要能落地，否则不叫引导（12-08 他定的口径）。
+
+    一把可复核的尺子：凡是**告诉用户下一步怎么做**的那几句，句子里必须出现一个做得动的动作
+    —— 说一句什么、点哪条、回哪个词、去界面做什么、找客服。只给方向不给动作的不算（
+    「请另配一条规则」原来就是这种：方向对，但用户在这儿就能说完，得给一句照着说的写法）。
+
+    不在这张名单里的句子是**判定依据说明**（接口二 business_reason 那一族：命中了什么、
+    为什么没报），它们本来不该带动作，硬塞一句"你可以怎么做"反而像广告。
+    """
+
+    ACTION = re.compile(
+        r"说一句|说一声|再说一句|回一句|直接说|点一下|点选|点确认|点「|可点|回「|先在画面|框出|"
+        r"框一块|改成|换成|切换|找客服|重说|照这句|换个说法|比如「|例如「|"
+        r"e\.g\.|for example|say something like|just say|check with support|switch to|"
+        r"name the field|name it|approve|reject", re.IGNORECASE)
+    # 每一句都该有动作的引导格（新增引导句时往这里加，别只改文案）
+    GUIDANCE = ("time_cycle_only", "time_overflow", "holiday_note", "distance_unsupported",
+                "frame_order_note", "ask_count", "ask_count_manual", "ask_stop_generic",
+                "ask_stop_end", "retract_nothing", "lang_note", "ask_confirm")
+
+    def test_every_guidance_sentence_offers_a_doable_action(self) -> None:
+        missing = []
+        for key in self.GUIDANCE:
+            val = core.UI_TEXTS.get(key) or {}
+            for lang in ("zh", "en"):
+                text = val.get(lang) or ""
+                if text and not self.ACTION.search(text):
+                    missing.append("%s/%s：%s" % (key, lang, text[:60]))
+        self.assertEqual(missing, [], "这些引导句没给出做得动的下一步：\n  " + "\n  ".join(missing))
+
+    def test_the_three_rewritten_ones_now_end_with_an_action(self) -> None:
+        """12-08 改的那三条，逐条钉住"动作"这一格到底补上了什么。"""
+        cyc = core.ui_text("time_cycle_only", "cn", days="周六、周日")
+        self.assertIn("再说一句", cyc)
+        self.assertIn("早上9点到11点", cyc, "要给出照着说的写法，不是只说「可以说钟点」")
+        over = core.ui_text("time_overflow", "cn", max=3, extra=1)
+        self.assertIn("再说一句", over)
+        self.assertNotIn("另配一条规则", over, "方向话留着等于没给动作")
+        hol = core.ui_text("holiday_note", "cn", said="国庆节假日", window="每天")
+        self.assertIn("建议找客服确认", hol)
+        self.assertNotIn("请给一份日历", hol, "让用户交日历是拿开发者的受众写用户的话")
 
 
 if __name__ == "__main__":

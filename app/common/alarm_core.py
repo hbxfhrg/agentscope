@@ -522,9 +522,12 @@ UI_TEXTS = {
     # 确认保存」），钟点那一格抽不出来 —— 挂上面那句「未能识别」就把已经落好的周末说成没听见。
     # 这一句只说真的那半：日子接住了，没给的是钟点。
     "time_cycle_only": {
-        "zh": "已按你说的日子设置（{days}），没提每天几点到几点，钟点按全天",
+        # 12-08 他定的口径：提示要能落地，否则不叫引导。这句原来只说"钟点按全天"就完了，
+        # 用户看不出下一步能做什么 —— 补一句照着说的写法（这一问本来就在等钟点）。
+        "zh": "已按你说的日子设置（{days}），没提每天几点到几点，钟点按全天；"
+              "要限定钟点，再说一句「早上9点到11点」这样就行。",
         "en": "Set for the days you named ({days}); no hours were given, so it runs all day "
-              "on those days",
+              "on those days - to limit the hours, say something like \"09:00 to 11:00\".",
     },
     # 客户只说了一端的钟点（「晚上10点以后」）：模型按提示词的硬要求不补另一端，
     # 另一端由程序按当天边界定 —— 我方定的那一端必须说破，和代称默认值同一口径。
@@ -602,11 +605,15 @@ UI_TEXTS = {
               "someone appears in that area only\")",
     },
     "frame_order_note": {
-        "zh": "「{said}」这一层还没接上：要先和你们约定拼接图里「第几格」怎么数，"
-              "这次配的是整张画面。格序定了再说一句，就能只按那一格配。",
-        "en": "The \"{said}\" part is not wired up yet: we first need the panel order of a "
-              "stitched frame agreed with you, so this rule covers the whole frame. Once that "
-              "is agreed, say it again and it can be bound to that panel alone.",
+        # 这句是发给最终用户看的（回包 note），所以不说「和你们约定」也不提品牌名：
+        # 用户听得懂的动作是「找客服」，「和我们约定格序」是他看不见也做不了的事。
+        # 12-08 客户口径：涉及这类确认的提示，统一写「建议找客服确认」。
+        "zh": "「{said}」这一层还没接上：拼接图里「第几格」怎么数要按设备安装角度确认，"
+              "建议找客服确认；这次配的是整张画面。格序定了再说一句，就能只按那一格配。",
+        "en": "The \"{said}\" part is not wired up yet: how panels are numbered in a stitched "
+              "frame depends on how the device is mounted - please check with support. This "
+              "rule covers the whole frame for now; once that is settled, say it again and it "
+              "can be bound to that panel alone.",
     },
     # 「工作日/周末」这一层：12-06 起规则里有 ``days`` 这一格，能存具体几天了。
     # 这一句因此只剩**兜底没接住**时才发（模型漏给、尺子也没量到），文案跟着改口：
@@ -657,17 +664,25 @@ UI_TEXTS = {
     },
     # 一句里说了四段以上时间：前三段存下了，剩下的**没存**，不说等于替客户丢了需求
     "time_overflow": {
-        "zh": "（这句里的时间段超过 {max} 段，只按前 {max} 段配；剩下那 {extra} 段请另配一条规则。）",
+        # 「请另配一条规则」是个方向，不是一个动作：用户在这儿就能说完，所以给一句照着说的写法。
+        "zh": "（这句里的时间段超过 {max} 段，只按前 {max} 段配；剩下那 {extra} 段再说一句就行，"
+              "比如「晚上8点到10点有人出现提醒我」。）",
         "en": " (This sentence has more than {max} time ranges, so only the first {max} are set; "
-              "please put the other {extra} in a separate rule.)",
+              "for the other {extra}, just say it again, e.g. \"alert me when someone appears "
+              "between 20:00 and 22:00\".)",
     },
     # 法定节假日与调休：不是星期几，我方不认，也不替客户决定哪天算工作日。
     "holiday_note": {
+        # 原来那句写的是「请给一份日历，我方接这一格」——那是对宏视开发说的话，最终用户既没有
+        # 日历也没处上传，读到这里就断了（12-08 他定的口径：提示要能落地）。
+        # 现在给的两条都做得动：要么找客服，要么当场改具体哪几天。
         "zh": "「{said}」这种不是星期几：生效日按周一到周日存，法定节假日与调休这一层我方没有，"
-              "这次配的是{window}。要按节假日配，请给一份日历（哪些日期算），我方接这一格。",
+              "这次配的是{window}。要按节假日配，建议找客服确认；想改哪几天，直接说日子就行"
+              "（比如「只按周六周日」）。",
         "en": "\"{said}\" is not a weekday rule: days are stored as Monday..Sunday, and we have "
               "no public-holiday or make-up-workday layer - this one is set to {window}. To key "
-              "on holidays, send us the date list and we will wire it in.",
+              "on holidays, check with support; to change the days, just name them (e.g. "
+              "\"only Saturday and Sunday\").",
     },
     # 绝对距离（12-07 DEV 测试记录里那 4 条「绝对距离/深度标定」全失败）：
     # 画面没有标定，像素到米的换算每台设备都不一样 —— 这一句以前被当成能设的规则存下来，
@@ -676,7 +691,7 @@ UI_TEXTS = {
     "distance_unsupported": {
         "zh": "「{said}」这种绝对距离单帧量不出来：画面没有标定，同样的像素距离在每台设备上"
               "对应的米数都不一样。能设的是按区域——先在画面上框出那一块（比如货架那块），"
-              "再说一句「在那块里有人就提醒我」；要真按米数判，需要贵方给一份每台设备的视野标定。",
+              "再说一句「在那块里有人就提醒我」；要真按米数判，得先有这台设备的视野标定，建议找客服确认。",
         "en": "An absolute distance like \"{said}\" cannot be measured from a single frame: the "
               "camera is not calibrated, so the same pixel span means different metres on "
               "different devices. What does work is a region - draw the area (e.g. around the "
@@ -851,8 +866,11 @@ REASON_TEXTS = {
         "en": "No watch events are configured, but this frame has a useful subject.",
     },
     "by_hongshi": {
-        "zh": "。是否提醒由宏视规则引擎判定",
-        "en": ". Whether an alert is sent is decided by the Hongshi rule engine.",
+        # 这句拼在 ``business_reason`` 尾巴上，最终用户在宏视 App 里读得到，所以不写品牌名。
+        # 「最终是否告警由宏视规则引擎判定」这句契约照旧写在接口文档 §7.2/§8，只是不搬到
+        # 用户屏幕上（键名留着是内部记号，不外发）。
+        "zh": "。是否提醒由系统规则判定",
+        "en": ". Whether an alert is sent is decided by the system rules.",
     },
     "region_all_outside": {
         "zh": "；本帧 {n} 个目标都在你框的区域外（{names}）",
@@ -4182,7 +4200,15 @@ _CHANGE_RE = re.compile(
 # 放在变化那一组还会撞进「偷懒」这种词里（12-07 实测撞上过）。
 _SUBJECTIVE_RE = re.compile(
     r"偷懒|摸鱼|困人|被困|吵架|打架|聊天|讨论|可疑|鬼鬼祟祟|形迹|故意|意图"
-    r"|没人陪|孤独|喝醉|受伤|生病|死亡|情绪|偷摘|偷拿|偷走|偷东西|偷窃|在偷|被偷|小偷|贼")
+    r"|没人陪|孤独|喝醉|受伤|生病|死亡|情绪|偷摘|偷拿|偷走|偷东西|偷窃|在偷|被偷|小偷|贼"
+    # 12-08 他定的那条原则：**能落库的必须是能实现的**，推断出来的结果不能当规则存下去
+    # （「你也没能落的结果落下去，肯定会被怀疑」）。据此「推断」分两种，只有后一种拦：
+    #   姿态/外观推断 —— 单帧看得见（跌倒、吸烟、拿着东西、钱箱开着、画面里只有一个人），
+    #     宏视 v3.1 自己改判成「能识别，受精度/条件影响」，是能实现的 → 照旧入库，挂那句精度提示；
+    #   交易/过程推断 —— 画面里没有这个事实，只能靠「人站在柜台前」猜 → 不入库，转写成能实现的那条。
+    # 「结账」这批属于后一种。只收词组，不收裸「买」：真语料 1461 句里「这个人不像是来买东西的」
+    # 那个「买」指的是人不像顾客，不是要判交易（同「偷」撞进「偷懒」那笔旧账）。
+    r"|结账|买单|买东西|付款|收款|找零|支付|扫码|刷卡")
 
 #: 这两类各自「能设上的说法」：给的是**画面里直接看得见**的写法，点下去回传的就是它。
 CHANGE_WAY_OUT = ("人员出现", "物品出现")

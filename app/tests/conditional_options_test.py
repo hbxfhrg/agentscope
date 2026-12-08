@@ -28,27 +28,32 @@ class ConditionalOptionsApiTest(_AlarmBase):
             "message": msg, "wait_secs": 60, "current": DRAFT, "session_id": sid}))
 
     async def test_inferred_rule_offers_a_pickable_downgrade(self) -> None:
-        """确认屏上：推断类那句带可点的「人员出现」，同时原来那句提醒照旧在。"""
-        self.script_chat(_intent_json(focus_events=["人员结账"], mute_events=[],
+        """确认屏上：推断类那句带可点的「人员出现」，同时原来那句提醒照旧在。
+
+        例句 12-08 从「结账」换成「跌倒」：结账归到交易那一族（画面里没有"这笔钱付了没有"
+        这个事实，不入库）；跌倒还是姿态推断 —— 入库 + 挂精度提示 + 给可点降级这套命题没变，
+        变的只是哪句归哪一档。
+        """
+        self.script_chat(_intent_json(focus_events=["人员跌倒"], mute_events=[],
                                       time_range={"start": "22:00", "end": "08:00"},
-                                      inferred_events=["人员结账"],
+                                      inferred_events=["人员跌倒"],
                                       nearest=["人员出现", "人员进入"],
-                                      gap="结账要判断动作目的"))
-        d = await self._one("有人在结账", "sess-cond-1")
+                                      gap="倒地姿态看得见，是否受伤要人看"))
+        d = await self._one("有人摔倒在走道", "sess-cond-1")
         self.assertEqual(d.get("status"), "pending_confirm", d)
         opts = ((d.get("clarify") or {}).get("options")) or []
         self.assertIn("人员出现", opts, f"可点降级没带出去：{d}")
         self.assertIn("误判", str(d.get("note") or ""), "那句提醒不能因为多了选项就丢掉")
         cfg = d.get("config") or {}
-        self.assertEqual(cfg.get("focus_events"), ["人员结账"],
+        self.assertEqual(cfg.get("focus_events"), ["人员跌倒"],
                          "点选之前照客户原话存 —— 「建议 + 点选」不是自动降级")
 
     async def test_no_options_when_the_model_gave_no_way_out(self) -> None:
         """模型没填 nearest = 没有就不给，不许回一排空按钮。"""
-        self.script_chat(_intent_json(focus_events=["人员结账"], mute_events=[],
+        self.script_chat(_intent_json(focus_events=["人员跌倒"], mute_events=[],
                                       time_range={"start": "22:00", "end": "08:00"},
-                                      inferred_events=["人员结账"], nearest=[], gap=""))
-        d = await self._one("有人在结账", "sess-cond-2")
+                                      inferred_events=["人员跌倒"], nearest=[], gap=""))
+        d = await self._one("有人摔倒在走道", "sess-cond-2")
         self.assertIsNone((d.get("clarify") or {}).get("options") or None,
                           f"没有出路时这一格该整格不给：{d}")
 

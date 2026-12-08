@@ -196,4 +196,6 @@ deliverables/openapi.json
 deliverables/AI值守-回调验签密钥与方法-1130.md
 
 # Office/WPS 打开文件时留在同目录的锁文件（~$xxx.xlsx），不是交付物、也不该进历史
+#   那份带 630 张原图的测试用例（301MB）永远不入库：12-08 晚上一次 `git add deliverables/` 把它带进了提交，GitHub 直接 GH001 拒推。
+deliverables/AI值守-测试用例.xlsx
 deliverables/~$*

@@ -57,6 +57,31 @@ class PanelLayoutTest(unittest.TestCase):
         self.assertIsNone(core.panel_of_bbox([0.1, 0.1, 0.2, 0.2], 0, 0))
 
 
+class PanelSizeTest(unittest.TestCase):
+    """布局从图片尺寸自动推（12-08 他拍 (a)：不让宏视多传一格）。"""
+
+    def test_the_sizes_in_their_material_map_to_the_agreed_shapes(self) -> None:
+        # 素材实测每格都是 640×360：640×720=双目上下、640×1080=三目上中下、1280×720=四目 2×2
+        self.assertEqual(core.panel_layout_from_size(640, 720), (2, 1))
+        self.assertEqual(core.panel_layout_from_size(640, 1080), (3, 1))
+        self.assertEqual(core.panel_layout_from_size(1280, 720), (2, 2))
+
+    def test_sizes_that_do_not_divide_evenly_are_no_layout(self) -> None:
+        """推不出唯一布局就当没有：猜错一次，客户说的第 3 格就是另一幅画面。"""
+        for w, h in [(640, 360), (480, 480), (1672, 941), (1182, 1330),
+                     (2560, 720), (0, 0), (640, 721)]:
+            with self.subTest(size="%dx%d" % (w, h)):
+                self.assertIsNone(core.panel_layout_from_size(w, h))
+
+    def test_an_explicit_layout_wins_over_the_size(self) -> None:
+        self.assertEqual(core.panel_layout_of({"frame_layout": {"rows": 2, "cols": 1}},
+                                              [640, 1080]), (2, 1))
+        self.assertEqual(core.panel_layout_of({}, [640, 1080]), (3, 1))
+        self.assertEqual(core.panel_layout_of({}, {"width": 640, "height": 720}), (2, 1))
+        self.assertIsNone(core.panel_layout_of({}, None))
+        self.assertIsNone(core.panel_layout_of({}, "640x720"), "形状不对就当没给")
+
+
 class FrameNumberTest(unittest.TestCase):
     def test_the_ways_customers_point_at_a_panel(self) -> None:
         for said, want in [("第3个画面不用提醒", 3), ("第2路有人就报", 2),

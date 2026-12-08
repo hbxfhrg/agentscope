@@ -4660,6 +4660,8 @@ def dup_block_note(names: list[str], lang: str = "") -> str:
 
 #: 拼接图最多切几格。双目/三目/四目是现有形态；再多就不是同一台设备的画面了。
 PANEL_MAX = 4
+#: 拼接图里**一格**的像素尺寸（素材实测：双目/三目每格都是 640×360）
+PANEL_CELL = (640, 360)
 #: 一格的最小边长（归一化）：rows/cols 大到让某格细成一条线，就是拿布局当借口塞垃圾
 PANEL_MIN_EDGE = 0.02
 
@@ -4702,6 +4704,46 @@ def panel_rect(rows: int, cols: int, index: int) -> list[float] | None:
     r, c = divmod(index - 1, cols)
     return [round(c / cols, 4), round(r / rows, 4),
             round((c + 1) / cols, 4), round((r + 1) / rows, 4)]
+
+
+def panel_layout_from_size(width: Any, height: Any) -> tuple[int, int] | None:
+    """按像素尺寸推等分布局（12-08 他拍 (a)：不让宏视多传一格）。
+
+    素材实测每格都是 **640×360**：640×720=2×1（双目上下）、640×1080=3×1（三目上中下）、
+    1280×720=2×2（四目，按定好的行优先数法）。所以只有**整除**才算推得出来：
+    480×480 那种鱼眼单画面、或将来换了单路分辨率，推不出唯一布局就回 ``None`` ——
+    这时没有"第几格"可说，配置照旧按整张画面，客户点到格号时那句"还没接上"仍然发得出去。
+    **推不出就当没有，不猜一个布局**：猜错一次，客户说的第 3 格就变成另一幅画面。
+    """
+    try:
+        w, h = int(width), int(height)
+    except (TypeError, ValueError):
+        return None
+    cw, ch = PANEL_CELL
+    if w <= 0 or h <= 0 or w % cw or h % ch:
+        return None
+    cols, rows = w // cw, h // ch
+    if rows < 1 or cols < 1 or rows * cols > PANEL_MAX:
+        return None
+    if rows == 1 and cols == 1:
+        return None
+    return rows, cols
+
+
+def panel_layout_of(cfg: dict | None, size: Any = None) -> tuple[int, int] | None:
+    """这一台设备的格序布局：显式 ``frame_layout`` 优先，其次按图片尺寸推。
+
+    两个来源都是"客户或设备已经告诉我们的事实"，谁也不猜；都没有就是单画面。
+    """
+    cfg = cfg or {}
+    layout = panel_layout(cfg.get("frame_layout"))
+    if layout:
+        return layout
+    if isinstance(size, (list, tuple)) and len(size) == 2:
+        return panel_layout_from_size(size[0], size[1])
+    if isinstance(size, dict):
+        return panel_layout_from_size(size.get("width"), size.get("height"))
+    return None
 
 
 def panel_regions(rows: int, cols: int) -> list[dict]:

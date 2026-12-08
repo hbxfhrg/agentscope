@@ -2502,6 +2502,25 @@ def outward_config(draft: dict | None) -> Any:
     return {k: v for k, v in out.items() if k not in _PANEL_INTERNAL_KEYS}
 
 
+def _way_out_missing(message: str, cand: dict) -> bool:
+    """模型答「做不到」却没填 ``nearest``，而这一句本来该给得出替代 —— 约定没守的标志。
+
+    正文第 6 条写明 ``supported=false`` 时 ``nearest`` 要给「去掉做不到的那一层之后最接近、
+    而且确实能设的事件」。台上 12-08 量到「有人结账就提醒我」5 次里 1 次留空，于是同一句话
+    掷硬币：填了就走转写（客户少一步），空的就回做不到（客户多点一下）。两格都没把
+    「人员结账」存进去，所以不是安全问题，是**一致性**问题。
+
+    绝对距离那一族不在这里：它的出路是「先在画面上框出那一块」，本来就没有事件可替代，
+    硬要它填反而是在编。
+    """
+    if cand.get("supported") is not False:
+        return False
+    if str(cand.get("nearest") or "").strip() or (isinstance(cand.get("nearest"), list)
+                                                  and cand["nearest"]):
+        return False
+    return bool(unreadable_change(message)[0]) and not distance_said(message)
+
+
 async def extract_intent(message: str, draft=None, pending=None, *,
                          model: str | None = None,
                          enable_thinking: bool | None = None,
@@ -2530,7 +2549,7 @@ async def extract_intent(message: str, draft=None, pending=None, *,
     system = _intent_system(draft, pending, lang=lang)
     msg = message
     last: ec.AlarmError | None = None
-    for _ in range(3):
+    for attempt in range(3):
         # 每一遍现拼：回灌那句要追加在**用户原话后面**，再由「用户消息」那一格整体包壳，
         # 顺序反了模型看到的就是「用户输入：\n\n（系统提示…）」这种半截话。
         user = ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "user", message=msg)
@@ -2546,6 +2565,11 @@ async def extract_intent(message: str, draft=None, pending=None, *,
         else:
             if not isinstance(cand, dict) or "understood" not in cand:
                 last = ec.AlarmError(ec.FIELD_MISSING, "意图理解结果缺必要字段 understood")
+            elif _way_out_missing(msg, cand) and not attempt:
+                # 约定没守（做不到却不给替代）：回灌一次要它补，**只补一次**。
+                # 第三次还空就照收 —— 这一格空着的代价是客户端多点一下，
+                # 不是把整轮打成失败；拿固定名单替它填才是我们否过的那条路（不分主体）。
+                last = None
             else:
                 return cand
         hint = ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "retry")

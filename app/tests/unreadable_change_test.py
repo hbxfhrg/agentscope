@@ -203,6 +203,53 @@ class ChangeExitTest(unittest.TestCase):
         self.assertIn("先在画面上框出那一块", dist, "唯一真能落地的出路还得留在句子里")
 
 
+    async def test_missing_way_out_is_asked_for_once_then_accepted(self) -> None:
+        """模型答「做不到」却没填替代：回灌**一次**要它补；还不给就照收，不升级成失败。
+
+        台上量的掷硬币：「有人结账就提醒我」5 次里 1 次 ``nearest`` 留空，那一遍就走不到转写。
+        补一次是便宜的（多一次调用），拿固定名单替它填是错的（不分主体，会把「羊躺着不动」
+        起成「人员出现」）。第三次还空就照原样回「做不到」—— 代价只是客户多点一下。
+        """
+        chat = self.script_chat(
+            _intent_json(supported=False, focus_events=["人员结账"], mute_events=[],
+                         nearest=[], gap="交易意图看不出"),
+            _intent_json(supported=False, focus_events=["人员结账"], mute_events=[],
+                         nearest=["人员出现", "人员进入"], gap="交易意图看不出"))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人结账就提醒我", "wait_secs": 60, "session_id": "sess-chg-wo1"}))
+        cfg = d.get("config") or {}
+        self.assertEqual(cfg.get("focus_events"), ["人员出现"], d)
+        self.assertEqual(chat.n, 2, "该回灌一次要它补")
+
+    async def test_still_missing_way_out_is_accepted_not_failed(self) -> None:
+        """两次都不给替代：照收「做不到」，且只多打那一次，不是三遍。"""
+        chat = self.script_chat(
+            _intent_json(supported=False, focus_events=["人员结账"], mute_events=[],
+                         nearest=[], gap="交易意图看不出"),
+            _intent_json(supported=False, focus_events=["人员结账"], mute_events=[],
+                         nearest=[], gap="交易意图看不出"))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人结账就提醒我", "wait_secs": 60, "session_id": "sess-chg-wo2"}))
+        self.assertEqual(d.get("status"), "unsupported", d)
+        self.assertEqual((d.get("config") or {}).get("focus_events"), [], d)
+        self.assertEqual(chat.n, 2, f"只该回灌一次，实际打了 {chat.n} 次")
+
+    async def test_distance_sentence_is_not_asked_to_invent_an_event(self) -> None:
+        """绝对距离那句不回灌：它的出路是「先在画面上框出那一块」，本来就没有事件可替代。
+
+        硬要模型填 ``nearest``，它会现编一个「人员出现」出来 —— 那种替代把「按米数判」
+        说成了「按画面判」，比空着更糟。
+        """
+        chat = self.script_chat(_intent_json(supported=False, focus_events=[], mute_events=[],
+                                             nearest=[], gap=""))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "离货架两米内有人就提醒我", "wait_secs": 60,
+            "session_id": "sess-chg-wo3"}))
+        self.assertEqual(d.get("status"), "unsupported", d)
+        self.assertEqual(chat.n, 1, "距离句不该多打一次")
+        self.assertIn("框出", str(d.get("reply") or "") + str(d.get("note") or ""))
+
+
 class GuidedDaysTest(_AlarmBase):
     async def test_guided_path_still_lands_the_weekday_field(self) -> None:
         """转写那一路也得过一遍常规收尾，否则「工作日早上」被转写后 days 是空的。
@@ -351,6 +398,10 @@ class ChangeApiTest(_AlarmBase):
         """
         sid = "sess-chg-swap-3"
         self.script_chat(
+            _intent_json(supported=False, focus_events=["羊躺卧不动"], mute_events=[],
+                         time_range=None, nearest=[], gap="躺卧不动是姿态推断"),
+            # 这一句 nearest 是故意留空的：程序会回灌一次要它补（见 _way_out_missing），
+            # 第二次仍给不出 → 照收「做不到」。少排这一条，后面的脚本就整体错位。
             _intent_json(supported=False, focus_events=["羊躺卧不动"], mute_events=[],
                          time_range=None, nearest=[], gap="躺卧不动是姿态推断"),
             _intent_json(focus_events=["物品出现"], mute_events=[]),

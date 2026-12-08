@@ -560,7 +560,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-08 R47";
+const BUILD = "2026-12-08 R48";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1666,7 +1666,8 @@ function renderChat() {
         const ashown = al.options_display || [];
         html += '<div class="cfgline"><span class="tg m">换成这些说法试试</span></div>'
           + '<div class="optrow">' + al.options.map((o, j) =>
-            '<button class="chip small" data-alt="' + i + ":" + j + '">'
+            '<button class="chip small" data-alt="' + i + ":" + j + '"'
+            + ' title="点这一条会替换上一轮那条（不是多加一条）；想几条都要，直接在下面输入「X和Y都要」">'
             + esc(ashown[j] || o) + "</button>").join("") + "</div>";
       }
       if (st === "pending_confirm") {

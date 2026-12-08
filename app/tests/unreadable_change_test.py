@@ -460,6 +460,11 @@ class ChangeApiTest(_AlarmBase):
                          f"上一轮点的那条没被换掉，两条并排：{got3}")
         self.assertIn("没有多加一条", str(third.get("note") or ""),
                       f"换了却没说出来：{third.get('note')}")
+        # 12-08 补的后半句：光说"没多加"，客户不知道想两条该怎么说，就会连着点两下
+        # 只剩一条还以为配了两条（台上实测的路 A）。这句必须把用法给出来。
+        note3 = str(third.get("note") or "")
+        self.assertIn("都要", note3, note3)
+        self.assertNotIn("{", note3, "模板槽位没填上就发出去了")
 
     async def test_an_unrelated_second_sentence_still_adds(self) -> None:
         """反过来钉住：这句不在上一轮给过的出路里，就照旧是**加一条**，不许误删。"""

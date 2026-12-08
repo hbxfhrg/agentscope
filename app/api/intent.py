@@ -201,8 +201,13 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
     replaced = list((draft or {}).get("replaced") or [])
     if replaced:
         names = "、".join(replaced)
-        parts.append(core.ui_text("way_out_replaced", "cn", names=names))
-        parts_disp.append(core.ui_text("way_out_replaced", lang, names=names))
+        # 「换成这一条」叫什么，从草稿里取而不是拿客户那句 —— 他可能打的是整句话，
+        # 塞进「直接说「X和Y都要」」那个模板里就成了一句读不通的话
+        keep = [l for l in core.rule_labels((draft or {}).get("focus_events"))
+                if l and l not in replaced]
+        vals = {"names": names, "keep": "、".join(keep) or "这条"}
+        parts.append(core.ui_text("way_out_replaced", "cn", **vals))
+        parts_disp.append(core.ui_text("way_out_replaced", lang, **vals))
     clash = list((draft or {}).get("conflict_dropped") or [])
     if clash:
         names = "、".join(clash)

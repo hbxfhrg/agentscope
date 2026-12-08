@@ -643,9 +643,13 @@ UI_TEXTS = {
     # 点了上一轮那排出路里的一条：说清这是换说法，不是又加了一条。被换掉的那条可能是
     # 我方起的近似写法，也可能是他上一轮点的另一条 —— 这句得两族都盖得住，别说成「近似」。
     "way_out_replaced": {
-        "zh": "（已把之前的「{names}」换成你挑的这条，没有多加一条规则。）",
-        "en": " (Replaced the earlier \"{names}\" with the one you picked - nothing was "
-              "added on top of it.)",
+        # 后半句是 12-08 加的：那排按钮长得像能逐个点亮，实际点第二条 = 替换第一条。
+        # 只说「没有多加一条规则」，客户读到的是"哦没多加"，不知道**想两条都要该怎么说**，
+        # 于是连着点两下、最后只剩一条还以为配了两条 —— 台上实测过这条路径（路 A）。
+        "zh": "（已把之前的「{names}」换成你挑的「{keep}」，没有多加一条规则。"
+              "两条都要的话，直接说「{names}和{keep}都要」就行。）",
+        "en": " (Replaced the earlier \"{names}\" with the \"{keep}\" you picked - nothing was "
+              "added on top of it. To keep both, just say \"alert me for {names} and {keep}\".)",
     },
     # 客户对同一个对象说了"不要监控"：那条已从关注里摘掉（判据见 drop_conflicting_focus）
     "conflict_dropped": {

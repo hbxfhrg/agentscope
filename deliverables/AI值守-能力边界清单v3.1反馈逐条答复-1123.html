@@ -228,6 +228,17 @@ code{font-family:ui-monospace,Consolas,monospace}
 <tr><td>离货架两米内 / 人离车 3 米</td><td>—</td><td>画面没有视野标定，米数换不成像素</td><td>当场 <code>NOT_SUPPORTED</code> 并说明，出路是按区域框选</td></tr>
 </tbody></table>
 
+<h2>语种码对照<span class="n">24 个 · 以 ISO 639-1 为准，4 个待你们定</span></h2>
+<p class="reply">口径已定：语种码<b>以 ISO 639-1 为准</b>。逐行核下来 24 个里 20 个本来就一致，不一致的是下面标红那 4 个，请你们定义用哪套写法。<b>入站方向现在就已经兜住</b>：你们传 <code>zh</code> / <code>zh-Hant</code> / <code>zh-TW</code> / <code>it</code> / <code>da</code> / <code>in</code> 我方都认，不会漏服务；要定的只是<b>出站</b>那一格——我方回包里的 <code>lang</code> 和界面上选的语言，现在发的是左列这套写法。<b>繁体那一行特别注意</b>：ISO 639-1 只到语言层，表示不了简繁，标准写法要带文字子标签（BCP-47 的 <code>zh-Hant</code>，或带地区的 <code>zh-TW</code>），所以它不是"改个两字母码"就能收进 639-1 的。</p>
+<table><thead><tr><th>我方现在的码</th><th>语言</th><th>ISO 639-1 / BCP-47</th><th>结论</th><th>切换时我方要动的地方</th></tr></thead><tbody>
+<tr><td><code>cn</code></td><td>简体中文</td><td><code>zh</code></td><td>不一致（cn 是国家码）</td><td>回包 <code>lang</code>；历史任务行里存的是 <code>cn</code>，读侧要长期兼容旧值</td></tr>
+<tr><td><code>cht</code></td><td>繁体中文</td><td><code>zh-Hant</code>（或 <code>zh-TW</code>）</td><td>不一致，且 639-1 单码表示不了</td><td>同上；你们要选哪一种写法（只选文字子标签，还是带地区）</td></tr>
+<tr><td><code>ita</code></td><td>意大利语</td><td><code>it</code></td><td>不一致（ita 是 639-2/T 三字母码）</td><td>回包 <code>lang</code>；旧值兼容</td></tr>
+<tr><td><code>kd</code></td><td>丹麦语</td><td><code>da</code></td><td>不一致（kd 未分配）</td><td>回包 <code>lang</code>；旧值兼容</td></tr>
+<tr><td colspan="5">其余 20 个本来就与 ISO 639-1 一致，不用动：<code>en</code> <code>ja</code> <code>ar</code> <code>ru</code> <code>pt</code> <code>th</code> <code>vi</code> <code>fa</code> <code>es</code> <code>de</code> <code>ko</code> <code>pl</code> <code>fr</code> <code>tr</code> <code>hu</code> <code>ro</code> <code>id</code> <code>cs</code> <code>sk</code> <code>uk</code>。其中印尼语 <code>id</code> 是现行码，<code>in</code> 是废弃旧码——你们若还在传 <code>in</code>，我方照收。</td></tr>
+</tbody></table>
+<p class="sub">定完之后的切换顺序：你们先把出站报文改成 ISO，我方跟着把回包与界面改成同一套；这期间两边都继续认旧写法（别名表已经在跑），所以不会出现"改了就读不到"。<b>在你们定下来之前，我方不改出站码</b>——那是契约变更，不是文案调整。</p>
+
 <h2>要你们回的八件</h2>
 <div class="todo"><ol>
 <li>「低于 0.50 算不确定」这个阈值取不取（改了热生效，不用发版）。</li>
@@ -237,7 +248,7 @@ code{font-family:ui-monospace,Consolas,monospace}
 <li>超长文本与多语言：按字符数还是按 token 数验收。</li>
 <li>上面那张实测表里「能报」那一档（车辆停放、车辆行驶、人员骑行、行人过街/行走、货物堆放），要不要写进你们对外的能力说明。写进去就是你们人工复核那一层要按族分类的依据；不写则我方只在接口里回，不替你们对外说。</li>
 <li>「未验证」那一档的场景样张（儿童/老人独自、吸烟、飞虫、钱箱、跌倒、拔充电枪、卷帘门、后备箱），每类 10~20 张。不给就停在未验证，我方既不报也不说做不到。</li>
-<li>语种码里有 4 个和 ISO 639-1 不一致，要不要统一：<code>cn</code>（标准是 <code>zh</code>，cn 是国家码）、<code>cht</code>（标准写法 <code>zh-Hant</code>/<code>zh-TW</code>）、<code>ita</code>（639-2 三字母码，639-1 是 <code>it</code>）、<code>kd</code>（丹麦语标准码是 <code>da</code>，kd 未分配）。<b>入站方向现在已经兜住</b>：你们按 ISO 传 <code>zh / zh-Hant / it / da / in</code> 我方都认（别名表在跑）。要确认的只是<b>出站</b>那格——我方回包 <code>lang</code> 和界面选的语言发的是上面这 4 个非标准写法，如果你们按 639-1 校验或归并语种，这 4 个会落进「未知语言」。要改请你们先改报文、我方跟着改表；切换期两边都继续认旧写法，不会断。</li>
+<li>语种码那 4 个不一致的（<code>cn</code>/<code>cht</code>/<code>ita</code>/<code>kd</code>）用哪套写法——逐行对照与切换顺序见上面「语种码对照」那一节。口径已定为<b>以 ISO 639-1 为准</b>，你们定了出站写法我方跟着改；繁体那一行还要你们选 <code>zh-Hant</code> 还是 <code>zh-TW</code>（639-1 单码表示不了简繁）。在你们定下来之前我方不改出站码。</li>
 </ol></div>
 <p class="sub">证据都在本机现跑，未手写：宏视真图 180 张走生产那条视觉调用的感知实测（「能报」那一档每一格给的就是报出的张数）+ 最近 14 天 6332 轮真落库配置的写法计数（「未验证」「判不了」两档里的轮次来自这里）+ 全量 1959 例测线。缺样张的那几族（后厨油烟、三目真实设备，以及上表「未验证」那一档）已在上面列明，不当已验证。</p>
 </div></body></html>

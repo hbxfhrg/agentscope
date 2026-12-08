@@ -557,7 +557,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-08 R43";
+const BUILD = "2026-12-08 R44";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1589,7 +1589,10 @@ function renderChat() {
       let html = '<div class="who">AI 值守' + (m.src ? " · " + esc(m.src) : "") + "</div><div class=\"bubble\">"
         + '<span class="st ' + esc(st) + '">' + esc(stName) + "</span>"
         + "<div>" + esc(shown(m.reply_display, m.reply || "")) + "</div>"
-        + (m.note ? '<div class="mnote">' + esc(shown(m.note_display, m.note)) + "</div>" : "");
+        /* note 两版任一非空就要画出来：中文会话后端根本不发 note_display，
+           只判 m.note 的话这一句永远不出来（12-08 客户照出来的：note 只在接口回包里看得见）。 */
+        + (m.note || m.note_display
+            ? '<div class="mnote">' + esc(shown(m.note_display, m.note || "")) + "</div>" : "");
       const cfg = m.config;
       /* 值本身是规范层的中文原词（回传要逐字比对的键），给人看的是接口贴上去的显示名：
          有 display 就用 display，按下标对齐；没有就回规范值，这一屏不自己翻译。 */
@@ -1848,7 +1851,7 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
          只在说明里出现、屏上一个都点不到，等于我方念一遍就替客户定了。 */
       alternatives: d.alternatives || null,
       // 这一屏读的那一版一起带上（接口文档 §2.8：有 _display 用它，没有用主格）
-      reply_display: d.reply_display, note_display: d.note_display,
+      reply_display: d.reply_display, note: d.note || null, note_display: d.note_display,
       confirm_text: d.confirm_text, confirm_text_display: d.confirm_text_display,
       task_id: d.task_id,
       lang: d.lang, display: d.display || null,

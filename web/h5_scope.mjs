@@ -149,7 +149,20 @@ check("clarify 那一格在构造气泡时真的给了（渲染读的是它）",
     "渲染读 m.clarify，构造却没给这一格 = 候选项永远不画（接口回了也没用）");
 });
 
-// —— ⑩ 生效日那一行 ——
+// —— ⑩ note 这一句要看得见 ——
+check("note 在构造气泡时给了、渲染两版任一非空都画", () => {
+  const build = js.match(/const m = \{role: "ai"[\s\S]*?\};/);
+  assert.ok(build, "找不到成功那一趟的气泡构造点");
+  // 12-08 客户照出来的同一形状：接口回包里有 note，页面上一个字都看不到。
+  // 构造只给了 note_display、渲染判的是 m.note —— 中文会话后端根本不发 note_display，
+  // 于是这一句从来没画出来过。两头都得钉。
+  assert.match(build[0], /note:\s*d\.note/,
+    "构造没给 m.note：渲染判 m.note 就永远为假，note 只在接口回包里存在");
+  assert.match(js, /m\.note \|\| m\.note_display/,
+    "渲染只判 m.note：外语那一屏只回 note_display 时同样画不出来");
+});
+
+// —— ⑪ 生效日那一行 ——
 check("生效日这一行有渲染、有点击处理、也真进了 draft()", () => {
   assert.match(js, /function renderDays\(\)/, "renderDays 不见了：那一排 chip 没人画");
   assert.match(js, /\$\("dayChips"\)\.addEventListener\("click"/,

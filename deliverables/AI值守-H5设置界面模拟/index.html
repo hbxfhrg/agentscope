@@ -124,6 +124,9 @@
   .tg{font-size:11.5px; border-radius:6px; padding:2px 8px;}
   .tg.f{background:var(--amber-soft); color:var(--amber);}
   .tg.m{background:var(--slate-soft); color:var(--slate);}
+  /* 转写标记：贴在标签右上角的一枚小角标，不占行高、不额外一行 */
+  .apx{font-style:normal;font-size:9.5px;line-height:1;margin:0 0 0 3px;padding:1px 3px;
+       border-radius:4px;background:var(--amber);color:#fff;vertical-align:2px;}
   .btn{
     border:none; border-radius:11px; padding:10px 14px; font-size:14px; font-weight:600;
     cursor:pointer; background:var(--teal); color:#fff;
@@ -557,7 +560,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-08 R45";
+const BUILD = "2026-12-08 R46";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1599,12 +1602,21 @@ function renderChat() {
       const dv = (key, i, v) => { const a = m.display && m.display[key]; return (Array.isArray(a) && a[i]) || v; };
       // 这两格是回包里的数组：少给一格就当作没有，别让 .length 抛出去把整屏白掉
       const fcs = (cfg && cfg.focus_events) || [], mts = (cfg && cfg.mute_events) || [];
+      /* 我方转写过的标签要标出来：两周后翻这一屏，客户看见的是「人员出现」，
+         想不起这不是他的原话。原话不另存一格（回包只有 approximate），上面那句 note
+         已经念了「这句我按「X」设的」，这里只做一枚看得见的小标记。 */
+      const apx = (cfg && cfg.approximate) || [];
+      const apxTag = v => (apx.indexOf(v) >= 0
+        ? '<i class="apx" title="这条不是原话，是我方按画面能认的说法改写的（见上方那句说明）">改</i>'
+        : "");
       if (cfg && (fcs.length || mts.length || cfg.mute_abstract || winsOf(cfg).length)) {
         html += '<div class="cfgline">'
           + (cfg.scene && cfg.scene !== "未提及" ? '<span class="tg m">' + esc((m.display && m.display.scene) || cfg.scene) + "</span>" : "")
           + fcs.map((e, i) => '<span class="tg f">关注 ' + esc(dv("focus_events", i, rLabel(e)))
+            + apxTag(rLabel(e))
             + (rScope(e).length ? "（仅 " + esc(rScope(e).join("、")) + "）" : "") + "</span>").join("")
           + mts.map((e, i) => '<span class="tg m">勿扰 ' + esc(dv("mute_events", i, rLabel(e)))
+            + apxTag(rLabel(e))
             + (rScope(e).length ? "（仅 " + esc(rScope(e).join("、")) + "）" : "") + "</span>").join("")
           + (cfg.mute_abstract ? '<span class="tg m">环境干扰不提醒</span>' : "")
           + '<span class="tg m">' + esc(winsText(winsOf(cfg))) + "</span>"

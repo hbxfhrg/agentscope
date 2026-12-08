@@ -92,6 +92,23 @@ def _finalize_draft(draft: dict, text: str) -> dict:
                                  or bool(draft.get("time_said"))) and not negated)
 
 
+def _swap_if_choice(draft: dict, said: str) -> dict:
+    """客户这句正好是上一轮**给过的出路之一** = 换说法，不是再加一条。
+
+    判据只有逐字相等（这句 == 上一轮 ``offered`` 里的一条），不猜形状、不比相似度 ——
+    猜错一次就是把客户的一条真规则删掉。
+    换掉的正是我方上一轮替他起的那条近似写法（``approximate`` 里那几个）。
+
+    这一条要挂在**每一条回答路径**上：出路那排在追问屏和确认屏都画，客户在哪一屏点它都
+    该是同一个结果。12-08 台上实测就是漏了这一处 —— 那一屏在问时段，客户点的出路被当成
+    "对时段那一问的回答"走了 ``clarify_time``，换说法那条没生效，两条关注并存。
+    """
+    offered = [str(x or "").strip() for x in (draft.get("offered") or [])]
+    if offered and str(said or "").strip() in offered:
+        draft, _gone = core.drop_approximate_rules(draft)
+    return draft
+
+
 def _stop_asking(ctx: dict, kind: str = ""):
     """问到上限还问不清时该回的那一句；没到上限回 ``None``（照今天继续问）。
 
@@ -184,13 +201,7 @@ async def understand(ctx: dict) -> StepResult:
     seed = ctx.get("draft")
     base = core.merge_draft(core.draft_default(),
                             seed if isinstance(seed, dict) else {})
-    # 客户点了上一轮那排出路里的一条 = **换说法**，不是再加一条。
-    # 判据只有逐字相等（这句 == 上一轮 offered 里的某一条），不猜形状、不比相似度：
-    # 猜错一次就是把客户的一条真规则删掉（12-08 台上照出来的：点了「羊倒地出现」，
-    # 「羊躺卧出现」也留在关注里，两条并排）
-    offered = [str(x or "").strip() for x in (base.get("offered") or [])]
-    if offered and text.strip() in offered:
-        base, _gone = core.drop_approximate_rules(base)
+    base = _swap_if_choice(base, text)
     # 合并前先抄一份名单：``merge_draft`` 就地改 ``base``，事后再看就是同一份草稿（added 会算空）
     base_labels = core.rule_labels(base.get("focus_events")) \
         + core.rule_labels(base.get("mute_events"))
@@ -368,6 +379,8 @@ async def clarify_scope(ctx: dict) -> StepResult:
                               core.lang_of(ctx.get("lang"))) else "")
     ctx.pop("__decision__", None)  # 已消费，防同次续跑里后面的步骤误读为已确认
     answer = str(decision)
+    # 出路那排在追问屏上也画，客户点它就走这一条回答路径 —— 同样得是换说法
+    draft = _swap_if_choice(draft, answer)
     usage: dict = {}
     if kind == core.ASK_COUNT:
         # 回答这一问时先把没准数那几条摘掉：并集会把「3-5 个人」和「至少 5 个人」存成
@@ -498,6 +511,8 @@ async def clarify_time(ctx: dict) -> StepResult:
     ctx.pop("__decision__", None)  # 已消费，防同次续跑中 confirm_save 误读为已确认
     usage: dict = {}
     answer = str(decision)
+    # 这一屏在问时段，客户却点了出路里的一条 —— 那是换说法，不能当成对时段那一问的回答
+    draft = _swap_if_choice(draft, answer)
     # 点了那两颗现成的选项就是确定答案，不必再打模型：以前这一句也要花一次时间抽取调用。
     if answer == "全天（每天24小时）":
         # 存「没限定」而不是一个 00:00~23:59 的伪窗：判定等价（:func:`common.alarm_core.in_window`

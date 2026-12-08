@@ -188,6 +188,56 @@ class ChangeApiTest(_AlarmBase):
             "message": "羊倒地出现", "wait_secs": 60, "session_id": sid}))
         again = [i.get("label") if isinstance(i, dict) else i
                  for i in (second.get("config") or {}).get("focus_events") or []]
+        self.assertEqual(again, ["羊倒地出现"], f"换说法变成了加一条：{again}")
+        self.assertNotIn("羊躺卧出现", str(second.get("config")), "被换掉那条还留着")
+        self.assertIn("没有多加一条", str(second.get("note") or ""),
+                      f"换了却没说出来：{second.get('note')}")
+        # 换掉之后 approximate 该清空：这条是客户自己挑的说法，不是我方拟的
+        self.assertNotIn("approximate", second.get("config") or {}, second)
+
+    async def test_clicking_a_way_out_while_time_is_asked_replaces_too(self) -> None:
+        """那一屏正在问时段，客户点了出路里的一条 —— 也得是换说法。
+
+        12-08 台上实测漏掉的那一条：出路那排在追问屏上也画，点下去走的是
+        ``clarify_time`` 的回答分支，而换说法只接在 ``understand`` 那一路，两条关注并存。
+        同一条规则接在几条路上，就要每条都接 —— 与半边钟点那次是同一个错。
+        """
+        sid = "sess-chg-swap-time"
+        self.script_chat(
+            _intent_json(supported=False, focus_events=["羊躺卧不动"], mute_events=[],
+                         time_range=None, nearest=["羊躺卧出现", "羊倒地出现"],
+                         gap="躺卧不动是姿态推断"),
+            _intent_json(focus_events=["羊倒地出现"], mute_events=[],
+                         time_range={"start": "22:00", "end": "08:00"}))
+        first = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "羊躺着不动提醒我", "wait_secs": 60, "session_id": sid}))
+        self.assertEqual(first.get("status"), "clarify", first)   # 挂在时段那一问上
+        second = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "羊倒地出现", "wait_secs": 60, "session_id": sid}))
+        labels = [i.get("label") if isinstance(i, dict) else i
+                  for i in (second.get("config") or {}).get("focus_events") or []]
+        self.assertEqual(labels, ["羊倒地出现"], f"在追问屏上点出路，换说法没生效：{labels}")
+        self.assertNotIn("approximate", second.get("config") or {}, second)
+        """点出路那排里的另一条 = 换说法，不是再加一条。
+
+        12-08 客户在 H5 上照出来的：转写成「羊躺卧出现」后他点了「羊倒地出现」，
+        回包的关注里两条都在 —— 并集那条规则是给「有车也要通知我」这种**加一条**用的，
+        不该套在"换我方起的近似写法"上。
+        """
+        sid = "sess-chg-swap"
+        self.script_chat(
+            _intent_json(supported=False, focus_events=["羊躺卧不动"], mute_events=[],
+                         nearest=["羊躺卧出现", "羊倒地出现"], gap="躺卧不动是姿态推断"),
+            _intent_json(focus_events=["羊倒地出现"], mute_events=[]))
+        first = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "羊躺着不动提醒我", "wait_secs": 60, "session_id": sid}))
+        labels = [i.get("label") if isinstance(i, dict) else i
+                  for i in (first.get("config") or {}).get("focus_events") or []]
+        self.assertEqual(labels, ["羊躺卧出现"], first)
+        second = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "羊倒地出现", "wait_secs": 60, "session_id": sid}))
+        again = [i.get("label") if isinstance(i, dict) else i
+                 for i in (second.get("config") or {}).get("focus_events") or []]
         self.assertEqual(again, ["羊倒地出现"],
                          f"换说法变成了加一条：{again}")
         self.assertNotIn("羊躺卧出现", str(second.get("config")), "被换掉那条还留着")

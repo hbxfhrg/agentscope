@@ -197,6 +197,12 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
     frame_said = core.frame_phrase(signals, text)
     # 客户对同一个对象说了"不要监控"，那条已从关注里摘掉 —— 摘了哪几条要当场说出来，
     # 否则客户读到的是"我说的话没生效"（判据见 core.drop_conflicting_focus）
+    # 客户点了另一条出路：上一轮我方起的那条已换掉，不是多加了一条规则
+    replaced = list((draft or {}).get("replaced") or [])
+    if replaced:
+        names = "、".join(replaced)
+        parts.append(core.ui_text("way_out_replaced", "cn", names=names))
+        parts_disp.append(core.ui_text("way_out_replaced", lang, names=names))
     clash = list((draft or {}).get("conflict_dropped") or [])
     if clash:
         names = "、".join(clash)

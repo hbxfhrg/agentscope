@@ -184,6 +184,13 @@ async def understand(ctx: dict) -> StepResult:
     seed = ctx.get("draft")
     base = core.merge_draft(core.draft_default(),
                             seed if isinstance(seed, dict) else {})
+    # 客户点了上一轮那排出路里的一条 = **换说法**，不是再加一条。
+    # 判据只有逐字相等（这句 == 上一轮 offered 里的某一条），不猜形状、不比相似度：
+    # 猜错一次就是把客户的一条真规则删掉（12-08 台上照出来的：点了「羊倒地出现」，
+    # 「羊躺卧出现」也留在关注里，两条并排）
+    offered = [str(x or "").strip() for x in (base.get("offered") or [])]
+    if offered and text.strip() in offered:
+        base, _gone = core.drop_approximate_rules(base)
     # 合并前先抄一份名单：``merge_draft`` 就地改 ``base``，事后再看就是同一份草稿（added 会算空）
     base_labels = core.rule_labels(base.get("focus_events")) \
         + core.rule_labels(base.get("mute_events"))

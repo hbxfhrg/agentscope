@@ -627,6 +627,12 @@ UI_TEXTS = {
         "en": "I set this as \"{chosen}\". {way} If that isn't what you meant, just say so in one "
               "sentence - no need to start over; confirming saves this version.",
     },
+    # 点了上一轮那排出路里的一条：说清这是换说法，不是又加了一条
+    "way_out_replaced": {
+        "zh": "（已把之前那条近似写法「{names}」换成你挑的这条，没有多加一条规则。）",
+        "en": " (Replaced the earlier approximate wording \"{names}\" with the one you "
+              "picked - nothing was added on top of it.)",
+    },
     # 客户对同一个对象说了"不要监控"：那条已从关注里摘掉（判据见 drop_conflicting_focus）
     "conflict_dropped": {
         "zh": "（{names} 已从关注里摘掉：你说了不要监控它，勿扰里保留。）",
@@ -1629,7 +1635,9 @@ PLATE_LINE_EN = ("\nThis rule needs license plates: for every plate you can actu
 #: 转写留痕按「没有就不给」出），只有提示词那一头不给。
 _PANEL_INTERNAL_KEYS = ("time_said", "conflict_dropped",
                         "time_overflow", "image_size", "frame_layout",
-                        "panel_derived", "panel_bound", "panel_layout")
+                        "panel_derived", "panel_bound", "panel_layout",
+                        # 上一轮给过的出路 + 刚被换掉的那几条：只用来判"这是换说法不是加一条"
+                        "offered", "replaced")
 #: 进提示词的那一份还要多剥两格：几何坐标模型读不懂，转写留痕不是需求的一部分
 _PROMPT_HIDDEN_KEYS = _PANEL_INTERNAL_KEYS + ("regions", "approximate")
 
@@ -1660,6 +1668,8 @@ def draft_default() -> dict:
             "time_said": False,
             # 一句里超出三段的那几段没存下来（确认屏要说破），也是内部记账
             "time_overflow": 0,
+            # 上一轮给过的出路（客户点其中一条 = 换说法）与刚被换掉的那几条：内部记账
+            "offered": [], "replaced": [],
             # 「第N格」这一层：image_size/frame_layout 是入参带进来的事实，
             # panel_derived 记着我方算过哪一块（下一句没点格号就撤掉），
             # panel_bound/panel_layout 只用来在确认屏说清这一格是怎么来的。
@@ -2529,6 +2539,13 @@ def merge_draft(draft: dict, ext: dict) -> dict:
     """
     if ext.get("scene") in supported_scenes():
         draft["scene"] = ext["scene"]
+    # 草稿自己那几笔记账要跟着会话走：确认屏上改一句时草稿是从步骤表里现读回来的，
+    # 这些键不抄过来就出现「上一轮转写过、这一轮不认了」——出路那排的换说法、
+    # 摘掉的那几条、超出的时间段，全都会静默失效
+    for key in ("approximate", "conflict_dropped", "time_overflow", "time_said",
+                "offered", "replaced", "image_size", "frame_layout", "panel_derived"):
+        if ext.get(key):
+            draft[key] = ext[key]
     # 「改成只看店门口」这类收窄由模型说（它读得懂句子里的「只/改成」），代码只认这个值
     scope_replace = str(ext.get("region_scope") or "").strip() == "replace"
     # 合并前先记一份「旧提示语是不是从绑定派生的」：收窄到「整张图都算」之后绑定空了，
@@ -2548,12 +2565,6 @@ def merge_draft(draft: dict, ext: dict) -> dict:
                                       replace=scope_replace)
     if ext.get("mute_abstract"):
         draft["mute_abstract"] = True
-    # 这张图是几乘几、布局怎么数：这两格是**入参带进来的事实**，不是需求的一部分，
-    # 但合并时得跟着走 —— 不抄过来，「第N格」这一层在第二轮就不知道自己算过哪一块，
-    # 撤不掉上一轮那块临时区域
-    for key in ("image_size", "frame_layout", "panel_derived"):
-        if ext.get(key):
-            draft[key] = ext[key]
     # 时段这一格从 12-07 起只有一份状态：``time_ranges``（最多 3 段，按客户说的顺序）。
     # 模型两个字段都给（老字段 ``time_range`` 就是第一段），这里以 ``time_ranges`` 为准、
     # 只给了老字段时折进来 —— 两处都存迟早出现「这里一段、那里另一段」。
@@ -4125,7 +4136,35 @@ def guided_downgrade(ext: dict, draft: dict, *, drop: list[str] | None = None,
     if chosen not in have:
         d["focus_events"] = (d.get("focus_events") or []) + [chosen]
     d["approximate"] = sorted({*(d.get("approximate") or []), chosen})
+    # 这一屏给过的出路也记一笔：客户下一句点的就是其中一条时，那是**换说法**，
+    # 不是再加一条（12-08 客户在 H5 上照出来的：点了「羊倒地出现」，结果
+    # 「羊躺卧出现」和「羊倒地出现」两条都在关注里）
+    d["offered"] = list(ok or [])
     return d
+
+
+def drop_approximate_rules(draft: dict) -> tuple[dict, list[str]]:
+    """把转写来的那几条从草稿里摘掉，回（新草稿, 摘了哪些）。
+
+    用在客户**点了另一条出路**的那一刻：我方上一轮替他起的那条近似写法不要了，
+    换成他挑的这条。判据只有逐字相等（这句 == 上一轮 ``offered`` 里的某一条），
+    不猜形状、不比相似度 —— 猜错一次就是把客户的一条真规则删掉。
+    """
+    gone = [str(x or "").strip() for x in ((draft or {}).get("approximate") or []) if str(x or "").strip()]
+    if not gone:
+        return draft, []
+    out = dict(draft)
+    for key in ("focus_events", "mute_events"):
+        kept = []
+        for item in out.get(key) or []:
+            label = str(item.get("label") if isinstance(item, dict) else item or "").strip()
+            if label in gone:
+                continue
+            kept.append(item)
+        out[key] = kept
+    out["approximate"] = []
+    out["replaced"] = gone
+    return out, gone
 
 
 def way_out(nearest: list | None, gap: str, lang: str = "") -> str:

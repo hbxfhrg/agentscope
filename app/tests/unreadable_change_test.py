@@ -167,6 +167,51 @@ class ChangeApiTest(_AlarmBase):
         self.assertIn("不是你要的就直接说", note, "留痕那句要给一条改回的说法")
         self.assertEqual(chat.n, 1, "出路是模型给的，这一族现在是一次调用后转写")
 
+    async def test_clicking_another_way_out_replaces_it(self) -> None:
+        """点出路那排里的另一条 = 换说法，不是再加一条。
+
+        12-08 客户在 H5 上照出来的：转写成「羊躺卧出现」后他点了「羊倒地出现」，
+        回包的关注里两条都在 —— 并集那条规则是给「有车也要通知我」这种**加一条**用的，
+        不该套在"换我方起的近似写法"上。
+        """
+        sid = "sess-chg-swap"
+        self.script_chat(
+            _intent_json(supported=False, focus_events=["羊躺卧不动"], mute_events=[],
+                         nearest=["羊躺卧出现", "羊倒地出现"], gap="躺卧不动是姿态推断"),
+            _intent_json(focus_events=["羊倒地出现"], mute_events=[]))
+        first = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "羊躺着不动提醒我", "wait_secs": 60, "session_id": sid}))
+        labels = [i.get("label") if isinstance(i, dict) else i
+                  for i in (first.get("config") or {}).get("focus_events") or []]
+        self.assertEqual(labels, ["羊躺卧出现"], first)
+        second = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "羊倒地出现", "wait_secs": 60, "session_id": sid}))
+        again = [i.get("label") if isinstance(i, dict) else i
+                 for i in (second.get("config") or {}).get("focus_events") or []]
+        self.assertEqual(again, ["羊倒地出现"],
+                         f"换说法变成了加一条：{again}")
+        self.assertNotIn("羊躺卧出现", str(second.get("config")), "被换掉那条还留着")
+        self.assertIn("没有多加一条", str(second.get("note") or ""),
+                      f"换了却没说出来：{second.get('note')}")
+        # 换掉之后 approximate 该清空：这条是客户自己挑的说法，不是我方拟的
+        self.assertNotIn("approximate", second.get("config") or {}, second)
+
+    async def test_an_unrelated_second_sentence_still_adds(self) -> None:
+        """反过来钉住：这句不在上一轮给过的出路里，就照旧是**加一条**，不许误删。"""
+        sid = "sess-chg-add"
+        self.script_chat(
+            _intent_json(supported=False, focus_events=["羊躺卧不动"], mute_events=[],
+                         nearest=["羊躺卧出现", "羊倒地出现"], gap="躺卧不动是姿态推断"),
+            _intent_json(focus_events=["人员出现"], mute_events=[]))
+        await self.client.post("/api/ai/intent", json={
+            "message": "羊躺着不动提醒我", "wait_secs": 60, "session_id": sid})
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人出现也提醒我", "wait_secs": 60, "session_id": sid}))
+        labels = [i.get("label") if isinstance(i, dict) else i
+                  for i in (d.get("config") or {}).get("focus_events") or []]
+        self.assertIn("羊躺卧出现", labels, f"客户没换说法，近似那条却被删了：{labels}")
+        self.assertIn("人员出现", labels, d)
+
     async def test_the_alternatives_named_in_the_note_are_clickable(self) -> None:
         """note 里念出来的那几条必须同时是可点选项 —— 念一遍就定了，等于没给客户选。
 

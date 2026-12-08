@@ -119,6 +119,32 @@ class ChangeExitTest(unittest.TestCase):
         self.assertEqual(core.unreadable_change("有人摔倒在地"), ("", ""))
         self.assertTrue(core.unreadable_change("那个东西动了告诉我")[0])
 
+    def test_transit_and_put_down_need_two_frames_too(self) -> None:
+        """12-08 审计补的两族：经过/通过 与 放下/拿起/放置 —— 单帧给不出依据。
+
+        库里 14 天真落库过 95 条这类标签、盖住 771 轮，之前只有带「被」字那几种被管到：
+        写「物品被拿走」拦、写「拿走包裹」原样存进配置 —— 同一个意思两条路，那才是偏。
+        """
+        for t in ("有人经过通知我", "门口有人经过", "车辆通过停车场",
+                  "有人把包裹放下了", "快递员把包裹放置门口", "有人拿起箱子",
+                  "有人往门口扔下垃圾"):
+            with self.subTest(text=t):
+                self.assertTrue(core.unreadable_change(t)[0], t)
+
+    def test_four_writings_deliberately_not_ruled(self) -> None:
+        """几种**刻意不收**的写法逐个钉住：收了就是误伤，而且都是库里的高频句子。
+
+        走进/走出 = 清单里的标准事件（12-07 定过「标准事件不受影响」）；靠近 = 位置关系，
+        单帧给得出依据；搬运 = 姿态 + 物体，看得见；裸「递」会咬「快递」（「递」是「快递」
+        的一半）；钱箱开启/后备箱打开 = 状态与动作同形，那一族归「清单要不要扩」那条待宏视
+        定，不在这一刀里拦；牛走出围栏 = 主体不是人/车，交给模型判语义、代码只校验依据。
+        """
+        for t in ("有人走进店铺提醒我", "人员离开就提醒", "孩子靠近阳台边缘通知我",
+                  "有人搬运物品提醒我", "快递员来了不用报", "有快递出现提醒我",
+                  "钱箱开启告诉我", "后备箱打开报警", "牛走出围栏"):
+            with self.subTest(text=t):
+                self.assertEqual(core.unreadable_change(t), ("", ""), t)
+
 
 class GuidedDaysTest(_AlarmBase):
     async def test_guided_path_still_lands_the_weekday_field(self) -> None:
@@ -166,6 +192,26 @@ class ChangeApiTest(_AlarmBase):
         self.assertIn("这句我按「人员出现」设的", note)
         self.assertIn("不是你要的就直接说", note, "留痕那句要给一条改回的说法")
         self.assertEqual(chat.n, 1, "出路是模型给的，这一族现在是一次调用后转写")
+
+    async def test_transit_sentence_lands_as_appearance_with_a_note(self) -> None:
+        """「有人经过」这一族走转写，不走当场拒：落成「人员出现」并说破区分不了经过/停留。
+
+        这是库里最高频的一类（14 天 116 轮写的是「人员经过」）。按 B 口径（清单是写法示例、
+        另出实测能力表）它不该被回成"不支持"，也不该原样存成一条识别侧给不出依据的规则。
+        """
+        chat = self.script_chat(_intent_json(supported=False, focus_events=["人员经过"],
+                                             mute_events=[], nearest=["人员出现", "人员进入"],
+                                             gap="前后两帧之间的位置变化"))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "门口有人经过就提醒我", "wait_secs": 60,
+            "session_id": "sess-chg-pass"}))
+        cfg = d.get("config") or {}
+        self.assertEqual(d.get("status"), "pending_confirm", d)
+        self.assertEqual(cfg.get("focus_events"), ["人员出现"], cfg)
+        self.assertNotIn("人员经过", str(cfg), "判不了那条要摘掉，不能并存两条")
+        self.assertEqual(cfg.get("approximate"), ["人员出现"], cfg)
+        self.assertIn("这句我按「人员出现」设的", str(d.get("note") or ""))
+        self.assertEqual(chat.n, 1, "出路是模型给的，这一族一次调用")
 
     async def test_clicking_another_way_out_replaces_it(self) -> None:
         """点出路那排里的另一条 = 换说法，不是再加一条。

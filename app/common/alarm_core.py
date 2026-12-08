@@ -2503,22 +2503,34 @@ def outward_config(draft: dict | None) -> Any:
 
 
 def _way_out_missing(message: str, cand: dict) -> bool:
-    """模型答「做不到」却没填 ``nearest``，而这一句本来该给得出替代 —— 约定没守的标志。
+    """这句我方**马上就要拒掉**，而模型一个替代都没给 —— 该回灌一次要它补。
 
-    正文第 6 条写明 ``supported=false`` 时 ``nearest`` 要给「去掉做不到的那一层之后最接近、
-    而且确实能设的事件」。台上 12-08 量到「有人结账就提醒我」5 次里 1 次留空，于是同一句话
-    掷硬币：填了就走转写（客户少一步），空的就回做不到（客户多点一下）。两格都没把
-    「人员结账」存进去，所以不是安全问题，是**一致性**问题。
+    正文第 6 条只约束「``supported=false`` 时 ``nearest`` 要给」，所以模型答"能设"而把
+    ``nearest`` 留空时，那条约定根本没被违反，按旧判据不回灌 —— 12-08 台上就是这么漏的：
+    「有人结账就提醒我」5 次里 1 次回「做不到」，那一次模型答的是 supported=true。
+    可客户看到的差别跟答 true 还是 false 无关：**这句我要拒，就得先问清能改成什么**。
 
-    绝对距离那一族不在这里：它的出路是「先在画面上框出那一块」，本来就没有事件可替代，
-    硬要它填反而是在编。
+    所以判据换成挂在"这句会不会被拒"上：变化/意图那一族命中（``unreadable_change``）、
+    且没有任何可落库的替代（``nearest`` 空）。绝对距离那一族仍排除 ——
+    它的出路是「先在画面上框出那一块」，本来就没有事件可替代，硬要模型填它就是现编一个
+    「人员出现」出来，那比空着更糟。
+
+    还有一道收窄，免得白烧一次调用：模型给了标签、且那些标签**本来就能落库**
+    （「有人经过」被它写成「人员出现」），那就不会拒，也就不该回灌。
+    只有"给的标签全都会被摘干净"或"一个标签都没给"时，这句才真要走到拒绝。
     """
-    if cand.get("supported") is not False:
-        return False
     if str(cand.get("nearest") or "").strip() or (isinstance(cand.get("nearest"), list)
                                                   and cand["nearest"]):
         return False
-    return bool(unreadable_change(message)[0]) and not distance_said(message)
+    if distance_said(message):
+        return False
+    if not unreadable_change(message)[0]:
+        return False
+    labels = rule_labels(cand.get("focus_events")) + rule_labels(cand.get("mute_events"))
+    if not labels:
+        return True
+    return all(unreadable_change(l)[0] or distance_said(l) or is_vague_count(l)
+               for l in labels)
 
 
 async def extract_intent(message: str, draft=None, pending=None, *,

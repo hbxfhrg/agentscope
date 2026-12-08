@@ -250,6 +250,36 @@ class ChangeExitTest(unittest.TestCase):
         self.assertIn("框出", str(d.get("reply") or "") + str(d.get("note") or ""))
 
 
+    async def test_supported_true_but_nothing_will_survive_is_asked_too(self) -> None:
+        """模型答「能设」却只给一条会被摘掉的标签，同样回灌 —— 12-08 那 1/5 就是这个形状。
+
+        正文只约束 supported=false 要填 nearest，所以这种答法**没违反约定**，旧判据抓不到；
+        但客户看到的还是「做不到」，跟答 true 还是 false 无关。判据要挂在
+        "这句会不会一条都不剩"上，不是挂在模型那一格答什么上。
+        """
+        chat = self.script_chat(
+            _intent_json(supported=True, focus_events=["人员结账"], mute_events=[],
+                         nearest=[]),
+            _intent_json(supported=True, focus_events=["人员结账"], mute_events=[],
+                         nearest=["人员出现", "包裹出现"]))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人结账就提醒我", "wait_secs": 60, "session_id": "sess-chg-wo4"}))
+        cfg = d.get("config") or {}
+        self.assertEqual(cfg.get("focus_events"), ["人员出现"], d)
+        self.assertEqual(chat.n, 2, "标签全会被摘干净时该回灌一次")
+
+    async def test_a_clean_label_is_not_re_asked(self) -> None:
+        """反过来钉住不白烧钱：句子带「经过」，但模型已经写成能落库的「人员出现」——
+        这句不会走到拒绝，就不该多打一次。"""
+        chat = self.script_chat(
+            _intent_json(supported=True, focus_events=["人员出现"], mute_events=[],
+                         time_range=None, nearest=[]))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "门口有人经过就提醒我", "wait_secs": 60, "session_id": "sess-chg-wo5"}))
+        self.assertEqual((d.get("config") or {}).get("focus_events"), ["人员出现"], d)
+        self.assertEqual(chat.n, 1, "已经落得下来，多打一次就是白烧")
+
+
 class GuidedDaysTest(_AlarmBase):
     async def test_guided_path_still_lands_the_weekday_field(self) -> None:
         """转写那一路也得过一遍常规收尾，否则「工作日早上」被转写后 days 是空的。

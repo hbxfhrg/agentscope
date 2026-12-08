@@ -96,16 +96,19 @@ def _swap_if_choice(draft: dict, said: str) -> dict:
     """客户这句正好是上一轮**给过的出路之一** = 换说法，不是再加一条。
 
     判据只有逐字相等（这句 == 上一轮 ``offered`` 里的一条），不猜形状、不比相似度 ——
-    猜错一次就是把客户的一条真规则删掉。
-    换掉的正是我方上一轮替他起的那条近似写法（``approximate`` 里那几个）。
+    猜错一次就是把客户的一条真规则删掉。要换掉的那一条有两族（判据在
+    :func:`common.alarm_core.drop_approximate_rules`）：我方替他起的近似写法，以及他
+    上一轮**从那排里点过**的那条 —— 后者 ``approximate`` 是空的，12-08 台上三步序列
+    （点「物品出现」→ 再点「人员出现」）照出来就是漏了这一族，两条并排。
 
     这一条要挂在**每一条回答路径**上：出路那排在追问屏和确认屏都画，客户在哪一屏点它都
-    该是同一个结果。12-08 台上实测就是漏了这一处 —— 那一屏在问时段，客户点的出路被当成
-    "对时段那一问的回答"走了 ``clarify_time``，换说法那条没生效，两条关注并存。
+    该是同一个结果。同一天台上实测还漏过一处 —— 那一屏在问时段，客户点的出路被当成
+    "对时段那一问的回答"走了 ``clarify_time``，换说法那条没生效。
     """
     offered = [str(x or "").strip() for x in (draft.get("offered") or [])]
-    if offered and str(said or "").strip() in offered:
-        draft, _gone = core.drop_approximate_rules(draft)
+    said = str(said or "").strip()
+    if offered and said in offered:
+        draft, _gone = core.drop_approximate_rules(draft, offered=offered, keep=said)
     return draft
 
 

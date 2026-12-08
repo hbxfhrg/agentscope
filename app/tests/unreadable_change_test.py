@@ -218,33 +218,45 @@ class ChangeApiTest(_AlarmBase):
                   for i in (second.get("config") or {}).get("focus_events") or []]
         self.assertEqual(labels, ["羊倒地出现"], f"在追问屏上点出路，换说法没生效：{labels}")
         self.assertNotIn("approximate", second.get("config") or {}, second)
-        """点出路那排里的另一条 = 换说法，不是再加一条。
 
-        12-08 客户在 H5 上照出来的：转写成「羊躺卧出现」后他点了「羊倒地出现」，
-        回包的关注里两条都在 —— 并集那条规则是给「有车也要通知我」这种**加一条**用的，
-        不该套在"换我方起的近似写法"上。
+    async def test_picking_two_options_after_a_dead_end_still_swaps(self) -> None:
+        """做不到那一屏没有草稿，那排出路得跨轮活着：点 A 之后再点 B，只剩 B。
+
+        12-08 台上那条三步序列（「羊躺着不动」→ 点「物品出现」→ 在问时段那一屏点
+        「人员出现」）回的是两条并排。根因两处：那一轮走的是失败出口，``offered`` 随草稿
+        一起没了；而换说法原先只摘 ``approximate`` 那几条，A 是他自己点的、不算我方转写。
+        这一屏给的是程序那份固定名单（人员出现 / 人员进入），不靠模型填的 nearest。
         """
-        sid = "sess-chg-swap"
+        sid = "sess-chg-swap-3"
         self.script_chat(
             _intent_json(supported=False, focus_events=["羊躺卧不动"], mute_events=[],
-                         nearest=["羊躺卧出现", "羊倒地出现"], gap="躺卧不动是姿态推断"),
-            _intent_json(focus_events=["羊倒地出现"], mute_events=[]))
+                         time_range=None, nearest=[], gap="躺卧不动是姿态推断"),
+            _intent_json(focus_events=["物品出现"], mute_events=[]),
+            _intent_json(focus_events=["人员出现"], mute_events=[]))
         first = self.data(await self.client.post("/api/ai/intent", json={
             "message": "羊躺着不动提醒我", "wait_secs": 60, "session_id": sid}))
-        labels = [i.get("label") if isinstance(i, dict) else i
+        self.assertEqual(first.get("status"), "unsupported", first)
+        offered = (first.get("alternatives") or {}).get("options") or []
+        self.assertEqual(offered, ["人员出现", "物品出现"],
+                         "这一屏画出去的名单变了，下面点的两条要跟着换")
+        picked = [i.get("label") if isinstance(i, dict) else i
                   for i in (first.get("config") or {}).get("focus_events") or []]
-        self.assertEqual(labels, ["羊躺卧出现"], first)
+        self.assertEqual(picked, [], "做不到那一轮不该已经落了一条")
+
         second = self.data(await self.client.post("/api/ai/intent", json={
-            "message": "羊倒地出现", "wait_secs": 60, "session_id": sid}))
-        again = [i.get("label") if isinstance(i, dict) else i
-                 for i in (second.get("config") or {}).get("focus_events") or []]
-        self.assertEqual(again, ["羊倒地出现"],
-                         f"换说法变成了加一条：{again}")
-        self.assertNotIn("羊躺卧出现", str(second.get("config")), "被换掉那条还留着")
-        self.assertIn("没有多加一条", str(second.get("note") or ""),
-                      f"换了却没说出来：{second.get('note')}")
-        # 换掉之后 approximate 该清空：这条是客户自己挑的说法，不是我方拟的
-        self.assertNotIn("approximate", second.get("config") or {}, second)
+            "message": offered[1], "wait_secs": 60, "session_id": sid}))
+        got2 = [i.get("label") if isinstance(i, dict) else i
+                for i in (second.get("config") or {}).get("focus_events") or []]
+        self.assertEqual(got2, [offered[1]], second)
+
+        third = self.data(await self.client.post("/api/ai/intent", json={
+            "message": offered[0], "wait_secs": 60, "session_id": sid}))
+        got3 = [i.get("label") if isinstance(i, dict) else i
+                for i in (third.get("config") or {}).get("focus_events") or []]
+        self.assertEqual(got3, [offered[0]],
+                         f"上一轮点的那条没被换掉，两条并排：{got3}")
+        self.assertIn("没有多加一条", str(third.get("note") or ""),
+                      f"换了却没说出来：{third.get('note')}")
 
     async def test_an_unrelated_second_sentence_still_adds(self) -> None:
         """反过来钉住：这句不在上一轮给过的出路里，就照旧是**加一条**，不许误删。"""

@@ -1076,6 +1076,56 @@ async def step_full(task_id: str, step_name: str) -> Any:
     return _decode(row.data, row.encoding)
 
 
+async def last_offered(session_id: str, flow_type: str | None = None,
+                       tenant_id: str | None = None, within: int = 3) -> list[str]:
+    """这个会话最近几轮里，上一屏画出去过的那排「出路」（可点的说法名单）。
+
+    为什么要从步骤表里翻而不是等草稿：走到「做不到」那一屏的那一轮**没有草稿可留**（那是
+    失败出口，一份草稿都没落），可客户常常隔一句才点那排里的另一条。名单不带回来，第二轮
+    点的那条就被当成新增规则并排存着 —— 12-08 台上那条三步序列（做不到 → 点「物品出现」→
+    再点「人员出现」）照出来的正是这个。
+
+    只数最近 ``within`` 行、且**最近一轮优先**：隔太多轮还拿旧名单当「他正要点的那排」，
+    等于把客户后来自己说的一条规则删掉，那比多一条更糟。
+    """
+    cond = [FlowTaskRow.session_id == session_id]
+    if flow_type:
+        cond.append(FlowTaskRow.flow_type == flow_type)
+    if tenant_id:
+        cond.append(FlowTaskRow.tenant_id == tenant_id)
+    async with session() as s:
+        ids = [r[0] for r in (await s.execute(
+            select(FlowTaskRow.task_id).where(and_(*cond))
+            .order_by(FlowTaskRow.created_at.desc()).limit(max(1, int(within)))
+        )).all()]
+        if not ids:
+            return []
+        rows = (await s.execute(
+            select(FlowTaskStepRow.task_id, FlowTaskStepRow.data,
+                   FlowTaskStepRow.encoding)
+            .where(FlowTaskStepRow.task_id.in_(ids))
+        )).all()
+    from common.flow_store import _decode
+    from common.step_view import unwrap
+
+    order = {tid: n for n, tid in enumerate(ids)}      # 0 = 最近那一轮
+    for tid, data, enc in sorted(rows, key=lambda r: order.get(r[0], len(ids))):
+        # 步骤表里存的是整份 ``StepResult.to_dict()``（``{"ok":…, "data":…}``），
+        # 出路那两格在 ``data`` 底下 —— 少剥这一层，读到的永远是空。
+        got = unwrap(_decode(data, enc))
+        if not isinstance(got, dict):
+            continue
+        pool = ((got.get("alternatives") or {}).get("options")
+                if isinstance(got.get("alternatives"), dict) else None) \
+            or ((got.get("draft") or {}).get("offered")
+                if isinstance(got.get("draft"), dict) else None) \
+            or got.get("offered") or []
+        names = [str(x or "").strip() for x in pool if str(x or "").strip()]
+        if names:
+            return names
+    return []
+
+
 async def delete_steps(task_id: str) -> int:
     """删掉一个任务的全部步骤结果（保留策略用；任务行删除前先删这里）。"""
     async with session() as s:

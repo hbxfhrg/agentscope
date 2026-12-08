@@ -627,11 +627,12 @@ UI_TEXTS = {
         "en": "I set this as \"{chosen}\". {way} If that isn't what you meant, just say so in one "
               "sentence - no need to start over; confirming saves this version.",
     },
-    # 点了上一轮那排出路里的一条：说清这是换说法，不是又加了一条
+    # 点了上一轮那排出路里的一条：说清这是换说法，不是又加了一条。被换掉的那条可能是
+    # 我方起的近似写法，也可能是他上一轮点的另一条 —— 这句得两族都盖得住，别说成「近似」。
     "way_out_replaced": {
-        "zh": "（已把之前那条近似写法「{names}」换成你挑的这条，没有多加一条规则。）",
-        "en": " (Replaced the earlier approximate wording \"{names}\" with the one you "
-              "picked - nothing was added on top of it.)",
+        "zh": "（已把之前的「{names}」换成你挑的这条，没有多加一条规则。）",
+        "en": " (Replaced the earlier \"{names}\" with the one you picked - nothing was "
+              "added on top of it.)",
     },
     # 客户对同一个对象说了"不要监控"：那条已从关注里摘掉（判据见 drop_conflicting_focus）
     "conflict_dropped": {
@@ -4143,14 +4144,31 @@ def guided_downgrade(ext: dict, draft: dict, *, drop: list[str] | None = None,
     return d
 
 
-def drop_approximate_rules(draft: dict) -> tuple[dict, list[str]]:
-    """把转写来的那几条从草稿里摘掉，回（新草稿, 摘了哪些）。
+def drop_approximate_rules(draft: dict, *, offered: list | None = None,
+                           keep: str = "") -> tuple[dict, list[str]]:
+    """把「上一轮那一排出路里落下来的那条」从草稿里摘掉，回（新草稿, 摘了哪些）。
 
-    用在客户**点了另一条出路**的那一刻：我方上一轮替他起的那条近似写法不要了，
-    换成他挑的这条。判据只有逐字相等（这句 == 上一轮 ``offered`` 里的某一条），
-    不猜形状、不比相似度 —— 猜错一次就是把客户的一条真规则删掉。
+    用在客户**点了另一条出路**的那一刻。要摘的有两族，同一件事的两种来路：
+
+    * ``approximate`` —— 我方替他起的那条近似写法（没人点过，模型自己落的）；
+    * ``offered`` 里已经落成规则的那几条 —— 他上一轮从出路那排**点过**的那条。
+      12-08 台上三步序列照出来就是漏了这一族：点了「物品出现」落了一条（这一条从此不算
+      我方转写，``approximate`` 是空的），再点「人员出现」就变成两条并排。
+
+    判据仍然只有逐字相等（这句 ∈ 上一轮 ``offered``），不猜形状、不比相似度 —— 猜错一次
+    就是把客户的一条真规则删掉。``keep`` 那一条（这次点的）不摘，摘了就等于让他重说一遍。
+    客户自己打出来的、不在那份名单里的规则，一律不动。
     """
     gone = [str(x or "").strip() for x in ((draft or {}).get("approximate") or []) if str(x or "").strip()]
+    pool = {str(x or "").strip() for x in (offered or []) if str(x or "").strip()}
+    pool.discard(str(keep or "").strip())
+    if pool:
+        for key in ("focus_events", "mute_events"):
+            for item in (draft or {}).get(key) or []:
+                label = str(item.get("label") if isinstance(item, dict) else item or "").strip()
+                if label in pool:
+                    gone.append(label)
+    gone = sorted(set(gone))
     if not gone:
         return draft, []
     out = dict(draft)

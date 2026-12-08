@@ -517,6 +517,13 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
     # 一次运行本来就只问一问，堆到第四第五句还说不清的才是跨轮次的事。这一句还没建行，
     # 所以 +1 算作本轮。新会话第一句 = 第 1 轮。
     ctx["turn"] = await task_repo.count_session_turns(sid, _CONFIG_FLOW, tenant_id=who) + 1
+    # 「做不到」那一屏画出去的那排出路，客户常常隔一句才点，而那一轮是失败出口、没有草稿可留：
+    # 名单要从上一行的步骤正文里捞回来，不然第二轮点的那条会被当成**新增**规则并排存着
+    # （12-08 台上那条三步序列照出来的就是这个）。只带这一格，别的草稿一概不复活。
+    if not resume and req.current is None:
+        carried = await task_repo.last_offered(sid, _CONFIG_FLOW, tenant_id=who)
+        if carried:
+            ctx["draft"] = dict(core.draft_default(), offered=carried)
     # 挂在确认屏上收到的一句「既不是确认也不是驳回」= 用户在改规则，不是在按确认按钮。
     # 以前这一句原样递进 ``confirm_save`` 当 decision，那一步只认得出「是不是驳回」，于是
     # 存下的是 ``clarify_time`` 缓存里那份**改动前**的草稿，回给调用方却是 ``saved`` ——

@@ -44,8 +44,20 @@ class FullDayShapeTest(unittest.TestCase):
 
     def test_all_day_words_count_as_said(self) -> None:
         self.assertTrue(core.all_day_said("全天有人出现都提醒我"))
+        # 「任何时间不就是全天吗」（12-08 他问的）：这些说法没有歧义，都算不限定
+        for t in ("每天任何时间有人出现都提醒我", "随时有人出现就提醒我",
+                  "一整天有人出现都报", "24小时有人出现提醒", "任何时候有人出现提醒我"):
+            with self.subTest(t=t):
+                self.assertTrue(core.all_day_said(t))
         self.assertFalse(core.all_day_said("晚上有人出现提醒我"),
                          "「晚上」是代称时段，不是「不限定」")
+
+    def test_any_time_inside_a_span_is_still_that_span(self) -> None:
+        """「白天任何时间」说的是那段里的每时每刻，客户要的仍是白天的窗 —— 不能当全天。"""
+        for t in ("白天任何时间有人出现提醒我", "早上随时有人出现提醒",
+                  "晚上8点到10点任何时间有人出现提醒我"):
+            with self.subTest(t=t):
+                self.assertFalse(core.all_day_said(t))
 
 
 class FullDayApiTest(_AlarmBase):

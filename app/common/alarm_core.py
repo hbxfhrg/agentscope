@@ -1622,9 +1622,16 @@ def all_day_said(text) -> bool:
     """这句是不是明说了「不限时间段」（:data:`TIME_ALIASES` 里 ``kind=="all"`` 那一族）。
 
     有这一条才不会为了「整窗算没填」把说过全天的客户再问一遍。
+
+    **但「白天任何时间」「早上随时」不算** —— 那说的是某一段里的每时每刻，客户要的仍是
+    那一段的窗。所以句里还有别的时段词或钟点时，这一条让路给它们。
     """
     t = str(text or "")
-    return any(row["word"] in t for row in TIME_ALIASES if row.get("kind") == "all")
+    if not any(row["word"] in t for row in TIME_ALIASES if row.get("kind") == "all"):
+        return False
+    if _clock_pairs(t):
+        return False
+    return not any(row["word"] in t for row in TIME_ALIASES if row.get("kind") == "range")
 
 
 #: 时间代称 → 默认时段（宏视 11-23 清单「五、时间代称默认值」那 15 项，逐条搬进来）。
@@ -1657,6 +1664,14 @@ TIME_ALIASES: list[dict] = [
     # 这三条不是时段：全天 = 不设窗；周末/工作日 = 星期几，我们这一格只有两个钟点，
     # 装不下，所以只用来**挡住误当钟点**，套不出时段就照旧追问。
     {"word": "全天", "kind": "all"},
+    # 「任何时间/随时/一整天」与「全天」是同一件事（12-08 他问「任何时间不就是全天吗」）。
+    # 并进这张表而不是在别处再列一遍同义词：这张表就是"客户用说法指时间"的唯一出处
+    {"word": "任何时间", "kind": "all"},
+    {"word": "任何时候", "kind": "all"},
+    {"word": "一天到晚", "kind": "all"},
+    {"word": "一整天", "kind": "all"},
+    {"word": "24小时", "kind": "all"},
+    {"word": "随时", "kind": "all"},
     {"word": "周末", "kind": "cycle"},
     {"word": "工作日", "kind": "cycle"},
 ]

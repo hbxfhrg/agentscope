@@ -560,7 +560,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-08 R46";
+const BUILD = "2026-12-08 R47";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -572,7 +572,18 @@ const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp
 /* 对客文字的取法（接口文档 §2.8）：有 _display 就用它，没有就用主格（中文底稿）。
    不带 lang 时接口根本不回 _display 那几格，所以这一句对中文流量是原样。 */
 const shown = (d, b) => (d && String(d).trim()) ? d : b;
-const LANGS = [["", "中文"], ["en", "English"], ["cht", "繁體"], ["th", "ไทย"], ["ar", "العربية"], ["ja", "日本語"], ["ru", "Русский"]];
+/* 屏面语言下拉：名单直接从 ``common.alarm_core.LANG_LABELS`` 那 24 个码生成（12-08 他定的
+   两件事：显示名一律用中文写，「ไทย」「العربية」那种原文名我方自己都认不出是哪国语言；
+   传值仍是接口认的那个码，一个字节不改。第一项空串 = 现状基线（不带 lang），
+   不能写成 "cn"：那是「没带」和「带了 cn」两条路径的分别，老报文形状靠它保住。 */
+const LANGS = [
+    ["", "简体中文"], ["cht", "繁体中文"], ["en", "英语"], ["ja", "日语"],
+    ["ar", "阿拉伯语"], ["ru", "俄语"], ["pt", "葡萄牙语"], ["th", "泰语"],
+    ["vi", "越南语"], ["fa", "波斯语"], ["es", "西班牙语"], ["de", "德语"],
+    ["ko", "韩语"], ["pl", "波兰语"], ["fr", "法语"], ["ita", "意大利语"],
+    ["tr", "土耳其语"], ["hu", "匈牙利语"], ["ro", "罗马尼亚语"], ["id", "印尼语"],
+    ["kd", "丹麦语"], ["cs", "捷克语"], ["sk", "斯洛伐克语"], ["uk", "乌克兰语"]
+];
 const rLabel = r => (r && typeof r === "object") ? String(r.label || "") : String(r == null ? "" : r);
 const rScope = r => (r && typeof r === "object" && Array.isArray(r.regions)) ? r.regions.map(String) : [];
 

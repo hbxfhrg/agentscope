@@ -55,12 +55,9 @@ def _finalize_draft(draft: dict, text: str) -> dict:
     抽成一处是因为转写那一路也要过（12-07 复跑照出：「只在工作日早上」被转写之后
     跳过了生效日兜底，``days`` 落成空的 —— 同一件常规收尾写在两条路上，迟早只有一条走到）。
     """
-    if not draft.get("days"):
-        # 模型漏给 ``days`` 那一格时按原话兜一层：客户说的是「周六」「工作日」，
-        # 配出来的却是每天，钟点那半看着完全合理，没人会去翻
-        fell = core.days_from_text(text)
-        if fell:
-            draft = dict(draft, days=fell)
+    # 生效日这一格按原话收一次（漏给就兜底、给反了就按「周末不算」取补），判据与三种形状
+    # 都在 :func:`common.alarm_core.reconcile_days` —— 收成一处，转写那一路也走这里。
+    draft = core.reconcile_days(draft, text)
     # 「8点到10点不要提醒，14点到16点也不要提醒」这类**判不准的否定**：模型给的窗
     # 正是被排除的那一段，留着它往下走，挂起屏与确认屏都会带着一个反了的窗。
     # 能确定取补集的那种不摘，交给 clarify_time 补 note。

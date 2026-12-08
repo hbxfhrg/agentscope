@@ -1904,12 +1904,7 @@ def days_from_text(text: str) -> list[str]:
     （= 每天），**不要**把「周末」这种词当成没提过就丢掉，否则客户说的是周末、配的是每天。
     """
     body = str(text or "")
-    picked: set[int] = set()
-    for m in _DAY_RE.finditer(body):
-        picked.add(_DAY_CHARS[m.group(1)])
-    for word, days in DAY_ALIASES.items():
-        if word in body:
-            picked.update(WEEK_DAYS.index(d) for d in days)
+    picked, gone = _day_hits(body)
     low = body.lower()
     # 先按**单个词**切（复数由 _en_day_hit 退一格处理），再单独认那两个两词说法。
     # 之前这里用「可选两词」的正则，结果 "on saturdays" 被当成一个 token，
@@ -1921,7 +1916,80 @@ def days_from_text(text: str) -> list[str]:
     for phrase in ("working day", "working days"):
         if re.search(r"(?<![a-z])" + phrase + r"(?![a-z])", low):
             _apply_en_hit(picked, None)
+    # 「周末不算」那种：认到的那几天要被排除掉；只说了排除、没说要哪几天时取整周的补集
+    # （客户说的是「周末不算」，落成「只在周末」是反了，落成「每天」是漏了，取补才对一半以上）
+    if gone:
+        picked = (set(range(len(WEEK_DAYS))) if not picked else picked) - gone
     return [WEEK_DAYS[i] for i in sorted(picked)]
+
+
+#: 「哪几天」被排除的那几种说法。故意不用时段那张宽表里的裸「别」：「周末别人进店」里
+#: 那个「别」是「别人」的一半，按排除处理就把客户要的两天关掉了。
+_DAYS_NEGATED_AFTER = ("不算", "也不", "也别", "不用", "不要", "不需", "不必", "别管", "别算",
+                       "不提醒", "不通知", "不推送", "不报", "忽略", "除外")
+
+
+def _day_hits(body: str) -> tuple[set[int], set[int]]:
+    """中文尺子量到的「哪几天」，一次分成**要这几天**与**排除这几天**两堆（下标同 :data:`WEEK_DAYS`）。
+
+    分成两堆是必须的，不是整洁癖：正向那趟先按词面认到「周末」，否定那趟再减，
+    「周末不算」就会变成"什么都没说"（12-08 第一版就是这么空的）。同一次扫描里判一次，
+    一个词只会落进一堆。英文那侧今天没有对应的否定表，仍按原样收（别把 "not on sunday"
+    猜成排除），所以那部分留在 :func:`days_from_text` 里。
+    """
+    affirm: set[int] = set()
+    gone: set[int] = set()
+
+    def negated(start: int, end: int) -> bool:
+        return (_after_negation(body, end, _DAYS_NEGATED_AFTER)
+                or _excluded_before(body, start)
+                or _excluded_after(body, end))
+
+    for m in _DAY_RE.finditer(body):
+        (gone if negated(m.start(), m.end()) else affirm).add(_DAY_CHARS[m.group(1)])
+    for word, days in DAY_ALIASES.items():
+        at = body.find(word)
+        while at >= 0:
+            target = gone if negated(at, at + len(word)) else affirm
+            target.update(WEEK_DAYS.index(d) for d in days)
+            at = body.find(word, at + len(word))
+    return affirm, gone
+
+
+def day_words_excluded(text: str) -> list[str]:
+    """这句话明确排除掉的那几天（「周末不算」「除了周六」「周六不用管」「周日以外」）。
+
+    尺子是时段那侧现成的那三把（:func:`negated_window`），12-08 之前没接到星期上：
+    兜底只认词、不认否定，于是「上班时间在收银台…周末不算」在模型漏给 ``days`` 那一格时
+    被展开成「只在周六周日」—— 客户要静音的那两天，变成只在那两天打搅他。
+    """
+    _a, gone = _day_hits(str(text or ""))
+    return [WEEK_DAYS[i] for i in sorted(gone)]
+
+
+def reconcile_days(draft: dict, text: str) -> dict:
+    """把「哪几天」这一格按原话收一次：模型漏给就兜底，给反了就摘掉并取补。
+
+    收成一处而不是在收尾里再写一遍，理由和转写那一路同一件事：同一件常规收尾写在两条路上，
+    迟早只有一条走到（12-07 那次 ``days`` 兜底跳过就是这么照出来的）。
+
+    三种形状：
+
+    * 模型没给 → 照原话认（「周末不算」= 周一到周五，不是"没提过"）；
+    * 模型给的和排除词撞了 → 以**否定为准**摘掉；摘空了就取整周的补集。这和「不要监控宠物」
+      那条定案同一个方向：客户的话里带着"不要"时，宁可按那句收窄，也别留着那条照推；
+    * 七天全被排除（「周末不算，工作日也别」）→ 这种自相矛盾不替客户猜，回空表 = 每天，
+      由确认屏那句念出来让他看见并改。
+    """
+    gone = set(day_words_excluded(text))
+    cur = [str(d) for d in ((draft or {}).get("days") or [])]
+    if not cur:
+        fell = days_from_text(text)
+        return dict(draft, days=fell) if fell != cur else draft
+    if len(gone) >= len(WEEK_DAYS):
+        return dict(draft, days=[])
+    kept = [d for d in cur if d not in gone] or [d for d in WEEK_DAYS if d not in gone]
+    return dict(draft, days=kept) if kept != cur else draft
 
 
 #: 不是星期几的那几种「哪几天」说法。这些**不认**（days 留空），但必须当场说一句：
@@ -2167,15 +2235,19 @@ def negated_window(text: str) -> tuple[dict | None, str, str]:
     return None, "", ""
 
 
-def _after_negation(s: str, end: int) -> bool:
+def _after_negation(s: str, end: int,
+                    tokens: tuple[str, ...] = _NEGATED_AFTER) -> bool:
     """钟点后面八个字以内出现否定线索，且**线索之前没有正向动词**，才算「这段时间不要提醒」。
 
     八个字是跟着 ``_alias_is_negated`` 那把尺子的。光看长度还不够：
     「8-10提醒，晚上不要」里「不要」就在八个字以内，取反 8-10 就把用户要的正好关掉 ——
     所以否定词之前一旦出现「提醒/通知/报/要」这类正向说法，这句否定归后半句，这段不算被排除。
+
+    ``tokens`` 可以换成更窄一组：星期那侧今天只用「不算/不要/别管…」这些**明确**说法，
+    因为裸一个「别」会把「周末别人进店」判成排除周末（时段那侧沿用宽表，行为逐字不变）。
     """
     tail = s[end:end + 8]
-    for token in _NEGATED_AFTER:
+    for token in tokens:
         i = tail.find(token)
         if i < 0:
             continue

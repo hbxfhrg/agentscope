@@ -5510,10 +5510,38 @@ class DaysContractTest(_AlarmBase):
             ("有人进店提醒我", []),
             # 节假日不是星期几：认了就等于我方替客户决定哪天算工作日
             ("国庆节假日不要提醒", []),
+            # 12-08：排除说法要认。「周末不算」客户说的是周一到周五，兜底只认词不认否定时
+            # 会展开成「只在周六周日」—— 线上 6 次里真出过一次反的
+            ("上班时间在收银台区域发现有人停留超过五分钟提醒我，周末不算",
+             ["周一", "周二", "周三", "周四", "周五"]),
+            ("除了周末，其他时候有人进店提醒我",
+             ["周一", "周二", "周三", "周四", "周五"]),
+            ("周日不用管，周一、周三有人提醒", ["周一", "周三"]),
+            # 「别人」那个「别」不是排除：按排除处理就把客户要的两天关掉了
+            ("周末别人进店提醒我", ["周六", "周日"]),
+            # 七天全排除 = 这句自相矛盾，不替客户猜（回空 = 每天，由确认屏念出来）
+            ("周末不算，工作日也别", []),
         ]
         for text, want in cases:
             with self.subTest(text=text):
                 self.assertEqual(core.days_from_text(text), want)
+
+    def test_reconcile_days_undoes_an_inverted_model_value(self) -> None:
+        """模型给的 days 和原话里的排除撞了：以否定为准摘掉并取补，不是留着反的那份。
+
+        兜底只在「模型没给」时跑，所以「给了但给反」这一半得由同一处收 —— 判据、
+        三种形状与为什么不替客户猜，都写在 :func:`common.alarm_core.reconcile_days`。
+        """
+        from common import alarm_core as core
+        got = core.reconcile_days({"days": ["周六", "周日"]},
+                                  "上班时间在收银台区域发现有人，周末不算")
+        self.assertEqual(got["days"], ["周一", "周二", "周三", "周四", "周五"], got)
+        # 没有排除说法时逐字不动（也不换个对象出来，免得后面比身份的地方踩空）
+        same = {"days": ["周六", "周日"]}
+        self.assertIs(core.reconcile_days(same, "周六周日有人进店"), same)
+        # 模型没给 + 原话只说了排除 → 取补，而不是"没提过"
+        self.assertEqual(core.reconcile_days({"days": []}, "周日不要提醒")["days"],
+                         ["周一", "周二", "周三", "周四", "周五", "周六"])
 
     def test_norm_days_wipes_values_outside_the_domain(self) -> None:
         from common import alarm_core as core

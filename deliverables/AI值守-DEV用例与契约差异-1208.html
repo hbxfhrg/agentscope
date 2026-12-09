@@ -23,7 +23,7 @@ code{font-family:ui-monospace,Consolas,monospace;background:var(--soft);border-r
 
 <h2>一、状态与返回码：请按这一套读<span class="n">6 条</span></h2>
 <p>我方信封的分工是固定的：<b>顶层 <code>code</code> 说这次调用有没有出错</b>（<code>SUCCESS</code> /
-<code>IMAGE_UNAVAILABLE</code> / <code>FIELD_MISSING</code> …），<b>业务结论在 <code>data.status</code></b>
+<code>IMAGE_UNAVAILABLE</code> / <code>FIELD_MISSING</code> 等），<b>业务结论在 <code>data.status</code></b>
 （<code>pending_confirm</code> / <code>clarify</code> / <code>unsupported</code> / <code>saved</code> / <code>running</code>）。
 把业务结论同时搬到顶层 <code>code</code> 会让一个响应出现两个"结论字段"，两边一旦不同步，你们就得猜该信哪个。</p>
 <table><thead><tr><th>用例</th><th>你们写的期望</th><th>我方实际</th><th>结论</th></tr></thead><tbody>

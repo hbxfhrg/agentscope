@@ -283,7 +283,7 @@
 <table>
   <thead><tr><th style="width:190px">格</th><th>是什么</th></tr></thead>
   <tbody>
-    <tr><td><span class="k">focus_events</span> / <span class="k">mute_events</span></td><td>重点关注 / 忽略的事件。<b>每条可以是裸字符串，也可以是对象</b>，见 §2.6。入参两种形式都收（数组，或逗号分隔的字符串），<b>回包统一给列表</b>。</td></tr>
+    <tr><td><span class="k">focus_events</span> / <span class="k">mute_events</span></td><td>重点关注 / 忽略的事件。<b>每条可以是裸字符串，也可以是对象</b>（<code>label</code> + <code>regions</code> + <code>count</code>），见 §2.6 / §2.7。入参两种形式都收（数组，或逗号分隔的字符串），<b>回包统一给列表</b>。</td></tr>
     <tr><td><span class="k">time_ranges</span></td><td>要提醒的时间段，<b>最多三段</b>（12-07 加）：每段 <code>{start, end}</code>，<code>start &gt; end</code> 表示跨天；回包里每段另补一格 <code>cross_day</code>（派生值，回传了也不参与判定）。<b>空表 = 全天</b>；<code>00:00~23:59</code> 这种整窗等同于空表，我方统一给空表，不留一个看着像客户说过的伪窗。入参也可以继续只给 <code>time_range</code>（一段），两个都给时以 <code>time_ranges</code> 为准。判定是<b>任一段内</b>算时段命中；一段的时刻读不出来时回 <code>null</code> 而不是 <code>false</code>。</td></tr>
     <tr><td><span class="k">days</span></td><td><b>生效日</b>（12-06 加）：哪几天才算，值只认 <code>周一</code>…<code>周日</code> 这七个，空表或不传 = <b>每天</b>。贵方可以传集合词（<code>工作日</code> / <code>周末</code>）或英文（<code>Saturday</code> / <code>weekdays</code>），我方<b>当场展开成具体几天</b>再存 —— 回包与库里都是那几天，不留符号。<b>跨天时段算的是窗起点那一天</b>：配 <code>days=["周六"] + 22:00~08:00</code> 管的是周六 22:00 起到次日早上 08:00 那一段，周日 22:00 起不算。写这七个之外的值（<code>节假日</code>、<code>调休</code>、<code>春节</code>）直接 400 —— 法定节假日与调休因地区、因年份而异，我方不替贵方决定哪天算工作日；自然语言里说到这类说法时回包会当场说一句「这一层没有」。</td></tr>
     <tr><td><span class="k">region</span> / <span class="k">regions</span></td><td>检测区域。客户这句话说的区域名（<code>region</code>，多块以顿号连成一句），和画面上画好的<b>全部</b>候选区域清单（<code>regions</code>，含名字和框）。<b>只有用户说过/画过才有值</b>——不会因为画面里有个店面就自动填「店铺」，没提就是 <code>null</code>。接口二取图那一次也要带（§4.2），否则这一帧分不出框内框外。<b>块名是按块筛规则的键，两块同名只认第一块</b>，这种报文我们会在 <code>note</code> 里说一声（§9.1），不做拒收。</td></tr>
@@ -292,6 +292,25 @@
     <tr><td><span class="k">regions</span> 里没写 <code>name</code></td><td>我们按数组顺序补成「区域1、区域2…」再回给你（§5.2）。块名要拿去对 <code>focus_events[].regions</code>，所以建议界面侧就把名字带上。</td></tr>
   </tbody>
 </table>
+
+<h3>2.7 一条规则要几个才算命中（数量阈值）</h3>
+<p>「超过 5 个人就提醒」这类需求，<b>数字不写在事件名里</b>：事件名只说盯的是什么（<code>人员出现</code>），
+要几个另起一格 <code>count</code>。理由不是排版：数字长在名字里，同一条规则每改一次数就换一个名字，
+贵方那边的历史命中与阈值会接不上；而且「4个出现」这种名字根本没有主体，报多少帧都不会命中。</p>
+<pre class="json">"focus_events": [
+  {"label": "人员出现", "count": {"mode": "超过", "need": 5, "base": "人"}, "regions": ["店门口"]}
+]</pre>
+<table>
+  <thead><tr><th style="width:230px">格</th><th>是什么</th></tr></thead>
+  <tbody>
+    <tr><td><code>mode</code></td><td>只认三个值：<code>超过</code>（不含本数）、<code>至少</code>（含本数）、<code>正好</code>（等于本数）。别的写法当场按没给处理。</td></tr>
+    <tr><td><code>need</code></td><td>正整数。0、负数、非数字都算没给。</td></tr>
+    <tr><td><code>base</code></td><td>数的是哪一类目标，只认八个：<code>人 / 车 / 宠 / 包裹 / 车牌 / 火焰 / 烟雾 / 无</code>。<b>个数由我方按画面里每个目标标好的这一类数出来再比大小</b>，不靠模型口头报数 —— 它报的数只作参考，以代码算出的为准。</td></tr>
+    <tr><td>没写 <code>count</code></td><td>这条规则就是"有没有出现"，与今天逐字相同；<b>这一格没有就不给</b>，回包不会因为加了这一格而多出键。</td></tr>
+  </tbody>
+</table>
+<p class="legend">识别那一帧的结论里，没达到阈值的条会在 <code>business_reason</code> 点名差多少（例：「这条要超过 5 个，画面里可见 3 个，没达到」）；
+我方按目标标类别时数不出个数的那种情况，也照实说一句「这次没数出有几个，先按有没有出现判」，不会静默退回。</p>
 
 <h3>2.6 事件可以按检测区域分别设</h3>
 <p>一条规则只说「关注什么」时，作用于整张图；要<b>只在这几块里关注</b>，用对象形式点名块名。</p>

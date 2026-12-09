@@ -534,7 +534,7 @@ async def clarify_time(ctx: dict) -> StepResult:
         ask_key = "ask_time_hedged" if hedged else "ask_time"
         ask_kw = {"said": hedged} if hedged else {}
         raise FlowSuspend(core.ui_text(ask_key, "cn", **ask_kw),
-                          options=["全天（每天24小时）", "晚上10点到早上8点"],
+                          options=[core.TIME_ASK_ALL_DAY],
                           display=core.ui_text(ask_key, lang, **ask_kw)
                           if core.wants_display(lang) else "")
     ctx.pop("__decision__", None)  # 已消费，防同次续跑中 confirm_save 误读为已确认
@@ -542,16 +542,11 @@ async def clarify_time(ctx: dict) -> StepResult:
     answer = str(decision)
     # 这一屏在问时段，客户却点了出路里的一条 —— 那是换说法，不能当成对时段那一问的回答
     draft = _swap_if_choice(draft, answer)
-    # 点了那两颗现成的选项就是确定答案，不必再打模型：以前这一句也要花一次时间抽取调用。
-    if answer == "全天（每天24小时）":
+    # 点了那颗现成的选项就是确定答案，不必再打模型：以前这一句也要花一次时间抽取调用。
+    if answer == core.TIME_ASK_ALL_DAY:
         # 存「没限定」而不是一个 00:00~23:59 的伪窗：判定等价（:func:`common.alarm_core.in_window`
         # 里没配时段就是全天），而伪窗会让下一轮以为客户说过时间，把时段那一问顶掉
         return StepResult.success({"draft": dict(draft, time_ranges=[], time_said=True),
-                                   "clarified": True, "note": "", "answer": answer,
-                                   "usage": {"calls": 0}}, valuetype="json")
-    if answer == "晚上10点到早上8点":
-        night = {"start": "22:00", "end": "08:00"}
-        return StepResult.success({"draft": dict(draft, time_ranges=[night], time_said=True),
                                    "clarified": True, "note": "", "answer": answer,
                                    "usage": {"calls": 0}}, valuetype="json")
     # 客户答的是「全天 / 任何时间 / 一整天 / 24小时」这一族：程序那把尺子本来认得

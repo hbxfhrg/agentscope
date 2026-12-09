@@ -199,3 +199,6 @@ deliverables/AI值守-回调验签密钥与方法-1130.md
 #   那份带 630 张原图的测试用例（301MB）永远不入库：12-08 晚上一次 `git add deliverables/` 把它带进了提交，GitHub 直接 GH001 拒推。
 deliverables/AI值守-测试用例.xlsx
 deliverables/~$*
+
+# UAT 那份表首页写着演示账号口令（hongshi / …），不入库；要入库先把 A1 那格摘掉
+deliverables/UAT测试用例.xlsx

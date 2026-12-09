@@ -48,7 +48,7 @@ class PanelBindingApiTest(_AlarmBase):
         labels = {(i.get("label") if isinstance(i, dict) else i): (i.get("regions") if isinstance(i, dict) else [])
                   for i in cfg.get("focus_events") or []}
         self.assertEqual(labels.get("人员出现"), ["第2格"], f"这句的规则没绑上那一格：{cfg}")
-        self.assertIn("不是你圈的框", str(d.get("note") or ""),
+        self.assertIn("不是你在画面上圈的框", str(d.get("note") or ""),
                       f"算出来的格没和圈过的框分清：{d.get('note')}")
 
     async def test_the_temporary_block_does_not_outlive_the_sentence(self) -> None:
@@ -86,7 +86,7 @@ class PanelBindingApiTest(_AlarmBase):
         self.script_chat(_intent_json(focus_events=["人员出现"], time_range=None))
         d = await self._ask("第2格有人出现就提醒我", "sess-pan-4", cur(image_size=[480, 480]))
         self.assertNotIn("第2格", [r["name"] for r in (d.get("config") or {}).get("regions") or []], d)
-        self.assertIn("还没接上", str(d.get("note") or ""), f"格号那层没接上却没说：{d.get('note')}")
+        self.assertIn("这次没接上", str(d.get("note") or ""), f"格号那层没接上却没说：{d.get('note')}")
 
     async def test_mute_is_never_bound_to_a_panel(self) -> None:
         """勿扰只到标签级（11-23 定的口径）：客户说「第2格有人出现就提醒」不该把勿扰也收进那一格。"""

@@ -360,7 +360,7 @@ class IntentContractTest(_AlarmBase):
         self.assertEqual(chat.n, 1)
         self.assertEqual(data["status"], "pending_confirm")
         self.assertEqual(data["clarify"], None)
-        self.assertIn("当天 22:00 至次日 08:00", data["confirm_text"])
+        self.assertIn("当天 22:00 到第二天 08:00", data["confirm_text"])
         self.assertIn("重点关注：人员进入", data["confirm_text"])
         self.assertIn("勿扰事件：宠物出现", data["confirm_text"])
         self.assertEqual(data["config"]["focus_events"], ["人员进入"])
@@ -378,7 +378,9 @@ class IntentContractTest(_AlarmBase):
                                     "session_id": "sess-clarify"}))
         self.assertEqual(first["status"], "clarify")
         self.assertTrue(first["clarify"]["question"])
-        self.assertEqual(len(first["clarify"]["options"]), 2)
+        # 12-09 文案那一族把那颗跟这句无关的夜间选项撤了（UAT N-010「按钮表意不明」）：
+        # 这一问只留「全天」，别的钟点由客户说。钉的是「有现成可点的那一颗，且不塞无关选项」。
+        self.assertEqual(first["clarify"]["options"], [core.TIME_ASK_ALL_DAY])
         self.assertEqual(first["config"]["focus_events"], ["人员进入"])
 
         # 第二趟吃的是「这句除了时间还说了什么」那份补抽：回的是「这句没新增事件」，
@@ -445,7 +447,7 @@ class IntentContractTest(_AlarmBase):
         """「快打烊」不套「打烊后」的默认值：那是两个时间段，宁可让客户输入。
 
         12-08 他照出来的：调试台输入「快打烊的时候有人来通知我」，回的是
-        「当天 22:00 至次日 08:00」并说「时间按『打烊后』默认取…」—— 表里根本没有
+        「当天 22:00 到第二天 08:00」并说「时间按『打烊后』默认取…」—— 表里根本没有
         「快打烊」，是模型把它归一成「打烊后」，那个"快"字在归一结果里已经没了。
         替身这里就按模型真实会给的那格喂（``time_alias="打烊后"``）。
         追问那句还要**念回客户自己的说法**，否则屏上看着像「我方没听懂」。
@@ -502,7 +504,7 @@ class IntentContractTest(_AlarmBase):
         self.assertEqual(tr_of(data["config"]),
                          {"start": "22:00", "end": "08:00", "cross_day": True})
         self.assertIn("打烊后", data["note"])
-        self.assertIn("要改的话直接说改成几点到几点", data["note"])
+        self.assertIn("直接说改成几点到几点", data["note"])
         self.assertEqual(chat.n, 1, "查表不是再打一次模型：这一轮还是只有意图理解那一次")
 
     async def test_a_user_given_clock_beats_the_alias(self) -> None:
@@ -540,7 +542,7 @@ class IntentContractTest(_AlarmBase):
             "message": "第2个画面有人就提醒", "session_id": "panel-1"}))
         self.assertEqual((data.get("config") or {}).get("focus_events"), ["人员出现"])
         self.assertIn("第2个画面", data["note"])
-        self.assertIn("还没接上", data["note"])
+        self.assertIn("这次没接上", data["note"])
         self.assertEqual(chat.n, 1)
 
         # 反向：没提画面序号的句子不该冒出这一格（老形状逐字节不变）
@@ -670,7 +672,7 @@ class IntentContractTest(_AlarmBase):
         note = data.get("note") or ""
         # 底稿里出现客户自己写的那个英文词是对的：那是他存的规则名，硬翻成「吸烟」等于
         # 我方替客户改了配置；换的只是句子本身
-        self.assertIn("推断", note, f"底稿该是那句中文提示：{note}")
+        self.assertIn("一张画面可能看错", note, f"底稿该是那句中文提示：{note}")
         self.assertIn("a person smoking", note, f"推断类那句没挂上：{note}")
         self.assertIn("the 2nd camera", note, f"格序那句没念回客户自己的说法：{note}")
         self.assertIn("inferred", (data.get("note_display") or "").lower(),
@@ -725,7 +727,7 @@ class IntentContractTest(_AlarmBase):
                          {"start": "22:00", "end": "08:00", "cross_day": True},
                          "代称的默认值来自表，不来自模型的猜测")
         self.assertIn("打烊后", data["note"])
-        self.assertIn("要改的话直接说改成几点到几点", data["note"])
+        self.assertIn("直接说改成几点到几点", data["note"])
         self.assertEqual(chat.n, 1)
 
         # 反向：用户说了钟点，表一律让路（这一句里的 8 点是用户给的）
@@ -1262,7 +1264,7 @@ class RecognizeContractTest(_AlarmBase):
             "image_url": "http://img/3.jpg", "event_id": "ev-empty",
             "config": {"focus_events": ["人员进入"]}}))
         self.assertFalse(data["suggest_alarm"])
-        self.assertIn("无有价值目标", data["business_reason"])
+        self.assertIn("要盯的目标", data["business_reason"])
 
     async def test_time_window_blocks_when_no_focus_hit(self) -> None:
         """拍摄时间在检测时段外、又没命中关注：压住，且原因里要说清是哪段。"""
@@ -1274,7 +1276,7 @@ class RecognizeContractTest(_AlarmBase):
                        "time_range": {"start": "22:00", "end": "08:00"}}}))
         self.assertFalse(data["suggest_alarm"])
         self.assertIs(False, data["time_in_range"])
-        self.assertIn("不在检测时间段内（当天 22:00 至次日 08:00）", data["business_reason"])
+        self.assertIn("不在检测时间段内（当天 22:00 到第二天 08:00）", data["business_reason"])
 
     async def test_time_window_does_not_suppress_a_focus_hit(self) -> None:
         """时段外但命中关注：不再压掉，把「不在时段内」一起写进理由交给宏视判。
@@ -1289,7 +1291,7 @@ class RecognizeContractTest(_AlarmBase):
                        "time_range": {"start": "22:00", "end": "08:00"}}}))
         self.assertTrue(data["suggest_alarm"])
         self.assertIs(False, data["time_in_range"])
-        self.assertIn("不在检测时间段内（当天 22:00 至次日 08:00）", data["business_reason"])
+        self.assertIn("不在检测时间段内（当天 22:00 到第二天 08:00）", data["business_reason"])
         self.assertIn("系统规则判定", data["business_reason"])
 
     async def test_time_window_allows_inside_cross_day(self) -> None:
@@ -1826,7 +1828,7 @@ class RecognizeContractTest(_AlarmBase):
             "image_url": "http://img/16.jpg", "event_id": "ev-abstract-empty",
             "config": {"focus_events": ["人员进入"], "mute_abstract": True}}))
         self.assertFalse(data["suggest_alarm"])
-        self.assertIn("按你设置的环境类勿扰", data["business_reason"])
+        self.assertIn("按你设的「环境类勿扰」", data["business_reason"])
 
     async def test_abstract_mute_guessed_from_raw_mute_events(self) -> None:
         """宏视直传的老配置只有事件名：关键词必须在按支持标签过滤**之前**认。
@@ -1839,7 +1841,7 @@ class RecognizeContractTest(_AlarmBase):
             "image_url": "http://img/17.jpg", "event_id": "ev-abstract-raw",
             "config": {"focus_events": ["人员进入"], "mute_events": ["镜头起雾"]}}))
         self.assertFalse(data["suggest_alarm"])
-        self.assertIn("按你设置的环境类勿扰", data["business_reason"])
+        self.assertIn("按你设的「环境类勿扰」", data["business_reason"])
 
     async def test_abstract_mute_off_keeps_the_alarm(self) -> None:
         """开关没打开时什么都不变：这一格默认 False，不能让老配置突然不提醒。"""
@@ -1973,7 +1975,7 @@ class StandInRecognizeTest(_AlarmBase):
         _, match = await self._run(
             sim.perception_for("empty"), config={"focus_events": ["人员进入"]})
         self.assertFalse(match["suggest_alarm"])
-        self.assertIn("无有价值目标", match["business_reason"])
+        self.assertIn("要盯的目标", match["business_reason"])
 
     async def test_stand_in_is_still_cleaned_by_the_same_ruler(self) -> None:
         """脏替身不享受豁免：越界坐标照样归一、场景退回「其他」、没法比对的写法才剔。
@@ -2295,13 +2297,13 @@ class RuleHitJudgmentTest(_AlarmBase):
         d = await self._counted(["超过3个人出现"], 2)      # 只有一条不带 count 的回包
         self.assertEqual(d["focus_hit"], ["超过3个人出现"], "漏答不压：宁可不压也不凭空不报")
         self.assertTrue(d["suggest_alarm"])
-        self.assertIn("没核到个数", d["business_reason"], "这一跳必须让客户看得见")
+        self.assertIn("没数出有几个", d["business_reason"], "这一跳必须让客户看得见")
 
     async def test_a_rule_without_a_number_says_nothing_about_counts(self) -> None:
         """写法里本来就没数，就不许冒出那句「没核到个数」——那是给阈值规则准备的。"""
         d = await self._counted(["人员出现"], 2)
         self.assertEqual(d["focus_hit"], ["人员出现"])
-        self.assertNotIn("没核到个数", d["business_reason"])
+        self.assertNotIn("没数出有几个", d["business_reason"])
 
     async def test_a_range_rule_says_which_bound_it_judges(self) -> None:
         """规则写的是区间（「3到5个人」）：按下限判，但要说清判的是哪一头。
@@ -2323,7 +2325,7 @@ class RuleHitJudgmentTest(_AlarmBase):
             "config": {"focus_events": ["3到5个人出现"]}}))
         self.assertEqual(d["focus_hit"], ["3到5个人出现"], "下限达到就算命中")
         self.assertIn("按下限判", d["business_reason"])
-        self.assertIn("上限不参与", d["business_reason"])
+        self.assertIn("上限这次不管", d["business_reason"])
 
     async def test_explicit_denial_is_not_overridden_by_string_match(self) -> None:
         """模型明确判「不成立」的那条，不能因为清洗后表里还有项就退回字符串比对。
@@ -2424,7 +2426,7 @@ class RegionEventMarkerTest(_AlarmBase):
         self.assertFalse(d["suggest_alarm"],
                          "命中摘空了还建议推送 = 屏上两个字段互相打脸")
         self.assertNotIn("命中重点关注事件", d["business_reason"])
-        self.assertIn("不计入", d["business_reason"], "要说破是区域这一层把它挡掉的")
+        self.assertIn("所以这条没算", d["business_reason"], "要说破是区域这一层把它挡掉的")
 
     async def test_a_bound_rule_without_geometry_is_not_pressed(self) -> None:
         """绑了块名、但这一帧没带几何块 = 判不了，不许当成「在块外」把命中摘掉。
@@ -2525,7 +2527,7 @@ class RegionEventMarkerTest(_AlarmBase):
                         "basis": "人员出现"}])
         self.assertEqual(d["focus_hit"], [], "换了说法就不压了？归属查的是画面那个词")
         self.assertFalse(d["suggest_alarm"], "命中摘空了，建议位必须跟着翻")
-        self.assertIn("不计入", d["business_reason"])
+        self.assertIn("所以这条没算", d["business_reason"])
         self.assertEqual(d["region_check"]["rule_regions"]["focus"], {"人员经过": "outside"})
 
     async def test_unattributed_event_is_never_reported_as_outside(self) -> None:
@@ -3302,7 +3304,7 @@ class AlarmSimCatalogTest(_AlarmBase):
         self.assertEqual(core.tr_text(None), "全天")
         self.assertEqual(core.tr_text({"start": "09:00", "end": "18:00"}), "09:00~18:00")
         self.assertEqual(core.tr_text({"start": "22:00", "end": "08:00"}),
-                         "当天 22:00 至次日 08:00")
+                         "当天 22:00 到第二天 08:00")
         # 没配时段：出口给的是空表这一格，老键 time_range 不再回
         self.assertEqual(core.with_cross_day({"time_range": None}), {"time_ranges": []})
         self.assertEqual(core.with_cross_day({"time_ranges": []}), {"time_ranges": []})
@@ -4426,10 +4428,12 @@ class RecognizeLocalizeTest(_AlarmBase):
     「整句没翻」（本族文字一个都没有），不是「句子里出现汉字」。取值一格都不动。
     """
 
-    #: 程序写的中文骨架，出现在外语屏上就是没翻
+    #: 程序写的中文骨架，出现在外语屏上就是没翻。
+    #: 这几串跟着 12-09 文案那一族一起换（推送那几句从「未配置关注事件/画面无有价值目标」
+    #: 改成用户读得懂的说法）—— 骨架漏一条，这一族就悄悄变成"外语屏永远绿"。
     ZH_SKELETON = ("命中重点关注事件", "命中勿扰事件", "拍摄时间不在检测时间段内",
-                   "未命中任何重点关注事件", "未配置关注事件", "是否提醒由系统规则判定",
-                   "画面无有价值目标")
+                   "未命中任何重点关注事件", "这条规则没设要关注的事件", "是否提醒由系统规则判定",
+                   "这些要盯的目标", "先按有没有出现判", "这次按下限判")
 
     async def _recognize(self, *, lang=None, focus=("人员进入",), time_range=None,
                          captured="2025-06-06T13:52:58+08:00", tag=""):
@@ -4977,7 +4981,7 @@ class AlternativesOutwardTest(_AlarmBase):
                          "转写必须留痕：这一条不是客户原话")
         note = str(body["data"].get("note") or "")
         self.assertIn(f"「{chosen}」", note, "留痕那句念的就是存进 config 的那条")
-        self.assertIn("差在连续行为要跟踪这一层", alt["note"])
+        self.assertIn("（因为连续行为要跟踪）", alt["note"])
         self.assertIn(alt["note"], note,
                       "note 与句子里那半句不是同一份 —— 界面读哪一处都会对不上")
 
@@ -5232,7 +5236,7 @@ class RuleRegionBindingTest(_AlarmBase):
                        "2026-11-30T12:00:00+08:00")
         self.assertEqual(r["focus_hit"], ["车辆出现"])
         self.assertEqual(r["region_check"]["rule_regions"]["focus"]["人员出现"], "outside")
-        self.assertIn("落在它设定的检测区域之外", r["business_reason"],
+        self.assertIn("都出现在这条规则圈的检测区域外面", r["business_reason"],
                       "不计中了却不说是为什么，客户只会以为「配了却不响」")
 
     def test_unattributed_events_are_never_suppressed(self) -> None:
@@ -5317,14 +5321,16 @@ class CaveatNoteTest(_AlarmBase):
         data = self.data(await self.client.post("/api/ai/intent", json={
             "message": "有人吸烟就提醒我", "session_id": "cav-1"}))
         self.assertEqual(data["status"], "pending_confirm")
-        self.assertIn("姿态和位置推断", data["note"], data.get("note"))
-        self.assertIn("单帧会误判", data["note"])
+        # 12-09 文案那一族：这句从「单帧会误判」改成用户读得懂的「一张画面可能看错」，
+        # 钉的还是那两件事 —— 说清这条是看出来的、说清它会看错。
+        self.assertIn("姿态和位置", data["note"], data.get("note"))
+        self.assertIn("一张画面可能看错", data["note"])
 
         # 反向：普通事件不该多出这一格（老形状逐字节不变）
         self.script_chat(_intent_json(focus_events=["人员出现"]))
         plain = self.data(await self.client.post("/api/ai/intent", json={
             "message": "有人出现就提醒我", "session_id": "cav-2"}))
-        self.assertNotIn("姿态和位置推断", str(plain.get("note") or ""), plain.get("note"))
+        self.assertNotIn("姿态和位置看出来", str(plain.get("note") or ""), plain.get("note"))
 
     async def test_the_recognize_reason_says_it_even_at_high_confidence(self) -> None:
         """识别侧那句挂在归因里，而且**不靠低置信**——0.9 的推断照样要说。"""
@@ -5338,7 +5344,7 @@ class CaveatNoteTest(_AlarmBase):
             "captured_at": "2026-12-02T10:00:00+08:00",
             "config": {"focus_events": ["吸烟出现"]}}))
         self.assertTrue(data["suggest_alarm"], data["business_reason"])
-        self.assertIn("姿态和位置推断", data["business_reason"])
+        self.assertIn("姿态和位置看出来", data["business_reason"])
         self.assertNotIn("疑似", data["business_reason"],
                          "0.9 的把握不该被写成「这一帧没看清」，那是另一件事")
 
@@ -5366,7 +5372,7 @@ class CaveatNoteTest(_AlarmBase):
                 "config": {"focus_events": ["车辆出现"]}}))
             self.assertTrue(data["suggest_alarm"], data["business_reason"])
             self.assertIn("人员出现", data["detected_events"])
-            self.assertNotIn("姿态和位置推断", data["business_reason"],
+            self.assertNotIn("姿态和位置看出来", data["business_reason"],
                              "这次告警没用到推断类，不该跟着挂那一句")
 
             # 反向：结论真用到名单内类别时，那句必须回来
@@ -5374,7 +5380,7 @@ class CaveatNoteTest(_AlarmBase):
                 "image_url": "http://img/cav.jpg", "event_id": "ev-cav-loud",
                 "captured_at": "2026-12-02T10:00:00+08:00",
                 "config": {"focus_events": ["人员出现"]}}))
-            self.assertIn("姿态和位置推断", data2["business_reason"])
+            self.assertIn("姿态和位置看出来", data2["business_reason"])
         finally:
             await settings.set_many({"ALARM_CAVEAT_EVENTS": ""})
 
@@ -5688,7 +5694,7 @@ class DaysContractTest(_AlarmBase):
             "message": "国庆节假日晚上有人进店提醒我", "session_id": "sess-days-3"}))
         note = str(data.get("note") or "")
         self.assertIn("不是星期几", note, f"节假日这一层没说破：{note}")
-        # 那句里必须带上**这次真正落成的窗口**：写死一句「当天 22:00 至次日 08:00」会把
+        # 那句里必须带上**这次真正落成的窗口**：写死一句「当天 22:00 到第二天 08:00」会把
         # 这句测线钉在自己的假设上 —— 这句里「晚上」套的是代称默认窗，不是 22:00。
         landed = (data.get("config") or {}).get("time_ranges")
         from common import alarm_core as core

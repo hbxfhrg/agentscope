@@ -407,8 +407,11 @@ class ChangeApiTest(_AlarmBase):
         self.assertEqual(cfg.get("approximate"), ["人员出现"],
                          "转写要留痕：宏视规则列表要能标出这条不是客户原话")
         note = str(d.get("note") or "")
-        self.assertIn("这句我按「人员出现」设的", note)
-        self.assertIn("不是你要的就直接说", note, "留痕那句要给一条改回的说法")
+        self.assertIn("这条规则我先按「人员出现」设置", note)
+        # 钉的是那两件事，不是那串字：① 说得出「这条不是你的原话」② 给得出改回的说法
+        #（12-09 文案那一族把「不是你要的就直接说」写成整句，见 N-007 那条骨架）
+        self.assertIn("不是你要的", note)
+        self.assertIn("直接说一句要改哪里", note, "留痕那句要给一条改回的说法")
         self.assertEqual(chat.n, 1, "出路是模型给的，这一族现在是一次调用后转写")
 
     async def test_the_guided_screen_says_why_that_sentence_cannot_be_set(self) -> None:
@@ -429,7 +432,7 @@ class ChangeApiTest(_AlarmBase):
         self.assertEqual([i.get("label") if isinstance(i, dict) else i for i in cfg],
                          ["门口出现人员"], "起草稿要用最贴的那条，不是清单里最泛的那条")
         self.assertIn("要判断的是意图或状态", note, "没说清这句为什么设不了")
-        self.assertIn("这句我按「门口出现人员」设的", note)
+        self.assertIn("这条规则我先按「门口出现人员」设置", note)
         self.assertEqual(note.count("门口出现人员"), 1,
                          f"已存的那条又在出路里列了一遍：{note}")
         self.assertNotIn("差在", note, "差在哪一层已经由前一句说过，不该再挂一遍")
@@ -476,7 +479,7 @@ class ChangeApiTest(_AlarmBase):
         self.assertEqual(cfg.get("focus_events"), ["人员出现"], cfg)
         self.assertNotIn("人员经过", str(cfg), "判不了那条要摘掉，不能并存两条")
         self.assertEqual(cfg.get("approximate"), ["人员出现"], cfg)
-        self.assertIn("这句我按「人员出现」设的", str(d.get("note") or ""))
+        self.assertIn("这条规则我先按「人员出现」设置", str(d.get("note") or ""))
         self.assertEqual(chat.n, 1, "出路是模型给的，这一族一次调用")
 
     async def test_clicking_another_way_out_replaces_it(self) -> None:

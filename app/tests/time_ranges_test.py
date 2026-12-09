@@ -137,7 +137,7 @@ class WindowsRulerTest(unittest.TestCase):
 
     def test_several_windows_read_as_one_sentence(self) -> None:
         self.assertEqual(core.windows_text([W1, W2], "cn"),
-                         "09:00~11:00、当天 22:00 至次日 08:00")
+                         "09:00~11:00、当天 22:00 到第二天 08:00")
         self.assertEqual(core.windows_text([], "cn"), "全天")
 
     def test_excluding_several_windows_complements_each_or_asks(self) -> None:
@@ -186,7 +186,7 @@ class WindowsApiTest(_AlarmBase):
                          [{"start": "09:00", "end": "11:00", "cross_day": False},
                           {"start": "22:00", "end": "08:00", "cross_day": True}], cfg)
         self.assertNotIn("time_range", cfg, "出参只该有一份时段，两处都给迟早漂")
-        self.assertIn("09:00~11:00、当天 22:00 至次日 08:00", str(d.get("reply") or ""),
+        self.assertIn("09:00~11:00、当天 22:00 到第二天 08:00", str(d.get("reply") or ""),
                       f"确认句没把两段都念出来：{d.get('reply')}")
 
     async def test_a_single_window_is_one_item_not_two_fields(self) -> None:

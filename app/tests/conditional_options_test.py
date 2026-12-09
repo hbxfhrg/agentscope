@@ -43,7 +43,7 @@ class ConditionalOptionsApiTest(_AlarmBase):
         self.assertEqual(d.get("status"), "pending_confirm", d)
         opts = ((d.get("clarify") or {}).get("options")) or []
         self.assertIn("人员出现", opts, f"可点降级没带出去：{d}")
-        self.assertIn("误判", str(d.get("note") or ""), "那句提醒不能因为多了选项就丢掉")
+        self.assertIn("可能看错", str(d.get("note") or ""), "那句提醒不能因为多了选项就丢掉")
         cfg = d.get("config") or {}
         self.assertEqual(cfg.get("focus_events"), ["人员跌倒"],
                          "点选之前照客户原话存 —— 「建议 + 点选」不是自动降级")

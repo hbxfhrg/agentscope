@@ -343,7 +343,10 @@ class TenantUsageTest(IsolatedAsyncioTestCase):
         self.assertEqual(cell["succeeded"], 1)
         self.assertEqual(cell["failed"], 1)
         self.assertEqual(cell["success_rate"], 0.5)
-        self.assertEqual(cell["duration_ms"], 25000)     # 两条各 12.5 秒
+        # 耗时按秒核，不按毫秒：库里存的是微秒差、汇总口最后才 round()，几条 12.5 秒相加
+        # 会带上 ±1ms 的舍入位（同一份数据全量里读到 50001、单跑读到 50000 就是这一位）。
+        # 这两格要钉的是「几条相加、后台那桶只算一次」那个形状，不是毫秒精度。
+        self.assertAlmostEqual(cell["duration_ms"] / 1000, 25, delta=1, msg=str(cell))
         self.assertEqual(cell["step_rows"], 2)
         self.assertEqual(cell["step_raw_bytes"], 3000)
         self.assertEqual(cell["step_stored_bytes"], 1500)
@@ -399,7 +402,8 @@ class TenantUsageTest(IsolatedAsyncioTestCase):
         total = await tenants.usage_for(None)
         self.assertEqual(total["tasks"], 4)      # 各家相加，后台那桶只算一次
         self.assertEqual(total["flows"], {"asr_transcribe": 1, "tag_extract": 3})
-        self.assertEqual(total["duration_ms"], 50000)
+        self.assertAlmostEqual(total["duration_ms"] / 1000, 50, delta=1,   # 四条各 12.5 秒
+                               msg="按秒核，理由见上面那处（舍入位不是这一条要测的东西）")
 
         nowhere = await tenants.usage_for("tn_没这家")
         self.assertEqual(nowhere["tasks"], 0)

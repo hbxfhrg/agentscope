@@ -73,7 +73,7 @@ class FullDayApiTest(_AlarmBase):
             "scene": "未提及", "focus_events": [], "mute_events": [], "mute_abstract": False,
             "time_range": {"start": "00:00", "end": "23:59"}, "region": None, "regions": []})
         self.assertEqual(d.get("status"), "clarify", d)
-        self.assertIn("时间段", str((d.get("clarify") or {}).get("question") or ""),
+        self.assertIn("几点到几点", str((d.get("clarify") or {}).get("question") or ""),
                       f"问的不是时段这一格：{d.get('clarify')}")
         self.assertIsNone((d.get("config") or {}).get("time_range"),
                           "回包里还留着一个客户没说过的伪窗")
@@ -180,7 +180,7 @@ class PendingScreenTest(_AlarmBase):
         self.assertIn(d.get("status"), ("clarify", "pending_confirm"), d)
         row = await self._intent_task(d["task_id"])
         p = row.get("pending") or {}
-        self.assertIn("这句我按", str(p.get("note") or ""),
+        self.assertIn("这条规则我先按", str(p.get("note") or ""),
                       f"接回那一屏没有留痕那句：{list(p)}")
         self.assertEqual((p.get("alternatives") or {}).get("options"), ["羊只出现"], p)
         # 同源：出路那几条必须逐字出现在那句 note 里（两处各写一份就红）

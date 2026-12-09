@@ -144,7 +144,7 @@ class RetractionApiTest(_AlarmBase):
         d = self.data(await self.post("离货架两米内有人就提醒", EMPTY))
         self.assertEqual(d.get("status"), "unsupported", d)
         said = str(d.get("reply") or "")
-        self.assertIn("绝对距离", said)
+        self.assertIn("按米数的距离", said)
         self.assertIn("标定", said)
         self.assertEqual((d.get("config") or {}).get("focus_events") or [], [],
                          "这句一个标签都不该存下来")

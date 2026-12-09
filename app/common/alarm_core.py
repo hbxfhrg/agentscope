@@ -514,24 +514,28 @@ UI_TEXTS = {
     # 这两句以前是硬编在步骤里的字面量：模型生成的文案跟着 lang 走了、它们不跟，
     # 于是英文会话里夹着一句中文追问 —— 11-19 在那台部署机上第一轮就撞出来了。
     "ask_time": {
-        "zh": "是否需要设置特定时间段？可点选下方选项，或直接输入回答",
-        "en": "Do you want a specific time window? Pick one of the options below, "
-              "or answer in one sentence.",
+        # 12-09 UAT N-010：这句问法读着像系统提示（「可点选下方选项，或直接输入回答」），
+        # 客户不知道要答什么。改成先说要答的那件事，再给一句照着说的写法。
+        "zh": "这条规则要限定在几点到几点吗？直接说就行，比如「晚上10点到早上8点」；"
+              "不想限定就说「全天」。",
+        "en": "Should this rule run only during certain hours? Just say them, e.g. \"22:00 to "
+              "08:00\"; say \"all day\" if you do not want a limit.",
     },
     # 客户说的是「快打烊」「打烊前」这一族（12-08 他定的口径）：表里那条「打烊后」的默认值
     # 不是他说的时间段，所以我方**不替他定** —— 这一问要念回他自己那几个字，否则屏幕上出现的是
-    # 「是否需要设置特定时间段」，客户读到的是「我方没听懂」，而不是「这一段我不敢替你定」。
+    # 那句通用问话，客户读到的是「我方没听懂」，而不是「这一段我不替你定」。
     # 槽位里那份说法来自客户原话，外语屏上照原样引用（引号里是他自己打的字，不翻译）。
     "ask_time_hedged": {
-        "zh": "你说的「{said}」我方不替你定成某个时间段：直接输入钟点（如「晚上9点到10点」），"
-              "或回「全天」",
-        "en": "We will not turn your \"{said}\" into a time window for you: type the hours "
-              "(e.g. \"9 PM to 10 PM\"), or answer \"all day\".",
+        "zh": "你说的「{said}」我们不替你定成具体钟点：直接说几点到几点就行，"
+              "比如「晚上9点到10点」；不想限定就说「全天」。",
+        "en": "We will not turn your \"{said}\" into exact hours: just say the range, "
+              "e.g. \"21:00 to 22:00\"; say \"all day\" if you do not want a limit.",
     },
     # 「没能识别出时间段，按全天兜」那句：以前是硬编在步骤里的中文字面量（外语屏靠出口补翻，
     # 于是中文底稿那一格和屏上那句不同源）。12-03 起进表，两版同一处出。
     "time_unrecognized": {
-        "zh": "未能识别时间段，已默认全天",
+        # 「未能识别…已默认…」是系统日志的口气（12-09 UAT N-006/N-010 那一族）。
+        "zh": "没听出是几点到几点，先按全天设置；要限定时间就直接说几点到几点",
         "en": "No time window was recognised, so alerts run all day.",
     },
     # 12-07 宏视 TC-CORP-046：客户在时段那一问里答的是**哪几天**（「全画面周末有人就提醒，
@@ -548,7 +552,10 @@ UI_TEXTS = {
     # 客户只说了一端的钟点（「晚上10点以后」）：模型按提示词的硬要求不补另一端，
     # 另一端由程序按当天边界定 —— 我方定的那一端必须说破，和代称默认值同一口径。
     "time_onesided": {
-        "zh": "按「{word}」设成 {window}（你只说了{side}，另一端按当天边界）",
+        # 12-09 UAT：「按当天边界」是我们写代码的话。说人话是：那一端是我们补的，
+        # 补在哪、怎么改，客户一句就能问出来。
+        "zh": "按「{word}」设成 {window}（你只说了{side}，另一端是我们按一天的头尾补的，"
+              "要改直接说几点到几点）",
         "en": "\"{word}\" set as {window} (only {side} was given; the other end falls back "
               "to the day boundary)",
     },
@@ -559,8 +566,9 @@ UI_TEXTS = {
     # 「重新开始」按钮点下去的那一句。要说清两件事：这一次对话结束了、以及**已保存的规则
     # 一份没动** —— 那颗按钮在聊天区，客户很容易以为它是"把配置清掉"，而那件事归贵方侧管。
     "ask_reset": {
-        "zh": "已重新开始，刚才没谈拢的那份我没有保存（已经保存好的配置不受影响）。"
-              "请再说一句您要的告警规则，比如「晚上10点到早上8点，有人进店里就提醒我」。",
+        # 「没谈拢的那份」读着像吵架，且全句一会儿「您」一会儿「你」—— 统一成「你」。
+        "zh": "已重新开始，刚才那份没有保存（之前存好的规则不受影响）。"
+              "再说一句你要的告警规则就行，比如「晚上10点到早上8点，有人进店里就提醒我」。",
         "en": "Starting over — nothing from that attempt was saved (a rule you already "
               "saved stays as it is). Tell me the alert rule you want, e.g. \"between "
               "22:00 and 08:00, alert me when someone enters the shop\".",
@@ -569,7 +577,9 @@ UI_TEXTS = {
     # 是因为默认值本身就是程序查表得来的 —— 让模型复写一遍就成了第二份事实，而这张表宏视
     # 会改。{note} 由调用方带逗号或留空，空话时这句仍然读得通。
     "time_alias_default": {
-        "zh": "时间按「{word}」默认取 {window}（{note}要改的话直接说改成几点到几点）。",
+        # 12-09 UAT N-007/N-010：「默认取」是我方查表那个动作的名字，不是用户要读的话。
+        # 说的是同一件事：你用的是说法，我们按表给了个钟点，不合适直接说。
+        "zh": "你说的「{word}」，我们按 {window} 设置（{note}不是这个点的话，直接说改成几点到几点）。",
         "en": "Time window set to {window} as the default for \"{word}\" ({note}say the "
               "exact range if you want it different).",
     },
@@ -585,9 +595,10 @@ UI_TEXTS = {
     # 会被当成需求存成规则（复述念出来是「已设置：货架下面有人能看到时提醒您」），现在只答
     # 能力、不存配置，并把「先不设」这一条候选一起给出去。
     "ask_capability": {
-        "zh": "这句是在问我们看不看得到，不是在设规则，所以我没有存任何配置。"
-              "画面里有目标、没被完全挡住就能认出来；夜里红外黑白、隔得远、目标很小这些情况"
-              "可能看不清 —— 那种时候标签照样给，但会写明是「疑似」。要设规则就再说一句"
+        # 12-09 UAT N-007：屏上不许出现「疑似」这种我方记号 —— 要说的是「这条是推测出来的」。
+        "zh": "这句是在问我们看不看得到，不是在设规则，所以这次没有存任何配置。"
+              "画面里的人或车没被完全挡住就能认出来；夜里红外、隔得远、目标很小这些情况"
+              "可能看不清 —— 那种时候标签照样给，但会注明这条是推测出来的。要设规则就再说一句"
               "要盯什么，比如「有人进院子就提醒我」。",
         "en": "That reads as a question about what we can see, not a rule to save, so I did "
               "not store anything. A target is recognized when it is in frame and not fully "
@@ -602,8 +613,10 @@ UI_TEXTS = {
     # 句子里**不替客户挑对象**：原来写死「有车辆出现就提醒我」，实测「今天一共来了几个人」
     # 也被套上车的说法。给两种写法让他照着换，比我方猜一个对象诚实。
     "capability_count_tail": {
+        # 「累计多少个这种数」是数据侧的话，读不顺。
         "zh": "要是想盯的是「出现就提醒」这件事，直接说一句「有人出现就提醒我」"
-              "「有车辆出现就提醒我」这样的一句就能配上；累计多少个这种数，一张画面推不出来。",
+              "「有车辆出现就提醒我」这样的一句就能配上；要数「一共来了几个」这种事，"
+              "一张画面给不出答案。",
         "en": "If what you want is an alert when something shows up, say it as a rule - e.g. "
               "\"alert me when a person appears\" or \"alert me when a vehicle appears\" - and "
               "it can be set. A running total cannot come from one frame.",
@@ -614,8 +627,10 @@ UI_TEXTS = {
     # 圈了块、但规则一条都没绑块时，复述句里那句「检测区域」必须自己说清它不是限定
     # （12-03 客户在 H5 上撞的冲突：上面念「检测区域：A、B、C」、下面提示「整张图都算」）
     "area_unbound_suffix": {
+        # 12-09 UAT N-010 第 1 点：原来那句写着「只在××那块」，×× 是我方省字，
+        # 客户不知道要往那儿填什么 —— 直接给一个具体例子，照这句说就能配上。
         "zh": "（这几块只是圈在画面上的，这条规则没限定在哪块，整张图都算；"
-              "要只在那几块报，说一句「只在××那块有人出现才提醒」）",
+              "要只在那几块报，说一句「只在收银台那块有人出现才提醒」这样的一句就行）",
         "en": " (those areas are only drawn on the frame - this rule is not limited to them "
               "and covers the whole frame; to watch only those, say e.g. \"alert me when "
               "someone appears in that area only\")",
@@ -624,8 +639,10 @@ UI_TEXTS = {
         # 这句是发给最终用户看的（回包 note），所以不说「和你们约定」也不提品牌名：
         # 用户听得懂的动作是「找客服」，「和我们约定格序」是他看不见也做不了的事。
         # 12-08 客户口径：涉及这类确认的提示，统一写「建议找客服确认」。
-        "zh": "「{said}」这一层还没接上：拼接图里「第几格」怎么数要按设备安装角度确认，"
-              "建议找客服确认；这次配的是整张画面。格序定了再说一句，就能只按那一格配。",
+        # 12-09 文案那一族：「这一层还没接上」「格序」是我方词，换成"每一路怎么数"。
+        "zh": "你说的「{said}」这次没接上：这台设备的画面是几路拼起来的，每一路怎么数"
+              "要按安装角度确认，建议找客服确认；这次配的是整张画面。数法定了再说一句，"
+              "就能只按那一路配。",
         "en": "The \"{said}\" part is not wired up yet: how panels are numbered in a stitched "
               "frame depends on how the device is mounted - please check with support. This "
               "rule covers the whole frame for now; once that is settled, say it again and it "
@@ -635,8 +652,10 @@ UI_TEXTS = {
     # 这一句因此只剩**兜底没接住**时才发（模型漏给、尺子也没量到），文案跟着改口：
     # 不再说"这一层还没接上"，而是说"这次没落上、再说一句具体哪几天就行"。
     "cycle_note": {
-        "zh": "「{said}」这一层这次没落上：时段只有起点和终点两个钟点，「哪几天」要单独落，"
-              "而这次配的是{window}。再说一句具体哪几天（比如「周六周日」）就能生效。",
+        # 12-09 UAT：「这一层没落上」「起点和终点两个钟点」是我方描述实现的话。
+        # 用户要看到的是：哪一格空着、这一条现在按什么生效、再说一句什么就能补上。
+        "zh": "「{said}」这次没设上：时间段那一格只装几点到几点，「哪几天」是另一格，"
+              "这次配的是{window}。再说一句具体哪几天（比如「周六、周日」）就能生效。",
         "en": "The \"{said}\" part did not land this time: the time window only carries hours, "
               "so the days are stored separately - this one is set to {window}. Say the days "
               "again (e.g. \"Saturday and Sunday\") and it will take effect.",
@@ -648,10 +667,13 @@ UI_TEXTS = {
     # 那句设不了**，而「踩点」「摸鱼」这种句子缺的正是这一句；同时出路那句不再把已选
     # 的那条列回来（「按人员出现设的」+「有这几个：人员出现、人员进入」是一句绕口令）。
     "guided_note": {
-        "zh": "{reason}这句我按「{chosen}」设的。{way}不是你要的就直接说一句，不用重新录；"
-              "点确认就存这一条。",
-        "en": "{reason}I set this as \"{chosen}\". {way} If that isn't what you meant, just say "
-              "so in one sentence - no need to start over; confirming saves this version.",
+        # 12-09 UAT N-007 逐字点名的那一句：「设的」是缩写、「不用重新录」没引号读着像半句、
+        # 「就存这一条」不知道存的是什么。照他们给的骨架重写，两版同一处出。
+        "zh": "{reason}这条规则我先按「{chosen}」设置。{way}如果不是你要的，直接说一句要改哪里"
+              "就行，不用重说整句；如果就是你要的，点「确认」保存这条规则。",
+        "en": "{reason}I have set this rule as \"{chosen}\" for now. {way} If that is not what "
+              "you meant, just say in one sentence what to change - no need to repeat the whole "
+              "rule; if it is right, tap Confirm to save this rule.",
     },
     # 客户在「按整张画面都算吗」那一问里选了「我先去圈一块」：这一轮什么都不存
     "region_draw_first": {
@@ -680,15 +702,19 @@ UI_TEXTS = {
     },
     # 客户对同一个对象说了"不要监控"：那条已从关注里摘掉（判据见 drop_conflicting_focus）
     "conflict_dropped": {
-        "zh": "（{names} 已从关注里摘掉：你说了不要监控它，勿扰里保留。）",
+        # 12-09 UAT：「摘掉」是我方说法，且要指名是哪一格 —— 用户看的是「重点关注」和「勿扰」
+        # 那两排标签。
+        "zh": "（{names} 已从「重点关注」里去掉：你说了不要监控它，「勿扰」那条还在。）",
         "en": " ({names} was removed from the events to watch - you asked not to monitor it, "
               "and it stays in the ignore list.)",
     },
     # 「第N格」是我方按拼接布局算出来的，不是客户圈的 —— 不说清这一条，客户会以为
     # 屏上那个框是他自己画的那一块，也会以为它一直在那儿
     "panel_bound_note": {
-        "zh": "（「第{index}格」是按这张图 {rows}×{cols} 的拼接布局算出来的那一路画面，"
-              "不是你圈的框；换机型或改布局时这一格会重算。）",
+        # 12-09 UAT N-010：「拼接布局」「这一格会重算」是我方话。要说的是"这路画面是我们数出来的、
+        # 不是你圈的框，换机型会重数"。
+        "zh": "（「第{index}格」是我们按这张图 {rows}×{cols} 的排法数出来的那一路画面，"
+              "不是你在画面上圈的框；换机型或改排法时会重新数。）",
         "en": (" (\"Panel {index}\" is one view of this camera's {rows}x{cols} stitched "
                "layout, computed by us - not a box you drew; it is recomputed if the "
                "layout changes.)"),
@@ -707,9 +733,9 @@ UI_TEXTS = {
         # 原来那句写的是「请给一份日历，我方接这一格」——那是对宏视开发说的话，最终用户既没有
         # 日历也没处上传，读到这里就断了（12-08 他定的口径：提示要能落地）。
         # 现在给的两条都做得动：要么找客服，要么当场改具体哪几天。
-        "zh": "「{said}」这种不是星期几：生效日按周一到周日存，法定节假日与调休这一层我方没有，"
-              "这次配的是{window}。要按节假日配，建议找客服确认；想改哪几天，直接说日子就行"
-              "（比如「只按周六周日」）。",
+        "zh": "「{said}」不是星期几：生效日只按周一到周日存，法定节假日和调休我们这边认不出来，"
+              "这次配的是{window}。要按节假日提醒，建议找客服确认；想改哪几天，直接说日子就行"
+              "（比如「只按周六、周日」）。",
         "en": "\"{said}\" is not a weekday rule: days are stored as Monday..Sunday, and we have "
               "no public-holiday or make-up-workday layer - this one is set to {window}. To key "
               "on holidays, check with support; to change the days, just name them (e.g. "
@@ -720,9 +746,11 @@ UI_TEXTS = {
     # 客户看到的是「配好了」，实际每一帧都在按整块画面判。测试同学的期望就是「应拒绝并说明原因」，
     # 所以这一刀按拒绝走，并给出唯一真能落地的出路：按区域框选。
     "distance_unsupported": {
-        "zh": "「{said}」这种绝对距离单帧量不出来：画面没有标定，同样的像素距离在每台设备上"
-              "对应的米数都不一样。能设的是按区域——先在画面上框出那一块（比如货架那块），"
-              "再说一句「在那块里有人就提醒我」；要真按米数判，得先有这台设备的视野标定，建议找客服确认。",
+        # 12-09 UAT：「单帧量不出来」「视野标定」是写给工程师看的。改成用户读得懂的因果：
+        # 画面没量过、换一台就不是那个米数；能做的还是框一块区域。
+        "zh": "「{said}」这种按米数的距离我们量不出来：画面没做过标定，同一段距离换一台设备"
+              "就不是那个米数。能设的是按区域——先在画面上框出那一块（比如货架那块），"
+              "再说一句「在那块里有人就提醒我」；确实要按米数判，建议找客服确认这台设备的标定。",
         "en": "An absolute distance like \"{said}\" cannot be measured from a single frame: the "
               "camera is not calibrated, so the same pixel span means different metres on "
               "different devices. What does work is a region - draw the area (e.g. around the "
@@ -733,8 +761,10 @@ UI_TEXTS = {
     # 这句只说「下面这几个是改成就能直接设的」，不替客户判断该不该改 ——
     # 不点就照他原话存，这一条与「不影响能不能设」那个既定口径一致。
     "ask_downgrade": {
-        "zh": "这句里要盯的是按姿态/位置推断出来的，单帧会误判。下面这几个说法是能直接认出的，"
-              "点一个就改成它；不点就照你刚说的存。",
+        # 「姿态/位置推断」「单帧会误判」跟推送里那句一起换口径（12-09 UAT）：
+        # 同一件事在两个屏上得用同一种说法，客户才知道是同一个原因。
+        "zh": "这句要盯的是按人的姿态和位置看出来的，一张画面可能看错。下面这几个说法是"
+              "能直接认出的，点一个就改成它；不点就照你刚说的存。",
         "en": "What this rule watches is inferred from posture or position, so a single frame "
               "can be wrong. The options below are what the frame shows directly - pick one to "
               "switch to it, or keep your own wording.",
@@ -766,7 +796,8 @@ UI_TEXTS = {
         "en": "Removed {what}; everything else stays as it is.",
     },
     "retract_nothing": {
-        "zh": "现在没有{what}，不用撤。要撤别的话直接说那一格的名字（勿扰、关注、时间段、生效日、检测区域）。",
+        # 「那一格」是我们说界面的话；把这五个名字直接列出来，客户照着打就行。
+        "zh": "现在没有{what}，不用撤。要撤别的，直接说名字就行：勿扰、关注、时间段、生效日、检测区域。",
         "en": "There is no {what} to remove right now. To drop something else, name the field "
               "(mute, watch, time window, active days, monitored area).",
     },
@@ -783,7 +814,8 @@ UI_TEXTS = {
     # 更不能提示（那是 24 万条老报文的现状）。仍照常按那门语言回（11-25「大模型认得就
     # 不存在限制」），只是把「这一屏我们没校对过」说出来，让他们知道该换一门。
     "lang_note": {
-        "zh": "这门语言还没正式上线，上面这几句是机器改写的，用词可能不准；"
+        # 「正式上线」是我们发版的说法，客户读到的是「这门语言 support 了没有」。
+        "zh": "这门语言我们还没正式支持，上面几句是自动改写的，用词可能不准；"
               "建议在语言设置里换成已支持的语言。",
         "en": "This language is not officially supported yet — the wording above is "
               "machine-rewritten and may be off. Switch to a supported language in your "
@@ -820,14 +852,18 @@ REASON_TEXTS = {
     "sep_mute": {"zh": "；同时", "en": "; also "},
     "sep_window": {"zh": "；", "en": "; "},
     "unnamed": {"zh": "未命名区域", "en": "unnamed areas"},
+    # 12-09 UAT N-010「规则匹配说明表达不通顺」：这几格是宏视 App 直接推给用户看的那句话，
+    # 原来写的是我方内部的叫法（「勿扰兜底」「有效目标」「这一帧」）—— 用户不知道「兜底」是什么，
+    # 也不知道「有效」是谁判的。改成说清画面上有什么、所以这次为什么不提醒。
     "no_target": {
-        "zh": "画面无有价值目标或有效事件（勿扰兜底）",
-        "en": "No useful subject or event in this frame (do-not-disturb fallback).",
+        "zh": "画面里没有人、车这些要盯的目标（勿扰那一档接着判）",
+        "en": "No person, vehicle or other watched target in this frame (the do-not-disturb "
+             "rule is judged next).",
     },
     "no_target_abstract": {
-        "zh": "按你设置的环境类勿扰：画面无有价值目标或有效事件，不提醒",
-        "en": "Per your environment-type do-not-disturb rule: no useful subject or "
-             "event in this frame, so no alert.",
+        "zh": "按你设的「环境类勿扰」：画面里没有人、车这些目标，不提醒",
+        "en": "Per your \"environment do-not-disturb\" rule: no person, vehicle or other target "
+             "in this frame, so no alert.",
     },
     "focus_hit": {
         "zh": "命中重点关注事件：{labels}",
@@ -865,7 +901,7 @@ REASON_TEXTS = {
     # 12-02 他拍的 C：模型漏给 count 那一格时**不压**，但要把「这次没核到个数」说出来 ——
     # 不说就等于我方悄悄退回了「只判有没有」，客户还以为自己配的阈值在生效。
     "count_unverified": {
-        "zh": "；「{labels}」写了数量，但这一帧没核到个数，这次按有没有出现判的",
+        "zh": "；「{labels}」这条写了数量，这次没数出有几个，先按有没有出现判",
         "en": "; \"{labels}\" mentions a count, but the number could not be verified in this "
              "frame, so it was matched on presence only",
     },
@@ -873,8 +909,10 @@ REASON_TEXTS = {
     # 也不为它新加一问（一次运行只问一个歧义是 11-26 定的），落下来按下限判 ——
     # 但必须说清判的是哪一头，否则客户以为「超过上限」也算在这条里。
     "count_range": {
-        "zh": "；「{labels}」写的是一档区间，这次按下限判（达到下限就算命中，上限不参与）；"
-              "要「超过上限才算」请另说一句",
+        # 12-09 UAT N-010 同上一条同一族：「一档区间」「上限不参与」是我方话，
+        # 用户读得懂的是「够几个人算」和「上限这次不管」。
+        "zh": "；「{labels}」写的是一段人数区间，这次按下限判：够下限就算命中，上限这次不管；"
+              "要改成「超过上限才提醒」，再说一句就行",
         "en": "; \"{labels}\" gives a range, judged here against the lower bound (meeting it "
              "counts as a match; the upper bound plays no part) - state the upper bound "
              "separately if you need it",
@@ -882,8 +920,10 @@ REASON_TEXTS = {
     # 12-02 他拍的预期管理：这几类是按姿态与位置推出来的，单帧本来就易错，
     # 不管把握度多高都先说一句。措辞要给依据和用法，不写「可能不准请谅解」那种话。
     "event_caveat": {
-        "zh": "「{labels}」这类是按画面里的姿态和位置推断出来的，不是直接认出的动作或物件，"
-              "单帧会误判；建议当作线索用，配合人工复核再定",
+        # 「单帧」「人工复核」是内部叫法（12-09 UAT N-007 逐字点过）：推送那句要说的是
+        # 「一张画面可能看错」和「再人工看一眼」。
+        "zh": "「{labels}」这类是按人的姿态和位置看出来的，不是直接认出的动作或物件，"
+              "一张画面可能看错；建议当线索用，再人工看一眼",
         "en": "\"{labels}\" are inferred from posture and position in the frame rather than "
               "directly observed, and a single frame can misjudge them - treat them as a lead "
               "and confirm manually before acting",
@@ -893,7 +933,7 @@ REASON_TEXTS = {
         "en": "No watch event matched.",
     },
     "no_focus_cfg": {
-        "zh": "未配置关注事件，画面存在有效目标",
+        "zh": "这条规则没设要关注的事件，画面里虽然有目标，也不提醒",
         "en": "No watch events are configured, but this frame has a useful subject.",
     },
     "by_hongshi": {
@@ -913,7 +953,9 @@ REASON_TEXTS = {
         "en": "; inside the marked areas: {n_in}, outside: {n_out}",
     },
     "rule_region_outside": {
-        "zh": "；有关注项的目标都落在它设定的检测区域之外，已按该条规则不计入",
+        # 12-09 文案那一族：「有关注项的目标」「已按该条规则不计入」是写代码的口气。
+        # 用户在推送里要读到的是：目标在画面里，但不在他圈的那块，所以这条没报。
+        "zh": "；要盯的目标都出现在这条规则圈的检测区域外面，所以这条没算",
         "en": "; a watch rule's targets fell outside the areas it is bound to, so it is "
              "not counted",
     },
@@ -2462,10 +2504,17 @@ def onesided_window(text: str) -> tuple[dict | None, str, str]:
 
 
 def onesided_note(word: str, tr: dict, side: str, lang: str = "") -> str:
-    """补了当天边界之后要念的那一句：客户只说了一端，另一端是我方定的，必须说破。"""
+    """补了当天边界之后要念的那一句：客户只说了一端，另一端是我方定的，必须说破。
+
+    ``side`` 传进来的是内部记号（起点/终点，判定那一路在用），上屏前换成客户说的话：
+    测试同学 12-09 那条「表达不够通俗易懂」撞的就是这两个字。
+    """
     code = lang_of(lang)
     en = base_lang(code) == "en"
-    side_disp = ("the start" if side == "起点" else "the end") if en else side
+    if en:
+        side_disp = "the start" if side == "起点" else "the end"
+    else:
+        side_disp = "从几点开始" if side == "起点" else "到几点结束"
     return ui_text("time_onesided", code, word=word, side=side_disp,
                    window=windows_text([tr], code))
 
@@ -2517,7 +2566,7 @@ def tr_text(tr, lang: str = "") -> str:
     cross = bool(s and e and str(s) > str(e))
     if en:
         return f"{s} to {e} next day" if cross else f"{s}-{e}"
-    return f"当天 {s} 至次日 {e}" if cross else f"{s}~{e}"
+    return f"当天 {s} 到第二天 {e}" if cross else f"{s}~{e}"
 
 
 def with_cross_day(config):
@@ -3017,6 +3066,10 @@ ASK_REGION_WHOLE = "ask_region_whole"
 GO_DRAW = "我先在画面上圈一块"
 #: 点选里的「就这样、不用管」两条：它们是一次合法表态，不是「用户没答」
 NO_REGION = "不区分区域（整个画面都管）"
+#: 时段那一问唯一那颗按钮。12-09 UAT N-010 撤了另一颗写死的「晚上10点到早上8点」：
+#: 客户从没提过夜间它也照样冒出来，那颗既不是从这句推的、也没有查表出处 —— 候选要么从原话来，
+#: 要么让客户输。这条常量是「按钮文本 / 显示名对照 / 测线名单」三处唯一的那个出处。
+TIME_ASK_ALL_DAY = "全天（每天24小时）"
 #: 问句那一屏给的唯一候选：点了就取消这一轮，什么都不存。
 NO_QUESTION = "先不设，我就问问"
 
@@ -3525,10 +3578,10 @@ LABEL_I18N_DEFAULT = {
         "其他": "Other",
         NO_REGION: "Ignore regions (cover the whole frame)",
         GO_DRAW: "Draw an area on the picture first",
-        # 时间那一问的两条候选：它们是硬编的示例选项，同样既给人看又是要回传的值，
-        # 所以也进这张表 —— 漏了它们，英文会话里就会夹着两条中文选项（11-19 公网复验撞出来的）。
-        "全天（每天24小时）": "All day (24 hours)",
-        "晚上10点到早上8点": "10 PM to 8 AM",
+        # 时间那一问唯一那颗候选：它既给人看又是要回传的值，所以进这张表 ——
+        # 漏了它，英文会话里就会夹着一条中文选项（11-19 公网复验撞出来的）。
+        # 键用常量而不是再抄一遍字面：那行文案在别处也要用，抄两份迟早漂开。
+        TIME_ASK_ALL_DAY: "All day (24 hours)",
     },
 }
 
@@ -4250,21 +4303,23 @@ def _nearest_way_out(ext: dict, lang: str = "", *, with_gap: bool = True,
     if skip:
         # 转写那一屏的说法：已存的那条最贴，剩下这几条是**还能换成**什么，
         # 再叫「最接近、而且能设上的」就成了「比刚刚那条更接近」——12-09 第 1 条的另一半。
-        tail = f" (the gap is {gap})" if gap else ""
+        tail = f" (because {gap})" if gap else ""
         if en:
             return labels, ("You can also set " + ", ".join(f'"{x}"' for x in said)
                             + f"{tail}.")
-        tail = f"（差在{gap}这一层）" if gap else ""
+        # 12-09 UAT N-010：「差在连续行为要跟踪这一层」读着像内部字段说明。
+        # 这一格是接在一排可点写法后面的**为什么**，用「因为」直接说完，别再出现「这一层」。
+        tail = f"（因为{gap}）" if gap else ""
         quoted = "、".join(f"「{x}」" for x in said)
         return labels, (f"还能改成「{said[0]}」{tail}。" if len(said) == 1
                         else f"还能改成这几个：{quoted}{tail}。")
     if en:
-        tail = f" (the gap is {gap})" if gap else ""
+        tail = f" (because {gap})" if gap else ""
         if len(said) == 1:
             return labels, f"The closest setting we can actually apply is \"{said[0]}\"{tail}."
         return labels, ("The closest settings we can actually apply are "
                         + ", ".join(f'"{x}"' for x in said) + f"{tail}.")
-    tail = f"（差在{gap}这一层）" if gap else ""
+    tail = f"（因为{gap}）" if gap else ""
     if len(said) == 1:
         return labels, f"最接近、而且能设上的是「{said[0]}」{tail}。"
     quoted = "、".join(f"「{x}」" for x in said)

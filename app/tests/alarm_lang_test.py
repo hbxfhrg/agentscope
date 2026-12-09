@@ -210,7 +210,7 @@ class LangRulesTest(unittest.TestCase):
                  "time_range": {"start": "22:00", "end": "08:00"}, "region": "门口"}
         zh = core.confirm_text(draft)
         en = core.confirm_text(draft, "en")
-        self.assertTrue(zh.startswith("你希望设置为：当天 22:00 至次日 08:00"))
+        self.assertTrue(zh.startswith("你希望设置为：当天 22:00 到第二天 08:00"))
         self.assertIn("：", zh)
         self.assertNotIn("：", en)
         self.assertNotIn("、", en)
@@ -253,9 +253,10 @@ class LangRulesTest(unittest.TestCase):
         模型生成的文案跟着 ``lang`` 走了、这两句不跟，英文会话里就会夹一句中文追问 ——
         11-19 在那台部署机上第一轮就撞出来了，所以钉成测线。
         """
-        self.assertEqual(core.ui_text("ask_time"),
-                         "是否需要设置特定时间段？可点选下方选项，或直接输入回答")
-        self.assertTrue(core.ui_text("ask_time", "en").startswith("Do you want a specific"))
+        # 12-09 文案那一族改的是句子本身（UAT N-010「这句读着像系统提示」），这一条钉的仍是
+        # 那件事：中文底稿在、英文版在且不是中文。所以按性质核，不逐字锁文案。
+        self.assertIn("几点到几点", core.ui_text("ask_time"))
+        self.assertTrue(core.ui_text("ask_time", "en").startswith("Should this rule run"))
         self.assertTrue(core.ui_text("ask_confirm", "en").startswith("Confirm saving"))
         self.assertEqual(core.ui_text("ask_confirm", "ja"),
                          core.UI_TEXTS["ask_confirm"]["en"],
@@ -322,16 +323,17 @@ class LabelDisplayTest(unittest.TestCase):
         self.assertNotIn("家庭", zh)      # 家庭不是位置词，英文版也不该多出它
 
     def test_time_options_are_not_left_chinese(self) -> None:
-        """时间那一问的两条硬编候选也要有显示名。
+        """时段那一问的按钮也要有显示名。
 
-        它们既给人看又是回传键，漏进表的话英文会话里就夹着两条中文选项
-        —— 11-19 公网复验时就是这样被撞出来的。
+        它们既给人看又是回传键，漏进表的话英文会话里就夹着一条中文选项
+        —— 11-19 公网复验时就是这样被撞出来的。名单从 ``core.TIME_ASK_ALL_DAY`` 现读，
+        不在测线里再抄一份：12-09 撤掉那颗写死的夜间选项时，抄的那份就变成了假绿。
         """
-        for opt in ("全天（每天24小时）", "晚上10点到早上8点"):
+        for opt in (core.TIME_ASK_ALL_DAY,):
             self.assertNotEqual(core.display_of(opt, "en"), opt, f"{opt} 没有英文显示名")
         # 11-25 起：非中英退到英文那一行（对照表只有中英），不再把汉字放上外语屏
-        self.assertEqual(core.display_of("全天（每天24小时）", "ja"),
-                         core.display_of("全天（每天24小时）", "en"))
+        self.assertEqual(core.display_of(core.TIME_ASK_ALL_DAY, "ja"),
+                         core.display_of(core.TIME_ASK_ALL_DAY, "en"))
 
     def test_setting_grid_overrides_the_default_table(self) -> None:
         """设置中心那一格写了就以它为准，留空回代码默认 —— 一份事实，两处来源不行。"""
@@ -535,7 +537,7 @@ class LangApiTest(IsolatedAsyncioTestCase):
         self.assertEqual(data["lang"], "hi")
         self.assertIn("not officially supported", data.get("note_display") or "",
                       f"没登记的语言要带换语言提示，实际 note={data.get('note_display')!r}")
-        self.assertIn("还没正式上线", data.get("note") or "",
+        self.assertIn("还没正式支持", data.get("note") or "",
                       "中文底稿同一句都要给")
 
     async def test_registered_and_absent_lang_get_no_hint(self) -> None:
@@ -559,11 +561,11 @@ class LangApiTest(IsolatedAsyncioTestCase):
                                    session_id="lang-time-1", lang="en"))["data"]
         self.assertEqual(data["status"], "clarify")
         self.assertEqual(data["lang"], "en")
-        self.assertIn("时间段", data["reply"], "主格恒中文底稿（12-03 统一方向）")
+        self.assertIn("几点到几点", data["reply"], "主格恒中文底稿（12-03 统一方向）")
         self.assertTrue((data.get("reply_display") or "").startswith(
-                            "Do you want a specific time window"),
+                            "Should this rule run"),
                         f"这一屏读的那一版该是英文：{data.get('reply_display', '')[:60]}")
-        self.assertIn("全天（每天24小时）", data["clarify"]["options"],
+        self.assertIn(core.TIME_ASK_ALL_DAY, data["clarify"]["options"],
                       "候选值不跟着语言走，它是回传键")
 
     async def test_the_chinese_twin_shares_a_foreign_screen(self) -> None:
@@ -576,10 +578,10 @@ class LangApiTest(IsolatedAsyncioTestCase):
         en = (await self._intent("alert me when someone enters the shop",
                                  session_id="twin-en", lang="en"))["data"]
         self.assertEqual(en["status"], "clarify")
-        self.assertIn("时间段", en["reply"], f"主格恒中文底稿：{en.get('reply')}")
+        self.assertIn("几点到几点", en["reply"], f"主格恒中文底稿：{en.get('reply')}")
         self.assertEqual(en.get("reply"), en["clarify"].get("question"),
                          "同一句问话在两格里必须是同一份")
-        self.assertTrue((en.get("reply_display") or "").startswith("Do you want a specific time window"),
+        self.assertTrue((en.get("reply_display") or "").startswith("Should this rule run"),
                         f"这一屏读的那一版：{en.get('reply_display')}")
         self.assertEqual(en["reply_display"], en["clarify"].get("question_display"),
                          "问话的两个版本必须同值")

@@ -439,7 +439,7 @@ class DeadEndSentencesTest(_Clean):
         got = ac.unsupported_text({"unsupported_reason": "",
                                    "nearest": "人员出现", "gap": "连续行为要跟踪"})
         self.assertIn("最接近、而且能设上的是「人员出现」", got)
-        self.assertIn("差在连续行为要跟踪这一层", got)
+        self.assertIn("（因为连续行为要跟踪）", got)
         self.assertNotIn("；".join(ac.unsupported_notes()[:2]), got)
 
     def test_a_nearest_written_as_a_sentence_is_no_way_out_at_all(self):
@@ -473,7 +473,7 @@ class DeadEndSentencesTest(_Clean):
                                    "nearest": ["人员出现", "车辆出现", "包裹出现"],
                                    "gap": "连续行为要跟踪"})
         self.assertIn("最接近、而且能设上的有这几个：「人员出现」、「车辆出现」、「包裹出现」", got)
-        self.assertIn("差在连续行为要跟踪这一层", got)
+        self.assertIn("（因为连续行为要跟踪）", got)
 
     def test_a_way_out_that_needs_a_run_of_frames_is_not_read_out(self) -> None:
         """出路自己踩同一把尺子时整条丢掉，不念给客户听（12-09 他第 4 条）。
@@ -731,7 +731,7 @@ class TimeAnswerDaysTest(_Clean):
         note = self._answer("全画面周末有人就提醒，确认保存").data["note"]
         self.assertIn("周六", note)
         self.assertIn("周日", note)
-        self.assertNotIn("未能识别", note, f"日子接住了还报「未能识别」：{note}")
+        self.assertNotIn("没听出", note, f"日子接住了还报「未能识别」：{note}")
         self.assertIn("全天", note, "要交代钟点这一格按什么算")
 
     def test_workday_answers_are_kept_too(self):
@@ -741,7 +741,7 @@ class TimeAnswerDaysTest(_Clean):
 
     def test_an_answer_with_neither_days_nor_hours_still_says_so(self):
         note = self._answer("有人靠近店铺就提醒我").data["note"]
-        self.assertIn("未能识别", note, "真没识别出来的那一种，话不能改软")
+        self.assertIn("没听出", note, "真没识别出来的那一种，话不能改软")
         self.assertNotIn("days", note)
 
     def test_an_answer_that_does_give_hours_leaves_no_caveat(self):
@@ -798,7 +798,7 @@ class OneSidedClockTest(_Clean):
         self.assertTrue(got.ok, got.error)
         self.assertEqual(got.data["draft"]["time_ranges"],
                          [{"start": "22:00", "end": "23:59"}], got.data["draft"])
-        self.assertIn("当天边界", str(got.data["note"]), got.data["note"])
+        self.assertIn("一天的头尾", str(got.data["note"]), got.data["note"])
         self.assertEqual(got.data["usage"], {"calls": 0}, "补的是算术，不该再打一次模型")
 
     def test_the_start_side_becomes_the_rest_of_the_day(self):
@@ -836,8 +836,8 @@ class OneSidedClockTest(_Clean):
                          [{"start": "22:00", "end": "23:59"}], got.data["draft"])
         note = got.data["note"]
         self.assertIn("22:00", note, note)
-        self.assertIn("当天边界", note, "另一端是我方定的，必须说破")
-        self.assertNotIn("未能识别", note, note)
+        self.assertIn("一天的头尾", note, "另一端是我方定的，必须说破")
+        self.assertNotIn("没听出", note, note)
 
     def test_the_model_window_still_wins(self):
         got = self._answer("早上八点到下午六点", tr={"start": "08:00", "end": "18:00"})
@@ -847,7 +847,7 @@ class OneSidedClockTest(_Clean):
 
     def test_an_unresolvable_answer_keeps_the_old_wording(self):
         note = self._answer("十点以后").data["note"]
-        self.assertIn("未能识别", note, f"定不出上下午时话要说回来：{note}")
+        self.assertIn("没听出", note, f"定不出上下午时话要说回来：{note}")
 
 
 class RegionOwnWordsTest(_Clean):

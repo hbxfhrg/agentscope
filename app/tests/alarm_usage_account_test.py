@@ -40,6 +40,7 @@ _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
 
+from common import alarm_core as core  # noqa: E402
 from common import error_codes as ec  # noqa: E402
 from common import llm_client, settings, task_db, task_repo  # noqa: E402
 from flows import engine  # noqa: E402
@@ -132,7 +133,7 @@ class ConfigFlowUsageTest(_AlarmBase, _ChatBilling):
         self.assertEqual(full["data"]["usage"], {"calls": 0})
 
     async def test_the_option_click_bills_no_call(self) -> None:
-        """点那两颗现成的选项就是确定答案：这一步一次模型都不打。
+        """点那颗现成的「全天」就是确定答案：这一步一次模型都不打。
 
         以前「全天（每天24小时）」「晚上10点到早上8点」这两句也要走一遍时间抽取，
         花的是能省的一笔 —— 答案的字符串本来就是我们从回包里发出去的。
@@ -140,14 +141,17 @@ class ConfigFlowUsageTest(_AlarmBase, _ChatBilling):
         chat = self._billing_chat(_intent_json(time_range=None), _time_json_ok())
         first = await self._intent("有人进店提醒我", "sess-bill-opt")
         self.assertEqual(first["status"], "clarify", first)
-        second = await self._intent("晚上10点到早上8点", "sess-bill-opt")
+        # 12-09 文案那一族只留「全天」那颗（写死的夜间选项撤了），点选不花钱这条改钉这一颗
+        second = await self._intent(core.TIME_ASK_ALL_DAY, "sess-bill-opt")
         self.assertIn(second["status"], {"pending_confirm", "saved"}, second)
         self.assertEqual(chat.n, 1, "第二轮吃的是选项原文，不该再打模型")
         u = (await task_repo.step_full(second["task_id"],
                                        "clarify_time"))["data"]["usage"]
         self.assertEqual(u, {"calls": 0}, u)
         wins = second["config"]["time_ranges"]
-        self.assertEqual([(w["start"], w["end"]) for w in wins], [("22:00", "08:00")], wins)
+        # 点「全天」落的是**空表**（= 没限定），不是一个 00:00~23:59 的伪窗：伪窗会让下一轮
+        # 以为客户说过钟点，把时段那一问顶掉。这一格与「不花钱」那条同批钉住。
+        self.assertEqual(wins, [], f"点全天该存「没限定」，不该留一个填满的伪窗：{wins}")
 
     async def test_the_clarify_answer_is_billed_separately(self) -> None:
         """追问那一句另打模型，另开一格账 —— 不与 understand 合账。

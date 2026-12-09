@@ -66,7 +66,7 @@ class DropMutedFocusApiTest(_AlarmBase):
         self.assertNotIn("宠物出现", cfg.get("focus_events") or [],
                          f"客户明说不要监控，它还留在关注里：{cfg}")
         self.assertIn("宠物出现", cfg.get("mute_events") or [], cfg)
-        self.assertIn("已从关注里摘掉", str(d.get("note") or ""),
+        self.assertIn("已从「重点关注」里去掉", str(d.get("note") or ""),
                       f"摘掉了却不吭声：{d.get('note')}")
         # 旧的"两边都写着"那句在对话里不该再出现（那句是给接口二那种矛盾配置留的）
         self.assertNotIn("同时写在关注与勿扰里", str(d.get("note") or "")

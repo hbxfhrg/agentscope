@@ -349,7 +349,7 @@
           </div>
           <div class="crossday" id="crossHint" hidden></div>
           <!-- 这句跟着时间框一起藏：留着就成了「全天开着、下面还在讲起止时间」 -->
-          <p class="hint" id="timeHint">开始晚于结束表示跨天（如 22:00 至次日 08:00）。</p>
+          <p class="hint" id="timeHint">开始晚于结束表示跨天（如 22:00 到第二天 08:00）。</p>
           <!-- 生效日是第二把尺子：时段管「每天的那几个小时」，这一行管「哪几天」。
                默认每天，所以这一行只在配过之后才在复述句里出现。 -->
           <div class="switchrow" style="padding-top:8px">
@@ -560,7 +560,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-08 R48";
+const BUILD = "2026-12-09 R49";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -639,7 +639,7 @@ function trText(tr) {
   // 跨天必须写出「次日」：只打 22:00~08:00，读的人得先自己判断这不是填反了，判断错就会手工
   // 改成 08:00~22:00 —— 夜间时段当场变白天时段。与后端 alarm_core.tr_text 同一口径。
   if (!tr) return "全天";
-  return tr.start > tr.end ? "当天 " + tr.start + " 至次日 " + tr.end : tr.start + "~" + tr.end;
+  return tr.start > tr.end ? "当天 " + tr.start + " 到第二天 " + tr.end : tr.start + "~" + tr.end;
 }
 /* 几段时间念成一句（与后端 alarm_core.windows_text 同一读法、同一个顿号）：
    界面自己拼一套、后端念一套，客户就会看到两种说法。 */
@@ -1391,7 +1391,7 @@ function renderTime() {
   const same = S.wins.filter(w => w.start && w.start === w.end);
   if (!S.allDay && cross.length) {
     hint.hidden = false;
-    hint.textContent = cross.map(w => "跨天：当天 " + w.start + " 至次日 " + w.end).join("；") + "。";
+    hint.textContent = cross.map(w => "跨天：当天 " + w.start + " 到第二天 " + w.end).join("；") + "。";
   } else if (!S.allDay && same.length) {
     hint.hidden = false; hint.textContent = "有一段起止时间相同，请确认是否想设全天。";
   } else hint.hidden = true;
@@ -1615,7 +1615,7 @@ function renderChat() {
       const fcs = (cfg && cfg.focus_events) || [], mts = (cfg && cfg.mute_events) || [];
       /* 我方转写过的标签要标出来：两周后翻这一屏，客户看见的是「人员出现」，
          想不起这不是他的原话。原话不另存一格（回包只有 approximate），上面那句 note
-         已经念了「这句我按「X」设的」，这里只做一枚看得见的小标记。 */
+         已经念了「这条规则我先按「X」设置」，这里只做一枚看得见的小标记。 */
       const apx = (cfg && cfg.approximate) || [];
       const apxTag = v => (apx.indexOf(v) >= 0
         ? '<i class="apx" title="这条不是原话，是我方按画面能认的说法改写的（见上方那句说明）">改</i>'
@@ -1723,15 +1723,11 @@ async function answerOpt(key) {
   const [i, j] = key.split(":").map(Number);
   const m = S.chat[i];
   const opt = m.clarify.options[j];
-  // 回传用规范值（那是精确比对的键），气泡上给人看的是这一语言下的显示名
+  // 回传用规范值（那是精确比对的键），气泡上给人看的是这一语言下的显示名。
+  // 这里原来还本地算了一份 cfg 想"先把界面改成全天"，但 sendLive 第二个参数根本不读它
+  // （它自己现读界面状态），那条比较「全天都提醒」也从没和服务端的选项对上 —— 死分支摘掉。
   pushMsg({role: "me", text: (m.clarify.options_display || [])[j] || opt});
-  const cfg = JSON.parse(JSON.stringify(m.config || emptyDraft()));
-  if (opt === "全天都提醒") cfg.time_ranges = [];
-  else {
-    const mm = opt.match(/(\d{2}:\d{2})\s*(?:~|至次日)\s*(\d{2}:\d{2})/);
-    if (mm) cfg.time_ranges = [{start: mm[1], end: mm[2]}];
-  }
-  await sendLive(opt, cfg);
+  await sendLive(opt);
 }
 async function answerAlt(key) {
   /* 点出路那条 = 拿这个说法再说一句，与客户自己打字说同一说法走同一条路：

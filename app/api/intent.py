@@ -317,24 +317,11 @@ def _guided_alternatives(result: dict, lang: str, text: str = "") -> dict | None
                                            "gap": u.get("gap") or ""},
                                           str(u.get("guided") or ""), text, "cn")
     if not isinstance(alt, dict) or not alt.get("options"):
-        # 12-08 他照出来的缺口：模型把这条判成「能设」又自己标了「这是推断出来的」，
-        # 却没按正文第 3b 条给出替代说法（回灌一次也没给）—— 客户看到的就只剩一句
-        # 「当作线索用、配合人工复核再定」，那是方向话，不是出路。
-        # 这里按同一把尺子的族取那对现成的「直接看得见」说法：主体不变
-        # （钱箱开启→物品出现、老人独自→人员出现），不是替客户编一个新事件。
-        draft = u.get("draft") or {}
-        words = [str(i.get("label") if isinstance(i, dict) else i)
-                 for key in ("focus_events", "mute_events")
-                 for i in (draft.get(key) or [])]
-        if not core.caveat_matched(words):
-            return None
-        kinds = {core.unreadable_change(w)[1] for w in words}
-        pair = list(core.CHANGE_WAY_OUT if "change" in kinds else core.SUBJECTIVE_WAY_OUT)
-        pair = [w for w in pair if w not in words]      # 别把客户已经存着的那条再列一遍
-        if not pair:
-            return None
-        return {"note": "", "options": pair,
-                "options_display": _options_display(pair, lang)}
+        # 12-09 UAT N-010 第 3 点 + 他拍的口径：「直接删，没依据就不给按钮」。
+        # 这里原来挂着一对写死的「人员出现」「物品出现」当兜底 —— 客户说「门口有人踩点」，
+        # 屏上推荐的却是最笼统那两个，主体和地点都丢了，看着像我方把他那条规则换掉了。
+        # 模型没给出路就不给：拒绝屏仍然说清为什么做不到，宁少一排按钮，不给一条与他那句无关的写法。
+        return None
     return {"note": str(alt.get("note") or ""),
             "options": [str(x) for x in alt["options"]],
             "options_display": _options_display(alt["options"], lang),

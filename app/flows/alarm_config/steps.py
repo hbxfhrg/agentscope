@@ -278,7 +278,7 @@ async def understand(ctx: dict) -> StepResult:
                 return StepResult.fail(
                     f"{ec.NOT_SUPPORTED}: {core.ui_text('distance_unsupported', lang, said=dist)}",
                     valuetype="json", data=billed(usage))
-            sentence, block = core.change_unsupported(text, lang)
+            sentence, block = core.change_unsupported(text, lang, ext)
             return StepResult.fail(f"{ec.NOT_SUPPORTED}: {sentence}", valuetype="json",
                                    data={**billed(usage), "alternatives": block})
         # 「这句不支持」是模型答完才判的，那一次调用的钱照样花出去了 —— 语料里三成输入
@@ -325,7 +325,7 @@ async def understand(ctx: dict) -> StepResult:
                 return StepResult.fail(
                     f"{ec.NOT_SUPPORTED}: {core.ui_text('distance_unsupported', lang, said=dist)}",
                     valuetype="json", data=billed(usage))
-            sentence, block = core.change_unsupported(text, lang)
+            sentence, block = core.change_unsupported(text, lang, ext)
             return StepResult.fail(f"{ec.NOT_SUPPORTED}: {sentence}", valuetype="json",
                                    data={**billed(usage), "alternatives": block})
         draft = guided

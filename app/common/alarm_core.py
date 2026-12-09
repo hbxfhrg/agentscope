@@ -4582,12 +4582,10 @@ def way_out_candidate(label: str) -> bool:
     return not (distance_said(label) or unreadable_change(label)[0]
                 or is_vague_count(label) or process_label(label))
 
-#: 这几类各自「能设上的说法」：给的是**画面里直接看得见**的写法，点下去回传的就是它。
-#: 只有模型那格 ``nearest`` 空着时才用这份兜底 —— 主体（人/车/牲畜）仍归模型判，
-#: 这份固定名单只保证「给出去的每条都真能设」，不保证它就是客户要的那个对象。
-CHANGE_WAY_OUT = ("人员出现", "物品出现")
-SUBJECTIVE_WAY_OUT = ("人员出现", "人员进入")
-CONTINUOUS_WAY_OUT = ("人员出现", "人员进入")
+#: 12-09 UAT N-010 第 3 点之后，这里**没有**「能设上的说法」那对写死的名单了：出路只吃模型给的
+#: ``nearest``（判据见 :func:`guided_downgrade`、:func:`change_unsupported`），模型没给就不给按钮。
+#: 原来那份兜底只保证「给出去的每条都真能设」，不保证它就是客户要的那个对象 ——
+#: 客户说「门口有人踩点」，屏上却推荐「人员出现」，主体和地点都丢了，等于我方替他换了条规则。
 
 
 def unreadable_change(text: str) -> tuple[str, str]:
@@ -4630,21 +4628,18 @@ UNREADABLE = {
         "en": "\"{said}\" cannot be told from a single frame - it is a change, "
               "which needs two frames to compare. ",
         "gap": ("前后两帧之间的变化", "a before/after frame comparison"),
-        "labels": CHANGE_WAY_OUT,
     },
     "continuous": {
         "zh": "{lead}「{said}」要看一段时间的连续画面才判得出，单张画面看不出来。",
         "en": "\"{said}\" needs a run of frames over time - what you are asking about "
               "is a stretch of behaviour, which a single frame cannot give. ",
         "gap": ("一段时间的连续画面", "a run of frames over time"),
-        "labels": CONTINUOUS_WAY_OUT,
     },
     "subjective": {
         "zh": "{lead}「{said}」要判断的是意图或状态，单张画面看不出来。",
         "en": "\"{said}\" needs an intent/condition judgement, "
               "which a single frame cannot give. ",
         "gap": ("意图或状态判断", "intent or condition judgement"),
-        "labels": SUBJECTIVE_WAY_OUT,
     },
 }
 
@@ -4663,7 +4658,7 @@ def unreadable_head(text: str, lang: str = "", lead: str = "这句") -> str:
     return tpl.format(lead="" if en else lead, said=_quoted_said(text, en))
 
 
-def change_unsupported(text: str, lang: str = "") -> tuple[str, dict]:
+def change_unsupported(text: str, lang: str = "", ext: dict | None = None) -> tuple[str, dict]:
     """这一刀的出口：回「给人念的那句」+「可点的那份出路」。
 
     出路走的是既有那套 ``alternatives`` 形状（11-30 宏视要的接口变更），所以 APP 侧不用改：
@@ -4671,19 +4666,25 @@ def change_unsupported(text: str, lang: str = "") -> tuple[str, dict]:
     句子里引的是**客户那句原话**（超 24 字截断），不是命中的那两个字的碎片 ——
     「『在偷』这一类看不出来」这种读着像机器在解释自己的正则；与收口那句同一口径。
     出路那几个写法也不在这句里点名，点名交给 ``_nearest_way_out``，两处都写就是自己念自己。
+
+    **按钮只在模型给得出 ``nearest`` 时才有**（12-09 他拍的：「直接删，没依据就不给按钮」）。
+    原来这里挂着一对写死的「人员出现」「物品出现」，宏视 UAT N-010 第 3 点撞的就是它：
+    客户说「门口有人踩点」，屏上推荐的却是最笼统那两个 —— 主体和地点都丢了，等于我方替客户
+    换了一条规则。宁可不给按钮（句子仍然说清为什么做不到），也不再凭空起一个写法。
     """
     _said, kind = unreadable_change(text)
     en = base_lang(lang_of(lang)) == "en"
     spec = UNREADABLE[kind or "subjective"]
-    labels = list(spec["labels"])
     gap = spec["gap"][1] if en else spec["gap"][0]
     head = unreadable_head(text, lang)
+    given = [str(x).strip() for x in ((ext or {}).get("nearest") or [])
+             if str(x).strip() and way_out_candidate(x)][:3]
     # 外语屏上那句出路得用那一门语言的写法（11-26 定的口径：规范值中文、显示名跟着 lang）；
     # 结构化那份 options 照旧回中文规范值 —— 点下去回传的是它，不是给人读的那一版
-    shown = [display_of(x, lang) or x for x in labels]
-    ext = {"nearest": shown if base_lang(lang_of(lang)) != "zh" else labels, "gap": gap}
-    _labels, way = _nearest_way_out(ext, lang)
-    block = alternatives_block({"nearest": labels, "gap": gap}, "cn") or {}
+    shown = [display_of(x, lang) or x for x in given]
+    way_ext = {"nearest": shown if base_lang(lang_of(lang)) != "zh" else given, "gap": gap}
+    _labels, way = _nearest_way_out(way_ext, lang)
+    block = alternatives_block({"nearest": given, "gap": gap}, "cn") or {}
     return head + way, block
 
 

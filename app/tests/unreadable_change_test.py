@@ -153,21 +153,34 @@ class ChangeRulerTest(unittest.TestCase):
 
 
 class ChangeExitTest(unittest.TestCase):
-    def test_the_sentence_quotes_the_users_own_words(self) -> None:
+    def test_no_buttons_without_a_basis(self) -> None:
+        """12-09 他拍的口径：「直接删，没依据就不给按钮」。
+
+        原来这里挂着一对写死的「人员出现」「物品出现」——宏视 UAT N-010 第 3 点撞的就是它：
+        客户说「门口有人踩点」，屏上推荐的是最笼统那两个，主体和地点都丢了，读着像我方
+        把他那条规则换掉了。现在模型没给出路就没有那一排，句子只说清为什么做不到。
+        """
         sent, block = core.change_unsupported("货架上的物品被动了告诉我", "")
         self.assertIn("货架上的物品被动了", sent)
         self.assertIn("前后两帧", sent)
-        self.assertEqual(block["options"], list(core.CHANGE_WAY_OUT),
-                         "出路要结构化给出去，APP 侧不用切中文句子")
-        self.assertNotIn("。最接近", sent.split("最接近")[0], "出路只在后半句出现一次")
-        self.assertEqual(sent.count("人员出现"), 1, "同一份出路不能念两遍")
+        self.assertEqual(block, {}, "没依据时不该有可点那排")
+        self.assertNotIn("人员出现", sent, "句子自己也不该带出一条凭空起的写法")
+
+    def test_the_buttons_come_from_the_model_only(self) -> None:
+        """模型给得出出路时照旧结构化给出去（APP 侧不用切中文句子）。"""
+        sent, block = core.change_unsupported(
+            "货架上的物品被动了告诉我", "", {"nearest": ["物品出现"], "gap": "前后两帧之间的变化"})
+        self.assertEqual(block["options"], ["物品出现"], block)
+        self.assertEqual(sent.count("物品出现"), 1, "同一份出路不能念两遍")
 
     def test_foreign_screen_names_the_way_out_in_its_own_writing(self) -> None:
-        sent, block = core.change_unsupported("员工在偷懒", "en")
+        sent, block = core.change_unsupported("员工在偷懒", "en", {"nearest": ["人员出现"]})
         self.assertIn("Person detected", sent)
         self.assertNotIn("人员出现", sent, "外语屏的出路那句不该掉回汉字")
-        self.assertEqual(block["options"], list(core.SUBJECTIVE_WAY_OUT),
+        self.assertEqual(block["options"], ["人员出现"],
                          "点选回传仍是中文规范值")
+        # 外语屏上模型没给时同样不给按钮（不是"换成英文写法再塞一对"）
+        self.assertEqual(core.change_unsupported("an employee is lazy", "en")[1], {})
 
 
     def test_posture_alone_is_not_a_change(self) -> None:
@@ -446,10 +459,11 @@ class ChangeApiTest(_AlarmBase):
     async def test_transit_without_a_model_way_out_stores_no_unjudgeable_label(self) -> None:
         """这一改真正的保证不是"一定起草成人员出现"，而是**绝不把「人员经过」原样存下来**。
 
-        12-08 台上实测：模型对「门口有人经过」答 supported=false 且 ``nearest`` 留空，
-        于是走「做不到 + 可点替代」那一屏。我方**不**拿那份不分主体的固定名单替客户起规则
-        —— 「羊躺着不动」起成「人员出现」就是那种错：出路要按主体来，只有模型判得准。
-        客户点一下那排里的「人员出现」照样一条就设上（换说法那条测线钉的是点下去的结果）。
+        12-08 台上实测：模型对「门口有人经过」答 supported=false 且 ``nearest`` 留空。
+        我方**不**拿那份不分主体的固定名单替客户起规则 —— 「羊躺着不动」起成「人员出现」
+        就是那种错：出路要按主体来，只有模型判得准。
+        12-09 UAT N-010 第 3 点把这条钉死：模型没给就没有那一排按钮（他原话「直接删，
+        没依据就不给按钮」），屏上只留那句"为什么做不到"。
         """
         self.script_chat(_intent_json(supported=False, focus_events=["人员经过"],
                                       mute_events=[], nearest=[],
@@ -460,7 +474,8 @@ class ChangeApiTest(_AlarmBase):
         self.assertEqual(d.get("status"), "unsupported", d)
         self.assertEqual((d.get("config") or {}).get("focus_events"), [],
                          f"判不了那条被存进配置了：{d.get('config')}")
-        self.assertIn("人员出现", (d.get("alternatives") or {}).get("options") or [], d)
+        self.assertEqual((d.get("alternatives") or {}).get("options") or [], [],
+                         "模型没给出路时不该凭空冒出一排按钮")
 
     async def test_transit_sentence_lands_as_appearance_with_a_note(self) -> None:
         """「有人经过」这一族走转写，不走当场拒：落成「人员出现」并说破区分不了经过/停留。
@@ -534,53 +549,29 @@ class ChangeApiTest(_AlarmBase):
         self.assertEqual(labels, ["羊倒地出现"], f"在追问屏上点出路，换说法没生效：{labels}")
         self.assertNotIn("approximate", second.get("config") or {}, second)
 
-    async def test_picking_two_options_after_a_dead_end_still_swaps(self) -> None:
-        """做不到那一屏没有草稿，那排出路得跨轮活着：点 A 之后再点 B，只剩 B。
+    async def test_the_way_out_row_survives_the_turn_and_comes_from_the_model(self) -> None:
+        """这一排按钮的出处只有一处：模型给的 ``nearest``（12-09 他拍的「没依据就不给按钮」）。
 
-        12-08 台上那条三步序列（「羊躺着不动」→ 点「物品出现」→ 在问时段那一屏点
-        「人员出现」）回的是两条并排。根因两处：那一轮走的是失败出口，``offered`` 随草稿
-        一起没了；而换说法原先只摘 ``approximate`` 那几条，A 是他自己点的、不算我方转写。
-        这一屏给的是程序那份固定名单（人员出现 / 人员进入），不靠模型填的 nearest。
+        原来这条测线走的是"当场拒 + 程序那份固定名单"三步序列（点 A 再点 B 只剩 B）。
+        兜底名单删了之后，模型给出路时流程改走**转写那一屏**，"点两条要换"这件事在
+        :meth:`test_a_clicked_way_out_replaces_instead_of_adding` 与
+        :meth:`test_clicking_a_way_out_while_time_is_asked_replaces_too` 两例里已经钉住，
+        这里只留这个改动真正要保的那两件事：排还在（跨轮活着）、来源是模型。
         """
         sid = "sess-chg-swap-3"
         self.script_chat(
             _intent_json(supported=False, focus_events=["羊躺卧不动"], mute_events=[],
-                         time_range=None, nearest=[], gap="躺卧不动是姿态推断"),
-            # 这一句 nearest 是故意留空的：程序会回灌一次要它补（见 _way_out_missing），
-            # 第二次仍给不出 → 照收「做不到」。少排这一条，后面的脚本就整体错位。
-            _intent_json(supported=False, focus_events=["羊躺卧不动"], mute_events=[],
-                         time_range=None, nearest=[], gap="躺卧不动是姿态推断"),
-            _intent_json(focus_events=["物品出现"], mute_events=[]),
-            _intent_json(focus_events=["人员出现"], mute_events=[]))
+                         time_range=None, nearest=["人员出现", "物品出现"],
+                         gap="躺卧不动是姿态推断"))
         first = self.data(await self.client.post("/api/ai/intent", json={
             "message": "羊躺着不动提醒我", "wait_secs": 60, "session_id": sid}))
-        self.assertEqual(first.get("status"), "unsupported", first)
-        offered = (first.get("alternatives") or {}).get("options") or []
-        self.assertEqual(offered, ["人员出现", "物品出现"],
-                         "这一屏画出去的名单变了，下面点的两条要跟着换")
+        self.assertIn(first.get("status"), ("pending_confirm", "clarify"), first)
+        self.assertEqual((first.get("alternatives") or {}).get("options"),
+                         ["人员出现", "物品出现"],
+                         "这一排的出处只能是模型那格（程序那份固定名单已经删了）")
         picked = [i.get("label") if isinstance(i, dict) else i
                   for i in (first.get("config") or {}).get("focus_events") or []]
-        self.assertEqual(picked, [], "做不到那一轮不该已经落了一条")
-
-        second = self.data(await self.client.post("/api/ai/intent", json={
-            "message": offered[1], "wait_secs": 60, "session_id": sid}))
-        got2 = [i.get("label") if isinstance(i, dict) else i
-                for i in (second.get("config") or {}).get("focus_events") or []]
-        self.assertEqual(got2, [offered[1]], second)
-
-        third = self.data(await self.client.post("/api/ai/intent", json={
-            "message": offered[0], "wait_secs": 60, "session_id": sid}))
-        got3 = [i.get("label") if isinstance(i, dict) else i
-                for i in (third.get("config") or {}).get("focus_events") or []]
-        self.assertEqual(got3, [offered[0]],
-                         f"上一轮点的那条没被换掉，两条并排：{got3}")
-        self.assertIn("没有多加一条", str(third.get("note") or ""),
-                      f"换了却没说出来：{third.get('note')}")
-        # 12-08 补的后半句：光说"没多加"，客户不知道想两条该怎么说，就会连着点两下
-        # 只剩一条还以为配了两条（台上实测的路 A）。这句必须把用法给出来。
-        note3 = str(third.get("note") or "")
-        self.assertIn("都要", note3, note3)
-        self.assertNotIn("{", note3, "模板槽位没填上就发出去了")
+        self.assertEqual(picked, ["人员出现"], f"转写落的是模型给的第一条：{picked}")
 
     async def test_an_unrelated_second_sentence_still_adds(self) -> None:
         """反过来钉住：这句不在上一轮给过的出路里，就照旧是**加一条**，不许误删。"""

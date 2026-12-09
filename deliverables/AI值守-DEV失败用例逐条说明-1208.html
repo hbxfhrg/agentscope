@@ -1,0 +1,115 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 值守 · DEV 失败用例逐条说明（12-08）</title>
+<style>
+:root{--ink:#12181c;--muted:#5c6b73;--line:#dfe5e3;--teal:#0f766e;--soft:#f7faf9;--amber:#b45309;--amber-soft:#fdf3e3}
+*{box-sizing:border-box}body{margin:0;padding:26px 18px 60px;font:15px/1.75 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink)}
+.wrap{max-width:900px;margin:0 auto}h1{font-size:21px;margin:0 0 8px}
+h2{font-size:16.5px;margin:28px 0 8px;padding-bottom:5px;border-bottom:2px solid var(--line)}
+h3{font-size:15px;margin:20px 0 4px;color:var(--teal)}
+p{margin:6px 0}.sub{color:var(--muted);font-size:13px}
+dl{margin:8px 0 0;border-left:3px solid var(--line);padding-left:14px}
+dt{font-size:12.5px;color:var(--muted);margin-top:8px}
+dd{margin:2px 0 0}
+code{font-family:ui-monospace,Consolas,monospace;background:var(--soft);border-radius:4px;padding:0 4px}
+.say{background:var(--soft);border-radius:6px;padding:2px 7px;font-weight:600}
+.todo{border-left:4px solid var(--amber);background:var(--amber-soft);padding:10px 14px;border-radius:0 8px 8px 0;margin-top:10px}
+</style></head><body><div class="wrap">
+
+<h1>DEV 失败用例逐条说明</h1>
+<p>DEV 测试记录里标失败的有 80 条。这一页讲的是其中 <b>15 条不是功能问题</b>的：测试同学按自己的理解写了期望，
+而我方按已定契约返回，两边对不上——这种要么改期望，要么由你们定一句，改代码反而会把已经定的东西推翻。
+每条都按同一个顺序讲：<b>输入了哪句话 → 用例期望什么 → 我方实际回什么 → 为什么会这样 → 谁改什么</b>。
+其余 65 条里，两条是我们的问题（第五节，已修好等复测），剩下的属于功能缺陷或等材料，另表跟进。</p>
+
+<h2>一、测试同学问的其实是同一件事：这句话该回哪一态</h2>
+
+<h3>「下班后有人进店提醒我」<span class="sub">（TC-IFC-004）</span></h3>
+<dl>
+<dt>用例期望</dt><dd>「预期结果」列写 <span class="say">pending_confirm</span>；可「备注」里判定说明写的是期望 <span class="say">clarify</span> —— 同一行两个答案</dd>
+<dt>我方实际</dt><dd><span class="say">pending_confirm</span>，配置是「当天 18:00 至次日 09:00，重点关注：人员进入」，并附一句「时间按『下班后』默认取 18:00~次日 09:00，要改的话直接说改成几点到几点」</dd>
+<dt>为什么</dt><dd>「下班后」是你们那张默认值表里的代称，我方按表填上并<b>当场说破</b>，不再反问。这是 12-07 定的口径</dd>
+<dt>谁改</dt><dd>请测试同学把这行的期望统一成一句：要么认"代称直接填 + 说破"，要么改回"必须追问"（改回的话，默认值表那批句子都要跟着变）</dd>
+</dl>
+
+<h3>「有人戴着帽子背包进店提醒我」<span class="sub">（TC-IFC-007）</span></h3>
+<dl>
+<dt>用例期望</dt><dd>「预期结果」列写 <code>status=success</code>；「备注」里写期望 <code>unsupported</code> + <code>code=NOT_SUPPORTED</code> —— 也是两个答案，而且 <code>success</code> 这个值我方枚举里没有（保存态叫 <code>saved</code>）</dd>
+<dt>我方实际</dt><dd><span class="say">clarify</span>：规则先落成「人员进入」，同时标注这条不是你的原话，并写明「差在无法识别穿着细节（帽子、背包）」，接着问「要不要限定时间段」</dd>
+<dt>为什么</dt><dd>「戴帽子背包」是外观修饰，画面判不出"戴没戴"，但"有人进店"这件事判得出。我方按原则<b>不整句拒</b>，而是落成能实现的那条并说破</dd>
+<dt>谁改</dt><dd>请定一句：这类句子要"落一条能设的 + 说破"（现在的做法），还是"当场拒绝"。选后者的话，「穿黄衣的人」「拿手机的人」这一大批都要回不支持</dd>
+</dl>
+
+<h3>「触发明确不支持的操作」「提交信息不足需追问的请求」<span class="sub">（TC-IFC-045、TC-IFC-046）</span></h3>
+<dl>
+<dt>用例期望</dt><dd>顶层 <code>code</code> 要等于 <code>NOT_SUPPORTED</code> / <code>NEED_MORE_INFO</code></dd>
+<dt>我方实际</dt><dd>顶层 <code>code=SUCCESS</code>，业务结论在 <code>data.status</code>（这两句是 <code>clarify</code>，回的是「是否需要设置特定时间段？可点选下方选项，或直接输入回答」）</dd>
+<dt>为什么</dt><dd>我方信封的分工是固定的：<b>顶层 <code>code</code> 说这次调用有没有出错</b>（网关超时、图取不到、入参不合约定），<b>业务结论在 <code>data.status</code></b>。两边都放结论就会出现两个"结论字段"，不同步时你们得猜信哪个。<code>NEED_MORE_INFO</code> 只在问到轮次上限、还是落不成规则时才出现在顶层</dd>
+<dt>谁改</dt><dd>改用例：按 <code>data.status</code> 判业务态，顶层 <code>code</code> 只用来判调用是否出错</dd>
+</dl>
+
+<h2>二、外层信封到底是四键还是五键<span class="sub">（TC-IFC-026）</span></h3>
+<dl>
+<dt>用例期望</dt><dd>最外层固定 <code>ok / valuetype / data / error</code> 四键，无多余键</dd>
+<dt>我方实际</dt><dd>五键，多一个 <code>code</code>，且<b>永远存在</b>（成功时是 <code>SUCCESS</code>）</dd>
+<dt>为什么</dt><dd>这是 11-30 你们提的要求：「每次返回都读 <code>code</code>」，不要成功时判 <code>ok</code>、失败时再判 <code>code</code> 两套判据。我们照此实现，用例还停在四键</dd>
+<dt>谁改</dt><dd>改用例。若你们现在改回四键，客户端就要重新写两套判断，不建议</dd>
+</dl>
+
+<h2>三、「回调没收到」的三条，原因其实各不相同</h2>
+<h3>指向本机地址取图<span class="sub">（TC-IFC-028）</span></h3>
+<dl>
+<dt>用例期望</dt><dd>传 <code>frame_layout=3×3</code> 时在登记前拒绝（合计最多 4 片）</dd>
+<dt>我方实际</dt><dd>先回 <code>IMAGE_UNAVAILABLE</code>，备注原文是「抓图地址不取：指向本机回环」，所以走不到 <code>frame_layout</code> 那一层</dd>
+<dt>为什么</dt><dd>12-04 起我方<b>不往本机回环和云元数据地址发起出站请求</b>（防 SSRF：一个 POST 打到 <code>100.100.100.200</code> 就把签名头和报警正文交到那个端点手上了）</dd>
+<dt>谁改</dt><dd>给我们一个能访问的地址，我方在设置项 <code>OUTBOUND_ALLOW_HOSTS</code> 加白名单，热生效不用发版；生产留空即恢复全闸</dd>
+</dl>
+
+<h3>回调显示已送达但你们没收到<span class="sub">（TC-IFC-015）</span></h3>
+<dl>
+<dt>用例期望</dt><dd>本地接收端收到一次终态回调</dd>
+<dt>我方实际</dt><dd><code>callback_status=succeeded</code>，用例备注也承认「期望 succeeded」</dd>
+<dt>为什么</dt><dd><code>succeeded</code> 只在<b>拿到你们返回的 2xx</b> 时才记；被闸挡掉的话走的是"待重投"，不会显示成功。所以包确实发出去并被某个端点接了 —— 收不到要先核对：你们监听的端口/地址，和传给我们 <code>callback_url</code> 的是不是同一个</dd>
+<dt>谁改</dt><dd>请你们查接收侧；我方把投递到的地址、时间、HTTP 状态码都能查出来，需要就给我们 <code>task_id</code></dd>
+</dl>
+
+<h3>回 500 之后等不到重投<span class="sub">（TC-IFC-034）</span></h3>
+<dl>
+<dt>用例期望</dt><dd>接收端回 500 后 <code>callback_status=pending</code>（待重投），并等到一次重投</dd>
+<dt>我方实际</dt><dd><code>callback_status=pending</code> ✅ 与期望一致；备注卡在「等待超时：本地未收到重投」</dd>
+<dt>为什么</dt><dd>重投退避表默认是 <code>60,300,900,3600,21600</code> 秒 —— <b>第一次重投在 60 秒后</b>，用例的等待窗口短于它</dd>
+<dt>谁改</dt><dd>测试环境把 <code>CALLBACK_RETRY_BACKOFF</code> 压到 5 秒一档即可（设置项，热生效）。生产不建议留这个值，会把故障期间的重试打得很密</dd>
+</dl>
+
+<h2>四、图片尺寸那一格：我方稿子自己印了两种写法<span class="sub">（TC-IFC-029）</span></h2>
+<dl>
+<dt>用例期望</dt><dd>不传 <code>image_width/image_height</code> 时这两格为 <code>null</code>；传 <code>1920×1080</code> 时原样回显</dd>
+<dt>我方实际</dt><dd>出参只有一格 <code>measured_size: [宽, 高]</code>，是<b>我方自己读图头量出来的</b>，不回显入参</dd>
+<dt>为什么</dt><dd>图是我方下载的，尺寸本来就是我们手里的事实，等对方补不如自己量（11-30 定的）。但接口文档的示例输出里同时印着 <code>measured_size</code> 和 <code>image_width/image_height</code> 两种 —— 一份事实两个键，早晚漂，是我们稿子没清理干</dd>
+<dt>谁改</dt><dd>我方删稿子里那两格，只留 <code>measured_size</code>；像素框换算照旧 <code>round(归一值 × measured_size[0])</code>。若你们更希望要两个独立键名，回一句我们改实现，但只留一种写法</dd>
+</dl>
+
+<h2>五、这两条是我们的问题，已经修好等复测</h2>
+<h3>上传空文件和假图片也能拿到 file_id<span class="sub">（TC-IFC-040）</span></h3>
+<dl>
+<dt>用例备注</dt><dd>「空文件/伪装扩展名被接受，服务端未做文件校验（契约缺口）」</dd>
+<dt>为什么是问题</dt><dd>坏图一旦落盘就拿到一个"成功"的 <code>file_id</code>，等到识别那步才炸 —— 钱花了、盘占了，调用方还以为传对了</dd>
+<dt>现在改成</dt><dd>空文件拒；后缀声称是图片但文件头不是图，拒；扩展名与真实格式不符（真 PNG 改名 <code>.jpg</code>），拒并说明实际格式。<b>材料件不受影响</b>：<code>.txt</code>/<code>.docx</code>/录音是文档解析和语音链路真要收的，不能拿图片标准拒</dd>
+<dt>台上实测</dt><dd>空件、假内容 <code>.jpg</code>、真 PNG 改名 <code>.jpg</code> 三样都 <code>ok=false</code>；<code>.txt</code> 与真 PNG 照旧 <code>ok=true</code></dd>
+</dl>
+
+<h3>保存完再点一次「确认」，变成了重新追问<span class="sub">（TC-IFC-010）</span></h3>
+<dl>
+<dt>用例期望</dt><dd>第 3 步仍是 <code>saved</code>，与前一次一致、不报错、不重复落库，两次 <code>config</code> 完全一致</dd>
+<dt>原来实际</dt><dd>第 3 步回 <code>clarify</code> 又问一遍 —— 因为会话里没有挂起行，这句「确认」被当成<b>新需求</b>送去抽取了</dd>
+<dt>现在改成</dt><dd>重放上一次的结果：一次模型都不打，<code>config</code> 逐字一致。取不到"确实保存过"那份时走正常路径，不硬造一个 <code>saved</code></dd>
+<dt>台上实测</dt><dd>三步 = <code>pending_confirm → saved → saved</code>，两次 <code>config</code> 一致</dd>
+</dl>
+
+<div class="todo"><b>要你们回的，就三句：</b><ol>
+<li>第一节那两行（「下班后有人进店提醒我」「有人戴着帽子背包进店提醒我」）的期望，每行定一句：代称直接填还是必须追问；外观修饰落一条能设的还是当场拒。</li>
+<li>图片尺寸只留 <code>measured_size</code> 一格，还是换成两个独立键名（二选一，不同时留两种）。</li>
+<li>不存在/格式不对的 <code>file_id</code>，你们希望顶层回什么码：现在统一 <code>IMAGE_UNAVAILABLE</code>（HTTP 200 + 那句人话），要新增 <code>FILE_NOT_FOUND</code> 的话它要进 §8 那张码表，得你们认。</li>
+</ol></div>
+<p class="sub">这一页里每一条「我方实际」都是从测试环境现跑取的返回，未手写。第五节两条已上台，等你们复测。</p>
+</div></body></html>

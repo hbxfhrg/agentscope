@@ -401,6 +401,35 @@ class WordingOnTheConsoleTest(_Clean):
             cmod.validate("understand", EVENTS, "要盯哪一类？可选：人员进入、车辆出现")
         self.assertIn("events", str(ctx.exception))
 
+    def test_a_legal_review_request_is_refused_before_any_model_call(self):
+        """12-09 UAT N-019：与"设值守规则"无关的法律审查请求，直接拒，一次模型都不打。
+
+        原来同族两句落两个屏（「是否符合隐私法规」被拒、「按消防法规看下这张图」被当成
+        问我们看不看得清去答能力），客户摸不到边界。他 12-09 的话：「他是把你当问答工具来了，
+        都和设置的目的不相关了，那就该拒绝」—— 话术用宏视在那一行里写好的那一句。
+        """
+        calls: list[int] = []
+
+        async def fake(*a, **k):
+            calls.append(1)
+            return {"understood": True, "supported": True, "focus_events": ["人员出现"]}
+
+        for text in ("这张报警图片是否符合隐私法规", "按消防法规看下这张图有没有问题"):
+            with self.subTest(text=text), mock.patch.object(ac, "extract_intent", fake):
+                got = asyncio.run(st.understand({"text": text, "lang": "cn"}))
+            self.assertFalse(got.ok, text)
+            self.assertIn("NOT_SUPPORTED", got.error or "")
+            self.assertIn("暂不支持直接按照地区的法律法规", got.error or "",
+                          f"没用他们给的那句拒绝话术：{got.error}")
+        self.assertEqual(calls, [], "这类句子在门口就该拒，不该先烧一次抽取")
+
+    def test_the_legal_ruler_does_not_eat_a_normal_rule(self):
+        """误伤面：「违法」不进名单 —— 「门口有人违法停车提醒我」是能设的需求。"""
+        self.assertEqual(ac.legal_review_said("门口有人违法停车提醒我"), "")
+        self.assertEqual(ac.legal_review_said("有人违规占道提醒我"), "")
+        self.assertEqual(ac.legal_review_said("有人进店就提醒我"), "")
+        self.assertEqual(ac.legal_review_said("这张图合不合规"), "合规")
+
     def test_an_empty_question_means_no_asking(self):
         """业务把这一格清空白是一次合法表态：这一类歧义不再追问，按原话往下走。"""
         po._vals[(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, EVENTS)] = ""
@@ -1131,6 +1160,38 @@ class RegionWholeScreenTest(_Clean):
             self.assertIn(key, ac._PROMPT_HIDDEN_KEYS, key)
         self.assertNotIn("region_whole_ok",
                          ac.outward_config(self._d(region_whole_ok=True)))
+
+
+class ConfirmScreenSaysOneAreaThing(_Clean):
+    """12-09 UAT N-014：确认屏那一行关于区域**只有一种说法**。
+
+    他当场的话更直接：「只圈了一块你把所有都列出来，不知道是啥干啥的；全图不就是代表整块
+    区域吗，为啥还把里面的区域显示出来？」—— 所以：没挂到规则上的块，一个名字都不念；
+    挂上了就只念挂上的那几个，不再补一句限定。判定本来就读的是绑定（``bound_blocks``），
+    念没生效的名字只会制造"以哪个为准"。
+    """
+
+    def _draft(self, focus, regions):
+        return {"scene": "商铺/门店", "focus_events": focus, "mute_events": [],
+                "time_ranges": [{"start": "22:00", "end": "08:00"}], "regions": regions}
+
+    def test_unbound_draws_are_not_listed_at_all(self) -> None:
+        boxes = [{"name": "入户门", "bbox": [0.1, 0.1, 0.4, 0.5]},
+                 {"name": "鞋架区域", "bbox": [0.5, 0.1, 0.9, 0.5]}]
+        zh = ac.confirm_text(self._draft(["人员进入"], boxes), "cn")
+        self.assertNotIn("检测区域：", zh, f"没挂上的块名还在这行里：{zh}")
+        self.assertIn("整张画面都算", zh, zh)
+        self.assertEqual(ac.confirm_text(self._draft(["人员进入"], []), "cn").count("区域"), 0,
+                         "一块都没圈时，这一屏不该出现任何区域说法")
+
+    def test_bound_areas_are_listed_without_a_second_statement(self) -> None:
+        boxes = [{"name": "入户门", "bbox": [0.1, 0.1, 0.4, 0.5]},
+                 {"name": "鞋架区域", "bbox": [0.5, 0.1, 0.9, 0.5]}]
+        focus = [{"label": "人员进入", "regions": ["入户门"]}]
+        zh = ac.confirm_text(self._draft(focus, boxes), "cn")
+        self.assertIn("检测区域：入户门", zh, zh)
+        self.assertNotIn("鞋架区域", zh, f"这条规则没挂的那块不该出现在这一行：{zh}")
+        self.assertNotIn("整张画面都算", zh, "既然挂了区域，就不该再说整张画面")
 
 
 if __name__ == "__main__":

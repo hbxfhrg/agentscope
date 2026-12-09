@@ -627,13 +627,13 @@ UI_TEXTS = {
     # 圈了块、但规则一条都没绑块时，复述句里那句「检测区域」必须自己说清它不是限定
     # （12-03 客户在 H5 上撞的冲突：上面念「检测区域：A、B、C」、下面提示「整张图都算」）
     "area_unbound_suffix": {
-        # 12-09 UAT N-010 第 1 点：原来那句写着「只在××那块」，×× 是我方省字，
-        # 客户不知道要往那儿填什么 —— 直接给一个具体例子，照这句说就能配上。
-        "zh": "（这几块只是圈在画面上的，这条规则没限定在哪块，整张图都算；"
-              "要只在那几块报，说一句「只在收银台那块有人出现才提醒」这样的一句就行）",
-        "en": " (those areas are only drawn on the frame - this rule is not limited to them "
-              "and covers the whole frame; to watch only those, say e.g. \"alert me when "
-              "someone appears in that area only\")",
+        # 12-09 UAT N-014 + 他当场的话：「全图不就是代表整块区域吗，为啥还把里面的区域显示出来？」
+        # 所以这句**不再列圈过的块名**：整屏只说一个事实（这条按整张画面算）+ 一个做得动的动作。
+        # 原来那句写着「只在××那块」，×× 是我方省字，换成「圈的那块」这种照着做就行的说法。
+        "zh": "（这条规则按整张画面都算；要只盯某一处，先在画面上圈一块，"
+              "再说一句「只在圈的那块有人出现才提醒」）",
+        "en": " (this rule covers the whole frame; to watch one spot, draw an area on the "
+              "picture first, then say \"alert me only when someone appears in that area\")",
     },
     "frame_order_note": {
         # 这句是发给最终用户看的（回包 note），所以不说「和你们约定」也不提品牌名：
@@ -756,6 +756,16 @@ UI_TEXTS = {
               "different devices. What does work is a region - draw the area (e.g. around the "
               "shelf) and say \"alert me when someone is in that area\". Measuring metres would "
               "need a per-camera field-of-view calibration from your side.",
+    },
+    # 12-09 UAT N-019：这类请求期望的是**明确拒绝**，而且他们把话术都写好了。
+    # 原来同一族两句落两个屏（一句拒、一句被当成"问看不看得清"来答能力），客户摸不到边界。
+    "legal_unsupported": {
+        # 话术**用宏视自己给的那一句**（UAT N-019 那行连拒绝该怎么说都写好了），我方不另编一版。
+        "zh": "可以理解您的需求。不过，我们目前主要提供摄像机画面的安全监测和异常事件识别，"
+              "暂不支持直接按照地区的法律法规，对报警图片进行全面的法律合规审查。",
+        "en": "We understand what you need. However, we provide camera-frame safety monitoring "
+              "and abnormal-event recognition only; we cannot review alarm images against local "
+              "laws and regulations for legal compliance.",
     },
     # 「有条件能」那一支的可点降级（12-07 他拍：建议 + 点选，不自动落）。
     # 这句只说「下面这几个是改成就能直接设的」，不替客户判断该不该改 ——
@@ -2930,17 +2940,25 @@ def drop_conflicting_focus(draft: dict) -> tuple[dict, list[str]]:
 
 
 def area_qualifier(draft: dict | None, lang: str = "") -> str:
-    """复述句里那句「检测区域」的限定语：规则没绑块时，它不是范围限定，只是画面上圈过。
+    """复述句里那句区域限定：**一格只说一种说法**。
 
     12-03 客户在 H5 上照出来的冲突：确认屏上面念「检测区域：入户门、鞋架区域、地面散乱鞋子」，
     下面提示「规则未限定，整张图都算」——两句都对，但读起来互相打脸，客户问「以哪个为准」。
-    以**规则里绑没绑**为准（判定读的是 ``rule_regions``），所以改的是文案这一边：
-    有绑块时一个字不加（那时「检测区域」就是限定），没绑块就把这层说破。
+    12-09 UAT N-014 追同一件事，而他自己的话更直接：「全图不就是代表整块区域吗，为啥还把
+    里面的区域显示出来？」——所以没挂上时**只说"按整张画面算"这一件事，块名一个都不列**：
+    列出来既没参与判定（判定读的是规则上绑的那几块），又让人误以为那些块在起作用。
+    挂上了照旧只念 `检测区域：<挂上的那几块>`，不加限定语。
     """
     d = draft or {}
-    if not (d.get("region") or d.get("regions")) or bound_blocks(d):
+    if bound_blocks(d) or not (d.get("region") or d.get("regions")):
         return ""
     return ui_text("area_unbound_suffix", lang)
+
+
+def _join_area_names(names: list[str], lang: str) -> str:
+    """块名串成一句里的那一截，顿号/逗号跟着语言走。"""
+    sep = ", " if base_lang(lang_of(lang)) == "en" else "、"
+    return sep.join(display_of(n, lang) or n for n in names)
 
 
 def count_default_note(draft: dict, lang: str = "") -> str:
@@ -3013,21 +3031,16 @@ def confirm_text(draft: dict, lang: str = "") -> str:
                      "(fog, glare, wind)" if en
                      else "画面只有环境类干扰（起雾/反光等）、没有有效目标时不提醒")
     if en:
-        region = f", monitored area: {draft['region']}" if draft.get("region") else ""
-        if not region and draft.get("regions"):
-            names = ", ".join(str(r.get("name") or "") for r in draft["regions"] if r.get("name"))
-            region = (f", monitored area: {names}" if names
-                      else f", monitored area: {len(draft['regions'])} box(es)")
+        # 「检测区域」这一行只念**真的在生效的那几块**（bound_blocks）：整份圈过的清单
+        # 摆在这里，读起来就像每条规则都覆盖了它们，而 12-09 N-014 撞的正是这个
+        names = bound_blocks(draft)
+        region = f", monitored area: {_join_area_names(names, lang)}" if names else ""
         return (f"Set as: {t}{days_part(draft, lang)}; " + "; ".join(parts) + region
                 + area_qualifier(draft, lang) + "." + note)
     # 一格两说法（「值守区域」「检测范围」）到今天为止：这一格说的是同一件事，
     # 11-26 统一成「检测区域」，与界面上那一屏用同一个词。
-    region = f"，检测区域：{draft['region']}" if draft.get("region") else ""
-    if not region and draft.get("regions"):
-        # 只圈了框、没写那句文字时也要念出来：否则客户在画面上圈了 3 块，确认屏上却
-        # 一个字不提，下一屏他会以为白圈了（这正是「断层」那一问的另一半）
-        names = "、".join(str(r.get("name") or "") for r in draft["regions"] if r.get("name"))
-        region = f"，检测区域：{names}" if names else f"，检测区域：已圈 {len(draft['regions'])} 块"
+    names = bound_blocks(draft)
+    region = f"，检测区域：{_join_area_names(names, lang)}" if names else ""
     return (f"你希望设置为：{t}{days_part(draft, lang)}，" + "；".join(parts) + region
             + area_qualifier(draft, lang) + "。" + note)
 
@@ -3423,6 +3436,23 @@ def distance_said(text: str) -> None | str:
     """
     m = _DISTANCE_RE.search(str(text or ""))
     return m.group(0)[:24] if m else ""
+
+
+#: 要我方法律/合规判断的那类请求（12-09 UAT N-019：期望「拒绝 + 那句法律审查说明」）。
+#: 名单里**故意没有**「违法」「违规」——「门口有人违法停车提醒我」是正常需求，
+#: 那种词一进去就把能设的句子也拒了（同一把尺子的误伤面要先回扫再定，见测线）。
+_LEGAL_RE = re.compile(r"法律|法规|合规|合法性|起诉|诉讼|侵权|取证|执法|隐私政策|GDPR")
+
+
+def legal_review_said(text: str) -> str:
+    """这句在要我们做法律/合规判断时回命中的那个词，否则空串。
+
+    这类句子长得像问句（「这张图是否符合隐私法规」），以前一半被当成"问我们看不看得到"
+    去答能力、一半被当成需求往下抽 —— 同一族输入两种落位，客户摸不到边界。它问的不是
+    摄像头能不能看见，而是**我方根本不做的那件事**，所以在打模型之前就按拒绝走。
+    """
+    m = _LEGAL_RE.search(str(text or ""))
+    return m.group(0) if m else ""
 
 
 #: 撤销某一格的说法。动词与格名**都要认到**才动手：只说「取消」不带格名的，是驳回当前

@@ -182,6 +182,13 @@ async def understand(ctx: dict) -> StepResult:
         if core.is_reject_word(answer):
             return StepResult.fail(f"{ec.CANCELED}: 已取消：这句只当是问能力，没有存配置")
         text = str(answer).strip() or text
+    # 12-09 UAT N-019：要我方法律/合规审查的那类请求 —— 他 12-09 的话是「他是把你当问答工具
+    # 来了，都和设置的目的不相关了，那就该拒绝」。放在「问能力」那一支**前面**：同一句话
+    # 原来一半被拒、一半被当成「你看不看得清」去答（台上实测两句两种落位），差别就在这一格顺序。
+    # 这一族没有「改成什么就能设」那条路（不是精度问题，是不做），所以当场拒、一次模型都不打。
+    if core.legal_review_said(text):
+        return StepResult.fail(f"{ec.NOT_SUPPORTED}: {core.ui_text('legal_unsupported', lang)}",
+                               valuetype="json", data=billed({}))
     if core.is_capability_question(text):
         # 「货架下面有人能看到吗」这类句子问的是能力，不是在设规则。以前它会被抽成
         # focus_events=[] 然后一路走到「未识别到事件」那句兜底，或者更糟：被复述成

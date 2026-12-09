@@ -31,7 +31,22 @@ SUBJECTIVE = ["员工在偷懒", "有人在摸鱼", "电梯困人了提醒我", 
               # 12-08 他定的原则移进来的：能落库的必须能实现。「结账」要判的是这笔钱付了没有，
               # 画面里没有这个事实 —— 12-07 那次把它放在 PASS 那组是按「姿态可判」算的，
               # 现在按这条原则翻掉（同批进来的还有买单/付款/扫码那一族，见下面 ruler 的注释）。
-              "有人在结账", "有人来买单就提醒我"]
+              "有人在结账", "有人来买单就提醒我",
+              # 12-09 客户第 2 条要的那句「为什么设不了」，靠这两个词命中才有固定说法
+              "有人在门口踩点", "办公室里很热闹"]
+# 12-09 客户第 4 条那一族：**把时长/次数说出口**的持续行为写法
+DURATION = ["有人在门口徘徊了十分钟就通知我", "有人在门口逗留半小时提醒我",
+            "有人在店门口站了很久，帮我盯着", "有人在我鱼塘边待了很久",
+            "有人在我的车旁边转悠很久了", "有人在收银台前排队排了很久",
+            "有车在路边长时间停着不动要提醒我", "有人在门口来来回回走了好几趟",
+            "有人一直在院子里转来转去", "有辆车一直停在我的车位上没走",
+            "员工连续做某个动作要提醒", "牲畜离群了提醒"]
+# 同一批语料里**没把时长说出来**的那几条：甲方两份表对它们说法相反
+# （237 条能力表判「不能」，652 行语料表期望正常解析并推送），所以这一把尺子不拦，
+# 由确认屏那句精度提示兜住（名单见 core.CAVEAT_EVENTS）。
+NO_DURATION = ["深夜有人在门外徘徊要提醒我", "有陌生人在楼道里徘徊要提醒我",
+               "狗在家里溜达不用每次都提醒我", "出入口有人尾随车辆进入要提醒我",
+               "一直有人在门口就通知我"]
 # 必须放过的：标准事件与直接看得见的动作
 PASS = ["车辆离开告诉我", "人员离开提醒我", "有人离开画面告诉我", "包裹出现就提醒",
         "宠物出现不要提醒", "有人进店提醒我", "有人翻墙进院子了", "早上6点到8点有人出现提醒",
@@ -63,12 +78,27 @@ class ChangeRulerTest(unittest.TestCase):
         ext2 = dict(ext, nearest=["货架物品缺失", "人员出现"])
         got = core.guided_downgrade(ext2, base, drop=["货架物品被移动"])
         self.assertEqual(got["focus_events"], ["人员出现"],
-                         "候选里要挑画面直接认得出的那条（标准事件优先）")
+                         "「缺失」那条要靠前后两帧比，被闸掉之后只剩「人员出现」")
         self.assertEqual(got["approximate"], ["人员出现"])
         ext3 = dict(ext, nearest=["货架物品倾倒"])
         got3 = core.guided_downgrade(ext3, base, drop=["货架物品被移动"])
         self.assertEqual(got3["focus_events"], ["货架物品倾倒"],
                          "「倾倒」是画面直接看得见的状态，属于合法降级，不该被尺子挡掉")
+
+    def test_the_draft_uses_the_closest_candidate_not_the_standard_list(self) -> None:
+        """起草稿用模型排在**第一条**的那条出路，不再挑「标准清单里的那条」（12-09 第 3 条）。
+
+        实测到的错法：「牲畜离群」的出路是「牲畜出现」「人员进入」，旧写法挑清单里那条，
+        把主体从牲畜换成了人 —— 客户对着确认屏看到的是「我要的羊，你设的是人」。
+        清单那 8 个是写法示例、不是取值域（11-24 已定），能不能实现由候选那道闸保证。
+        """
+        base = {"focus_events": [], "mute_events": [], "scene": "农场/牧区",
+                "time_range": None, "region": None, "regions": [], "days": [],
+                "approximate": []}
+        got = core.guided_downgrade({"nearest": ["牲畜出现", "人员进入"],
+                                     "gap": "群体关系要连续帧"}, base, drop=[])
+        self.assertEqual(got["focus_events"], ["牲畜出现"], got)
+        self.assertEqual(got["approximate"], ["牲畜出现"], got)
 
     def test_time_ranges_are_not_count_ranges(self) -> None:
         """「22:00~08:00」是时段，不是"没给准数的数量"——误伤会凭空多问一句。"""
@@ -90,6 +120,30 @@ class ChangeRulerTest(unittest.TestCase):
             with self.subTest(text=s):
                 self.assertEqual(core.unreadable_change(s)[1], "subjective",
                                  "「偷懒」不该被认成变化（在偷 撞进 偷懒 是撞过的）")
+
+    def test_continuous_is_caught_only_when_the_duration_is_said(self) -> None:
+        """第三把尺子看的是**时长/次数有没有说出口**，不是句子里有没有「徘徊」这两个字。
+
+        裸收「徘徊」会把甲方期望正常解析的那两行拦掉（见 ``NO_DURATION`` 上面的注释）；
+        不拦又会出现「推荐客户设成人员徘徊」——那是 12-09 他第 4 条。
+        """
+        for s in DURATION:
+            with self.subTest(text=s):
+                self.assertEqual(core.unreadable_change(s)[1], "continuous")
+        for s in NO_DURATION:
+            with self.subTest(text=s):
+                self.assertEqual(core.unreadable_change(s), ("", ""),
+                                 f"没把时长说出来的那句不该被这一刀拦下：{s}")
+
+    def test_the_head_sentence_names_the_category(self) -> None:
+        """三类各有各的说法：米数、前后两帧、持续时长、意图，混成一句客户就不知下一步。"""
+        self.assertIn("要判断的是意图或状态", core.unreadable_head("有人在门口踩点", ""))
+        self.assertIn("得靠前后两帧比", core.unreadable_head("货架上的物品被动了告诉我", ""))
+        self.assertIn("要看一段时间的连续画面",
+                      core.unreadable_head("有人在门口徘徊了十分钟", ""))
+        self.assertEqual(core.unreadable_head("门口有人出现提醒我", ""), "",
+                         "尺子没命中就不替客户编一句解释")
+        self.assertIn("needs an intent", core.unreadable_head("有人在门口踩点", "en"))
 
     def test_standard_events_are_never_caught(self) -> None:
         """这一刀最容易犯的错是把标准事件一起拒掉：「人员离开」本来就能设。"""
@@ -356,6 +410,35 @@ class ChangeApiTest(_AlarmBase):
         self.assertIn("这句我按「人员出现」设的", note)
         self.assertIn("不是你要的就直接说", note, "留痕那句要给一条改回的说法")
         self.assertEqual(chat.n, 1, "出路是模型给的，这一族现在是一次调用后转写")
+
+    async def test_the_guided_screen_says_why_that_sentence_cannot_be_set(self) -> None:
+        """12-09 客户第 1、2 条落在这条屏上：先说为什么他那句设不了，再说不重复的那条出路。
+
+        旧句子是「这句我按「人员出现」设的。最接近、而且能设上的有这几个：「人员出现」、
+        「人员进入」（差在连续行为要跟踪/意图主观模糊这一层）」—— 已存的那条又列一遍、
+        同一层意思念两遍、模型那格并列写法把斜杠直接念出来，而**为什么设不了**一个字没说。
+        """
+        self.script_chat(_intent_json(supported=False, focus_events=["人员在门口踩点"],
+                                      mute_events=[], nearest=["门口出现人员", "人员出现"],
+                                      gap="连续行为要跟踪/意图主观模糊"))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人在门口踩点", "wait_secs": 60, "session_id": "sess-guided-1209"}))
+        note = str(d.get("note") or "")
+        cfg = (d.get("config") or {}).get("focus_events") or []
+        self.assertIn(d.get("status"), ("clarify", "pending_confirm"), d)
+        self.assertEqual([i.get("label") if isinstance(i, dict) else i for i in cfg],
+                         ["门口出现人员"], "起草稿要用最贴的那条，不是清单里最泛的那条")
+        self.assertIn("要判断的是意图或状态", note, "没说清这句为什么设不了")
+        self.assertIn("这句我按「门口出现人员」设的", note)
+        self.assertEqual(note.count("门口出现人员"), 1,
+                         f"已存的那条又在出路里列了一遍：{note}")
+        self.assertNotIn("差在", note, "差在哪一层已经由前一句说过，不该再挂一遍")
+        self.assertNotIn("/", note, f"并列写法要折成顿号：{note}")
+        alt = d.get("alternatives") or {}
+        self.assertEqual(alt.get("options"), ["门口出现人员", "人员出现"],
+                         "按钮仍带上已存那条：客户点它也是一次正常换说法")
+        self.assertIn(str(alt.get("note") or ""), note,
+                      "出路那句与气泡那句不是同一份字 —— 界面读哪一处都会对不上")
 
     async def test_transit_without_a_model_way_out_stores_no_unjudgeable_label(self) -> None:
         """这一改真正的保证不是"一定起草成人员出现"，而是**绝不把「人员经过」原样存下来**。

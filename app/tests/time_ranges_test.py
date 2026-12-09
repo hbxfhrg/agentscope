@@ -32,6 +32,83 @@ class WindowsRulerTest(unittest.TestCase):
         self.assertEqual(core.windows_of({"time_range": {"start": "00:00", "end": "23:59"}}), [],
                          "整窗与没填是同一件事，不能留一个伪窗冒充客户说过时间")
 
+    def test_qualifiers_that_change_the_window_are_detected(self) -> None:
+        """「快打烊 / 打烊前 / 还没打烊」跟表里的「打烊后」不是一个时间段。
+
+        模型会把它们统一归成「打烊后」，所以只看模型给的词根必套错；修饰语必须
+        **紧贴那个词根**才算数，隔得远的别咬。12-08 他定的口径：这种情况宁可让客户输入。
+        回的是**客户自己那个说法**，因为追问那句要把它念回去（让他看出我方是不敢替他定，
+        不是没听懂）。
+        """
+        for text, want in (("快打烊的时候有人来", "快打烊"), ("临近打烊有人进店", "临近打烊"),
+                           ("打烊前把门关上提醒我", "打烊前"), ("还没打烊有人来通知", "还没打烊")):
+            with self.subTest(text=text):
+                self.assertEqual(core.hedged_alias(text, "打烊后"), want,
+                                 f'{text} 该判成改了方向，不许套默认值')
+        for text in ("打烊后有人进店提醒我", "打烊以后有人来", "闭店后有人进店"):
+            with self.subTest(text=text):
+                self.assertEqual(core.hedged_alias(text, "打烊后"), "",
+                                 f"{text} 就是表里那个说法，不该被拦")
+        # 不紧贴的别咬：「快递站打烊后」里那个「递」不是方向修饰
+        self.assertEqual(core.hedged_alias("快递站打烊后有人来", "打烊后"), "")
+
+    def test_the_model_alias_needs_evidence_in_a_chinese_sentence(self) -> None:
+        """模型归的代称要能在客户原话里找到依据，否则那段时间是我方编的。
+
+        提示词第 9 条只给了七个词根（打烊/开门/上班/下班/夜里/白天/周末），碰到
+        「营业时间」这种没指方向的说法，它挑最近的那个 —— 12-09 台上实测 2 次里 1 次归成
+        「开门前」，查表就是 00:00~08:00，与客户要的正好相反。纯外语句子没有原话可对，照旧信模型那一格。
+        """
+        for text, alias, want in (
+                ("营业时间有人进店提醒我", "开门前", None),
+                ("打烊的时候有人进店", "打烊后", ("22:00", "08:00")),
+                ("下班有人进店提醒我", "下班以后", ("18:00", "09:00")),
+                # 同义说法各 2/2 归成「打烊后」，词根本身不在句里，靠方向字算依据：
+                # 拦掉就是拿「不需追问」那几行清单换成多问一轮（宏视 11-23 那张表）
+                ("关门以后有人进店提醒我", "打烊后", ("22:00", "08:00")),
+                ("歇业后有人来通知我", "打烊后", ("22:00", "08:00")),
+                ("after closing time someone enters", "打烊后", ("22:00", "08:00"))):
+            with self.subTest(text=text):
+                tr, word, _note = core.alias_from_model({"time_alias": alias}, text)
+                got = (tr or {}).get("start"), (tr or {}).get("end")
+                self.assertEqual(got, want if want else (None, None),
+                                 f"{text} 那句既没说「{alias}」也没说它的方向，不该套默认窗")
+        # 原话里带钟点时这一格本来就不参与（alias_tr 先挡），这里只核代称本身：
+        # 「早上七点前」把方向字说了，所以「开门前」算有依据（填的正是客户说的那一段之前）
+        self.assertEqual(core.alias_evidenced("开门前", "早上七点前有人进店"), True)
+        # 繁体：方向字简繁同形，客户整句写的是「開門前」，那就是他自己说的时间段 —— 照套表。
+        # 只核词根会把繁体屏全打成追问，那是 12-07 刚修过的那族混屏换个地方长回来。
+        self.assertEqual(core.alias_from_model({"time_alias": "打烊后"}, "打烊後有人進店")[1],
+                         "打烊后")
+        tr, word, _n = core.alias_from_model({"time_alias": "开门前"}, "開門前有人進店")
+        self.assertEqual((word, (tr or {}).get("start")), ("开门前", "00:00"))
+        # 「半夜」是 12-09 回扫 30 天真句子补进表里的一行（模型过去把它归成「夜里」）：
+        # 中文尺子现在自己认得，就不必再走「核依据」那一步被改成追问。
+        tr, word, _note = core.alias_tr("半夜有人进仓库通知我")
+        self.assertEqual((word, tr), ("半夜", {"start": "22:00", "end": "06:00"}))
+
+    def test_the_two_rulers_do_not_reach_past_their_own_cases(self) -> None:
+        """回扫 30 天真句子（103 句去重）照出来的两处误伤，各钉一条。
+
+        判据放松不靠砍阈值，靠把尺子写准（[[acceptance-drafts-loosen-by-criteria-not-thresholds]]）：
+        这两条都不是"边界模糊的说法"，是**明摆着该照旧套表**的行被拦成追问。
+        """
+        # 一：词尾没有方向主张的代称（夜里/白天/上班时间）没有可核的东西，别要求依据。
+        #     误伤形状：「晚上有人进院子就提醒」→ 模型归「夜里」，原话里既没有「夜里」也没有方向字。
+        self.assertEqual(core.alias_evidenced("夜里", "晚上有人进院子就提醒"), True)
+        tr, word, _n = core.alias_from_model({"time_alias": "夜里"}, "晚上有人进院子就提醒")
+        self.assertEqual((word, tr), ("夜里", {"start": "22:00", "end": "06:00"}))
+        # 二：表里那个说法**整词在句里**时，它自己的尾巴不是叠上去的修饰词。
+        #     误伤形状：「开门前有人到店就通知我」被当成「在『开门后』前面」而拦下。
+        self.assertEqual(core.hedged_alias("开门前有人到店就通知我", "开门前"), "")
+        self.assertEqual(core.hedged_alias("打烊后有人进店提醒我", "打烊后"), "")
+        # 而真正改了方向的那三种照旧拦（他定的口径）
+        for text, want in (("快打烊的时候有人来通知我", "快打烊"),
+                           ("打烊前有人来通知我", "打烊前"),
+                           ("还没打烊有人来通知我", "还没打烊")):
+            with self.subTest(text=text):
+                self.assertEqual(core.hedged_alias(text, "打烊后"), want)
+
     def test_any_window_counts_as_inside(self) -> None:
         for stamp, want in [("2026-12-05T10:00:00+08:00", True),    # 只在第一段
                             ("2026-12-05T23:00:00+08:00", True),    # 只在第二段（跨天）

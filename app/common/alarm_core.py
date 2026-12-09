@@ -161,6 +161,11 @@ def supported_events() -> list[str]:
 #:   等值与唯一性推断（独自 / 一个人 / 只有 / 单个 / 唯一 / 恰好 / 正好——
 #:     「孩子一个人在客厅」这类要判的是"画面里只有这一个"，遮挡下多一个没看见就判错。
 #:     12-02 晚他指出的：这类说法**配置必须通过**，判不准由这句提示兜住，不是拦在门口）
+#:   持续行为推断（徘徊 / 逗留 / 尾随 / 转悠 / 溜达——12-09 加。
+#:     甲方两份表对这一族**说法相反**：237 条能力表里「深夜有人在门外徘徊」判「不能」
+#:     （要轨迹，单帧判不出），652 行语料表里同一句期望「正常解析，触发告警推送」。
+#:     所以这一族不拦在门口（等他们把两份表对齐），但落库要挂这一行：客户看到的
+#:     不该是一条看起来和普通事件一样的规则。）
 #: 两族**故意不放进来**：「进入 / 经过 / 离开」这类带运动的说法，归因里本来就有
 #: 「单帧只判到画面里有没有该主体」那半句，再挂一遍只会稀释；「摸鱼 / 很热闹」这类
 #: 主观模糊在能力边界上就是拒的，放进名单等于自相矛盾。
@@ -173,6 +178,7 @@ CAVEAT_EVENTS = [
     "聚集", "围观", "多人", "人群", "无人", "没人",
     "孩子", "老人",
     "独自", "一个人", "只有", "单个", "唯一", "恰好", "正好",
+    "徘徊", "逗留", "尾随", "转悠", "溜达",
 ]
 
 
@@ -512,6 +518,16 @@ UI_TEXTS = {
         "en": "Do you want a specific time window? Pick one of the options below, "
               "or answer in one sentence.",
     },
+    # 客户说的是「快打烊」「打烊前」这一族（12-08 他定的口径）：表里那条「打烊后」的默认值
+    # 不是他说的时间段，所以我方**不替他定** —— 这一问要念回他自己那几个字，否则屏幕上出现的是
+    # 「是否需要设置特定时间段」，客户读到的是「我方没听懂」，而不是「这一段我不敢替你定」。
+    # 槽位里那份说法来自客户原话，外语屏上照原样引用（引号里是他自己打的字，不翻译）。
+    "ask_time_hedged": {
+        "zh": "你说的「{said}」我方不替你定成某个时间段：直接输入钟点（如「晚上9点到10点」），"
+              "或回「全天」",
+        "en": "We will not turn your \"{said}\" into a time window for you: type the hours "
+              "(e.g. \"9 PM to 10 PM\"), or answer \"all day\".",
+    },
     # 「没能识别出时间段，按全天兜」那句：以前是硬编在步骤里的中文字面量（外语屏靠出口补翻，
     # 于是中文底稿那一格和屏上那句不同源）。12-03 起进表，两版同一处出。
     "time_unrecognized": {
@@ -628,11 +644,14 @@ UI_TEXTS = {
     # 转写落草稿那句（12-07）：必须在确认屏说清「这条不是你原话」。
     # 不说就等于我方替客户把需求改了，而屏上看着像按他说的设好了 ——
     # 那比当场拒更糟，因为客户不会去查规则列表里那一条到底是谁的措辞。
+    # 12-09 客户第 1、2 条补的 ``{reason}``：那一屏以前只说「按什么设的」，没说**为什么他
+    # 那句设不了**，而「踩点」「摸鱼」这种句子缺的正是这一句；同时出路那句不再把已选
+    # 的那条列回来（「按人员出现设的」+「有这几个：人员出现、人员进入」是一句绕口令）。
     "guided_note": {
-        "zh": "这句我按「{chosen}」设的。{way}不是你要的就直接说一句，不用重新录；"
+        "zh": "{reason}这句我按「{chosen}」设的。{way}不是你要的就直接说一句，不用重新录；"
               "点确认就存这一条。",
-        "en": "I set this as \"{chosen}\". {way} If that isn't what you meant, just say so in one "
-              "sentence - no need to start over; confirming saves this version.",
+        "en": "{reason}I set this as \"{chosen}\". {way} If that isn't what you meant, just say "
+              "so in one sentence - no need to start over; confirming saves this version.",
     },
     # 客户在「按整张画面都算吗」那一问里选了「我先去圈一块」：这一轮什么都不存
     "region_draw_first": {
@@ -653,7 +672,10 @@ UI_TEXTS = {
     },
     # 推断类那句后面接的动作（只在同一屏有可点替代说法时才跟，判据见 api/intent._note）
     "caveat_action": {
-        "zh": "想只收确定能认的，点下面那条直接看得见的说法换掉就行。",
+        # 前面那句 event_caveat 落在「…配合人工复核再定」没有句号，这一句直接接上去就成了
+        # 「再定想只收确定能认的」（12-09 真链路照出来的，客户第 1 条「表达不通顺」的另一处）。
+        # 分隔号写在这一处而不是拼接点：读这句的出口有两条，谁拼都带上它。
+        "zh": "。想只收确定能认的，点下面那条直接看得见的说法换掉就行。",
         "en": " To keep only what is directly visible, tap one of the wording below.",
     },
     # 客户对同一个对象说了"不要监控"：那条已从关注里摘掉（判据见 drop_conflicting_focus）
@@ -1792,27 +1814,53 @@ def all_day_said(text) -> bool:
 #: 否则「晚上10点后有人进店」会被"晚上"两个字拽成 18:00~22:00，把用户说好的起点丢掉。
 TIME_ALIASES: list[dict] = [
     # 长的词排前面：「下班以后」要赢过「下班」，「大清早」要赢过「早」
-    {"word": "下班以后", "start": "18:00", "end": "09:00", "kind": "range"},
-    {"word": "下班时间", "start": "18:00", "end": "09:00", "kind": "range"},
-    {"word": "工作时间", "start": "09:00", "end": "18:00", "kind": "range"},
-    {"word": "上班时间", "start": "09:00", "end": "18:00", "kind": "range",
-     "note": "已定稿：09:00–18:00"},
-    {"word": "打烊后", "start": "22:00", "end": "08:00", "kind": "range",
-     "note": "商铺营业时间因店而异，22:00 只是默认"},
-    {"word": "开门前", "start": "00:00", "end": "08:00", "kind": "range",
-     "note": "按 09:00 开门推，建议确认自己几点开门"},
-    {"word": "大清早", "start": "05:00", "end": "08:00", "kind": "range",
-     "note": "比早上更早那一段"},
-    {"word": "早上", "start": "06:00", "end": "09:00", "kind": "range"},
-    {"word": "早晨", "start": "06:00", "end": "09:00", "kind": "range"},
-    {"word": "晚上", "start": "18:00", "end": "22:00", "kind": "range"},
-    {"word": "凌晨", "start": "00:00", "end": "06:00", "kind": "range"},
-    {"word": "深夜", "start": "22:00", "end": "06:00", "kind": "range",
-     "note": "与夜里同口径"},
-    {"word": "夜里", "start": "22:00", "end": "06:00", "kind": "range"},
-    {"word": "夜间", "start": "22:00", "end": "06:00", "kind": "range"},
-    {"word": "傍晚", "start": "17:00", "end": "19:00", "kind": "range"},
-    {"word": "白天", "start": "08:00", "end": "18:00", "kind": "range"},
+    # ``word_en`` / ``note_en``：外语屏要念的那两格。这张表的中文说法是宏视清单里的字，
+    # 外语句子（"after closing"）走的是模型归词那一路，若不给出这一门的写法，
+    # 屏幕上就会出现「as the default for "打烊后"（商铺营业时间因店而异…）」这种混屏
+    # —— 接口二那批归因句 12-09 刚按 lang 收成单语，这一格同源，不能例外。
+    {"word": "下班以后", "word_en": "after work", "start": "18:00", "end": "09:00",
+     "kind": "range"},
+    {"word": "下班时间", "word_en": "quitting time", "start": "18:00", "end": "09:00",
+     "kind": "range"},
+    {"word": "工作时间", "word_en": "working hours", "start": "09:00", "end": "18:00",
+     "kind": "range"},
+    # 宏视清单那行写着「已定稿：09:00–18:00」——那是他们批注自己那张表的话，
+    # 对客户没有信息（窗口本来就在同一句里念出来了），所以不进 ``note``。
+    {"word": "上班时间", "word_en": "working hours", "start": "09:00", "end": "18:00",
+     "kind": "range"},
+    {"word": "打烊后", "word_en": "after closing", "start": "22:00", "end": "08:00",
+     "kind": "range", "note": "商铺营业时间因店而异，22:00 只是默认",
+     "note_en": "closing time differs from shop to shop, so 22:00 is only the default"},
+    {"word": "开门前", "word_en": "before opening", "start": "00:00", "end": "08:00",
+     "kind": "range", "note": "按 09:00 开门推，建议确认自己几点开门",
+     "note_en": "we assumed you open at 09:00 — tell us your real opening time"},
+    {"word": "大清早", "word_en": "very early morning", "start": "05:00", "end": "08:00",
+     "kind": "range", "note": "比早上更早那一段",
+     "note_en": "the stretch before the usual morning hours"},
+    {"word": "早上", "word_en": "in the morning", "start": "06:00", "end": "09:00",
+     "kind": "range"},
+    {"word": "早晨", "word_en": "in the morning", "start": "06:00", "end": "09:00",
+     "kind": "range"},
+    {"word": "晚上", "word_en": "in the evening", "start": "18:00", "end": "22:00",
+     "kind": "range"},
+    {"word": "凌晨", "word_en": "in the small hours", "start": "00:00", "end": "06:00",
+     "kind": "range"},
+    # 这条原来挂着「与夜里同口径」：那是这张表内部的对照，客户没说过「夜里」，
+    # 念出来只会让他先去猜夜里是几点。窗口同一句已经写了，这句删掉。
+    {"word": "深夜", "word_en": "late at night", "start": "22:00", "end": "06:00",
+     "kind": "range"},
+    # 「半夜」是 12-09 回扫 30 天真句子补的：「半夜有人进仓库通知我」中文尺子查不到，
+    # 模型归成「夜里」，而这一刀的判据是「原话里得找得出那个词根」——不加这一行，
+    # 这句会从「直接套表」变成多问一句。窗口照抄夜里/深夜那两条，不另立一个新默认值。
+    {"word": "半夜", "word_en": "in the middle of the night", "start": "22:00", "end": "06:00",
+     "kind": "range"},
+    {"word": "夜里", "word_en": "at night", "start": "22:00", "end": "06:00",
+     "kind": "range"},
+    {"word": "夜间", "word_en": "at night", "start": "22:00", "end": "06:00", "kind": "range"},
+    {"word": "傍晚", "word_en": "in the early evening", "start": "17:00", "end": "19:00",
+     "kind": "range"},
+    {"word": "白天", "word_en": "during the day", "start": "08:00", "end": "18:00",
+     "kind": "range"},
     # 这三条不是时段：全天 = 不设窗；周末/工作日 = 星期几，我们这一格只有两个钟点，
     # 装不下，所以只用来**挡住误当钟点**，套不出时段就照旧追问。
     {"word": "全天", "kind": "all"},
@@ -2440,9 +2488,18 @@ def alias_note(word: str, tr: dict, note: str = "", lang: str = "") -> str:
 
     这句必须发得出去 —— 默认值是**我方填的**，用户没说这个钟点。不说出来就等于悄悄把
     「打烊后」变成 22:00~08:00，和用户自己填的没有区别，改都没法改。
+
+    外语屏上被引号括起来的那个词换成表里 ``word_en`` 那一门语言的说法，括号里那条备注
+    换成 ``note_en``：中文句子时那个词本来就是客户自己说的，照原样念；外语句子时它是模型
+    归出来的规范词，客户没见过，加上中文备注就成了中英混排（12-09 接口二同一族刚收干净）。
     """
+    en = base_lang(lang_of(lang)) == "en"
+    item = next((i for i in TIME_ALIASES if i["word"] == word), {})
+    said = (item.get("word_en") or word) if en else word
+    extra = item.get("note_en", "") if en else note
     return ui_text("time_alias_default", lang).format(
-        word=word, window=tr_text(tr, lang), note=(f"{note}，" if note else ""))
+        word=said, window=tr_text(tr, lang),
+        note=(extra + (", " if en else "，")) if extra else "")
 
 
 def tr_text(tr, lang: str = "") -> str:
@@ -3104,6 +3161,42 @@ def time_excluded(ext: dict | None, text: str) -> bool:
     return _word_signal(ext, "time_scope") == "exclude"
 
 
+#: 改变时间方向的修饰语：「快打烊」「临近打烊」「还没打烊」「打烊前」跟表里的「打烊后」
+#: **不是同一个时间段**。12-08 他定的口径：这种情况宁可让客户输入时间，也别替他定义一个出来。
+#: 判据挂在**客户原话**上、且必须紧贴那个代称词根 —— 模型会把「快打烊」归一成「打烊后」，
+#: 那个"快"字在归一结果里已经没了，只看模型的词就会硬套（台上实测：回的是 22:00~次日08:00）。
+#: 长的排前面：「快要打烊」要按「快要」认，别只咬下一个「快」字少说一个字。
+_ALIAS_QUALIFIERS = ("快要", "就要", "将要", "还没", "尚未", "之前", "以前", "临近", "接近",
+                     "马上", "准备", "快", "没", "未", "前")
+
+
+def hedged_alias(text: str, word: str) -> str:
+    """客户这句里的代称若被修饰语改了方向，回**他自己那个说法**（如「快打烊」「打烊前」），否则回空。
+
+    回说法而不是只回修饰语：这一格既当开关（拦住套默认值），也要原样进追问那句里，
+    让客户看出我方是**不敢替他定时间**才问的，不是没听懂他说的那两个字。
+
+    表里那个说法**整词就在句里**时不算修饰：「开门前有人到店」里那个「前」是「开门前」
+    自己的尾巴，不是叠在它上面的修饰词（12-09 回扫 30 天真句子照出来的误判，误判会把
+    宏视清单里「不需追问」那一行改成多问一轮）。
+    """
+    s = str(text or "")
+    w = str(word or "")
+    if w and w in s:
+        return ""                      # 整词就是表里那条说法，客户没加修饰
+    root = re.sub(r"(后|以后|之前|前|时间|的时候|时)$", "", w)
+    if not root or root not in s:
+        return ""
+    i = s.find(root)
+    before, after = s[:i], s[i + len(root):]
+    for q in _ALIAS_QUALIFIERS:
+        if before.endswith(q):
+            return q + root
+        if after.startswith(q) and (root + q) != w:
+            return root + q
+    return ""
+
+
 def alias_word(ext: dict | None) -> str:
     """模型归出来的时间代称，只认 ``TIME_ALIASES`` 表里那几个词。
 
@@ -3126,14 +3219,56 @@ def alias_word(ext: dict | None) -> str:
     return rows[0]["word"] if len(windows) == 1 else ""
 
 
-def alias_from_model(sig: dict | None) -> tuple[dict | None, str, str]:
+#: 句子里有没有汉字：有 = 原话可以直接核，没有 = 只能吃模型归的那一格（外语句子）。
+_HAN_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+#: 代称词自带的时间方向 → 客户原话里出现任意一个就算数的字面标记。
+#: 「关门以后」「歇业后」归成「打烊后」是**对的**（12-09 台上各 2/2），所以光看表里那个词根
+#: 在不在句里会连这种同义说法一起拦掉（多问一轮，而宏视清单里这些行写的是「不需追问」）。
+#: 方向字简繁同形（前/后/完），繁体那句也走这一条。
+_ALIAS_MARKS = (("后", ("后", "以后", "之后", "过后", "完")),
+                ("前", ("前", "之前", "以前", "还没", "未", "快", "快要",
+                        "就要", "临近", "接近", "马上")))
+
+
+def alias_evidenced(word: str, text: str) -> bool:
+    """模型挑的那条代称，在客户原话里找不找得出依据（词根本身，或它那个方向的字面标记）。
+
+    「打烊的时候」→ 词根「打烊」在句里，算有依据；「关门以后」→ 词根没有但方向字「以后」在，
+    也算；「营业时间」→ 两样都没有，套「开门前」就是 00:00~08:00，那段是客户没说的（12-09 台上
+    2 次里 1 次这么归，另一次给空串）。词尾没方向主张的那些（上班时间、夜里、白天）不要求依据。
+
+    这把尺子的已知限度：标记只要求**同句出现**，不看它管的是哪个词 ——
+    「顾客走完之后」那种「完」字挨着别的动作的，靠提示词第 9 条先不歸（实测 2/2 给空串）。
+    """
+    w, s = str(word or ""), str(text or "")
+    root = re.sub(r"(后|以后|之前|前|时间|的时候|时)$", "", w)
+    if w in s or (root and root in s):
+        return True
+    marks = next((m for tail, m in _ALIAS_MARKS if w.endswith(tail)), None)
+    # 词尾没有方向主张的那些（夜里、白天、上班时间、大清早）没有可核的东西：表里怎么定怎么套。
+    # 这一支写成"要标记才为真"会把它们整族拦成追问 —— 12-09 回扫 30 天真句子，
+    # 「晚上有人进院子就提醒」模型归「夜里」就是这么被误拦的（该照表填 22:00~06:00）。
+    return marks is None or any(m in s for m in marks)
+
+
+def alias_from_model(sig: dict | None, text: str = "") -> tuple[dict | None, str, str]:
     """模型归出的代称 → 表里那条默认窗，返回形状与 :func:`alias_tr` 一致。
 
     外语句子（"after closing"）中文尺子查不到代称，这一路让模型先把说法归到表里那个词，
     **钟点仍然由表出**：模型从不被允许自己填时间（「模型随口填的钟点」是这条链路反复防的事）。
+
+    带汉字的句子要过一道依据检查（``text``）：提示词第 9 条只给了七个词根让模型挑，
+    碰到「营业时间」这种没指方向的说法，它会挑最近的那个（12-09 台上实测 2 次里 1 次归成
+    「开门前」→ 00:00~08:00，与客户要的正好相反）。原话就在手边时用原话核，核不上当没给 ——
+    宁可多问一句，也不替客户定义一个他没说的时间段（12-08 他定的口径）。纯外语句子没得核，
+    照旧信模型那一格。判据见 :func:`alias_evidenced`（同义说法「关门以后」不能一起拦掉）。
     """
     word = alias_word(sig)
     if not word:
+        return None, "", ""
+    if _HAN_RE.search(str(text or "")) and not alias_evidenced(word, text):
         return None, "", ""
     item = next((i for i in TIME_ALIASES if i["word"] == word), None)
     if item is None:
@@ -4026,6 +4161,18 @@ GAP_MAX_CHARS = 40
 #: 出路最多念几条。宏视 11-28 那份测试维度里写的是「提供 2~3 个可行替代方案」，
 #: 再多就是一屏选项堆叠，用户照着挑的成本比照着改一句的成本高。
 NEAREST_MAX = 3
+#: 模型常把两件事写进同一格 ``gap``（实测：「连续行为要跟踪/意图主观模糊」
+#: 「连续行为要跟踪；要有人员名单」）。这种写法塞进「（差在X这一层）」里读着像把接口
+#: 字段抄进句子 —— 分隔符折成顿号，并列只留前两条，第三条起就已经不是一句人话。
+_GAP_SEP_RE = re.compile(r"\s*[/／;；,，]\s*")
+GAP_MAX_CLAUSES = 2
+
+
+def _gap_text(ext: dict) -> str:
+    """``gap`` 那一格的形状清洗：折分隔符、截两条、超长整个不要。"""
+    clauses = [x.strip() for x in _GAP_SEP_RE.split(str(ext.get("gap") or "")) if x.strip()]
+    gap = "、".join(clauses[:GAP_MAX_CLAUSES])
+    return "" if len(gap) > GAP_MAX_CHARS else gap
 
 
 def region_is_the_users_own_words(region, text, boxes=None) -> bool:
@@ -4052,18 +4199,30 @@ def region_is_the_users_own_words(region, text, boxes=None) -> bool:
     return bool(t) and re.sub(r"\s+", "", raw) in t
 
 
-def _nearest_way_out(ext: dict, lang: str = "") -> tuple[list[str], str]:
+def _nearest_way_out(ext: dict, lang: str = "", *, with_gap: bool = True,
+                     skip: str = "") -> tuple[list[str], str]:
     """把模型给的出路两格洗成一句可直接发给客户的话；形状不对就当没给（回空）。
 
-    两道闸都只看形状，语义归模型 —— 与 11-24 那次「命中交给模型判、代码校验依据」同一口径：
+    三道闸，前两道只看形状、第三道只看「这条能不能实现」，语义仍归模型 ——
+    与 11-24 那次「命中交给模型判、代码校验依据」同一口径：
     ① ``nearest`` 逐条过 :func:`norm_label`（非空、≤12 字、全角折半角）：这些是要用户照着设成
        规则的，写成整句话等于没给出路，而且它和事件标签共用一把尺子，界面上才能直接当候选；
-    ② ``gap`` 超过 :data:`GAP_MAX_CHARS` 就丢掉整个短语：宁可少一句解释，也不把模型写的
-       一段说明塞进那一屏。
+    ② ``gap`` 见 :func:`_gap_text`：宁可少一句解释，也不把模型写的一段说明塞进那一屏；
+    ③ 每条候选再过一遍 :func:`way_out_candidate`（绝对距离、前后两帧、持续行为、意图、
+       没给准数的数量）。这一道原先只在 :func:`guided_downgrade` 里做，于是「句子里念的」
+       和「屏上可点的」两份不一致过：note 列出「人员徘徊」、按钮也是「人员徘徊」，
+       而那一类我方根本判不出来（12-09 客户第 4 条）。收在这一处，四条读它的路上都漏不掉。
 
     11-28 从一条改成最多三条（:data:`NEAREST_MAX`）：模型可以给 ``["人员出现","行人经过"]``，
     老写法给一个字符串照收（下面 ``isinstance`` 那一支），**只有一条时句子与今天逐字相同** ——
     兜底话术与语料期望钉着那句，不能因为支持多条就改掉单条的说法。
+
+    ``with_gap=False`` 是给转写留痕那屏用的：那句已经先用「要判断的是意图/变化/持续动作」
+    说清差在哪一层，这一处再挂一遍「（差在…）」就是同一件事念两遍。
+
+    ``skip`` 只把那一条从**句子**里摘掉，返回的 ``labels`` 不动：转写那屏先念了
+    「这句我按「人员出现」设的」，出路那句再把它列一遍就是 12-09 客户第 1 条
+    「表达不通顺」。按钮仍要带上它 —— 客户点自己那条也是一次正常换说法。
 
     回 ``(标签列表, 那句话)`` 两段而不是一段：调用方要拿标签去比模型自己那句理由里提过哪些，
     提过的就不再挂一遍。
@@ -4074,33 +4233,46 @@ def _nearest_way_out(ext: dict, lang: str = "") -> tuple[list[str], str]:
     labels: list[str] = []
     for one in raw if isinstance(raw, list) else []:
         s = norm_label(one)
-        if s and s not in labels:
+        if s and s not in labels and way_out_candidate(s):
             labels.append(s)
     labels = labels[:NEAREST_MAX]
     if not labels:
         return [], ""
-    gap = str(ext.get("gap") or "").strip()
-    if len(gap) > GAP_MAX_CHARS:
-        gap = ""
+    said = [x for x in labels if x != str(skip or "").strip()]
+    if not said:
+        return labels, ""
+    gap = _gap_text(ext) if with_gap else ""
     # 英文那两式是**校对过的常量**，不是本地化那一次调用翻出来的 —— 与追问句那三格
     # ``ASK_*_EN`` 同一个理由：这一屏中英流量都不该多打一次模型，而没经母语者校对的
     # 小语种句子由我方机翻后当成对客文案发出去，才是真没法接。小语种仍走中文式，
     # 由出口那一次本地化整屏一起翻（11-25 那套两道闸）。
     en = base_lang(lang_of(lang)) == "en"
+    if skip:
+        # 转写那一屏的说法：已存的那条最贴，剩下这几条是**还能换成**什么，
+        # 再叫「最接近、而且能设上的」就成了「比刚刚那条更接近」——12-09 第 1 条的另一半。
+        tail = f" (the gap is {gap})" if gap else ""
+        if en:
+            return labels, ("You can also set " + ", ".join(f'"{x}"' for x in said)
+                            + f"{tail}.")
+        tail = f"（差在{gap}这一层）" if gap else ""
+        quoted = "、".join(f"「{x}」" for x in said)
+        return labels, (f"还能改成「{said[0]}」{tail}。" if len(said) == 1
+                        else f"还能改成这几个：{quoted}{tail}。")
     if en:
         tail = f" (the gap is {gap})" if gap else ""
-        if len(labels) == 1:
-            return labels, f"The closest setting we can actually apply is \"{labels[0]}\"{tail}."
+        if len(said) == 1:
+            return labels, f"The closest setting we can actually apply is \"{said[0]}\"{tail}."
         return labels, ("The closest settings we can actually apply are "
-                        + ", ".join(f'"{x}"' for x in labels) + f"{tail}.")
+                        + ", ".join(f'"{x}"' for x in said) + f"{tail}.")
     tail = f"（差在{gap}这一层）" if gap else ""
-    if len(labels) == 1:
-        return labels, f"最接近、而且能设上的是「{labels[0]}」{tail}。"
-    quoted = "、".join(f"「{x}」" for x in labels)
+    if len(said) == 1:
+        return labels, f"最接近、而且能设上的是「{said[0]}」{tail}。"
+    quoted = "、".join(f"「{x}」" for x in said)
     return labels, f"最接近、而且能设上的有这几个：{quoted}{tail}。"
 
 
-def alternatives_block(ext: dict, lang: str = "") -> dict | None:
+def alternatives_block(ext: dict, lang: str = "", *, skip: str = "",
+                       with_gap: bool = True) -> dict | None:
     """「这句做不到」时那 1~3 个能设上的近似说法，从给人念的那一句里拆成**可点的一份**。
 
     宏视 11-30 确认的接口变更：近似说法与「差在哪一层」以前只活在 ``reply`` 那句话里
@@ -4109,14 +4281,18 @@ def alternatives_block(ext: dict, lang: str = "") -> dict | None:
 
     三条口径：
 
-    * ``options`` 就是 :func:`_nearest_way_out` 洗过的那几条（≤12 字、≤3 条、全角折半角），
-      **与句子里出现的逐字相同** —— 同一份事实只有一处造，界面点下去回传的也是这个值；
-    * 没有出路可给（模型没填、或全被形状闸挡下）就回 ``None``，出口按「没有就不给」处理，
+    * ``options`` 就是 :func:`_nearest_way_out` 洗过的那几条（≤12 字、≤3 条、全角折半角、
+      每条都过得了「能不能实现」那道闸），**与句子里出现的逐字相同** —— 同一份事实只有一处造，
+      界面点下去回传的也是这个值；
+    * 没有出路可给（模型没填、或全被闸挡下）就回 ``None``，出口按「没有就不给」处理，
       不给一份 ``{"options": []}`` 让对方以为「有这一格、值是空」；
     * ``note`` 是那句独立成句的话（不含模型自己写的理由）：理由已经在 ``reply`` 里了，
       这一格只带「改成什么算行 + 差在哪一层」，界面上想只挂选项、不挂解释，读 ``options`` 就够。
+
+    ``skip`` 与 ``with_gap`` 是给转写那屏的（气泡里已经念过「这句我按X设的」，那一格只补
+    **其余**几条），``options`` 不受 ``skip`` 影响 —— 按钮带上那一条，客户点它也是一次正常换说法。
     """
-    labels, way = _nearest_way_out(ext, lang)
+    labels, way = _nearest_way_out(ext, lang, with_gap=with_gap, skip=skip)
     if not labels:
         return None
     return {"note": way, "options": labels}
@@ -4258,27 +4434,135 @@ _SUBJECTIVE_RE = re.compile(
     #   交易/过程推断 —— 画面里没有这个事实，只能靠「人站在柜台前」猜 → 不入库，转写成能实现的那条。
     # 「结账」这批属于后一种。只收词组，不收裸「买」：真语料 1461 句里「这个人不像是来买东西的」
     # 那个「买」指的是人不像顾客，不是要判交易（同「偷」撞进「偷懒」那笔旧账）。
-    r"|结账|买单|买东西|付款|收款|找零|支付|扫码|刷卡")
+    r"|结账|买单|买东西|付款|收款|找零|支付|扫码|刷卡"
+    # 12-09 客户照出来的第 2 条：这句里明明是要判意图（踩点）或要判氛围（热闹），
+    # 屏上只念了「这句我按人员出现设的」，没说**为什么这句设不了**。两个词都回扫过：
+    # 真语料 4 处「踩点」、4 处「热闹」，命中的全是这一族，没有同形字。
+    r"|踩点|热闹")
 
-#: 这两类各自「能设上的说法」：给的是**画面里直接看得见**的写法，点下去回传的就是它。
+#: 「要看一段时间的连续动作或停留时长」那一族（12-09 他第 4 条：出路里不该出现「徘徊」）。
+#:
+#: **判据是时长/次数/持续状态有没有被说出口，不是句子里有没有「徘徊」这两个字。**
+#: 宏视 652 行语料里「徘徊」命中 3 处：「徘徊了十分钟」期望拒绝并引导，而
+#: 「深夜有人在门外徘徊」「楼道里徘徊」两行期望的是**正常解析并推送** —— 裸收这个词
+#: 会把后两行拦掉，那是把已定的期望改翻。同理「溜达」（勿扰句，期望正常解析）、
+#: 「尾随」（园区出入口，期望正常解析）都不裸收。
+_CONTINUOUS_RE = re.compile(
+    # 状态动词 + 明说的时长
+    r"(?:停留|待|站|停|徘徊|逗留|转悠|排队|守|蹲|逛|溜达|晃|磨)[^，,。]{0,6}"
+    r"(?:几分钟|十分钟|一刻钟|一刻|半小时|半个多?小时|一小时|两个小时|两小时|三个?小时|"
+    r"几小时|很久|好久|许久|半天|长时间|一段时间)"
+    # 明说的时长 + 没走/不动
+    r"|(?:十分钟|半小时|很久|半天|长时间|一段时间)[^，,。]{0,4}(?:不动|不走|没走|没离开)"
+    # 次数：连续三次、好几趟
+    r"|连续[^，,。]{0,4}(?:次|趟|做|动作|重复)|(?:好几|两|三|四五|多)[^，,。]{0,2}趟"
+    # 「一直…」后面跟的是持续状态或轨迹，不是「一直有人在门口」那种没时长的说法
+    r"|(?:一直|不停地?)[^，,。]{0,8}(?:没走|不走|不动|停着|转来转去|走来走去|来回走|进进出出|跟着)"
+    # 群体关系：离群要判分布，单帧给不出依据（宏视语料 237 条里期望就是拒绝+替代）
+    r"|离群")
+
+#: 出路候选那一族：**写法本身**声称的是持续行为，就不该由我方推荐给客户照着设。
+#: 与上面那把尺子的分工不同 —— 客户自己那么写（「深夜有人徘徊」）走入库 + 精度提示，
+#: 我方给的出路必须一眼是能设的，所以这里按裸词拦，不等他把时长说出来。
+_PROCESS_LABEL_RE = re.compile(
+    r"徘徊|逗留|转悠|溜达|尾随|跟踪|离群|来回走|来回踱|踱步|蹲守|踩点|一直(?:待|停|站|开|亮)")
+
+
+def process_label(text) -> bool:
+    """这个**写法**本身是不是在声称一段持续行为/一个意图 → 不能当我方给的出路。"""
+    return bool(_PROCESS_LABEL_RE.search(str(text or "")))
+
+
+def way_out_candidate(label: str) -> bool:
+    """这条写法能不能当我方给客户的出路：四把尺子一把都不许命中。
+
+    与 :func:`suspicious_labels` 的分工要说清：那边量的是**客户自己写下来的那条**，
+    命中了也只是转写时摘掉它（客户说「深夜有人徘徊」照旧入库，挂精度提示那一行）；
+    这边量的是**我方推荐出去的写法**，推荐了就等于我方声称它一定能设上，
+    所以「徘徊」这种裸词在这里要拦，不等客户把时长说出来。
+    """
+    return not (distance_said(label) or unreadable_change(label)[0]
+                or is_vague_count(label) or process_label(label))
+
+#: 这几类各自「能设上的说法」：给的是**画面里直接看得见**的写法，点下去回传的就是它。
+#: 只有模型那格 ``nearest`` 空着时才用这份兜底 —— 主体（人/车/牲畜）仍归模型判，
+#: 这份固定名单只保证「给出去的每条都真能设」，不保证它就是客户要的那个对象。
 CHANGE_WAY_OUT = ("人员出现", "物品出现")
 SUBJECTIVE_WAY_OUT = ("人员出现", "人员进入")
+CONTINUOUS_WAY_OUT = ("人员出现", "人员进入")
 
 
 def unreadable_change(text: str) -> tuple[str, str]:
     """这句要的判断是不是单帧看不出来 → ``(命中的那段说法, 哪一类)``；没命中回 ``("", "")``。
 
-    类别只有两种：``change``（要靠前后两帧的变化/位移/停转）与
-    ``subjective``（要靠意图、状态或情绪判断：偷懒、摸鱼、困人、没人陪）。
+    类别只有三种：``change``（要靠前后两帧的变化/位移/停转）、
+    ``continuous``（要靠一段时间的连续动作或停留时长：徘徊十分钟、站了很久、连续三次）、
+    ``subjective``（要靠意图、状态或情绪判断：偷懒、摸鱼、困人、没人陪、踩点）。
+
+    判据的写法各不同：变化与意图看**词**（「被移动」「可疑」这两个字本身就是那一层），
+    持续行为看**有没有把时长/次数说出口**（「徘徊了十分钟」拦，「深夜有人徘徊」不拦，
+    后者是宏视语料里期望正常解析的那两行）—— 判据见 :data:`_CONTINUOUS_RE`。
     """
     body = str(text or "")
     m = _CHANGE_RE.search(body)
     if m:
         return m.group(0), "change"
+    m = _CONTINUOUS_RE.search(body)
+    if m:
+        return m.group(0), "continuous"
     m = _SUBJECTIVE_RE.search(body)
     if m:
         return m.group(0), "subjective"
     return "", ""
+
+
+def _quoted_said(text: str, en: bool) -> str:
+    """客户那句原话（超 24 字截断），给句子认自己用的是。"""
+    quoted = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(quoted) > 24:
+        quoted = quoted[:24] + ("…" if not en else "...")
+    return quoted
+
+
+#: 三类各自「能设上的说法」与「为什么这句设不了」那半句。出路给的是**画面里直接看得见**
+#: 的写法，点下去回传的就是它。
+UNREADABLE = {
+    "change": {
+        "zh": "{lead}「{said}」单张画面看不出来：要判断的是变化，得靠前后两帧比。",
+        "en": "\"{said}\" cannot be told from a single frame - it is a change, "
+              "which needs two frames to compare. ",
+        "gap": ("前后两帧之间的变化", "a before/after frame comparison"),
+        "labels": CHANGE_WAY_OUT,
+    },
+    "continuous": {
+        "zh": "{lead}「{said}」要看一段时间的连续画面才判得出，单张画面看不出来。",
+        "en": "\"{said}\" needs a run of frames over time - what you are asking about "
+              "is a stretch of behaviour, which a single frame cannot give. ",
+        "gap": ("一段时间的连续画面", "a run of frames over time"),
+        "labels": CONTINUOUS_WAY_OUT,
+    },
+    "subjective": {
+        "zh": "{lead}「{said}」要判断的是意图或状态，单张画面看不出来。",
+        "en": "\"{said}\" needs an intent/condition judgement, "
+              "which a single frame cannot give. ",
+        "gap": ("意图或状态判断", "intent or condition judgement"),
+        "labels": SUBJECTIVE_WAY_OUT,
+    },
+}
+
+
+def unreadable_head(text: str, lang: str = "", lead: str = "这句") -> str:
+    """那一类「为什么这句设不了」的固定说法；尺子没命中就回空（不编一句解释）。
+
+    ``lead`` 分两处：当场拒那一屏前面没有别的话，用「这句」；转写留痕那一屏紧接着一句
+    「这句我按X设的」，再来一个「这句」就是 12-09 客户照出来的「表达不通顺」。
+    """
+    said, kind = unreadable_change(text)
+    if not kind:
+        return ""
+    en = base_lang(lang_of(lang)) == "en"
+    tpl = UNREADABLE[kind]["en"] if en else UNREADABLE[kind]["zh"]
+    return tpl.format(lead="" if en else lead, said=_quoted_said(text, en))
 
 
 def change_unsupported(text: str, lang: str = "") -> tuple[str, dict]:
@@ -4290,30 +4574,16 @@ def change_unsupported(text: str, lang: str = "") -> tuple[str, dict]:
     「『在偷』这一类看不出来」这种读着像机器在解释自己的正则；与收口那句同一口径。
     出路那几个写法也不在这句里点名，点名交给 ``_nearest_way_out``，两处都写就是自己念自己。
     """
-    said, kind = unreadable_change(text)
+    _said, kind = unreadable_change(text)
     en = base_lang(lang_of(lang)) == "en"
-    quoted = re.sub(r"\s+", " ", str(text or "")).strip()
-    if len(quoted) > 24:
-        quoted = quoted[:24] + ("…" if not en else "...")
-    if kind == "change":
-        labels = list(CHANGE_WAY_OUT)
-        gap = "前后两帧之间的变化" if not en else "a before/after frame comparison"
-        head = (f"这句「{quoted}」单张画面看不出来：要判断的是变化，得靠前后两帧比。"
-                if not en else
-                f"\"{quoted}\" cannot be told from a single frame - it is a change, "
-                f"which needs two frames to compare. ")
-    else:
-        labels = list(SUBJECTIVE_WAY_OUT)
-        gap = "意图或状态判断" if not en else "intent or condition judgement"
-        head = (f"这句「{quoted}」要判断的是意图或状态，单张画面看不出来。"
-                if not en else f"\"{quoted}\" needs an intent/condition judgement, "
-                               f"which a single frame cannot give. ")
-    ext = {"nearest": labels, "gap": gap}
+    spec = UNREADABLE[kind or "subjective"]
+    labels = list(spec["labels"])
+    gap = spec["gap"][1] if en else spec["gap"][0]
+    head = unreadable_head(text, lang)
     # 外语屏上那句出路得用那一门语言的写法（11-26 定的口径：规范值中文、显示名跟着 lang）；
     # 结构化那份 options 照旧回中文规范值 —— 点下去回传的是它，不是给人读的那一版
     shown = [display_of(x, lang) or x for x in labels]
-    if base_lang(lang_of(lang)) != "zh":
-        ext = {"nearest": shown, "gap": gap}
+    ext = {"nearest": shown if base_lang(lang_of(lang)) != "zh" else labels, "gap": gap}
     _labels, way = _nearest_way_out(ext, lang)
     block = alternatives_block({"nearest": labels, "gap": gap}, "cn") or {}
     return head + way, block
@@ -4323,8 +4593,12 @@ def suspicious_labels(draft: dict | None) -> list[str]:
     """草稿里那些「看着像规则、其实单帧判不了」的写法，转写时要摘掉的就是它们。
 
     三把尺子共用：绝对距离（``货架两米内人员出现``）、变化与意图类（``物品被移动``、
-    ``人员结账``）、没给准数的数量（``3-5个人``）。命中哪一把都算可疑 —— 它们共同点是
+    ``人员结账``）、没给准数的数量（``3-5个人``），再加上写法本身就在声称持续行为的那几条
+    （``人员徘徊``、``羊来回走``）。命中哪一把都算可疑 —— 它们共同点是
     **标签起得出来，判的时候没有依据**，留着就会和转写那条并存成两条规则。
+
+    只在**这一句已经被尺子标过**时才用到（判据见 ``steps.understand`` 的 ``flagged``）：
+    客户单说一句「深夜有人徘徊」不在这把尺子里，宏视语料对它的期望是正常解析并推送。
     """
     out: list[str] = []
     for key in ("focus_events", "mute_events"):
@@ -4332,7 +4606,8 @@ def suspicious_labels(draft: dict | None) -> list[str]:
             label = str(item.get("label") if isinstance(item, dict) else item or "").strip()
             if not label or label in out:
                 continue
-            if (distance_said(label) or unreadable_change(label)[0] or is_vague_count(label)):
+            if (distance_said(label) or unreadable_change(label)[0] or is_vague_count(label)
+                    or process_label(label)):
                 out.append(label)
     return out
 
@@ -4351,19 +4626,16 @@ def guided_downgrade(ext: dict, draft: dict, *, drop: list[str] | None = None,
     * 转写来的条目一律记进 ``approximate``，确认屏必须说清「这条不是你原话」。
       **转写是替客户起好草稿，不是替他改完需求**：他不点确认就什么都没存。
     """
-    labels, _way = _nearest_way_out(ext or {}, lang)
-    # 候选自己也得过同一把尺子（12-07 线上复验撞出的）：模型给「物品被动了」的出路时
-    # 回过「货架物品缺失」「货架物品倾倒」——那两条照样要靠前后帧比，存下来就是换个马甲
-    # 继续给一个没依据的命中。被挡光的候选不转写，回那句「做不到」比转写成另一条假的诚实。
-    ok = [x for x in labels
-          if not (distance_said(x) or unreadable_change(x)[0] or is_vague_count(x))]
-    if not ok:
+    labels, _ = _nearest_way_out(ext or {}, lang)
+    # 候选过尺子那一刀现在收在 :func:`_nearest_way_out` 里（第三道闸），这里不再筛第二遍：
+    # 筛在两处就出现过「note 念的那几条与按钮那几条不是同一份」。
+    if not labels:
         return None
-    # 剩下的里优先挑画面直接认得出的那一类（标准事件写法），其次才是第一条
-    visible = set(supported_events())
-    chosen = next((x for x in ok if x in visible), ok[0])
-    # ``_way`` 那句念的必须是真被存下来的那条，否则界面点的是「缺失」、存的是「人员出现」
-    _labels, _way = _nearest_way_out({**ext, "nearest": ok}, lang)
+    # 起草稿用模型排在**第一条**的那条出路，不挑「在标准清单里的那条」：
+    # 12-09 客户第 3 条照出来的就是这个 —— 「牲畜离群」的出路是「牲畜出现」「人员进入」，
+    # 挑标准清单里的那条就把主体从牲畜换成了人，客户对着确认屏一看：我要的羊，你设的是人。
+    # 清单那 8 个是**写法示例**不是取值域（11-24 已定），能不能实现由上面那道闸保证。
+    chosen = labels[0]
     d = dict(draft or {})
     drop_set = {str(x or "").strip() for x in (drop or [])}
     for key in ("focus_events", "mute_events"):
@@ -4382,7 +4654,7 @@ def guided_downgrade(ext: dict, draft: dict, *, drop: list[str] | None = None,
     # 这一屏给过的出路也记一笔：客户下一句点的就是其中一条时，那是**换说法**，
     # 不是再加一条（12-08 客户在 H5 上照出来的：点了「羊倒地出现」，结果
     # 「羊躺卧出现」和「羊倒地出现」两条都在关注里）
-    d["offered"] = list(ok or [])
+    d["offered"] = list(labels or [])
     return d
 
 
@@ -4427,24 +4699,48 @@ def drop_approximate_rules(draft: dict, *, offered: list | None = None,
     return out, gone
 
 
-def way_out(nearest: list | None, gap: str, lang: str = "") -> str:
+def guided_parts(ext: dict, chosen: str, text: str, lang: str = "") -> tuple[str, dict | None]:
+    """转写那一屏的两样东西：气泡那句留痕 + 可点的那份出路。**一处算，两处同源**。
+
+    12-09 客户第 1、2 条落在这里：
+
+    * 尺子命中（意图/变化/持续行为）→ 先念一句「为什么他那句设不了」，出路那句就不再挂
+      「（差在…）」，同一层意思念两遍就是他说的那处不通顺；
+    * 我方已经替他存的那条（``chosen``）从出路那句里摘掉 —— 「这句我按「人员出现」设的。
+      最接近、而且能设上的有这几个：「人员出现」…」这种自我重复；
+    * 按钮那份 ``options`` 仍然带着 ``chosen``：客户点自己那条也是一次正常的换说法。
+    """
+    head = unreadable_head(text, lang, lead="")
+    block = alternatives_block(ext or {}, lang, skip=chosen, with_gap=not head)
+    way = str((block or {}).get("note") or "")
+    return guided_note(chosen, way, lang, reason=head), block
+
+
+def way_out(nearest: list | None, gap: str, lang: str = "", *, skip: str = "",
+            with_gap: bool = True) -> str:
     """「最接近、而且能设上的有这几个：…（差在…）」那一句，唯一一处造。
 
     出口（判不支持）、转写留痕、``alternatives.note`` 三处读的都是这一句 ——
     各拼一遍就会出现「界面拿 note、气泡拿 reply，两句念的是同一件事但字不一样」。
+    ``skip`` / ``with_gap`` 见 :func:`_nearest_way_out`：转写那一屏用它们把已经念过的
+    那一条和已经说清的那一层摘掉。
     """
-    _labels, way = _nearest_way_out({"nearest": nearest or [], "gap": gap or ""}, lang)
+    _labels, way = _nearest_way_out({"nearest": nearest or [], "gap": gap or ""}, lang,
+                                    with_gap=with_gap, skip=skip)
     return way
 
 
-def guided_note(chosen: str, way: str, lang: str = "") -> str:
-    """确认屏那句「这条是按近似设的」：按什么设的、还能改成什么、怎么改回，三件都在。
+def guided_note(chosen: str, way: str, lang: str = "", reason: str = "") -> str:
+    """确认屏那句「这条是按近似设的」：为什么这句设不了、按什么起了草稿、还能改成什么、
+    怎么改回，四件都在（最后一件是 12-09 客户第 2 条补的）。
 
     ``way`` 传的是 :func:`way_out` 那一句**原文**，不是另写一遍的理由 ——
     12-07 测线照出来的：留痕那句自己解释「差在连续行为要跟踪」，而 ``alternatives.note``
     说的是另一串字，界面读哪一处都会跟气泡上那句对不上。
     """
-    return ui_text("guided_note", lang, chosen=chosen, way=(str(way or "").strip()))
+    return re.sub(r" {2,}", " ", ui_text("guided_note", lang, chosen=chosen,
+                                         way=(str(way or "").strip()),
+                                         reason=(str(reason or "").strip()))).strip()
 
 
 def no_event_text(text: str = "") -> str:

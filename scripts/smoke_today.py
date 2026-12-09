@@ -13,6 +13,10 @@ import argparse, json, os, sys, time, urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app"))
 
+# 泰语/阿拉伯语那一屏的原文要能印出来：Windows 控制台默认 GBK，遇到「ย」直接 UnicodeEncodeError 把整轮烟测打断
+for _stream in (sys.stdout, sys.stderr):
+    _stream.reconfigure(encoding="utf-8", errors="replace")
+
 
 def call(base, path, body=None, key=None, method="POST"):
     data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None

@@ -189,11 +189,14 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
     # 「这条不是你原话」，否则客户读到的是「按我说的设好了」，存的却是我方挑的写法。
     guided = str((result.get("understand") or {}).get("guided") or "")
     if guided:
-        near = (result.get("understand") or {}).get("nearest") or []
-        gap = str((result.get("understand") or {}).get("gap") or "")
-        # 出路那一句只有一处造：留痕这句复用它，``alternatives.note`` 也读它
-        parts.append(core.guided_note(guided, core.way_out(near, gap, "cn"), "cn"))
-        parts_disp.append(core.guided_note(guided, core.way_out(near, gap, lang), lang))
+        near = {"nearest": (result.get("understand") or {}).get("nearest") or [],
+                "gap": str((result.get("understand") or {}).get("gap") or "")}
+        # 12-09 客户第 1、2 条：先说为什么他那句设不了，出路那句不再重复已存的那条与
+        # 「（差在…）」。这一句与 ``alternatives.note`` 走同一处算（core.guided_parts），
+        # 各拼一遍就会出现气泡念一套、界面读另一套。
+        for sink, code in ((parts, "cn"), (parts_disp, lang)):
+            sentence, _blk = core.guided_parts(near, guided, text, code)
+            sink.append(sentence)
     frame_said = core.frame_phrase(signals, text)
     # 客户对同一个对象说了"不要监控"，那条已从关注里摘掉 —— 摘了哪几条要当场说出来，
     # 否则客户读到的是"我说的话没生效"（判据见 core.drop_conflicting_focus）
@@ -259,7 +262,7 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         # 12-08 他照出来的：那句「建议当作线索用，配合人工复核再定」是方向话，不是出路。
         # 这一屏下面正亮着可点的替代说法时，必须把动作一并说出来（没按钮就不加，
         # 免得接口二那种只有文字的归因里冒出一句「点下面一条」）。
-        if cav and _guided_alternatives(result, lang):
+        if cav and _guided_alternatives(result, lang, text):
             cav += core.ui_text("caveat_action", "cn")
             cav_disp = (cav_disp + core.ui_text("caveat_action", lang)) if cav_disp else ""
         parts.append(cav)
@@ -294,7 +297,7 @@ def _conditional_options(result: dict, draft: dict | None, lang: str) -> dict | 
                                    "gap": u.get("gap") or ""}, "cn")
 
 
-def _guided_alternatives(result: dict, lang: str) -> dict | None:
+def _guided_alternatives(result: dict, lang: str, text: str = "") -> dict | None:
     """转写那一路的可点出路（12-07）。
 
     转写只替客户起了 ``nearest`` 的第一条，其余几条仍然要能点 —— 11-30 那个接口变更
@@ -308,8 +311,11 @@ def _guided_alternatives(result: dict, lang: str) -> dict | None:
         # 没带结构化的那一份。这里按同一把尺子现算，而不是要每条路都记得带 ——
         # 两处各带过一次就漏过：note 里列出「羊出现」「羊躺卧」「羊倒地」，
         # 屏上却一个都点不到，等于我方念了一遍就替客户定了。
-        alt = core.alternatives_block({"nearest": u.get("nearest") or [],
-                                       "gap": u.get("gap") or ""}, "cn")
+        # 12-09 起走 core.guided_parts 同一处：出路那句要摘掉已存的那条、已说过的层不再挂，
+        # 气泡与 note 两格才是同一份字。
+        _sentence, alt = core.guided_parts({"nearest": u.get("nearest") or [],
+                                           "gap": u.get("gap") or ""},
+                                          str(u.get("guided") or ""), text, "cn")
     if not isinstance(alt, dict) or not alt.get("options"):
         # 12-08 他照出来的缺口：模型把这条判成「能设」又自己标了「这是推断出来的」，
         # 却没按正文第 3b 条给出替代说法（回灌一次也没给）—— 客户看到的就只剩一句
@@ -706,7 +712,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 # 这一屏那一排选项属于当前这个问题，降级写法另走顶层 alternatives
                 # （转写那一路的出路也在这一格，两条路不会同时给：转写成功就不会挂 cond）
                 **({"alternatives": cond} if cond and cond.get("options")
-                   else ({"alternatives": ga} if (ga := _guided_alternatives(result, lang)) else {})),
+                   else ({"alternatives": ga} if (ga := _guided_alternatives(result, lang, req.message)) else {})),
                 **_note(result, lang, dups, draft, req.message),
             }
             # 问话的两版由挂起那一步一起带下来（同一张表算的两版，不是回炉翻的）
@@ -729,7 +735,7 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 "confirm_text": core.confirm_text(cfg, "cn"),
                 "lang": lang or "cn",
                 **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
-                **({"alternatives": ga} if (ga := _guided_alternatives(result, lang)) else {}),
+                **({"alternatives": ga} if (ga := _guided_alternatives(result, lang, req.message)) else {}),
                 **_note(result, lang, dups, cfg, req.message),
             }
             _disps(payload, lang,

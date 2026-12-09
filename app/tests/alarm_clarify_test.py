@@ -470,10 +470,23 @@ class DeadEndSentencesTest(_Clean):
     def test_two_or_three_way_outs_are_all_read_out(self):
         """宏视 11-28 那份测试维度要「2~3 个可行替代方案」：给几条就念几条，不再只念第一个。"""
         got = ac.unsupported_text({"unsupported_reason": "",
-                                   "nearest": ["人员出现", "行人经过", "包裹出现"],
+                                   "nearest": ["人员出现", "车辆出现", "包裹出现"],
                                    "gap": "连续行为要跟踪"})
-        self.assertIn("最接近、而且能设上的有这几个：「人员出现」、「行人经过」、「包裹出现」", got)
+        self.assertIn("最接近、而且能设上的有这几个：「人员出现」、「车辆出现」、「包裹出现」", got)
         self.assertIn("差在连续行为要跟踪这一层", got)
+
+    def test_a_way_out_that_needs_a_run_of_frames_is_not_read_out(self) -> None:
+        """出路自己踩同一把尺子时整条丢掉，不念给客户听（12-09 他第 4 条）。
+
+        以前这道闸只装在转写那一路（``guided_downgrade``），于是「这句不支持」那一屏照样
+        能把「行人经过」「人员徘徊」推荐成能设上的说法 —— 客户照着设，下一轮还是判不出。
+        「经过」要靠前后两帧（12-08 已定），「徘徊」声称的是一段持续行为。
+        """
+        labels, way = ac._nearest_way_out({"nearest": ["行人经过", "人员徘徊", "人员出现"],
+                                           "gap": "连续行为要跟踪"})
+        self.assertEqual(labels, ["人员出现"], f"判不出的出路被念给客户了：{labels}")
+        self.assertIn("最接近、而且能设上的是「人员出现」", way)
+        self.assertNotIn("徘徊", way)
 
     def test_more_than_three_are_cut_and_duplicates_dropped(self):
         """上限之外不堆：一屏四五个候选比照着改一句更费劲；同一个词写两遍也算一条。"""

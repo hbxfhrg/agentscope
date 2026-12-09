@@ -17,6 +17,7 @@
 """
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -174,7 +175,15 @@ class LangRulesTest(unittest.TestCase):
         # 8b3376957ed1/6317 = 12-07：inferred_events 那一句要求同时给 nearest（可点降级）
         # e69e682a993b/6511 = 12-07 晚：Schema 多出 time_ranges 那格（一句里几段要提醒的时间
         #   都能存下，DEV 清单 D 那一族；老字段 time_range 照给第一段，程序两处都读）
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "e69e682a993b")
+        # 028ffc2b6c22/6581 = 12-09 第 9 条 time_alias 补一句「原话里挑不出那七个字就给空串」：
+        #   台上实测「营业时间有人进店提醒我」被归成「开门前」→ 00:00~08:00，与客户要的相反
+        #   （代码同一批加了拿原话核依据那一刀，这一句管外语那一路）
+        # 506516acee8d/7018 = 12-09 晚第 8 条 nearest 重写（客户当天提的三条）：写法留住
+        #   客户说过的对象与地点（「有人在门口踩点」→「门口出现人员」而不是「人员出现」）、
+        #   不许推荐要轨迹/要计时的写法（「人员徘徊」「逗留」「尾随」「离群」）、gap 只写一层
+        # ab312cb8003e/7005 = 同日晚他拍的条数：按宏视 40 条维度的「2~3 个可行替代」，
+        #   不收成 1~2 条（代码上限一直是 3，改的是正文那一句）
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "ab312cb8003e")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")
@@ -807,6 +816,27 @@ class ModelSignalTest(unittest.TestCase):
         tr, word, _note = core.alias_from_model({"time_alias": "打烊"})
         self.assertEqual((tr, word), ({"start": "22:00", "end": "08:00"}, "打烊后"),
                          "钟点从表里出，模型从不被允许自己填时间")
+
+    def test_the_alias_sentence_stays_in_one_language(self) -> None:
+        """套默认值那一句，外语屏上不许夹汉字。
+
+        12-09 台上照出来的：英文屏回 ``as the default for "打烊后"（商铺营业时间因店而异…）``
+        —— 引号里那个词是模型从中文表里归出来的规范说法，客户没见过；括号里那条备注本来
+        是这张表的中文批注。接口二那批归因句刚按 lang 收成单语，同一张表的这一格不能例外。
+        完整性也在这里核：**表里加了带备注的行却忘了另一门语言，就该在这条上红**，
+        而不是等客户看到半句中半句英。
+        """
+        han = re.compile(r"[\u4e00-\u9fff]")
+        for item in core.TIME_ALIASES:
+            if item.get("kind") != "range":
+                continue
+            tr = {"start": item["start"], "end": item["end"]}
+            en = core.alias_note(item["word"], tr, item.get("note", ""), "en")
+            self.assertNotIn(item["word"], en, f"外语屏还在念表里的中文说法：{en}")
+            self.assertEqual(han.findall(en), [], f"外语屏夹了汉字：{en}")
+            if item.get("note"):
+                self.assertTrue(item.get("note_en"),
+                                f"「{item['word']}」有中文备注却没有另一门语言的写法")
 
     def test_a_question_is_a_question_in_any_language(self) -> None:
         self.assertTrue(core.capability_ask(None, "货架下面人能看到吗"))      # 中文尺子（零调用）

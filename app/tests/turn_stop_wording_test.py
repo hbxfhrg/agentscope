@@ -133,7 +133,9 @@ class GuidanceActionTest(unittest.TestCase):
                 "frame_order_note", "ask_count", "ask_count_manual", "ask_stop_generic",
                 "ask_stop_end", "retract_nothing", "lang_note", "ask_confirm",
                 # 12-08 补：疑似类那句提示必须带「点下面一条」这个动作（有按钮时才会拼上）
-                "caveat_action")
+                "caveat_action",
+                # 12-08 补：拦下「快打烊」那一族时，问句本身要给出做得动的下一步
+                "ask_time_hedged")
 
     def test_every_guidance_sentence_offers_a_doable_action(self) -> None:
         missing = []

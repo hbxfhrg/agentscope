@@ -242,19 +242,26 @@ async def understand(ctx: dict) -> StepResult:
             # 转写那一路也要过一遍常规收尾：以前只有正常路径过，于是「只在工作日早上」
             # 这种句子被转写之后就跳过了生效日兜底，days 落成空的（12-07 复跑照出的第 4 条）
             guided = _finalize_draft(guided, text)
+            chosen = (guided.get("approximate") or [""])[0]
+            # 气泡那句与可点那排由同一处算（core.guided_parts）：12-09 客户第 1 条
+            # 「这句我按「人员出现」设的。最接近、而且能设上的有这几个：「人员出现」…」
+            # 那种自我重复，就是两处各拼一遍拼出来的
+            _sentence, block = core.guided_parts(ext, chosen, text, "cn")
+            _sentence_disp, block_disp = (
+                core.guided_parts(ext, chosen, text, lang) if core.wants_display(lang)
+                else ("", None))
             return StepResult.success({"draft": guided,
                                        "summary": ext.get("summary", ""),
                                        "signals": core.signals(ext),
                                        "nearest": ext.get("nearest") or [],
                                        "gap": ext.get("gap") or "",
-                                       "guided": (guided.get("approximate") or [""])[0],
+                                       "guided": chosen,
                                        # 其余几条近似说法照旧带出去（11-30 那个接口变更不缩）：
                                        # 转写只替客户起了一条，别的还在 ``alternatives.options`` 里，
                                        # 客户不认可点另一条，不用重录
-                                       "alternatives": core.alternatives_block(ext, "cn"),
+                                       "alternatives": block,
                                        "alternatives_screen_note": (
-                                           str((core.alternatives_block(ext, lang) or {}).get("note") or "")
-                                           if core.wants_display(lang) else ""),
+                                           str((block_disp or {}).get("note") or "")),
                                        "usage": usage}, valuetype="json")
         if flagged:
             # 尺子命中而模型没给出路：这才回真正的那句「做不到」。句子按哪一把尺子分开说，
@@ -454,9 +461,19 @@ async def clarify_time(ctx: dict) -> StepResult:
     # 反过来，句子里有钟点（8点、19:30）时 alias_tr 一律回 None，那条路仍归模型：
     # 「晚上10点后」不能被"晚上"两个字拽成 18:00~22:00。
     tr, word, inote = core.alias_tr(ctx.get("text") or "")
+    hedged = ""
+    sig = (ctx.get("understand") or {}).get("signals") or {}
     if not tr and not word:
         # 中文尺子没查到代称（外语句子），再吃模型归的那一格；钟点仍从表里出。
-        tr, word, inote = core.alias_from_model((ctx.get("understand") or {}).get("signals"))
+        # 但**先问客户原话一句**：说的是「快打烊」「打烊前」「还没打烊」时，模型会把它
+        # 归成表里的「打烊后」，那个"快/前/没"字在归一结果里已经没了 —— 照套就是替客户
+        # 定义了一个时间段（12-08 他定的口径：这种情况宁可让客户输入时间）。
+        hedged = core.hedged_alias(str(ctx.get("text") or ""),
+                                   str(sig.get("time_alias") or ""))
+        if not hedged:
+            # 带汉字的句子还要拿原话核一道：模型只被允许从七个词根里挑，「营业时间」这种
+            # 没指方向的说法它会挑最近的（实测挑「开门前」→ 半夜那段），核不上就当没给。
+            tr, word, inote = core.alias_from_model(sig, str(ctx.get("text") or ""))
     if tr:
         return StepResult.success(
             {"draft": dict(draft, time_ranges=[tr]), "clarified": True, "alias": word,
@@ -512,9 +529,13 @@ async def clarify_time(ctx: dict) -> StepResult:
         stopped = _stop_asking(ctx, "time")
         if stopped is not None:
             return stopped
-        raise FlowSuspend(core.ui_text("ask_time", "cn"),
+        # 「快打烊」那一路（hedged 非空）问法要换：同一句「是否需要设置特定时间段」在客户
+        # 眼里是我方没听懂，而不是「这个说法我方不替你定」。
+        ask_key = "ask_time_hedged" if hedged else "ask_time"
+        ask_kw = {"said": hedged} if hedged else {}
+        raise FlowSuspend(core.ui_text(ask_key, "cn", **ask_kw),
                           options=["全天（每天24小时）", "晚上10点到早上8点"],
-                          display=core.ui_text("ask_time", lang)
+                          display=core.ui_text(ask_key, lang, **ask_kw)
                           if core.wants_display(lang) else "")
     ctx.pop("__decision__", None)  # 已消费，防同次续跑中 confirm_save 误读为已确认
     usage: dict = {}

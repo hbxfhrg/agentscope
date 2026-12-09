@@ -441,6 +441,53 @@ class IntentContractTest(_AlarmBase):
         # 驳回是人的决定，不是这次调用坏了：CANCELED 让宏视知道「别再重推」
         self.assertEqual(after["code"], ec.CANCELED)
 
+    async def test_almost_closing_is_asked_instead_of_borrowing_closing_default(self) -> None:
+        """「快打烊」不套「打烊后」的默认值：那是两个时间段，宁可让客户输入。
+
+        12-08 他照出来的：调试台输入「快打烊的时候有人来通知我」，回的是
+        「当天 22:00 至次日 08:00」并说「时间按『打烊后』默认取…」—— 表里根本没有
+        「快打烊」，是模型把它归一成「打烊后」，那个"快"字在归一结果里已经没了。
+        替身这里就按模型真实会给的那格喂（``time_alias="打烊后"``）。
+        追问那句还要**念回客户自己的说法**，否则屏上看着像「我方没听懂」。
+        """
+        for i, (msg, said) in enumerate((("快打烊的时候有人来通知我", "快打烊"),
+                                         ("打烊前有人来通知我", "打烊前"),
+                                         ("还没打烊有人来通知我", "还没打烊"))):
+            chat = self.script_chat(_intent_json(time_range=None, time_alias="打烊后"))
+            with self.subTest(text=msg):
+                before = chat.n
+                data = self.data(await self.client.post("/api/ai/intent", json={
+                    "message": msg, "session_id": "sess-almost-%d" % i}))
+                self.assertEqual(data["status"], "clarify",
+                                 f"替客户定义了一个时间段：{data}")
+                self.assertIn(said, "%s%s" % (data.get("reply") or "",
+                                              json.dumps(data.get("clarify") or {},
+                                                         ensure_ascii=False)),
+                              f"追问那句没带回客户自己的说法：{data.get('reply')}")
+                self.assertNotIn("默认取", str(data.get("note") or ""), data.get("note"))
+                self.assertIsNone(tr_of(data.get("config") or {}),
+                                  f"没追问却替客户填了时间段：{data.get('config')}")
+                # 拦住套默认值靠的是读原话，不是再打一次模型去确认「这个代称带没带修饰词」
+                self.assertEqual(chat.n - before, 1, "这一轮只该有意图理解那一次调用")
+
+    async def test_an_alias_the_customer_never_said_does_not_fill_the_window(self) -> None:
+        """「营业时间」不被归成「开门前」：那句里既没有「开门」也没有「前」，套出来是半夜那段。
+
+        台上实测（本机隔离实例，真模型）：这句的 ``signals.time_alias`` 回的是「开门前」，
+        查表 00:00~08:00 —— 客户要的是营业期间盯着，结果配成只在前半夜响，正好相反。
+        提示词只给了七个词根，模型被要求挑最近的，所以这一格不能只靠提示词收：
+        带汉字的句子由代码拿原话核，核不上就当没给，回到时段那一问。
+        """
+        chat = self.script_chat(_intent_json(time_range=None, time_alias="开门前"))
+        before = chat.n
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "营业时间有人进店提醒我", "session_id": "sess-ungrounded"}))
+        self.assertEqual(data["status"], "clarify",
+                         f"替客户套了他没说过的那个时间段：{data.get('config')}")
+        self.assertIsNone(tr_of(data.get("config") or {}), data.get("config"))
+        self.assertNotIn("默认取", str(data.get("note") or ""), data.get("note"))
+        self.assertEqual(chat.n - before, 1, "核依据读的是原话，不该多打一次模型")
+
     async def test_time_alias_uses_the_default_table_instead_of_asking(self) -> None:
         """只说代称时不再多问一轮：按宏视 11-23 那张表套默认值，note 把这一步说出来。
 
@@ -2892,7 +2939,9 @@ class RuleRulerTest(unittest.TestCase):
                            ("深夜", "22:00", "06:00"), ("早上", "06:00", "09:00"),
                            ("大清早", "05:00", "08:00"), ("傍晚", "17:00", "19:00"),
                            ("上班时间", "09:00", "18:00"), ("下班以后", "18:00", "09:00"),
-                           ("打烊后", "22:00", "08:00"), ("开门前", "00:00", "08:00")):
+                           ("打烊后", "22:00", "08:00"), ("开门前", "00:00", "08:00"),
+                           # 「半夜」是 12-09 回扫真句子补的一行（窗照抄夜里/深夜）
+                           ("半夜", "22:00", "06:00")):
             tr, got, _ = core.alias_tr(f"{word}有人进院子就提醒")
             self.assertEqual(got, word)
             self.assertEqual(tr, {"start": s, "end": e}, word)
@@ -4891,7 +4940,7 @@ class AlternativesOutwardTest(_AlarmBase):
     """「做不到」那 1~3 个近似说法现在是**可点的一份**（宏视 11-30 确认的接口变更）。
 
     以前这句只活在 ``reply`` 里：``…可改为有人进入商铺/门店时提醒。最接近、而且能设上的
-    有这几个：「人员出现」「行人经过」（差在连续行为要跟踪这一层）。`` —— APP 要渲染成按钮
+    有这几个：「人员出现」「车辆出现」（差在连续行为要跟踪这一层）。`` —— APP 要渲染成按钮
     就得去切一句中文。现在 ``data.alternatives = {note, options, options_display}``。
 
     盯四件事：**选项与句子里出现的逐字相同**（同一份事实只有一处造，点下去回传的就是它）；
@@ -4902,7 +4951,7 @@ class AlternativesOutwardTest(_AlarmBase):
 
     _WAY = {"supported": False, "understood": True,
             "unsupported_reason": "「徘徊」这类连续行为要跟踪，单帧判不出来。",
-            "nearest": ["人员出现", "行人经过"], "gap": "连续行为要跟踪"}
+            "nearest": ["人员出现", "车辆出现"], "gap": "连续行为要跟踪"}
 
     async def _ask(self, message: str, sid: str, **over) -> dict:
         self.script_chat(_intent_json(**self._WAY))
@@ -4921,7 +4970,7 @@ class AlternativesOutwardTest(_AlarmBase):
         self.assertEqual(body["code"], ec.SUCCESS, body["code"])
         self.assertEqual(body["data"]["status"], "pending_confirm", body["data"])
         alt = body["data"]["alternatives"]
-        self.assertEqual(alt["options"], ["人员出现", "行人经过"])
+        self.assertEqual(alt["options"], ["人员出现", "车辆出现"])
         chosen = ((body["data"].get("config") or {}).get("focus_events") or [None])[0]
         self.assertEqual(chosen, "人员出现", "起草稿用的是第一条出路，且要能在 config 里看到")
         self.assertEqual((body["data"].get("config") or {}).get("approximate"), ["人员出现"],
@@ -4957,7 +5006,7 @@ class AlternativesOutwardTest(_AlarmBase):
         self.assertIsNotNone(row, "配置流程那条任务行没找到，这一条测线等于没跑")
         step = await task_repo.step_full(row.task_id, "understand")
         self.assertEqual(((step or {}).get("data") or {}).get("alternatives", {})
-                         .get("options"), ["人员出现", "行人经过"],
+                         .get("options"), ["人员出现", "车辆出现"],
                          "转写那一步的正文没落库，查询口与回调就读不到这一格")
         self.assertEqual(((step or {}).get("data") or {}).get("guided"), "人员出现",
                          "没记下「这条是转写来的」，事后就分不清是客户说的还是我方挑的")
@@ -4975,11 +5024,13 @@ class AlternativesOutwardTest(_AlarmBase):
             "message": "someone loitering at the door for five minutes",
             "session_id": "sess-alt-en", "lang": "en"}))
         alt = body["data"]["alternatives"]
-        self.assertEqual(alt["options"], ["人员出现", "行人经过"], "选项是取值，不许翻")
-        self.assertIn("closest settings we can actually apply", alt["note_display"])
-        self.assertIn('"人员出现"', alt["note_display"], "这一版英文句里念的还是那两个候选的写法，客户点的就是它")
+        self.assertEqual(alt["options"], ["人员出现", "车辆出现"], "选项是取值，不许翻")
+        # 12-09 第 1 条：转写那一屏已存的那条不再列回出路那句，英文式跟着换成
+        # 「You can also set …」—— 仍是校对过的常量，不为此多打一次模型。
+        self.assertIn("You can also set", alt["note_display"])
+        self.assertIn('"车辆出现"', alt["note_display"], "这一版英文句里念的还是那两个候选的写法，客户点的就是它")
         self.assertNotIn("最接近", alt["note_display"], "这一屏那一版里不该夹中文骨架")
-        self.assertIn("最接近", alt["note"], "主格恒中文底稿")
+        self.assertIn("还能改成", alt["note"], "主格恒中文底稿")
         self.assertEqual(chat.n, 1, "英文这一句不该多打一次本地化调用")
 
 

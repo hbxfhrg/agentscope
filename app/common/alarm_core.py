@@ -104,7 +104,10 @@ UNSUPPORTED_NOTES = [
     "身份归属（是不是快递员、认出是谁、区分熟人与陌生人，要名单）",
     "声音与音频事件（哭声、敲门声、狗叫）",
 ]
-ABSTRACT_MUTE_KEYWORDS = ["起雾", "雾", "反光", "反射", "光线", "风吹", "晃动", "模糊"]
+# 12-10 对着 DEV 那页补：S-079「光影变化不用报」期望判定是**能**（环境类勿扰），
+# 但「光影 / 树影 / 草动」不在词表里，模型又没勾 ``mute_abstract`` 时，这句就被当成"没说清要盯什么"。
+ABSTRACT_MUTE_KEYWORDS = ["起雾", "雾", "反光", "反射", "光线", "光影", "树影", "云影",
+                          "风吹", "草动", "晃动", "模糊", "下雨", "下雪", "扬尘"]
 #: 确认屏两边都只认白名单。以前只有一张驳回黑名单，黑名单之外的**任何**一句都算确认：
 #: 实测「把时间段改成全天」「先不保存」都会存下**旧**草稿并回 ``saved``，改动被静默吞掉。
 #: 比对一律先 strip 再转小写，所以这里只写小写形式（``OK``/``Yes`` 那种大小写两遍是旧写法）。
@@ -278,12 +281,351 @@ def target_base_of(raw_base: Any, label: str) -> tuple[str, str]:
     return "无", "None"
 
 
+#: 「这一类可能看错」那句话挂在哪些写法上（12-09 按 DEV 测试记录「预期结果」列那 60 条收的）。
+#: 键是词根、值是那格文案；**长词根先占位**，所以「吸烟」「油烟」不会退到「烟」那一族。
+#: 表外的类别一个字都不加：没有出处的风险话不能替我方承诺。
+MISREAD_WORDS = {
+    # 英文词根也要有：外语会话落下来的写法就是英文（实测「smoke appearing」），
+    # 只扫中文表 = 外语屏永远挂不上这句（12-09 十句实测第 9 条照出来的）。
+    "misread_smoking": ("吸烟", "抽烟", "烟头", "点烟", "香烟", "电子烟",
+                        "smoking", "smoker", "cigarette"),
+    "misread_fume": ("蒸汽", "水蒸气", "油烟", "雾气", "水汽", "白烟",
+                     "steam", "vapor", "vapour", "mist", "fog"),
+    # 「火苗」那一族历来不在词根里（12-10 客户照出来的：「电动车停放区出现火苗通知我」
+    # 落库写法是「火苗出现」，标签和原话两头都扫不到，那句风险提示整条不出）。
+    # 补的只限**看得见的是火/烟**这一族：易燃/可燃/自燃/燃气/燃烧说的是同一件画面事实。
+    # 焦糊、糊味、漏电、短路不在这儿 —— 那句提示管的是看烟看火，气味与电气前兆画面里没有，
+    # 要挂得先有宏视写的那一版话术，不能我方编。
+    "misread_fire_smoke": ("火焰", "明火", "着火", "起火", "失火", "火源", "烟雾", "冒烟", "浓烟",
+                           "火苗", "火星", "小火", "大火", "易燃", "可燃", "自燃", "燃烧", "烧起来",
+                           "火情", "火灾", "燃气", "烟",
+                           "fire", "flame", "smoke", "burning", "ember", "combustible", "flammable"),
+    "misread_fall": ("跌倒", "摔倒", "倒地", "跌到", "摔到",
+                     "fallen", "fall down", "fell down", "collapse"),
+    "misread_lying": ("躺卧", "躺着", "卧倒", "趴着", "卧姿", "睡姿", "躺",
+                      "lying", "lie down", "lying down"),
+    "misread_plate": ("车牌", "牌照", "号牌", "licence", "license"),
+    "misread_small_object": ("钱箱", "充电枪", "抽屉", "保险柜", "收银机",
+                             "cash register", "register", "drawer", "charging gun",
+                             "safes", "safe box"),
+    "misread_insect": ("飞虫", "蚊虫", "insect", "gnat"),
+    "misread_climb": ("翻墙", "攀爬", "翻越", "爬墙", "爬入", "翻围墙", "爬",
+                      "climb", "clamber"),
+    # 「趴睡」归婴儿那一族（S-019 要的是「睡姿看不准」那句，不是牲畜卧倒那句）
+    "misread_infant": ("婴儿", "宝宝", "捂住", "口鼻", "新生儿", "趴睡",
+                       "baby", "infant", "newborn"),
+    "misread_night": ("夜里", "夜间", "夜晚", "深夜", "手电",
+                      "night", "darkness", "flashlight", "torch"),
+    # 全景/鱼眼那一族：原因不在事件上，在**这一路画面本身**（S-029~037、S-074、A-017 同一条）
+    "misread_pano": ("全景", "鱼眼", "半球", "panorama", "panoramic", "fisheye", "360"),
+}
+
+#: 数量那一族不吃词根：写法里带了个数（「超过 5 个人」）、本来就是"聚集"这一类，
+#: 或就是 DEV 清单那条「没给准数的数量」尺子（:data:`_VAGUE_COUNT_RE`）——
+#: TC-CORP-A-014/015/021、S-101/102 点的都是这一句。
+_MISREAD_COUNT_RE = re.compile(
+    r"(?:\d+|[一二两三四五六七八九十]{1,3}|多少|几|若干|一些|好几个|很多|大量)\s*[人个辆只位头台]"
+    r"|聚集|多人|人群|扎堆|围观|数一?下"
+    r"|how many|crowd|gathering|cluster|(?:\d+|many|several|a few)\s+(?:people|persons|cars|vehicles)")
+_MISREAD_VEHICLE_RE = re.compile(r"[辆只头台]|车|\b(?:cars?|vehicles?|trucks?)\b")
+#: 「晚上」那一族要连着线索才算：客户说的是「晚上照片模糊」，不是「晚上10点提醒我」
+#: （后者挂一句"夜间可能漏报"就是拿默认钟点替客户编画面条件，12-09 那条等价说法让路规则同理）。
+_MISREAD_NIGHT_RE = re.compile(
+    r"(?:晚上|夜里|夜间|夜晚|深夜|半夜)[^，。；]{0,8}(?:模糊|看不清|看不见|漆黑|很黑|光线差)")
+
+
+def misread_keys(labels, text: str = "") -> list[str]:
+    """这批写法（+客户那句原话）落在哪几族「易漏/易错」上 → 那几格的名字；没沾 → 空表。
+
+    **原话要一起扫**：DEV 预期结果列点名的那几族，原因多半不在落库写法上（「孩子一个人在客厅」
+    落成「人员出现」、「全景画面远」落成「人员进入」）—— 只比标签就永远挂不上，
+    与 :func:`caveat_for_draft` 那条「配置侧要比客户原话」同一处道理。
+    占位按**每一段文字各自**记：「吸烟」「油烟」先被长词根占掉，就不会退到「烟」那一族。
+    """
+    keys: list[str] = []
+    pairs = sorted(((root, key) for key, roots in MISREAD_WORDS.items() for root in roots),
+                   key=lambda x: -len(x[0]))
+    for body in [norm_label(str(one or "")) for one in (labels or ())] + [str(text or "")]:
+        if not body:
+            continue
+        taken: list[tuple[int, int]] = []
+        probe = body.lower()
+        for root, key in pairs:
+            pos = probe.find(root.lower())
+            if pos < 0 or any(pos >= s and pos + len(root) <= e for s, e in taken):
+                continue
+            taken.append((pos, pos + len(root.lower())))
+            if key not in keys:
+                keys.append(key)
+        if _MISREAD_COUNT_RE.search(probe) or _VAGUE_COUNT_RE.search(body):
+            key = ("misread_count_vehicle" if _MISREAD_VEHICLE_RE.search(probe)
+                   else "misread_count_people")
+            if key not in keys:
+                keys.append(key)
+        if _MISREAD_NIGHT_RE.search(probe) and "misread_night" not in keys:
+            keys.append("misread_night")
+    return keys
+
+
+def misread_note(labels, text: str = "", lang: str = "", hits=()) -> str:
+    """那句「⚠️ 提示」：本轮扫出来的族 + 这一路会话里记下的族（``hits``）。
+
+    挂点由用户这条链定（12-09）：有异议、下面摆 1~3 条可点写法的那一排，**选项前面**要有这句；
+    无异议直接落库的，挂在确认屏那一句后面（同一份表，同一句话）。
+    ``hits`` 是必需的那一半 —— 第二屏传进来的句子是「全天」这种回答，重新扫原话就扫不到了
+    （12-09 实测：他点完「车辆出现」进时段那一问，那句读车牌的提醒就消失了）。
+    类别由代码查表，不让模型每轮多说一句 —— 模型说出的风险话没有出处，客户会当成承诺。
+    """
+    keys = list(dict.fromkeys(list(misread_keys(labels, text)) + [str(k or "") for k in hits or ()]))
+    keys = [k for k in keys if k in UI_TEXTS]
+    if not keys:
+        return ""
+    # 一句「提醒一句」领起，族与族之间直接接下去（每族各领一次就成了三句一样的开头）
+    # 12-10 跟着宏视那两页的话术改：「不过…」接在前面那句话后面读着是一件事，
+    # 「提醒一句：」是通知口气，普通人读像被系统警告
+    head = "不过要提醒一句：" if base_lang(lang_of(lang)) != "en" else "One thing to keep in mind: "
+    return head + " ".join(ui_text(key, lang) for key in keys)
+
+
+#: 「⚠️ 那句之后能点的一条」：族 → 点下去送回去的那条写法。值必须是**写法本身**，
+#: 这样它走的是与转写出路同一条通道（`offered` 逐字相等才换、不加）。
+RISK_WAY_LABELS = {
+    "misread_fire_smoke": "明火出现",
+    "misread_fume": "明火出现",
+}
+#: 数量那一族的出路**不是换个写法**：阈值挂在写法上，写法本来就在关注里，
+#: 点一次等于没点。所以这一条是一个动作句（下面 :func:`strip_counts` 接住它）。
+RISK_COUNT_OFF = "不数个数，有人出现就提醒"
+
+
+#: 「这不是你要的？要改哪儿」那一排的三个入口（12-10 他定的模型：**每发一句都得出一排选项**，
+#: 不许一会有一会没有）。值既是按钮上的字，也是回传的那句 —— 逐字相等才认（同 ``offered`` 那条规矩）。
+#: 点下去不重跑模型：由 :func:`edit_ask` 换成现成的那一问，文案与候选都从原处出。
+EDIT_ASKS = {
+    # 这里写字面值而不是引 ASK_EVENTS/ASK_REGION：这张表在文件里排在那些常量**之前**，
+    # 模块级字典求值时它们还不存在（NameError 在 import 当场炸，不会等到调用）。
+    # 次序就是屏上的次序，也是**被三条上限挤掉时谁先出局**：12-10 台上实测，出路占掉一格后
+    # 原来排最后的「换个时间段」被截掉，那一屏三个入口只剩两个维度 —— 所以时段与区域排前面，
+    # 「换个事件说法」排最后（它和出路是同一维度，出路在场时少它不丢信息）。
+    "换个时间段": "ask_time",
+    "改检测区域": "ask_region",
+    "换个事件说法": "ask_events",
+}
+
+
+def turn_options(draft: dict | None, text: str = "", ways: dict | None = None) -> list[str]:
+    """这一轮那排可点选项：**每发一句都得有一排**，最多 3 条（12-10 他定的模型）。
+
+    顺序是 出路 → 改哪儿：出路具体到这一条规则（「明火出现」），排在前面；后面按
+    事件说法 → 检测区域 → 时间段补，所以哪怕这一轮没有任何异议，屏上也不会空着。
+    「一会有一会没有」看着头晕是真的 —— 同一屏同一步，客户没法知道这次为什么没得选。
+    """
+    w = ways if ways is not None else risk_ways(draft, text)
+    out = list(dict.fromkeys([*((w or {}).get("values") or []),
+                              *((w or {}).get("actions") or [])]))
+    for entry in EDIT_ASKS:
+        if len(out) >= 3:
+            break
+        out.append(entry)
+    return out[:3]
+
+
+def edit_ask(entry: str, draft: dict, text: str = "", lang: str = "") -> tuple[str, list[str]]:
+    """点了「改哪儿」那排里的一条 → 该问的那一句 + 候选。
+
+    三问全部复用现成的 :func:`ask_question` / :func:`ask_options`：另写一句「您要改什么」
+    就等于同一件事两个出处，早晚跟追问屏那句对不上。区域那一问在**一块都没圈**时换成
+    ``ASK_REGION_WHOLE`` 那一版（没块可摆候选，硬摆清单位置词就成了 21 个按钮）。
+    """
+    kind = EDIT_ASKS.get(str(entry or "").strip())
+    if kind is None:
+        return "", []
+    if kind == "ask_time":
+        return ui_text("ask_time", lang), [TIME_ASK_ALL_DAY]
+    if kind == ASK_REGION and not drawn_region_names(draft):
+        kind = ASK_REGION_WHOLE
+    return ask_question(kind, lang, draft, text), ask_options(kind, draft, text)
+
+
+def drop_risk_replaced(draft: dict | None, keep: str) -> tuple[dict, list[str]]:
+    """点了某族的出路写法 → 把**同族那几条**从规则里摘掉（``keep`` 那条留下）。
+
+    为什么现有的 :func:`drop_approximate_rules` 接不住这一条：它只摘「我方替他起的近似写法」
+    和「他上一轮从出路那排里点过的」两族来路，而 ⚠️ 这一路的原写法（「烟雾出现」）是模型
+    按客户原话正常抽出来的，不在那两族里 —— 12-10 实测：点「明火出现」之后屏上是
+    「烟雾出现」+「明火出现」两条并排，客户看到的还是那条会认错烟的规则在响。
+
+    同族才算换：客户如果另外真有一条不相关的规则（比如「包裹出现」），一个字都不动。
+    摘掉的名单并进 ``replaced``，由确认屏那句「换成这一条」说出来，不再另造一句。
+    """
+    fam = next((k for k, v in RISK_WAY_LABELS.items() if v == keep), "")
+    if not fam:
+        return dict(draft or {}), []
+    d = dict(draft or {})
+    gone: list[str] = []
+    for key in ("focus_events", "mute_events"):
+        rows = []
+        for item in d.get(key) or []:
+            label = str((item or {}).get("label") if isinstance(item, dict) else item or "").strip()
+            if label and label != keep and fam in misread_keys([label], ""):
+                gone.append(label)
+                continue
+            rows.append(item)
+        d[key] = rows
+    if gone:
+        d["replaced"] = list(dict.fromkeys([*(d.get("replaced") or []), *gone]))
+    return d, gone
+
+
+def strip_counts(draft: dict | None) -> tuple[dict, list[str]]:
+    """把这份草稿里**每一条**阈值去掉，回（新草稿, 去掉了哪几条的写法）。
+
+    判据只看这条规则自己带没带 ``count``：客户点「不数个数」要的是不数，不是换事件写法，
+    所以主体、区域、时段、生效日一律不动。没带阈值时回原样 + 空名单，出口那句要说
+    「现在没有按个数算的规则」而不是假装改过了。
+    """
+    d = dict(draft or {})
+    gone: list[str] = []
+    for key in ("focus_events", "mute_events"):
+        keep = []
+        for item in d.get(key) or []:
+            if isinstance(item, dict) and (item.get("count") or {}):
+                gone.append(str(item.get("label") or ""))
+                row = {k: v for k, v in item.items() if k != "count"}
+                # 剩下只有写法一项就退回字符串写法（与 _rules_with_shape 那两种形状同一份）
+                keep.append(row if row.get("regions") else str(row.get("label") or ""))
+            else:
+                keep.append(item)
+        d[key] = keep
+    return d, gone
+
+
+def risk_ways(draft: dict | None, text: str = "") -> dict:
+    """这份配置上的 ⚠️ 族，能给哪几条**点了真会变**的出路（12-10 他勾的前三条）。
+
+    三条判据：
+      * 族命中 —— 本轮原话 + 这一路会话记下的 ``misread_hits``，与 :func:`misread_note`
+        读同一份，不能提示念一套、按钮另一套；
+      * 目标写法**还没在关注里** —— 客户已经说「有明火就提醒」，再挂一条「改成明火出现」
+        是个空按钮（同 [[ui-text-says-only-what-a-click-does]]：不给新信息的按钮=多余点击）；
+      * 数量那一族只在**这条真带了阈值**时才给：句里出现「很多人」而配置里没数，
+        点「不数个数」等于什么都没改。
+    全景/画面远那一族不给写法：屏上那排块名就是动作（``point``），一块都没圈就不指。
+
+    两类出口分开回：``values`` 是写法（进 ``offered``，点下去=换说法），
+    ``actions`` 是动作句（由 :func:`strip_counts` 那一条零调用通道接住，**不进 offered**，
+    否则客户以后正常说一句会被当成"点了某条出路"而错删规则）。
+    """
+    d = draft or {}
+    rules = list(d.get("focus_events") or []) + list(d.get("mute_events") or [])
+    labels = rule_labels(d.get("focus_events")) + rule_labels(d.get("mute_events"))
+    keys = list(dict.fromkeys(list(misread_keys(labels, text))
+                              + [str(k or "") for k in (d.get("misread_hits") or [])]))
+    have = set(labels)
+    counted = any(isinstance(it, dict) and (it.get("count") or {}) for it in rules)
+    values: list[str] = []
+    actions: list[str] = []
+    for key in keys:
+        if key in ("misread_count_people", "misread_count_vehicle"):
+            if counted and RISK_COUNT_OFF not in actions:
+                actions.append(RISK_COUNT_OFF)
+            continue
+        want = RISK_WAY_LABELS.get(key)
+        if want and want not in have and want not in values:
+            values.append(want)
+    return {"values": values, "actions": actions,
+            "point": bool("misread_pano" in keys and (d.get("regions") or []))}
+
+
 def supported_scenes() -> list[str]:
     return _boundary_list("ALARM_SCENES", SUPPORTED_SCENES)
 
 
 def unsupported_notes() -> list[str]:
     return _boundary_list("ALARM_UNSUPPORTED", UNSUPPORTED_NOTES)
+
+
+#: Schema / 契约里的键名：这些出现在写法里就是模型把内部记号当词吐出来了，不是主体。
+_INTERNAL_TOKENS = {
+    "scene", "focus", "mute", "focus_events", "mute_events", "mute_abstract",
+    "time_range", "time_ranges", "region", "regions", "days", "label", "basis",
+    "hit", "count", "nearest", "gap", "base", "bbox", "confidence", "summary",
+    "rationale", "intent_kind", "asks_count", "time_scope", "time_append",
+    "time_alias", "inferred_events", "frame_said", "region_scope", "region_choice",
+    "detected_events", "event_layers", "targets", "has_valuable_target", "rule",
+    "kind", "understood", "supported", "unsupported_reason", "detail",
+}
+
+#: 写法里那截数量（「4个」「超过5」「至少3只」）与那几个不分主体的通用动词。
+_COUNT_HEAD_RE = re.compile(r"^(?:超过|至少|不少于|低于|不到)?\s*"
+                            r"(?:\d+|[〇一二两三四五六七八九十]+)\s*[个只位头台辆群波批]?")
+_GENERIC_VERBS = ("出现", "进入", "离开", "停留", "提醒", "通知", "监控")
+
+
+def subject_of(label: Any) -> str:
+    """一条写法去掉数量与通用动词后剩下的**主体**；空 = 这条写法没有主体。
+
+    「多人出现」→「多」不算主体？算 —— 它至少说的是人那一族；真正没主体的是
+    「4个出现」「3只出现」这种：数量 + 量词 + 动词，谁都不知道盯什么。
+    """
+    text = norm_label(str(label or ""))
+    if not text:
+        return ""
+    text = _COUNT_HEAD_RE.sub("", text)
+    for verb in _GENERIC_VERBS:
+        text = text.replace(verb, "")
+    # 「多人」「大量货物」这种说法里，那个修饰字不是主体的一部分：留着它就补出
+    # 「4个多人出现」这种没人会写的话
+    # 注意没有「多人」：那是修饰字 + 主体，剥掉「多」剩下的「人」正是要补的主体
+    for mod in ("大量", "好几个", "若干", "一些", "成群", "多", "很"):
+        if text.startswith(mod):
+            text = text[len(mod):]
+            break
+    # 主体必须是汉字：实测模型会把 Schema 里的键当词吐出来（「4个scene出现」），
+    # 那种串里剩下的 ASCII 不是主体，放过就是一条永远不会响的规则
+    body = re.sub(r"[^一-龥A-Za-z0-9]", "", text)
+    # 我方内部记号不算主体：实测模型会把 Schema 里的键当词吐出来（「4个scene出现」）。
+    # 只认这一批已知的键名，不拦真的英文写法（外语会话里「forklift」这种是要留下的）
+    return "" if body.lower() in _INTERNAL_TOKENS else body
+
+
+def labels_without_subject(labels) -> list[str]:
+    """这批写法里哪几条没主体（存下去就是一条永远不会响的规则）。"""
+    return [w for w in rule_labels(labels) if w and not subject_of(w)]
+
+
+def reseat_count_subject(draft: dict, old_rules) -> tuple[dict, list[str]]:
+    """把没主体的数量写法补回主体，主体从**这句顶掉的那几条**里取。
+
+    「有很多人的时候通知我」→ 草稿是「多人出现」；客户答「4个」，模型回的是「4个出现」——
+    主体在这一跳里丢了（12-09 实测，同一句两次跑给出「4人出现」和「4个出现」两种）。
+    补出来是「4个人出现」。补不出（旧那几条也没主体）就把这条摘掉并记下来，
+    由那一屏说出来 —— 留着它，宏视那边就是一条永不命中的规则。
+    """
+    out = dict(draft)
+    fixed: list[str] = []
+    subs = [subject_of(w) for w in rule_labels(old_rules)]
+    subs = [s for s in subs if s]
+    for key in ("focus_events", "mute_events"):
+        rows = []
+        for item in draft.get(key) or []:
+            word = norm_label(item.get("label") if isinstance(item, dict) else item)
+            if not word:
+                continue
+            if subject_of(word):
+                rows.append(item)
+                continue
+            subject = subs[0] if subs else ""
+            if not subject:
+                # 补不出主体就原样留着：这一条确实不成一句，但**静默删掉客户刚设的那格**
+                # 比留着更难查（他看到的是"我说了 4 个，怎么整条没了"）
+                rows.append(item)
+                continue
+            head = _COUNT_HEAD_RE.match(word).group(0).strip() if _COUNT_HEAD_RE.match(word) else word
+            rows.append(f"{head}{subject}出现")
+            fixed.append(word)
+        out[key] = rows
+    return out, fixed
 
 
 def clean_events(values) -> tuple[list[str], list[str]]:
@@ -516,8 +858,8 @@ UI_TEXTS = {
     "ask_time": {
         # 12-09 UAT N-010：这句问法读着像系统提示（「可点选下方选项，或直接输入回答」），
         # 客户不知道要答什么。改成先说要答的那件事，再给一句照着说的写法。
-        "zh": "这条规则要限定在几点到几点吗？直接说就行，比如「晚上10点到早上8点」；"
-              "不想限定就说「全天」。",
+        "zh": "这条规则要限定在几点到几点吗？您说一下时间段就行，比如「晚上10点到早上8点」；"
+              "不想限定就说「全天」，那全天都算，可以吗？",
         "en": "Should this rule run only during certain hours? Just say them, e.g. \"22:00 to "
               "08:00\"; say \"all day\" if you do not want a limit.",
     },
@@ -535,7 +877,8 @@ UI_TEXTS = {
     # 于是中文底稿那一格和屏上那句不同源）。12-03 起进表，两版同一处出。
     "time_unrecognized": {
         # 「未能识别…已默认…」是系统日志的口气（12-09 UAT N-006/N-010 那一族）。
-        "zh": "没听出是几点到几点，先按全天设置；要限定时间就直接说几点到几点",
+        "zh": "这句的时间我们没听出是几点到几点，先按全天为您设置了；"
+              "要限定时间的话，直接说几点到几点就行",
         "en": "No time window was recognised, so alerts run all day.",
     },
     # 12-07 宏视 TC-CORP-046：客户在时段那一问里答的是**哪几天**（「全画面周末有人就提醒，
@@ -628,12 +971,12 @@ UI_TEXTS = {
     # （12-03 客户在 H5 上撞的冲突：上面念「检测区域：A、B、C」、下面提示「整张图都算」）
     "area_unbound_suffix": {
         # 12-09 UAT N-014 + 他当场的话：「全图不就是代表整块区域吗，为啥还把里面的区域显示出来？」
-        # 所以这句**不再列圈过的块名**：整屏只说一个事实（这条按整张画面算）+ 一个做得动的动作。
-        # 原来那句写着「只在××那块」，×× 是我方省字，换成「圈的那块」这种照着做就行的说法。
-        "zh": "（这条规则按整张画面都算；要只盯某一处，先在画面上圈一块，"
-              "再说一句「只在圈的那块有人出现才提醒」）",
-        "en": " (this rule covers the whole frame; to watch one spot, draw an area on the "
-              "picture first, then say \"alert me only when someone appears in that area\")",
+        # 所以这句**不再列圈过的块名**，只说一个事实（这条按整张画面算）。
+        # 后半句「先在画面上圈一块，再说一句…」也摘了（12-09 他追的：「选择在哪？」）——
+        # 页面上那一格现在是**能点的区域标签**（整张图 / 各块名多选 / 图中框选），
+        # 再念一遍"怎么操作"就成了指路不给动作。
+        "zh": "（这条规则按整张画面都算）",
+        "en": " (this rule covers the whole frame)",
     },
     "frame_order_note": {
         # 这句是发给最终用户看的（回包 note），所以不说「和你们约定」也不提品牌名：
@@ -669,8 +1012,8 @@ UI_TEXTS = {
     "guided_note": {
         # 12-09 UAT N-007 逐字点名的那一句：「设的」是缩写、「不用重新录」没引号读着像半句、
         # 「就存这一条」不知道存的是什么。照他们给的骨架重写，两版同一处出。
-        "zh": "{reason}这条规则我先按「{chosen}」设置。{way}如果不是你要的，直接说一句要改哪里"
-              "就行，不用重说整句；如果就是你要的，点「确认」保存这条规则。",
+        "zh": "{reason}这条规则我们先按「{chosen}」为您设置了。{way}如果这不是您想要的，"
+              "直接说一句要改哪里就行，不用重新说整句；如果就是您想要的，点「确认」我们就为您保存这条规则。",
         "en": "{reason}I have set this rule as \"{chosen}\" for now. {way} If that is not what "
               "you meant, just say in one sentence what to change - no need to repeat the whole "
               "rule; if it is right, tap Confirm to save this rule.",
@@ -773,11 +1116,120 @@ UI_TEXTS = {
     "ask_downgrade": {
         # 「姿态/位置推断」「单帧会误判」跟推送里那句一起换口径（12-09 UAT）：
         # 同一件事在两个屏上得用同一种说法，客户才知道是同一个原因。
-        "zh": "这句要盯的是按人的姿态和位置看出来的，一张画面可能看错。下面这几个说法是"
-              "能直接认出的，点一个就改成它；不点就照你刚说的存。",
+        "zh": "这句要盯的是按人的姿态和位置看出来的，一张画面可能看错。"
+              "下面这几个说法是画面里能直接认出的，您点一个我们就改成那一条；"
+              "不点的话，就照您刚说的存下来，可以吗？",
         "en": "What this rule watches is inferred from posture or position, so a single frame "
               "can be wrong. The options below are what the frame shows directly - pick one to "
               "switch to it, or keep your own wording.",
+    },
+    # 有异议那一排的「误判提醒」（12-09 他要的：降级选项**前面**要有这句话）。
+    # 措辞**逐字取自《AI值守-测试用例.xlsx · DEV测试记录》「预期结果」列的 ⚠️ 提示那句**
+    # （宏视自己写的口径，1129/1207 那批用例逐条点名的就是这一句），我方不改写成"通用款"。
+    # 表外的类别一个字都不加 —— 没有出处的风险话不能替我方承诺。
+    "misread_fire_smoke": {
+        "zh": "初起小火可能漏看；蒸汽、油烟、雾气可能被认成烟（错看）；"
+              "夜间或强光下可能误报，请留意。",
+        "en": "a fire that has just started may be missed; steam, cooking fumes or "
+              "mist can read as smoke; and night or strong glare can trigger a false alert.",
+    },
+    "misread_smoking": {
+        "zh": "烟头小、动作快，可能漏看；手部动作或反光亮可能认错；"
+              "光线差时可能误报，请留意。",
+        "en": "a cigarette is small and the motion is quick, so it can be missed; a "
+              "hand movement or a glint can be misread; and low light can cause a false alert.",
+    },
+    "misread_fume": {
+        "zh": "油烟、蒸汽和烟雾外观接近，可能认错；夜间或光线差时可能漏看或误报，"
+              "请留意。",
+        "en": "cooking fumes, steam and smoke look alike, so they can be mixed up; "
+              "at night or in low light they can be missed or over-alerted.",
+    },
+    "misread_fall": {
+        "zh": "倒地这个动作的瞬间判断不了，倒地和蹲坐也容易混；画面远或不清楚时"
+              "可能看不准。",
+        "en": "the moment of falling cannot be judged, and a person lying down is "
+              "easily confused with someone crouching; a far or blurry frame can be misread.",
+    },
+    "misread_lying": {
+        "zh": "躺卧和倒地容易混；画面远或不清楚时可能看不准。",
+        "en": "resting lying down and collapsing are easily confused, and a far or "
+              "blurry frame can be misread.",
+    },
+    "misread_count_people": {
+        "zh": "人多、有遮挡时可能数不准。",
+        "en": "with many people or occlusion the count can be off.",
+    },
+    "misread_count_vehicle": {
+        "zh": "车多、有遮挡时会数不准。",
+        "en": "with many vehicles or occlusion the count can be off.",
+    },
+    "misread_plate": {
+        "zh": "车牌字符能认，但受清晰度、角度和夜间影响可能读错。",
+        "en": "plate characters can be read, but clarity, angle and night light can "
+              "make them wrong.",
+    },
+    "misread_small_object": {
+        "zh": "这类目标小、动作快，可能漏看；画面远或不清楚时也可能看不准。",
+        "en": "these targets are small and the action is quick, so they can be "
+              "missed; a far or blurry frame can be misread too.",
+    },
+    "misread_insect": {
+        "zh": "近景飞虫能认出来，糊成黑影时不好分，可能误判。",
+        "en": "an insect close to the lens is recognizable, but a blurred dark speck "
+              "is hard to separate from a real target.",
+    },
+    "misread_climb": {
+        "zh": "画面远或不清楚时可能看不准；翻墙和站在墙边可能混，请留意。",
+        "en": "a far or blurry frame can be misread, and standing by the wall can be "
+              "confused with climbing over it.",
+    },
+    "misread_infant": {
+        "zh": "夜间或画面不清晰时，面部遮挡和睡姿可能看不准，会有误报，请留意。",
+        "en": "at night or in a blurry frame, a covered face or a sleeping posture "
+              "can be misread, which may cause a false alert.",
+    },
+    "misread_night": {
+        "zh": "夜间光线差，可能漏报。",
+        "en": "at night the light is poor, so something can be missed.",
+    },
+    "misread_pano": {
+        "zh": "全景画面远、边缘有拉伸，这一块可能看不准。",
+        "en": "a panoramic view is far away and stretched at the edges, so this area can be "
+              "misread.",
+    },
+    # 那句 ⚠️ 之后的「还能改一下」那一排（12-10 他勾的前三条）。领起那句和指向区域那一排
+    # 那句都是**动作**，不是新的风险话术：风险句在上面那几族里，这里只说点哪里。
+    "risk_way_ask": {
+        "zh": "要更稳一点，可以点下面这一条，我按那一条重设。",
+        "en": "To make this more reliable, tap one of these and I will set it that way.",
+    },
+    # 那一排只有「改哪儿」三条时领起的那句：那时没有"更稳"可选，硬说「点下面这一条重设」
+    # 会让客户以为点「换个时间段」是在修一个已知的问题（12-10 台上照出来的：确认屏
+    # 没有任何异议，屏上却写着「要更稳一点」）
+    "edit_ask_head": {
+        "zh": "这条还要改哪儿吗？点下面一条，那一处重新问一遍；也可以直接说一句要改成什么。",
+        "en": "Anything here you would like to change? Tap one below and I will ask about "
+             "that one; or just say what to change.",
+    },
+    "risk_way_area": {
+        "zh": "要更稳，可以在下面那排块名里只点一块，这条就只在那一块算。",
+        "en": "To make this more reliable, pick just one area below; this rule then only "
+             "counts there.",
+    },
+    # 数量那一族那条出路的按钮字（值就是 :data:`RISK_COUNT_OFF` 那句，动作句本身进报文）
+    "risk_way_count_off": {
+        "zh": "不数个数，有人出现就提醒",
+        "en": "stop counting — alert whenever a person appears",
+    },
+    "risk_count_done": {
+        "zh": "已改成不数个数：画面里有人出现就提醒您。",
+        "en": "Set without counting: you will be alerted whenever a person appears.",
+    },
+    "risk_count_nothing": {
+        "zh": "现在这条没有按个数算的规则，不用改；要加个数请直接说一句，比如「超过 8 个人提醒我」。",
+        "en": "This rule does not count anything, so there is nothing to change. To add a "
+             "threshold, just say it, for example \"alert me when more than 8 people appear\".",
     },
     # 「几个人」「3-5 个人」这种没给准数的数量（12-07 他拍：追问一次 + 候选阈值 + 手工输入）。
     # 那句手工输入的说法必须在问话里出现：只有候选按钮的话，客户心里的数是 8 就没法说，
@@ -786,8 +1238,9 @@ UI_TEXTS = {
         # {what}/{unit} 由 :func:`count_subject` 从客户这句里数的那个对象推（判据在那一格的注释）：
         # 「路上车多的时候通知我」问成「这句的人数还没给准数」，客户读到的是两句不相干的话。
         # 人那一支必须逐字等于改动前那份 —— 钉这条问句的测线与整屏文案基线读的都是它。
-        "zh": "这句的{what}还没给准数。按几{unit}算？可以点下面一个，"
-              "也可以直接回一句，比如「超过 8 {unit}就提醒」。",
+        "zh": "{what}这类画面里能看出个大概，不过这句的{what}还没说准数，数起来就不准了。"
+              "您想按几{unit}算？可以点下面一个，也可以直接回一句，比如「超过 8 {unit}就提醒」，"
+              "我们就按这个数来设置，可以吗？",
         "en": "The count in this rule isn't set yet. How many should trigger it? "
               "Pick one below, or say it in one sentence, e.g. \"alert me when more than 8\".",
     },
@@ -795,8 +1248,9 @@ UI_TEXTS = {
     # 「直接回一句」这条说法两版共用 —— 手工输入那条路不能因为有没有候选而换个词，
     # 否则钉"问句必须给手工输入"的测线只管得住一版。
     "ask_count_manual": {
-        "zh": "这句的{what}还没给准数。按几{unit}算？直接回一句就行，"
-              "比如「超过 5 {unit}就提醒」。",
+        "zh": "{what}这类画面里能看出个大概，不过这句的{what}还没说准数，数起来就不准了。"
+              "您想按几{unit}算？直接回一句就行，比如「超过 5 {unit}就提醒」，"
+              "我们就按这个数来设置，可以吗？",
         "en": "The count in this rule isn't set yet. How many should trigger it? "
               "Just say it in one sentence, e.g. \"alert me when more than 5\".",
     },
@@ -1747,7 +2201,12 @@ _PANEL_INTERNAL_KEYS = ("time_said", "conflict_dropped",
                         # 上一轮给过的出路 + 刚被换掉的那几条：只用来判"这是换说法不是加一条"
                         "offered", "replaced",
                         # 「按整张画面都算」这一格他答过一次就不再问；GO_DRAW 那条另记一格
-                        "region_whole_ok", "region_draw_first")
+                        "region_whole_ok", "region_draw_first",
+                        # 「这条按哪个说法设」那一问答过一次就不再问（12-09 新加的那一问）
+                        "label_ok",
+                        # 这句命中的「易漏/易错」族：答完追问往下走时，落库那一屏还要念这句，
+                        # 而那时传进来的已是「全天」这种回答，重新扫原话就扫不到了（12-09 实测）
+                        "misread_hits")
 #: 进提示词的那一份还要多剥两格：几何坐标模型读不懂，转写留痕不是需求的一部分
 _PROMPT_HIDDEN_KEYS = _PANEL_INTERNAL_KEYS + ("regions", "approximate")
 
@@ -1783,6 +2242,11 @@ def draft_default() -> dict:
             # 这台设备没圈过块时那一问的账：答过一次「整张画面都算」就不再问第二遍；
             # 答「我先去圈一块」则这一轮什么都不存。两格都不进对客 config、不进提示词。
             "region_whole_ok": False, "region_draw_first": False,
+            # 「这条要盯的是不是X」那一问答过一次的账（12-09）：答完就往下走时段那一问，
+            # 不记就会出现「他选了说法、下一屏又问一遍同一个说法」。同样不进对客 config。
+            "label_ok": False,
+            # 这句命中的「易漏/易错」族名单（跟着会话走，落库那一屏念的是它，见 :func:`misread_note`）
+            "misread_hits": [],
             # 「第N格」这一层：image_size/frame_layout 是入参带进来的事实，
             # panel_derived 记着我方算过哪一块（下一句没点格号就撤掉），
             # panel_bound/panel_layout 只用来在确认屏说清这一格是怎么来的。
@@ -2598,6 +3062,40 @@ def with_cross_day(config):
         dict(w, cross_day=str(w["start"]) > str(w["end"])) for w in wins])
 
 
+#: 基础类别 → 那份常见清单里的上位写法（值域与 ``TARGET_BASE`` 同一把尺子，只有这四个有上位词）。
+#: 12-09 定的标准：**识别与配置全程按语义处理客户原话的写法**（狗就是狗、三轮车就是三轮车），
+#: 清单不参与识别、不参与命中判定；只有**最终保存**那一份里附一列映射，
+#: 宏视拿它去对接自己那套事件表 —— 映射是出口，不是取值域。
+_UPPER_BY_BASE = {"人": "人员出现", "车": "车辆出现", "宠": "宠物出现", "包裹": "包裹出现"}
+
+
+def mapped_event_of(label: str) -> tuple[str, str]:
+    """一条写法 → ``(映射后的上位写法, 对外类别码)``；对不上上位词时原样返回、类别照给。"""
+    text = norm_label(str(label or ""))
+    base, code = target_base_of("", text)
+    upper = _UPPER_BY_BASE.get(base)
+    return (upper or text), code
+
+
+def saved_mapping(cfg: dict | None) -> dict:
+    """保存那一份的映射列：``{"focus": [...], "mute": [...]}``，每条只两格。
+
+    「没有就不给」照旧：一条都没映射出来就给空对象，回包键集与今天相同。
+    """
+    out: dict[str, list] = {}
+    for key, side in (("focus_events", "focus"), ("mute_events", "mute")):
+        rows = []
+        for item in rule_items((cfg or {}).get(key)):
+            label = norm_label(item.get("label") if isinstance(item, dict) else item)
+            if not label:
+                continue
+            mapped, code = mapped_event_of(label)
+            rows.append({"label": label, "mapped": mapped, "base": code})
+        if rows:
+            out[side] = rows
+    return out
+
+
 def outward_config(draft: dict | None) -> Any:
     """回给宏视的 config：补 ``cross_day``，并把**没圈**的 ``regions`` 整格摘掉。
 
@@ -2799,7 +3297,17 @@ def _extend_bindings_with_this_sentence(draft: dict, ext: dict, old_labels: dict
             scoped[0]["regions"].append(block)
 
 
-def merge_draft(draft: dict, ext: dict) -> dict:
+def whole_frame_said(text: str) -> bool:
+    """这句是不是明说「整张画面都算 / 不限区域」。只有这句话才允许把已绑的块清掉。
+
+    和 :func:`region_pointing` 用的是同一张词根表；NO_REGION 那句选项里就含「整个画面」，
+    客户照着答也落在这里。
+    """
+    body = str(text or "")
+    return any(w in body for w in _WHOLE_FRAME_WORDS)
+
+
+def merge_draft(draft: dict, ext: dict, text: str = "") -> dict:
     """增量合并：标量以后者为准，事件列表追加新项（文档 3.1）。
 
     事件走 :func:`dedupe_labels`：写法归一、去重、限条数，**但不再比清单** —— 11-23 起
@@ -2812,7 +3320,7 @@ def merge_draft(draft: dict, ext: dict) -> dict:
     # 摘掉的那几条、超出的时间段，全都会静默失效
     for key in ("approximate", "conflict_dropped", "time_overflow", "time_said",
                 "offered", "replaced", "image_size", "frame_layout", "panel_derived",
-                "region_whole_ok"):
+                "region_whole_ok", "label_ok", "misread_hits"):
         if ext.get(key):
             draft[key] = ext[key]
     # 「改成只看店门口」这类收窄由模型说（它读得懂句子里的「只/改成」），代码只认这个值
@@ -2831,7 +3339,10 @@ def merge_draft(draft: dict, ext: dict) -> dict:
                   for key in ("focus_events", "mute_events")}
     for key in ("focus_events", "mute_events"):
         draft[key] = merge_rule_lists(draft.get(key), ext.get(key),
-                                      replace=scope_replace)
+                                      replace=scope_replace,
+                                      keep_counts=bool(ext.get("time_append"))
+                                      or bool(ext.get("count_said")),
+                                      whole_frame=whole_frame_said(text))
     if ext.get("mute_abstract"):
         draft["mute_abstract"] = True
     # 时段这一格从 12-07 起只有一份状态：``time_ranges``（最多 3 段，按客户说的顺序）。
@@ -2842,6 +3353,15 @@ def merge_draft(draft: dict, ext: dict) -> dict:
     if not wins:
         one = norm_window(ext.get("time_range"))
         wins = [one] if one else []
+    # 「周五8到20点**也需监控**」这种跨句追加：这句给的那段是**加在后面的**，不是把上一句那段替掉。
+    # 12-09 实测的缺陷就在这儿 —— 追加那句把「周六周日 07:00~20:00」整段顶没，客户看到的是一条
+    # 只剩周五的规则。追加还是替换由模型判（第 9 条新加的 ``time_append``，「也/还要/另外/再加」
+    # 才是追加），代码只认这个值并做去重与上限；没说追加时行为与今天逐字相同（整份替换）。
+    appended = bool(ext.get("time_append")) and wins
+    if appended:
+        keep = [w for w in windows_of(draft) if w]
+        wins = list(keep) + [w for w in wins if not any(
+            w["start"] == k["start"] and w["end"] == k["end"] for k in keep)]
     if wins:
         draft["time_ranges"] = wins[:TIME_RANGE_MAX]
         draft["time_said"] = True
@@ -2855,7 +3375,15 @@ def merge_draft(draft: dict, ext: dict) -> dict:
     # 判据是「客户上一句说的『周六』不该被下一句『改成晚上8点后』顺手抹掉」——
     # 那句话没提星期，模型也不会回这一格，缺省就当没变化（清空要显式给空列表）。
     if "days" in ext:
-        draft["days"] = norm_days(ext.get("days"))
+        new_days = norm_days(ext.get("days"))
+        if appended:
+            # 生效日跟时段同一拍：「周五…也需监控」是周五**加进**周六周日，不是把她们换掉。
+            # 这句只报了时段没报星期（模型给空列表）时也算追加 —— 实测那条链就是这样：
+            # days 被空列表覆盖，收尾那步再按原话认出「周五」，上一句的周六周日就没了。
+            old_days = norm_days(draft.get("days"))
+            union = [d for d in WEEK_DAYS if d in set(old_days) | set(new_days)]
+            new_days = union or old_days
+        draft["days"] = new_days
     # 几何区域先落：只有**这次明确给了**才覆盖，没给就保留草稿里那份。
     # 判据是「客户圈过的框不能被下一句『改成晚上8点后』顺手抹掉」—— 那句话没提区域，
     # 模型也不会回这一格，缺省就当没变化。（清空要显式给空列表，界面上就是「全不选」。）
@@ -2976,6 +3504,10 @@ def count_default_note(draft: dict, lang: str = "") -> str:
     clash = [l for l in vague_count_labels(draft) if l]
     if not clash:
         return ""
+    # 客户已经把数定下来了（``count`` 那一格有值）就不再念这句"按 N 及以上算"：
+    # 那是给没给准数那条路准备的，阈值已定时它成了自相矛盾的第二份事实（12-10）
+    if rule_thresholds(draft.get("focus_events")) or rule_thresholds(draft.get("mute_events")):
+        return ""
     en = base_lang(lang_of(lang)) == "en"
     crowd = [l for l in clash if count_cats(l) == {"人"}]
     other = [l for l in clash if l not in crowd]
@@ -3019,7 +3551,15 @@ def confirm_text(draft: dict, lang: str = "") -> str:
     colon, sep = (": ", ", ") if en else ("：", "、")
     # rule_labels 在这一格不是可选的：规则可能是对象写法，直接 join 会 TypeError，
     # 整个确认屏就发不出去了。
-    labels = lambda vs: sep.join(display_of(v, lang) for v in rule_labels(vs)) if en         else sep.join(rule_labels(vs))
+    def labels(vs):
+        # 阈值由那一格现算成一句话接在写法后面（「人员出现（超过4个）」）：
+        # 数字不写回写法里，写法就还是那一个主体（12-10 定的这一格）
+        ths = rule_thresholds(vs)
+        got = []
+        for v in rule_labels(vs):
+            tail = count_part(ths.get(v), lang)
+            got.append((display_of(v, lang) if en else v) + tail)
+        return sep.join(got)
     named = labels
     parts = []
     if draft.get("focus_events"):
@@ -3075,6 +3615,11 @@ ASK_REGION_BLOCKS = "ask_region_blocks"
 #: 这台设备**一块都没圈**、而客户这句说的位置落不成范围时的那一问（12-08 他拍的）：
 #: 不替他自动认候选区域，改成问「按整张画面都算可以吗」。
 ASK_REGION_WHOLE = "ask_region_whole"
+#: 我方替客户起的写法（转写/按姿态推断来的那条）先要他点头，再问别的（12-09 他拍的）：
+#: 「有人在门口踩点」以前直接挂上「门口出现人员」就去问几点到几点，对象这一格从没让他确认过
+#: —— 说明只在 note 里念了一句，而他答完时段回来，那条猜测就已经是规则了。
+#: 判据与候选都来自 :func:`guided_downgrade` 落的 ``approximate`` / ``offered`` 两格。
+ASK_LABEL = "ask_label"
 #: 那一问的第二条答案：他要去圈一块。选这条就**这一轮什么都不存**（见 steps.clarify_scope）。
 GO_DRAW = "我先在画面上圈一块"
 #: 点选里的「就这样、不用管」两条：它们是一次合法表态，不是「用户没答」
@@ -3093,9 +3638,41 @@ _QUESTION_HINT = ("能不能", "能否", "可不可以", "可以看到", "看得
                   "认得出", "认不出", "是不是", "有没有", "有多少", "几个", "怎么算",
                   "是什么", "什么意思")
 _QUESTION_TAIL = ("吗", "呢", "？", "?")
+# 12-10：这几族**明显不是在设值守规则**（问天气、要笑话、查别的东西、要统计、改界面显示方式）。
+# 以前中文尺子对它们一个字都不认 → 每一句都要先花一次模型调用才知道"这不是设规则"，
+# 实测那 7 句在机器忙的时候直接等到 120 秒超时回 running（客户看到的是"卡住了"）。
+# 名单保守：只收**不会出现在规则需求里**的说法，「有人进店里怎么样」这种带对象的仍交给模型判。
+_NON_CONFIG_HINT = ("天气", "笑话", "帮我查", "查一下别的", "查个别", "讲故事", "唱个歌",
+                    "统计一下", "汇总一下", "一共报了", "一共来了", "报了几次", "来几次",
+                    "切到四画面", "切到九画面", "切到单画面", "换个显示方式", "显示方式",
+                    "全屏", "退出全屏", "放大一点", "声音开大")
 #: 一句里出现这些词就说明用户是要设规则，不是在问能力（「能看到就提醒我」是祈使句）。
 _ACTION_HINT = ("提醒", "通知", "告警", "报警", "告诉我", "叫我", "推送", "设置", "设个",
                 "盯着", "别吵", "屏蔽", "不用报", "不要报", "不算", "忽略", "别推")
+
+
+def said_nothing(text: str) -> bool:
+    """整句除了标点/空白/数字之外什么都没有（「1234567890」「？？？/。。。」）。
+
+    这种句子没什么可抽取的，当场问一句就行 —— 以前要送进模型，等它回「这不是一个事件」，
+    白花一次调用（DEV N-043/N-045 两行期望的就是这一问）。
+    """
+    # 只认「连一个字母或汉字都没有」的那几种：「4个」是有内容的回答（数量那一问的答案），
+    # 不能当空输入拦掉
+    return bool(str(text or "").strip()) and not re.search(r"[一-龥A-Za-z]", str(text))
+
+
+def non_config_said(text: str) -> str:
+    """这句是不是在说**别的业务或界面操作**（天气、笑话、查别的东西、统计、切画面）。
+
+    命中回那一个词，没命中回空串。它与问能力（「看不看得到」）分两档：
+    那一档答"看得到/看不到"，这一档只能直说"这句不是在这台设备上设规则"。
+    """
+    body = str(text or "")
+    for word in _NON_CONFIG_HINT:
+        if word in body:
+            return word
+    return ""
 
 
 def _zh_capability_clue(text: str) -> bool | None:
@@ -3110,6 +3687,8 @@ def _zh_capability_clue(text: str) -> bool | None:
         return None
     if any(w in s for w in _ACTION_HINT):
         return False
+    if any(w in s for w in _NON_CONFIG_HINT):
+        return True
     if s.endswith(_QUESTION_TAIL) or any(w in s for w in _QUESTION_HINT):
         return True
     return None
@@ -3134,13 +3713,16 @@ def is_capability_question(text: str) -> bool:
 # ``_FRAME_ORDER_RE`` / ``CAVEAT_EVENTS`` 都是**中文关键词**尺子：中文句子量得准，
 # 「no alerts between 9 and 18」「after closing」「how many cars came today」一律量不出来，
 # 于是那些兜底（时段取反、代称默认窗、按可见个数判、格序说明、推断类降预期）在外语屏上
-# 一声不响地不触发。这一层把判据交给模型（提示词第 9 条那六格），**代码只核形状**：
+# 一声不响地不触发。这一层把判据交给模型（提示词第 9 条那七格），**代码只核形状**：
 # 值不在值域里、代称不在表里、推断标签没出现在草稿里 —— 一律当模型没给，回落中文尺子。
 # 回落这一手不是保险丝而是必需：意图正文是编排台上可整份覆盖的，业务把第 9 条删掉时
-# 六格就永远不会出现，那时行为必须退回今天这套，而不是变成「什么都判不出」。
+# 那几格就永远不会出现，那时行为必须退回今天这套，而不是变成「什么都判不出」。
 
 #: 六格的值域与形状（提示词第 9 条那一组）。核形状的函数与测线都从这一处读。
-_SIGNAL_WORDS = {"intent_kind": ("set", "ask", "reset"), "time_scope": ("include", "exclude")}
+# ``other`` 是 12-10 从 ``ask`` 里分出来的一档（UAT 第 23 行②）：问能力（看不看得到）
+# 与问别的业务（天气、这个月报了几次）是两类，答的话不一样 —— 合成一档就只能一句通用话
+_SIGNAL_WORDS = {"intent_kind": ("set", "ask", "other", "reset"),
+                 "time_scope": ("include", "exclude")}
 
 
 def _word_signal(ext: dict | None, key: str) -> str:
@@ -3157,6 +3739,16 @@ def _bool_signal(ext: dict | None, key: str) -> bool | None:
     return raw if isinstance(raw, bool) else None
 
 
+def capability_other(ext: dict | None, text: str = "") -> bool:
+    """这句问的是**别的业务**（不是设值守规则、也不是问我们看不看得到）。
+
+    UAT 第 23 行②要的就是这一刀：两类都归「只回答、不保存」，但屏上那句话不一样 ——
+    问能力要答"看得到/看不到"，问别的业务要直接说"这句不是在这台设备上设规则"。
+    中文尺子只认得出问能力那一路，所以这一档由模型判（第 9 条 ``intent_kind=other"``）。
+    """
+    return _word_signal(ext, "intent_kind") == "other"
+
+
 def capability_ask(ext: dict | None, text: str) -> bool:
     """这句是在问能力、还是在设规则。
 
@@ -3166,7 +3758,7 @@ def capability_ask(ext: dict | None, text: str) -> bool:
     clue = _zh_capability_clue(text)
     if clue is not None:
         return clue
-    return _word_signal(ext, "intent_kind") == "ask"
+    return _word_signal(ext, "intent_kind") in ("ask", "other")
 
 
 #: 「放弃这一次对话」的说法。这一类以前会被送去抽取，回来是「'重新配置'不是具体画面事件」
@@ -3569,7 +4161,7 @@ def apply_retract(draft: dict, slot: str, qualifier: str = "") -> tuple[dict, in
 
 
 def signals(ext: dict | None) -> dict:
-    """把提示词第 9 条那六格洗成程序用的形状，随 ``understand`` 的正文带下去。
+    """把提示词第 9 条那七格洗成程序用的形状，随 ``understand`` 的正文带下去。
 
     后面几步（``clarify_time`` 取反窗、代称默认窗，出口的格序说明与推断类提示）读的是这一份，
     不是模型原样那个 dict —— 值域外的写法在这里就变成「没给」，一处收口，
@@ -3579,6 +4171,7 @@ def signals(ext: dict | None) -> dict:
     inferred = (ext or {}).get("inferred_events")
     return {"intent_kind": _word_signal(ext, "intent_kind"),
             "time_scope": _word_signal(ext, "time_scope"),
+            "time_append": _bool_signal(ext, "time_append"),
             "asks_count": _bool_signal(ext, "asks_count"),
             "frame_said": frame_phrase(ext, ""),
             "time_alias": alias_word(ext),
@@ -3880,6 +4473,22 @@ _WHOLE_FRAME_WORDS = ("整个画面", "整张画面", "全部画面", "整幅画
                       "不限区域", "不分区域", "所有区域", "哪里都行", "都可以", "整场")
 
 
+#: 「这个时间段」「那段时间」「这段时间内」——说了要限时间，却没给钟点。
+#: DEV S-060「这个时间段内不用通知我」期望是**追问钟点**（不是问要盯什么，也不是做不到）。
+_TIME_POINTING_RE = re.compile(
+    r"(?:这|那|同一个|同样)(?:个|段)?(?:时间段|时段|时间|钟点)"
+    r"|(?:这段|那段)(?:日子|期间)|同一时段")
+
+
+def time_pointing(text: str) -> bool:
+    """这句是不是指着一段时间却没说钟点。命中的话，该问的是「几点到几点」。
+
+    只认**指示代词 + 时间**这一形状：「晚上有人提醒我」里已经有钟点，不算；
+    「工作日早上」也没有指示代词，走的是另一条（当场问要盯什么）。
+    """
+    return bool(_TIME_POINTING_RE.search(str(text or "")))
+
+
 def region_pointing(text: str) -> bool:
     """这句是不是在指画面上某一处（「那块空地上」「这个位置」「图上那片」）。
 
@@ -3962,6 +4571,13 @@ def ambiguity_kind(draft: dict, text: str = "") -> str:
     if (not draft.get("focus_events") and not draft.get("mute_events")
             and not draft.get("mute_abstract")):
         return ASK_EVENTS
+    # 我方替他起的写法（转写/按姿态推断）：先让他点一下头，再问区域、数量、时段。
+    # 这一条排在最前是 12-09 他拍的：「有人在门口踩点」以前直接挂上「门口出现人员」就去问
+    # 几点到几点，对象那一格只在 note 里念了一句 —— 他答完时段回来，那条猜测已经是规则了。
+    # 判据挂 ``approximate``（:func:`guided_downgrade` 落的，只装「这条不是原话」那几条），
+    # 客户自己说出来的写法永远不进这一格，所以不会凭空多问一句。
+    if draft.get("approximate") and not draft.get("label_ok"):
+        return ASK_LABEL
     # 场景不再追问（11-26 他拍的）：宏视那份 237 条语料里提到「场景」的只有 3 条，
     # 而那 3 条要的都是「直接设 + 回显确认」，没有一条要求先问清场景。
     # 场景这一格仍由模型按画面填、仍在契约里、推荐表照旧跟着它走 —— 只是不再当必要提示。
@@ -4027,10 +4643,19 @@ def ask_question(kind: str, lang: str = "", draft: dict | None = None,
     names = {"events": supported_events(),
              "scenes": supported_scenes(),
              "places": place_words()}
+    label_tail = ""
     if kind == ASK_COUNT:
         what, unit = count_subject(text, draft)
         return ui_text("ask_count" if count_options(text, draft) else "ask_count_manual",
                        lang, what=what, unit=unit)
+    if kind == ASK_LABEL:
+        # 问话里念的那条写法必须就是下面那排按钮里的那几条：两份名单并排客户对不上号
+        # （11-26 区域那一问照出来的同一条毛病）。
+        names["label"] = [str(x or "").strip() for x in (draft or {}).get("approximate") or [] if str(x or "").strip()]
+        # 选项**前面**那句误判提醒（12-09 他这条链）：只落在 DEV 预期结果列点过名的那些族上，
+        # 其余写法一个字节都不变 —— 钉问句正文的基线测线读的就是这个「不变」。
+        label_tail = misread_note(names["label"], text, lang,
+                                  (draft or {}).get("misread_hits"))
     if kind == ASK_REGION_MULTI and draft is not None:
         # 「是哪一块」那一问里，{places} 必须是**撞上的那几块**：客户刚说过这个说法，
         # 再把整个清单重念一遍等于没听他说话（候选项那边已经是这个口径，问话不能是另一份）
@@ -4050,11 +4675,14 @@ def ask_question(kind: str, lang: str = "", draft: dict | None = None,
             kind = ASK_REGION_BLOCKS
             names["places"] = boxes
     values = _ask_values(lang, names)
+    # 拼法与 :func:`api.intent._note` 里那几段同一口径：句子之间一个空格
+    # （英文那句不带这个空格就成了 "words.One more thing"）。
+    tail = f" {label_tail}" if label_tail else ""
     if base_lang(lang_of(lang)) == "en":
         en = ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, f"{kind}.en", **values)
         if en.strip():
-            return en
-    return ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, kind, **values)
+            return en + tail
+    return ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, kind, **values) + tail
 
 
 def _recommend_option(scene: str) -> str:
@@ -4084,6 +4712,10 @@ def ask_options(kind: str, draft: dict, text: str = "") -> list[str]:
         return [NO_REGION, GO_DRAW]
     if kind == ASK_COUNT:
         return count_options(text, draft)
+    if kind == ASK_LABEL:
+        # 候选就是上一轮那排出路（第一条是我方替他起的那条）：问话念的、note 说的、按钮摆的
+        # 必须是同一份，客户点哪一条这句规则就按哪一条设。
+        return [str(x or "").strip() for x in (draft.get("offered") or []) if str(x or "").strip()]
     if kind == ASK_REGION_MULTI:
         # 撞了几块就把那几块摆出来，别把整个清单再念一遍 —— 客户刚才说的就是这些里的某一块
         hit: list[str] = []
@@ -4128,6 +4760,17 @@ def apply_choice(kind: str, answer: str, draft: dict) -> dict | None:
         # 点的是「至少 5 个」这种整句，落的是阈值而不是清单里的词：猜错一次就是
         # 客户配了「超过 3 个」却按 5 判，屏上还看不出异样。回 None 让它走模型那一路。
         return None
+    if kind == ASK_LABEL:
+        offered = [str(x or "").strip() for x in (draft.get("offered") or []) if str(x or "").strip()]
+        if not answer or answer not in offered:
+            return None      # 他打的是另一句话，不是这排里的写法 → 交模型重抽
+        # 换说法那一步在 ``steps._swap_if_choice`` 已经做过了（这句 ∈ 上一轮 offered）：
+        # 这里只补两件事 —— 把点中的那条放回关注（转写那条一直落在关注这一侧，
+        # 见 :func:`guided_downgrade`），以及记下「这一问他答过了」，下一屏问时段而不是再问一遍说法。
+        if answer not in have_focus and answer not in have_mute:
+            d["focus_events"].append(answer)
+        d["label_ok"] = True
+        return d
     if kind == ASK_REGION:
         if answer == NO_REGION:
             d["region"] = None
@@ -4454,6 +5097,14 @@ STOP_PARTS: dict[str, dict[str, tuple[str, str]]] = {
         "en": (" - what is still missing is which of those areas you mean",
                " The areas are labelled on the frame; just pick one."),
     },
+    ASK_LABEL: {
+        # 问到上限还确认不下时，收口句得说回同一件事：缺的是「这条按哪个说法设」，
+        # 不是又一句「说具体一点」（判据见上面那格注释）
+        "zh": ("，还差的是「这条按哪个说法设」",
+               "上一轮给的那几个说法点一个就行，或直接说一句你要盯什么。"),
+        "en": (" - what is still missing is which wording to set this rule as",
+               " Pick one of the wordings offered last round, or say what to watch."),
+    },
     "time": {
         "zh": ("，还差的是「哪一段时间」",
                "说个钟点就行，比如「晚上10点到早上8点」；不想限定就回「全天」。"),
@@ -4500,15 +5151,30 @@ def stop_text(text: str, turn: int, kind: str = "", lang: str = "",
 #: 为什么拦在抽取之前（与绝对距离同一刀）：抽取会把「货架物品被移动」起成一个标签存进配置，
 #: 标签一旦成形，后面每一刀都照它走，识别侧每次都给一个没依据的命中 —— 客户看到的是
 #: 「配好了并且会报」，那比当场说不行糟得多。
+# 环境现象的「X变化」不是这一刀要量的东西（12-10，DEV S-079「光影变化不用报」期望判定是**能**）：
+# 说的是画面环境在变，不是"某个目标被挪动"，量它反而把一句正常的勿扰拦在门外。
+# 所以量变化类之前先把这一串剥掉；「物品位置变化了」「有变动」这类说的是目标，剥不到，照旧拦。
+_ENV_CHANGE_RE = re.compile(r"(?:光影|光线|灯光|天气|气温|树影|云影|水面|背景)变化")
+
+
 _CHANGE_RE = re.compile(
-    r"被动了|被(?:移动|搬走|拿走|打开|翻|碰|拿|剐蹭|刮蹭|砸)|拿走了?|不见了|消失|缺失|丢失|不见"
+    # 「被打开」12-10 摘掉：下面那条注释早就写明「打开/开启」刻意不收（后备箱开着 = 状态，
+    # 单帧看得见），可「被」这一族里还留着它 —— 同一把尺子自相矛盾，DEV S-087
+    # 「门被打开就通知我」期望判定是**能**，撞的就是这一格
+    r"被动了|被(?:移动|搬走|拿走|翻|碰|拿|剐蹭|刮蹭|砸)|拿走了?|不见了|消失|缺失|丢失|不见"
     r"|有变动|变动了?|位移|位置变化|变化了?"
     r"|移动了?|动了|动了一下|(?:躺着|趴着|躺卧|卧着|倒下|躺下|倒了)[^，,]{0,3}不动"
-    r"|一直?在动|动着|停转|停止运转|停了"
+    r"|一直?在动|动着|停转|停止运转|停了|停止|停掉"
     # 12-08 审计补的两族（判据还是"要不要靠前后两帧"，不是动词表）：
     # 库里 14 天真落库过 95 条这类标签、盖住 771 轮，其中只有 25 条被上面那些带「被」字
     # 的写法管到 —— 同一个意思，写「物品被拿走」拦、写「拿走包裹」原样存，这就是偏。
-    r"|(?:经|走|跑|路|穿)过|通过"
+    # 12-08 补这一族时把「经过 / 通过 / 路过」一起收了，12-10 对着 DEV 那页复查发现收过头：
+    # TC-CORP-S-040「有车辆经过/有车通行通知我」、S-041「路过的人/行人/有人通过都提醒我」、
+    # S-059「白天路过的车和人都别推」三行期望判定都是**能** —— 清单里「人员进入 / 车辆离开」
+    # 同族，画面里有没有这个主体就是依据，不需要前后两帧。
+    # 所以只收**主动把东西挪走**那一族（放/拿/取/扔/丢/搬 + 走/下/上），
+    # 「走过 / 跑过 / 穿过」留着（那两个说法本身就在问"有没有人经过这里"，仍是要轨迹）。
+    r"|(?:走|跑|穿)过"
     r"|放下|放好|放上|放置|拿起|取走|扔下|丢下|摆上|搬下")
 # 补这两族时**刻意没有收**的几种写法，都记在这里，免得下次又当遗漏补进去：
 # - 「走进 / 走出」：等于清单里的标准事件「人员进入 / 人员离开」，单帧判得了（12-07 定过）；
@@ -4524,6 +5190,8 @@ _CHANGE_RE = re.compile(
 # 放在变化那一组还会撞进「偷懒」这种词里（12-07 实测撞上过）。
 _SUBJECTIVE_RE = re.compile(
     r"偷懒|摸鱼|困人|被困|吵架|打架|聊天|讨论|可疑|鬼鬼祟祟|形迹|故意|意图"
+    # 「异常」单独说的时候没有画面标准（N-003 原话），跟着具体对象的（「水面漂浮物」）不受影响
+    r"|异常"
     r"|没人陪|孤独|喝醉|受伤|生病|死亡|情绪|偷摘|偷拿|偷走|偷东西|偷窃|在偷|被偷|小偷|贼"
     # 12-08 他定的那条原则：**能落库的必须是能实现的**，推断出来的结果不能当规则存下去
     # （「你也没能落的结果落下去，肯定会被怀疑」）。据此「推断」分两种，只有后一种拦：
@@ -4600,7 +5268,8 @@ def unreadable_change(text: str) -> tuple[str, str]:
     后者是宏视语料里期望正常解析的那两行）—— 判据见 :data:`_CONTINUOUS_RE`。
     """
     body = str(text or "")
-    m = _CHANGE_RE.search(body)
+    # 变化那一刀量之前先剥掉环境现象的「光影变化」这一类（理由见 :data:`_ENV_CHANGE_RE`）
+    m = _CHANGE_RE.search(_ENV_CHANGE_RE.sub("", body))
     if m:
         return m.group(0), "change"
     m = _CONTINUOUS_RE.search(body)
@@ -4775,6 +5444,10 @@ def drop_approximate_rules(draft: dict, *, offered: list | None = None,
     gone = [str(x or "").strip() for x in ((draft or {}).get("approximate") or []) if str(x or "").strip()]
     pool = {str(x or "").strip() for x in (offered or []) if str(x or "").strip()}
     pool.discard(str(keep or "").strip())
+    # 「keep 那条不摘」对两族都成立。以前只从 pool 里摘过：客户点的正是我方替他起的那条
+    # （12-09 新加的「这条按哪个说法设」那一问，第一条按钮就是它），这一摘把那条规则整条删了，
+    # 屏上看着像确认，落到规则里少一条。
+    gone = [x for x in gone if x != str(keep or "").strip()]
     if pool:
         for key in ("focus_events", "mute_events"):
             for item in (draft or {}).get(key) or []:
@@ -4852,9 +5525,11 @@ def no_event_text(text: str = "") -> str:
     """
     said = re.sub(r"\s+", " ", str(text or "")).strip()
     head = f"这句「{said[:24]}」还没落到一个可监控的事件上。" if said else ""
-    return (head + "未识别到需要关注或勿扰的事件。常见的这些可以直接挑："
-            + "、".join(supported_events())
-            + "；说别的也行，只要画面里认得出来（如「火焰出现」「电动车进电梯」）。")
+    # 12-09 他把这条也点了：这一屏不许再念那份常见清单（「常见的是这些：人员进入、人员离开…」）——
+    # 开屏不摆预设清单是 12-09 定下的口径，兜底那句是同一个毛病的另一个出口。
+    # 出路改成**动作**：直接说要盯什么，认得出的写法都能设（清单只是显示映射，不是取值域）。
+    return (head + "麻烦说一下要盯什么就行，画面里认得出的对象都能设，"
+                   "比如「有人进店里」「门口有包裹放下」，我们照着给您设置。")
 
 
 def _events_only_lang_line(lang: str | None) -> str:
@@ -5018,6 +5693,8 @@ def _clean_count(raw: Any) -> dict | None:
         return None
     base = str(raw.get("base") or "").strip()
     if base not in TARGET_BASE:
+        # 类别落在八个之外就当这条没给阈值（宁可不压，也不替客户猜类别）：
+        # 退成「无」会让 _count_check 拿 base=无 去数目标 → 数到 0 → 客户配的规则当场不命中
         return None
     try:
         need = int(raw.get("need"))
@@ -6330,6 +7007,60 @@ def drop_shadowed_vague(draft: dict | None, fresh: Any = None) -> dict:
     return d
 
 
+_BARE_COUNT_RE = re.compile(r"^\s*(?:超过|多于|至少|不少于|不到|低于)?\s*"
+                           r"(?:\d+|[〇一二两三四五六七八九十]+)\s*[个只辆位人台头]?\s*$")
+
+
+def is_bare_count_answer(text: str) -> bool:
+    """这句是不是**光一个数**（「3个」「超过5」「至少 8 辆」）—— 那就是在回答数量那一问。
+
+    为什么不能只看 ``kind``：续跑那一轮 ``kind`` 是拿当前草稿重算的，模型把「多人出现」
+    换成「人员出现」之后草稿已经不模糊，那一问的编号就没了，数量这一格再也落不下去
+    （12-10 实测：界面上答「3个」之后 ``count`` 整格消失）。
+    """
+    return bool(_BARE_COUNT_RE.match(str(text or "")))
+
+
+def apply_count_answer(draft: dict, answer: str, old_rules=None) -> dict:
+    """把「数量那一问的回答」落成 ``count`` 那一格，**写法不动**。
+
+    12-10 定的这一格：数字不再长在写法里。以前客户答「4个」，模型回的是
+    ``4人出现`` / ``4个出现`` / ``4个scene出现`` 这一类 —— 同一条规则每答一次就换一个名字，
+    宏视那边历史命中与阈值全断，而且没主体的那种存下去就是一条永远不响的规则。
+    这里程序自己取数：``超过/多于`` 是「超过」，``至少/不少于/以上`` 是「至少」，
+    裸数字按「至少」（客户说「4个」的意思就是够 4 个就算）；
+    ``base`` 由那条写法的主体推，与代码数个数那把尺子同一个来源。
+    """
+    text = _to_ascii_digits(str(answer or ""))
+    m = re.search(r"(\d+)\s*[人个辆只位头台]?", text)
+    if not m:
+        return draft
+    need = int(m.group(1))
+    if need <= 0 or need > 999:
+        return draft
+    low = text
+    mode = "超过" if re.search(r"超过|多于|不到|低于|大于", low) else "至少"
+    out = dict(draft)
+    for key in ("focus_events", "mute_events"):
+        rows = []
+        for item in draft.get(key) or []:
+            word = norm_label(item.get("label") if isinstance(item, dict) else item)
+            if not word:
+                continue
+            subject = subject_of(word)
+            if not subject:
+                # 写法本身没主体（「4个出现」这种）：主体从被这句顶掉的那几条里带回来
+                borrow = [subject_of(w) for w in rule_labels(old_rules)]
+                subject = next((x for x in borrow if x), "")
+                if not subject:
+                    rows.append(item)
+                    continue
+            rows.append({"label": word, "count": {"mode": mode, "need": need,
+                                                 "base": target_base_of("", subject)[0]}})
+        out[key] = rows
+    return out
+
+
 def count_options(text: str = "", draft: dict | None = None) -> list[str]:
     """数量那一问的候选：先从客户这句里推，推不出就不摆按钮。
 
@@ -6376,7 +7107,10 @@ def _count_check(ans: dict, targets: list) -> tuple[str, tuple[int, int, str] | 
     「这条规则说的是哪一类、要几个」是模型给的（``rule_hits[].count``），
     代码只按它已经逐目标标好的 ``base`` 数个数、比大小。
     """
-    want = ans.get("count") if isinstance(ans.get("count"), dict) else None
+    # 配置里那条规则自己带了阈值时，**以配置为准**（12-10 定的 ``count`` 那一格）：
+    # 数字不再长在写法里，程序手里就有了一个不用解析汉字、也不用问模型的依据。
+    # 模型那份退回成"配置没给时才用"。
+    want = ans.get("count_from_config") if isinstance(ans.get("count_from_config"), dict)         else (ans.get("count") if isinstance(ans.get("count"), dict) else None)
     if want is None:
         return ("unverified", None) if _COUNT_HINT_RE.search(str(ans.get("rule") or "")) \
             else ("ok", None)
@@ -6405,6 +7139,7 @@ def _count_check(ans: dict, targets: list) -> tuple[str, tuple[int, int, str] | 
 
 def _hit_rules(cfg_words: list[str], detected: list[str],
                answered: dict[str, dict], targets: list | None = None,
+               thresholds: dict[str, dict] | None = None,
                ) -> tuple[list[str], dict[str, str], dict[str, tuple[int, int, str]], list[str]]:
     """一条规则一条结论：模型答过的按模型，没答过的退回字符串比对。
 
@@ -6421,7 +7156,11 @@ def _hit_rules(cfg_words: list[str], detected: list[str],
         got = answered.get(word)
         if got is not None:
             if got["hit"]:
-                state, miss = _count_check(got, targets or [])
+                # 配置那条自己带了阈值时以配置为准（12-10 定的 ``count`` 那一格）：
+                # 程序手里有了一个不用解析写法文本、也不用问模型的依据，模型那份退成兜底
+                mine = (thresholds or {}).get(word)
+                probe = dict(got, count=mine) if mine else got
+                state, miss = _count_check(probe, targets or [])
                 if state == "short":
                     short[word] = miss                     # type: ignore[assignment]
                     continue
@@ -6480,7 +7219,32 @@ def _retarget_block_bindings(draft: dict, collide: list[str], to: str | None) ->
     return draft
 
 
-def merge_rule_lists(old: Any, new: Any, *, replace: bool = False) -> list:
+def merge_interface(draft: dict, iface: dict) -> dict:
+    """把界面上眼前那份的规则绑定并进草稿（只在续跑那一轮用，见 ``flows.alarm_config.steps``）。
+
+    只并 ``focus_events`` / ``mute_events`` 两格的**块绑定**：客户在确认屏点了哪几块，
+    那是他刚做的决定，不能被缓存里那份没块的旧草稿顶掉。写法本身仍以草稿为准 ——
+    界面那份是同一份写法（页面就是从回包同步过去的），并过来不会改名。
+    """
+    out = dict(draft)
+    for key in ("focus_events", "mute_events"):
+        base_items = rule_items(out.get(key) or [])
+        over = {norm_label(i.get("label") if isinstance(i, dict) else i):
+                [str(r or "").strip() for r in ((i.get("regions") if isinstance(i, dict) else []) or [])
+                 if str(r or "").strip()]
+                for i in rule_items(iface.get(key) or [])}
+        merged = []
+        for item in base_items:
+            word = norm_label(item.get("label") if isinstance(item, dict) else item)
+            regs = over.get(word)
+            merged.append({"label": word, "regions": regs} if regs else item)
+        if merged:
+            out[key] = merged
+    return out
+
+
+def merge_rule_lists(old: Any, new: Any, *, replace: bool = False,
+                     keep_counts: bool = False, whole_frame: bool = False) -> list:
     """两句的规则表并到一起：默认把生效范围**取并集**，收窄时以这一句为准。
 
     为什么默认是并集：客户连着说「停车区有车通知我」「电动停放区有车也要通知我」，第二句是
@@ -6520,17 +7284,52 @@ def merge_rule_lists(old: Any, new: Any, *, replace: bool = False) -> list:
     for word, regs in new_pairs:
         if word not in merged:
             order.append(word)
-        if replace or word not in dict(old_pairs):
+        old_regs = dict(old_pairs).get(word)
+        # 「以这句为准」只有在**这句真的说了区域**时才成立：客户点完两块、回头说一句「确认保存」，
+        # 模型把这条写法原样重述一遍（不带块），replace 就把刚点好的两块顶成"不限定"——
+        # 那是丢配置，不是改配置（12-09 实测：界面上两块亮着，点确认之后回包 regions 空了）。
+        # 真要不限定走另外两条：区域那一问里答「不区分区域」，或界面「全不选」把 current 改干净；
+        # 那两条都不靠这一句重述。
+        if old_regs is None:
             merged[word] = list(regs)
+        elif regs:
+            if replace:
+                merged[word] = list(regs)
+            else:
+                for r in regs:
+                    if r not in merged[word]:
+                        merged[word].append(r)
+        elif replace and whole_frame:
+            merged[word] = []          # 这句明说「整张画面都算」：旧块清掉，两份事实不能并存
         else:
-            keep = merged[word]
-            for r in regs:
-                if r not in keep:
-                    keep.append(r)
+            pass                       # 这句没给块、也没说整张图：旧块原样留着
     items = []
+    thresholds = rule_thresholds(old)
+    if keep_counts and thresholds:
+        # 阈值跟着**这条规则**走，不跟着写法字符串走：客户答一个「4个」，模型可能把写法
+        # 重述成另一个词（实测四种写法），那种改名不该把阈值弄没（12-10 定的这一格）。
+        # 上一版是"旧新各一条就搬过去"，12-10 早上被实测打回来：客户点了一句「电动车停放区」，
+        # 写法从「人员出现」换成「电动车出现」，阈值跟着搬过去、base 却还写着「人」，
+        # 数不出个数 → 整格被丢，复述里那句「（至少3人）」没了。
+        # 所以改名时 base 要按**新写法的主体**重推；推不出这一类（如电动车不是基础类别）
+        # 就原样留着并说一句「这条写了数量，这次没数出有几个」，不静默删客户定的数。
+        for word in order:
+            if word in thresholds or len(order) != 1 or len(thresholds) != 1:
+                continue
+            carried = dict(next(iter(thresholds.values())))
+            subject = subject_of(word)
+            if subject:
+                base, _code = target_base_of("", subject)
+                if base != "无":
+                    carried["base"] = base
+            thresholds = {word: carried}
     for word in order[:EVENT_MAX_COUNT]:
-        regs = merged.get(word) or []
-        items.append({"label": word, "regions": regs} if regs else word)
+        row: dict = {"label": word}
+        if merged.get(word):
+            row["regions"] = merged[word]
+        if thresholds.get(word):
+            row["count"] = thresholds[word]
+        items.append(row if len(row) > 1 else word)
     return items
 
 
@@ -6552,9 +7351,19 @@ def rule_items(raw_rules: Any) -> list:
     pairs = [(w, r) for w, r in _rule_pairs(raw_rules) if w]
     order = list(dict.fromkeys(w for w, _ in pairs))[:EVENT_MAX_COUNT]
     out = scopes_of_pairs(pairs)
+    # 阈值那一格也要跟着重建走：这一层是"把规则表重排一遍"，不带 count 就等于
+    # 每过一道重建（合并、形状闸、回包）就把客户定的数洗掉一次（12-10 实测答「全天」就没了）
+    ths = rule_thresholds(raw_rules)
     items = []
     for word in order:
-        items.append({"label": word, "regions": out[word]} if out[word] else word)
+        # 「没有就不给」在这一格同样成立：空数组留在包里就是「有这一格、值是空」，
+        # 调用方要按"绑了个不存在的块"去读 —— 只有字符串或带东西的对象两种形状
+        row: dict = {"label": word}
+        if out[word]:
+            row["regions"] = out[word]
+        if ths.get(word):
+            row["count"] = ths[word]
+        items.append(row if len(row) > 1 else word)
     return items
 
 
@@ -6569,6 +7378,51 @@ def rule_labels(raw_rules: Any) -> list[str]:
     for item in raw_rules or []:
         words.append(item.get("label") if isinstance(item, dict) else item)
     return dedupe_labels(words)
+
+
+def rule_thresholds(raw_rules: Any) -> dict[str, dict]:
+    """规则表里每条写法的**阈值**：``{写法: {mode, need, base}}``。
+
+    12-10 定的口径：数字不再长在写法里（实测同一句「有很多人的时候通知我」答「4个」，
+    模型给过 ``4人出现`` / ``4个出现`` / ``4个scene出现`` / ``4个focusevents出现`` 四种 ——
+    写法一变，宏视那边就是同一条规则改了名，历史命中与阈值全断）。
+    写法只放主体与状态，阈值进这一格；``base`` 由写法自己推（与数个数那把尺子同一个来源）。
+    """
+    out: dict[str, dict] = {}
+    for item in raw_rules or []:
+        if isinstance(item, dict):
+            word = norm_label(item.get("label"))
+            raw = item.get("count")
+        elif isinstance(item, str):
+            continue                       # 裸写法 = 没阈值（老形状零变化）
+        else:
+            word = norm_label(getattr(item, "label", None))
+            raw = getattr(item, "count", None)
+        if not word:
+            continue
+        got = _clean_count(raw)
+        if got:
+            out[word] = got
+    return out
+
+
+def count_part(count: dict | None, lang: str) -> str:
+    """一条阈值念成一句人话，接在写法后面：``超过4个`` / ``至少3辆``。"""
+    if not isinstance(count, dict):
+        return ""
+    en = base_lang(lang_of(lang)) == "en"
+    need = count.get("need")
+    if need is None:
+        return ""
+    mode = str(count.get("mode") or "至少")
+    base = str(count.get("base") or "")
+    unit = {"人": ("people", "人"), "车": ("vehicles", "辆"), "宠": ("animals", "只"),
+            "包裹": ("packages", "件"), "车牌": ("plates", "个"),
+            "火焰": ("", "处"), "烟雾": ("", "处")}.get(base, ("items", "个"))
+    if en:
+        word = unit[0] or "items"
+        return f" (more than {need} {word})" if mode == "超过" else f" (at least {need} {word})"
+    return f"（{mode}{need}{unit[1]}）"
 
 
 def scopes_of_pairs(pairs: list[tuple[str, list[str]]]) -> dict[str, list[str]]:
@@ -6621,7 +7475,11 @@ def rule_regions(raw_rules: Any) -> dict[str, list[str]]:
 
 
 def _rule_pairs(raw_rules: Any) -> list[tuple[str, list[str]]]:
-    """把规则表读成 ``(写法, 块名列表)``：字符串、dict、``RuleEvent`` 对象三种形状都认。"""
+    """把规则表读成 ``(写法, 块名列表)``：字符串、dict、``RuleEvent`` 对象三种形状都认。
+
+    第三格 ``count``（阈值）不在这一层读 —— 那是 :func:`rule_thresholds` 的活，
+    这一层只管"这条说的是哪几块"，两边各管各的才不会互相吃掉。
+    """
     out: list[tuple[str, list[str]]] = []
     for item in raw_rules or []:
         if isinstance(item, dict):
@@ -6770,6 +7628,9 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     # 规则的区域归属（对象写法才有；纯字符串那份是空的，整条链路行为与今天一致）。
     focus_scope = rule_regions(raw_focus)
     mute_scope = rule_regions(raw_mute)
+    # 阈值那一格（对象写法才有）：命中判定读它优先于模型给的那份，见 :func:`_count_check`
+    focus_thresholds = rule_thresholds(raw_focus)
+    mute_thresholds = rule_thresholds(raw_mute)
     detected = dedupe_labels(perception.get("detected_events") or [])
     # 目标条目在这里拷一份：区域归属那一刀（算建议之前）与下面区域账目用的是同一份列表，
     # 拷早了也不会被后面 ``one["in_region"]`` 那两格污染 —— 那两格只在带 regions 时才加。
@@ -6783,9 +7644,9 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
         answered[kind] = {h["rule"]: h for h in (perception.get("rule_hits") or [])
                           if h.get("kind") == kind}
     focus_hit, focus_basis, focus_short, focus_unverified = _hit_rules(
-        focus_cfg, detected, answered["focus"], targets)
+        focus_cfg, detected, answered["focus"], targets, focus_thresholds)
     mute_hit, mute_basis, _mute_short, _mute_unverified = _hit_rules(
-        mute_cfg, detected, answered["mute"], targets)
+        mute_cfg, detected, answered["mute"], targets, mute_thresholds)
     wins = windows_of(cfg)
     tir = in_windows(captured_at, wins, None, tz)
     # 「哪几天」是第二刀，与钟点那刀合起来才叫「这次该不该报」。归属口径（跨天窗的后半段

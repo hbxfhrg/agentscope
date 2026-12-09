@@ -275,6 +275,13 @@ _h5_demo = sim.DEMO_DIR
 if os.path.isdir(_h5_demo):
     app.mount("/h5", NoCacheHtmlStatic(directory=_h5_demo, html=True), name="h5")
 
+# 宏视测试语料页：只收配置那一段的语料，不带识别候选区域那一屏（更多人一起测时，
+# 图片识别既慢又花钱，还会把"这句话到底落成了什么"这件事盖住）。
+_hstest_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                           "deliverables", "宏视测试-语料收集")
+if os.path.isdir(_hstest_dir):
+    app.mount("/hstest", NoCacheHtmlStatic(directory=_hstest_dir, html=True), name="hstest")
+
 
 # ---------------------------------------------------------------------------
 # 长任务运行时：任务库 + worker 池 + 租约回收 + 回调投递，绑在应用生命周期上。

@@ -221,6 +221,15 @@ class AlarmConfig(BaseModel):
         description="勿扰事件。同上不限清单，也同上那道形状闸门；也可以按对象写法绑定某几块。"
                     "树叶晃动、光影变化、镜头起雾这类写法都合法，整类环境干扰也可以直接勾 mute_abstract。")
 
+    mapping: Optional[dict] = Field(
+        default=None,
+        description="12-09 定的标准：识别与配置全程按语义处理客户原话的写法（「狗出现」就是狗），"
+                    "那份常见清单不参与识别、也不参与命中判定；只在**最终保存**那一屏附这一列映射，"
+                    "供贵方对接自己的事件表。形状 ``{"
+                    "\"focus\": [{\"label\": \"狗出现\", \"mapped\": \"宠物出现\", "
+                    "\"base\": \"Pet\"}], \"mute\": [...]}``；"
+                    "没保存过、或一条都没映射出来时**整格不出现**（与 regions/days 同一取舍）")
+
     @field_validator("focus_events", "mute_events", mode="before")
     @classmethod
     def _rules_are_labels_or_objects(cls, v: Any, info):

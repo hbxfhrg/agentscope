@@ -74,7 +74,9 @@ async def run_flow(
         row = await task_repo.get_by_biz_key(ftype, key)
         if row is None:
             raise RuntimeError(f"没有可续跑的流程: {key}")
-        row = await task_repo.requeue(row.task_id, decision=decision) or row
+        extra = {k: ctx.get(k) for k in ("interface",) if ctx.get(k) is not None}
+        row = await task_repo.requeue(row.task_id, decision=decision,
+                                      input_extra=extra or None) or row
     else:
         inflight = await task_repo.get_by_biz_key(ftype, key)
         if inflight is not None and inflight.status in task_db.ACTIVE:

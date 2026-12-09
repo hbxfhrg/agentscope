@@ -58,7 +58,7 @@ class CurrentConfig(AlarmConfig):
         default=None, max_length=2,
         description="界面上那张抓图的像素尺寸 ``[宽, 高]``；用来把「第3格」这种说法换算成"
                     "整图上的那一路。推不出等分布局（单画面、非整除）时这一格等于没给")
-from common import task_db, task_repo
+from common import task_db, task_repo, test_corpus
 from common.flow_runner import FlowTimeout, run_flow
 
 from ._auth import require_feature, tenant_id_of
@@ -82,6 +82,15 @@ class IntentRequest(BaseModel):
     # 对外契约里根本没有这一格，对方看了会去 body 里找一个用不了的字段。
     message: str = Field(min_length=1, max_length=MESSAGE_MAX_CHARS,
                          description=f"用户自然语言输入，最长 {MESSAGE_MAX_CHARS} 字")
+    source: str = Field(default="", max_length=16,
+                        description="这一句从哪一屏来。宏视测试语料页固定传 ``hstest``，"
+                                    "带这个来源的每一次提问都会记进语料表（导出给业务看）；"
+                                    "不传或传别的值 = 不记，接口行为与今天逐字节相同")
+    tester: str = Field(default="", max_length=64,
+                        description="测试人姓名（选填）。只在 ``source=hstest`` 时用来分人统计，"
+                                    "不参与任何判定")
+    # 记不记语料由 :func:`common.test_corpus.wanted` 判（大小写与首尾空白不算差别），
+    # 值域只有 ``hstest`` 一个。这一格与 ``tester`` 都不参与任何判定，只影响记不记账。
 
     @field_validator("message", mode="before")
     @classmethod
@@ -127,11 +136,31 @@ def _options_display(options: list, lang: str) -> list:
     zh_places = core.place_words()
     out = []
     for opt in options or []:
+        if opt == core.RISK_COUNT_OFF:
+            # 数量那一族的出路是一个**动作句**，不在写法显示表里；不特判的话外语屏上这颗
+            # 按钮会是一串汉字（值照旧回中文底稿，屏上读的那一版从文案表现取）
+            out.append(core.ui_text("risk_way_count_off", lang))
+            continue
         shown = core.display_of(opt, lang)
         if shown == str(opt) and opt in places and opt in zh_places:
             shown = places[zh_places.index(opt)]      # 区域候选是拆出来的位置词
         out.append(shown)
     return out
+
+
+def _turn_question(draft: dict | None, message: str, *, downgrade: bool = False) -> str:
+    """那一排可点选项**领起的那一句**，三个屏共用一把尺子。
+
+    为什么不能一处一句：这一排的内容每轮不同（降级写法 / 类别出路 / 「改哪儿」三条），
+    领起句却写着「要更稳一点」——客户点「换个时间段」时读到的是一句修 bug 的话。
+    所以问句跟着这一排里**真有什么**走，而不是固定一句。
+    """
+    if downgrade:
+        return core.ui_text("ask_downgrade", "cn")
+    ways = core.risk_ways(draft, message)
+    if ways["values"] or ways["actions"]:
+        return core.ui_text("risk_way_ask", "cn")
+    return core.ui_text("edit_ask_head", "cn")
 
 
 def _display(cfg: dict | None, lang: str) -> dict | None:
@@ -259,14 +288,35 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         inferred = core.inferred_events(signals, labels)
         cav = core.caveat_for_draft(draft, "cn", text, inferred)
         cav_disp = core.caveat_for_draft(draft, lang, text, inferred)
+        # 易漏/易错那一句（措辞取自《AI值守-测试用例.xlsx · DEV测试记录》「预期结果」列的
+        # ⚠️ 提示，宏视自己写的）。**两句并存**：泛化那句讲的是"这条是推断出来的、会看错"，
+        # 表里那句讲的是这一类为什么看不准（烟头小、车多会数不准、车牌受角度影响）——
+        # 各说各的族。12-10 我先做成"命中表就替换泛化那句"，测线当场照出「独自」「正好」
+        # 「姿态和位置」三处被顶没，而那是客户原话里说清了的一层，没人替他说。
+        focus_words = core.rule_labels(draft.get("focus_events") or [])
+        hits = (draft or {}).get("misread_hits") or []
+        mis = core.misread_note(focus_words, text, "cn", hits)
+        mis_disp = core.misread_note(focus_words, text, lang, hits)
+        body = " ".join(p for p in (cav, mis) if p).strip()
+        body_disp = " ".join(p for p in (cav_disp, mis_disp) if p).strip()
         # 12-08 他照出来的：那句「建议当作线索用，配合人工复核再定」是方向话，不是出路。
         # 这一屏下面正亮着可点的替代说法时，必须把动作一并说出来（没按钮就不加，
         # 免得接口二那种只有文字的归因里冒出一句「点下面一条」）。
-        if cav and _guided_alternatives(result, lang, text):
-            cav += core.ui_text("caveat_action", "cn")
-            cav_disp = (cav_disp + core.ui_text("caveat_action", lang)) if cav_disp else ""
-        parts.append(cav)
-        parts_disp.append(cav_disp)
+        # 动作句只在这里加一次：先前加在 cav 上、又加在 body 上，mis 为空时同一句念两遍。
+        if body and _guided_alternatives(result, lang, text):
+            body += core.ui_text("caveat_action", "cn")
+            body_disp = (body_disp + core.ui_text("caveat_action", lang)) if body_disp else ""
+        if mis and draft.get("approximate") and not draft.get("label_ok"):
+            # 「按哪个说法设」那一问还挂着：命中表那半句已经在选项前面说过，这里不再念第二遍；
+            # 泛化那句从没在这一屏出现过，留着
+            body, body_disp = cav, cav_disp
+        parts.append(body)
+        parts_disp.append(body_disp)
+        # 全景/画面远那一族的出路不是换个写法，是**只挂一块**：屏上那排块名就是动作，
+        # 所以这句跟在风险句后面（一块都没圈时 `risk_ways` 回 point=False，不指空处）。
+        if core.risk_ways(draft, text)["point"]:
+            parts.append(core.ui_text("risk_way_area", "cn"))
+            parts_disp.append(core.ui_text("risk_way_area", lang))
     out = {"note": " ".join(p for p in parts if p).strip()} if any(
         p.strip() for p in parts) else {}
     if out and core.wants_display(lang):
@@ -494,6 +544,57 @@ async def _retract_screen(sid: str, base: dict, slot: str, qual: str,
     return await _ok(payload, lang)
 
 
+async def _edit_ask_screen(sid: str, base: dict, entry: str, start: float,
+                           lang: str) -> dict | None:
+    """点了「改哪儿」那一排里的一条：换成现成的那一问，一次模型都不打。
+
+    回的是 ``clarify``，问句与候选都由 :func:`common.alarm_core.edit_ask` 从原处出 ——
+    另写一句「您要改什么」就成了同一件事两个出处，跟流程自己问的那句迟早对不上。
+    问句给不出候选时回 ``None``：宁可乐成正常那一轮（要打模型），不给一个空按钮屏。
+    """
+    question, options = core.edit_ask(entry, base, "", lang)
+    if not options:
+        return None
+    payload = {
+        "session_id": sid, "task_id": None,
+        "elapsed_ms": int((time.time() - start) * 1000),
+        "status": "clarify",
+        "reply": question,
+        "config": core.outward_config(base),
+        "clarify": {"question": question, "options": options,
+                    "options_display": _options_display(options, lang)},
+        "confirm_text": None,
+        "lang": lang or "cn",
+    }
+    _disps(payload, lang, reply=question)
+    return await _ok(payload, lang)
+
+
+async def _count_off_screen(sid: str, base: dict, start: float, lang: str) -> dict:
+    """点了「不数个数，有人出现就提醒」那一屏：把阈值摘掉，一步模型都不打。
+
+    为什么不走换说法那条通道：阈值挂在写法上，而写法本来就在关注里 —— 把这句当成客户
+    重说的一条写法，结果是「人员出现」并排两条（一条带数、一条不带），正是 12-08 那三步
+    序列照出来的形状。摘什么由眼前这份草稿决定；一条都没带阈值时如实说「现在没有按个数算
+    的规则」，不假装改过（与 :func:`_retract_screen` 同一口径）。
+    """
+    new, gone = core.strip_counts(base)
+    key = "risk_count_done" if gone else "risk_count_nothing"
+    payload = {
+        "session_id": sid, "task_id": None,
+        "elapsed_ms": int((time.time() - start) * 1000),
+        "status": "pending_confirm" if gone else "clarify",
+        "reply": core.ui_text(key, "cn"),
+        "config": core.outward_config(new),
+        "clarify": None,
+        "confirm_text": core.confirm_text(new, "cn") if gone else None,
+        "lang": lang or "cn",
+    }
+    _disps(payload, lang, reply=core.ui_text(key, lang),
+           confirm_text=core.confirm_text(new, lang) if gone else None)
+    return await _ok(payload, lang)
+
+
 async def _resaved_screen(sess, sid: str, start: float, lang: str) -> dict | None:
     """已经保存过的会话再点一次「确认」：重放上一次的结果，不再开一轮。
 
@@ -527,7 +628,21 @@ async def _resaved_screen(sess, sid: str, start: float, lang: str) -> dict | Non
 
 
 @router.post("/api/ai/intent", dependencies=[Depends(require_feature("sim"))])
-async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问额度：这一条被打掉时连任务都没登记，也就没有「跑了一半才发现没额度」那种半成品。
+async def ai_intent(request: Request, req: IntentRequest) -> dict:
+    """对外这一条是壳：里面跑的还是原来那一条链路，出来只多一步"要不要记语料"。
+
+    为什么不在原来那十几条 ``return`` 上各加一次记录：加漏一处就是"页面上看得见、
+    导出里没有"，而这种缺法没人会发现。收在出口一处，宁可多包一层。
+
+    记不上也不许影响这一句的回包：:func:`_note_corpus` 整段吞异常 —— 这一屏是给更多人
+    测语料用的，导出少一行可以补，客户那句话回不来就是白测。
+    """
+    out = await _ai_intent(request, req)
+    await _note_corpus(request, req, out)
+    return out
+
+
+async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问额度：这一条被打掉时连任务都没登记，也就没有「跑了一半才发现没额度」那种半成品。
     blocked = rate.guard(request, "config", {"lang": req.lang, "message": req.message})
     if blocked is not None:
         return blocked
@@ -563,6 +678,22 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         return await _retract_screen(sid, base, slot, qual, start, lang)
 
     is_confirm = req.action == "confirm" or core.is_confirm_word(req.message)
+    if str(req.message or "").strip() == core.RISK_COUNT_OFF:
+        # ⚠️ 数量那一族那颗出路按钮：摘阈值是**改这一份**，不是重说一条需求，
+        # 所以和撤销那一类一样在登记任务之前接住（判据见 :func:`_count_off_screen`）。
+        base = (req.current.model_dump() if req.current is not None
+                else await _pending_draft(sess) if sess is not None
+                else core.draft_default())
+        return await _count_off_screen(sid, base, start, lang)
+    if str(req.message or "").strip() in core.EDIT_ASKS:
+        # 「这不是你要的？改哪儿」那一排点下来的一条：和摘阈值同一类 —— 改的是眼前这一份，
+        # 不是重说一条需求，所以在登记任务之前接住（判据见 :func:`_edit_ask_screen`）。
+        base = (req.current.model_dump() if req.current is not None
+                else await _pending_draft(sess) if sess is not None
+                else core.draft_default())
+        asked = await _edit_ask_screen(sid, base, str(req.message or "").strip(), start, lang)
+        if asked is not None:
+            return asked
     if is_confirm and sess is not None and not resume:
         # 这一句是「确认」而会话已经没有挂起行 = 上一轮已经保存过了
         again = await _resaved_screen(sess, sid, start, lang)
@@ -622,6 +753,17 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             "regions": cur.get("regions") or [],
         })
 
+    # 续跑那一轮（客户答完追问、或直接点「确认」）引擎读的是库里那份步骤缓存，
+    # ``ctx["draft"]`` 传不进去 —— 于是**界面上刚点好的那几块**（区域标签、勾选的块）
+    # 在确认那一下被缓存里那份没块的旧草稿顶掉（12-09 实测：两块亮着点确认，回包 regions 空）。
+    # 这一格是那条通道：``understand`` 缓存放进 ctx 之后再并一次，规则绑定以眼前这份为准，
+    # 这一句真说过的东西照旧由抽取那一步决定。
+    if req.current is not None:
+    # 续跑那一轮 ``ctx`` 本身传不进 worker（``run_flow`` 只 requeue 那条任务行），
+    # 所以这一格由 ``flow_runner`` 并进任务行的 input —— 新会话和续跑两条路都要接上，
+    # 少一条就是「客户点了两块、点确认又没了」。
+        ctx["interface"] = ctx["draft"]
+
     try:
         result = await run_flow(
             _CONFIG_FLOW, ctx, key,
@@ -651,13 +793,20 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         # 失败信封里，不在 ``reply`` 那句话里 —— 让对方切中文句子等于把我们的一句文案
         # 变成他们的解析负担。
         alts = _alternatives(getattr(e, "ctx", None) or {}, lang)
+        # 做不到那一屏也要有一排可点（12-10 他定的模型）：有近似说法时那一排就是 ``alternatives``，
+        # 一条都给不出时才用「改哪儿」三条兜 —— 两排并存就成了同一件事两个出处。
+        uns_opts = core.turn_options(ctx.get("draft") or core.draft_default(), req.message)
+        uns_ask = None if (alts or {}).get("options") else {
+            "question": _turn_question(ctx.get("draft"), req.message),
+            "options": uns_opts,
+            "options_display": _options_display(uns_opts, lang)}
         env = await _ok({
             "session_id": sid, "status": "unsupported",
             "reply": reply,
             # 「这句做不到」不该顺手把确认屏上那份草稿抹平：改规则那一轮失败时回的还是
             # 刚才待确认的配置，调用方屏幕上显示的和库里能接着确认的是同一份。
             "config": core.outward_config(ctx.get("draft") or core.draft_default()),
-            "clarify": None, "confirm_text": None,
+            "clarify": uns_ask, "confirm_text": None,
             "lang": lang or "cn",
             "elapsed_ms": int((time.time() - start) * 1000),
             **({"alternatives": alts} if alts else {}),
@@ -709,16 +858,27 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 payload["clarify"]["question_display"] = disp
         else:  # confirm_save
             cfg = (result.get("clarify_time") or {}).get("draft") or core.draft_default()
+            # 确认屏给客户看的那一份，与 confirm_save 存下去的那一份要同一把尺子。
+            # 读的是这一次调用自己那份 ctx —— 流程结果里只有步骤输出，input 那几格不在里面。
+            if isinstance(ctx.get("interface"), dict):
+                cfg = core.merge_interface(cfg, ctx["interface"])
             cond = _conditional_options(result, cfg, lang)
+            # ⚠️ 那几族的出路并进**同一格** ``clarify.options``（前端与宏视 App 都只认这一处）：
+            # 值就是那条写法本身，点下去由 ``offered`` 认成换说法而不是加一条。
+            cond_opts = list((cond or {}).get("options") or [])
+            # 这一屏那一排**每轮都要有**（12-10 他定的模型）：出路排最前，后面用「改哪儿」三条补齐，
+            # 最多三条。以前没有异议就是空的一排，客户看着是"这次没得选"，其实是没做。
+            way_opts = list(dict.fromkeys([*cond_opts, *core.turn_options(cfg, req.message)]))
             payload = {
                 "status": "pending_confirm",
                 "reply": core.confirm_text(cfg, "cn"),
                 "config": core.outward_config(cfg),
                 # 推断类那句：确认屏没有别的问题要问，可点的降级写法就进同一格 clarify.options
-                "clarify": ({"question": core.ui_text("ask_downgrade", "cn"),
-                             "options": cond["options"],
-                             "options_display": _options_display(cond["options"], lang)}
-                            if cond and cond.get("options") else None),
+                "clarify": ({"question": _turn_question(cfg, req.message,
+                                                        downgrade=bool(cond_opts)),
+                             "options": way_opts,
+                             "options_display": _options_display(way_opts, lang)}
+                            if way_opts else None),
                 "confirm_text": core.confirm_text(cfg, "cn"),
                 "lang": lang or "cn",
                 **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
@@ -734,10 +894,19 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         }, lang)
 
     final = result.get("confirm_save") or {}
+    saved_opts = core.turn_options(final.get("config") or core.draft_default(), req.message)
     payload = {
         "session_id": sid, "task_id": result.get("_fid"), "status": "saved",
         "reply": core.ui_text("saved", "cn"),
-        "config": core.outward_config(final.get("config")), "clarify": None,
+        "config": core.outward_config(final.get("config")),
+        # 存完这一屏也给一排（12-10 他定的模型：每轮都得有得点）。客户下一句多半是「再改一条」，
+        # 没有可点的就只能打字；这一格从「永远 null」变成「带三条」，是对客形状的一处新增（不改语义）。
+        "clarify": ({"question": _turn_question(final.get("config"), req.message),
+                     "options": saved_opts,
+                     "options_display": _options_display(saved_opts, lang)}
+                    if saved_opts else None),
+        # 只有最终保存这一屏给：``{label, mapped, base}`` 三条一组，宏视按 ``mapped`` 对接自己的事件表
+        **({"mapping": final["mapping"]} if final.get("mapping") else {}),
         # 步骤正文存的就是中文底稿（12-03 起），这一格原样回
         "confirm_text": final.get("confirm_text"),
         "lang": lang or "cn",
@@ -751,3 +920,37 @@ async def ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
            confirm_text=core.confirm_text(final["config"], lang)
            if final.get("config") else "")
     return await _ok(payload, lang)
+
+
+async def _note_corpus(request: Request, req: IntentRequest, out: dict) -> None:
+    """``source=hstest`` 的每一次提问记一行；记不上也不许把这一句的回包带坏。
+
+    钥匙那两格（前缀、用途）从**鉴权结果**读，不看请求体 —— 谁说的必须由凭证说了算，
+    否则导出的表里"张三说的"可以是任何人填的。
+    """
+    if not test_corpus.wanted(req.source):
+        return
+    try:
+        import json as _json
+
+        data = (out or {}).get("data") or {}
+        rec = getattr(request.state, "tenant", None) or {}
+        cfg = data.get("config")
+        await test_corpus.record(
+            tenant_id=tenant_id_of(request),
+            key_hint=rec.get("key_hint") or "",
+            key_label=rec.get("key_label") or "",
+            tester=req.tester,
+            session_id=data.get("session_id") or "",
+            task_id=data.get("task_id") or "",
+            said=req.message,
+            status=data.get("status") or "",
+            code=data.get("code") or "",
+            reply=data.get("reply") or "",
+            config_json=_json.dumps(cfg, ensure_ascii=False) if cfg else "",
+            lang=req.lang or "",
+            elapsed_ms=data.get("elapsed_ms") or 0,
+        )
+    except Exception:  # noqa: BLE001
+        # 记不上是"少一行账"，不是"这句需求没做成"：接口照常回，异常不许冒到客户屏上
+        pass

@@ -30,7 +30,10 @@ from __future__ import annotations
 
 #: 需要放行内联脚本的路径前缀（手写单文件页面）。加进来之前先确认它真的在页面里写了
 #: ``<script>`` 而不是外链 —— 每多一处例外，CSP 就少守一片地方。
-INLINE_SCRIPT_PREFIXES = ("/h5", "/api/qc/")
+# ``/hstest`` 与 ``/h5`` 同一条理由：那是一份**单文件交付页**（内联样式与脚本），
+# 发给更多人测语料用的，不在页面里再拆一份外链 js/css（拆了就得管缓存与版本对齐，
+# 而这一屏只有 HTML 一个文件才好发）。范围只放到这两个前缀，别的面照旧不吃内联。
+INLINE_SCRIPT_PREFIXES = ("/h5", "/hstest", "/api/qc/")
 
 #: 允许被**同源**页面嵌入的路径前缀。只有自家管理台嵌交付 H5 这一处真实用法；
 #: 加进来之前要先确认这个页面确实是被同源 iframe 用的，否则保持默认「谁都不许」。
@@ -72,7 +75,16 @@ HSTS_HEADER = ("Strict-Transport-Security", "max-age=31536000; includeSubDomains
 
 
 def _starts(path: str, prefixes) -> bool:
-    return any(path.startswith(p) for p in prefixes)
+    """按**路径边界**匹配：``/h5`` 命中 ``/h5``、``/h5/index.html``，但不命中 ``/h5x``。
+
+    12-10 加 ``/hstest`` 时补的：原来是裸 ``startswith``，于是 ``/hstestx/…`` 这种
+    没人打算放行的路径也拿到了内联脚本例外 —— 这两份例外是给手写单文件页的，
+    多给一个前缀就等于多开一处 CSP 缺口。
+    """
+    for prefix in prefixes:
+        if path == prefix or path.startswith(prefix.rstrip("/") + "/"):
+            return True
+    return False
 
 
 def _framed_by_us(path: str) -> bool:

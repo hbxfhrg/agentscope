@@ -359,7 +359,13 @@ class IntentContractTest(_AlarmBase):
             "/api/ai/intent", json={"message": "晚上10点以后有人进店提醒我，宠物不要提醒"}))
         self.assertEqual(chat.n, 1)
         self.assertEqual(data["status"], "pending_confirm")
-        self.assertEqual(data["clarify"], None)
+        # 12-10 他定的模型：每一屏都有一排可点的，没有异议时就是「改哪儿」三条。
+        # 这一格从「永远 None」变成「带三条」，是对客形状的一处新增（不改语义）。
+        # 领起那句必须跟着这一排里**真有什么**走：只剩「换个时间段」时不许写「要更稳一点」。
+        asked = data["clarify"] or {}
+        self.assertIn("改哪儿", asked.get("question", ""), asked)
+        self.assertTrue(set(asked.get("options") or []) <= set(core.EDIT_ASKS), asked)
+        self.assertTrue(1 <= len(asked.get("options") or []) <= 3, asked)
         self.assertIn("当天 22:00 到第二天 08:00", data["confirm_text"])
         self.assertIn("重点关注：人员进入", data["confirm_text"])
         self.assertIn("勿扰事件：宠物出现", data["confirm_text"])
@@ -796,7 +802,11 @@ class IntentContractTest(_AlarmBase):
         data = self.data(await self.client.post(
             "/api/ai/intent", json={"message": "帮我看着点店里"}))
         self.assertEqual(data["status"], "clarify")
-        self.assertIn("还没听出你要盯哪一类事件", data["clarify"]["question"])
+        # 12-10 话术那一族（宏视两页的句式）：先说这句落到哪儿了、再说要什么、最后给一条
+        # 当下做得动的动作。钉的是这三件事，不是那串字。
+        self.assertIn("还没听出", data["clarify"]["question"])
+        self.assertIn("事件", data["clarify"]["question"])
+        self.assertIn("说一下要盯什么", data["clarify"]["question"])
         self.assertIn("人员进入", data["clarify"]["question"])   # 清单当场填进问话
         self.assertEqual(data["clarify"]["options"][:2],
                          [core._recommend_option("商铺/门店"), "人员进入"])
@@ -5767,6 +5777,99 @@ class DaysContractTest(_AlarmBase):
         self.assertNotIn("days_in_range", data)
         self.assertNotIn("days_configured", data)
         self.assertTrue(data["suggest_alarm"])
+
+
+class RiskWayOutOnConfirmTest(_AlarmBase):
+    """⚠️ 那句之后的出路：确认屏给不给得出、点下去是不是只换不加（12-10 他勾的前三条）。"""
+
+    async def test_confirm_screen_offers_the_flame_wording(self) -> None:
+        self.script_chat(_intent_json(focus_events=["烟雾出现"], mute_events=[]))
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "车棚有烟雾了提醒我，全天都算"}))
+        self.assertEqual(data["status"], "pending_confirm", data)
+        self.assertIn("初起小火可能漏看", data.get("note") or "", data)
+        self.assertIn("明火出现", (data.get("clarify") or {}).get("options") or [], data)
+
+    async def test_clicking_it_swaps_instead_of_adding(self) -> None:
+        """点「明火出现」= 把刚起的那条烟雾换掉。留两条的话客户看到的是两条都在响。"""
+        self.script_chat(_intent_json(focus_events=["烟雾出现"], mute_events=[]))
+        first = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "车棚有烟雾了提醒我，全天都算"}))
+        sid = first["session_id"]
+        self.script_chat(_intent_json(focus_events=["明火出现"], mute_events=[]))
+        again = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "明火出现", "session_id": sid}))
+        self.assertEqual(["明火出现"], again["config"]["focus_events"], again)
+
+    async def test_the_ask_screen_does_not_take_the_risk_way_out(self) -> None:
+        """追问那一屏的选项只回答当前这一问（12-09 他定的），出路只在确认屏给。
+
+        出路值确实进了 ``offered``（点下去要认成换说法），但它不能出现在时段那一问的候选里，
+        否则「全天」和「明火出现」并排，客户点哪个算哪个意思。
+        """
+        self.script_chat(_intent_json(focus_events=["烟雾出现"], mute_events=[],
+                                     time_range=None))
+        first = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "车棚有烟雾了提醒我"}))
+        self.assertEqual(first["status"], "clarify", first)
+        asked = (first.get("clarify") or {}).get("options") or []
+        self.assertTrue(asked, first)
+        self.assertNotIn("明火出现", asked, f"出路挤进了追问那一屏：{asked}")
+
+    async def test_the_count_button_is_a_zero_call_action(self) -> None:
+        """动作句在登记任务之前接住：这条路径一次模型都不打，且没阈值时不假装改过。"""
+        chat = self.script_chat(_intent_json())
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": core.RISK_COUNT_OFF,
+            "current": {"focus_events": ["人员出现"],
+                        "time_range": {"start": "09:00", "end": "18:00"}}}))
+        self.assertEqual(chat.n, 0, "摘阈值不该打模型")
+        self.assertEqual(data["status"], "clarify", data)
+        self.assertIn("没有按个数算", data["reply"], data)
+
+
+    async def test_a_plain_confirm_still_gets_a_row(self) -> None:
+        """没有任何异议的那一屏也要有一排可点（12-10 他定的模型：不许一会有一会没有）。"""
+        self.script_chat(_intent_json())
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "晚上10点以后有人进店提醒我，宠物不要提醒"}))
+        self.assertEqual(data["status"], "pending_confirm", data)
+        opts = (data.get("clarify") or {}).get("options") or []
+        self.assertTrue(1 <= len(opts) <= 3, f"这一排该有 1~3 条：{opts}")
+        self.assertIn("换个时间段", opts, opts)
+
+    async def test_the_saved_screen_also_offers_a_row(self) -> None:
+        self.script_chat(_intent_json())
+        first = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "晚上10点以后有人进店提醒我"}))
+        sid = first["session_id"]
+        self.script_chat(_intent_json())
+        saved = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "确认", "session_id": sid}))
+        self.assertEqual(saved["status"], "saved", saved)
+        self.assertTrue(((saved.get("clarify") or {}).get("options") or [])[:1], saved)
+
+    async def test_tapping_an_edit_entry_asks_that_question_without_the_model(self) -> None:
+        """点「换个时间段」= 直接问那一问，一次模型都不打；候选就是现成的那一条。"""
+        chat = self.script_chat(_intent_json())
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "换个时间段",
+            "current": {"focus_events": ["人员进入"],
+                        "time_range": {"start": "22:00", "end": "08:00"}}}))
+        self.assertEqual(chat.n, 0, "改哪儿不该重跑抽取")
+        self.assertEqual(data["status"], "clarify", data)
+        self.assertIn("几点到几点", data["reply"], data)
+        self.assertEqual([core.TIME_ASK_ALL_DAY], data["clarify"]["options"], data)
+
+    async def test_the_area_entry_offers_drawn_blocks_when_they_exist(self) -> None:
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "改检测区域",
+            "current": {"focus_events": ["人员进入"],
+                        "regions": [{"name": "店门口桌椅区", "bbox": [0.1, 0.1, 0.4, 0.4]}]}}))
+        self.assertEqual(data["status"], "clarify", data)
+        asked = data["clarify"]["options"]
+        self.assertIn("店门口桌椅区", asked, asked)
+        self.assertIn(core.NO_REGION, asked, asked)
 
 
 if __name__ == "__main__":

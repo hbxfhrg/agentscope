@@ -242,13 +242,26 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
    输出的事件标签{label_shape}，不要因为「清单里没有」留空或判死；
 6. focus_events / mute_events 直接按用户要盯的对象与事件写，**不要求落进上面那份常见清单**；
    但也不许凭空造一个画面里认不出来的抽象标签（"很危险""不太对劲"这类没有画面依据的不给）；
+   **写法里不要带数字**：客户说「超过5个人出现就提醒」→
+   focus_events=[{{"label": "人员出现", "count": {{"mode": "超过", "need": 5, "base": "人"}}}}]。
+   写法只放主体与状态，要几个归 ``count`` 那一格（形状与「规则命中」那一条的 count 同一个：
+   mode 只认 超过/至少/正好，base 只认 人/车/宠/包裹/车牌/火焰/烟雾/无）。
+   理由不是好看：数字长在写法里，同一条规则每答一次就换一个名字
+   （实测「4个」答出过 4人出现 / 4个出现 / 4个scene出现 三种），宏视那边历史命中和阈值全断。
+   **客户说的那个对象要原样留在写法里，不要往上归**：「狗子过来不提醒」→
+   mute_events=["狗出现"]，不是「宠物出现」（那样猫也跟着不提醒了，等于替他把范围放大）；
+   「院子里有只猫」→「猫出现」，「门口那辆三轮车」→「三轮车出现」。
+   只有客户自己说的就是上位说法（「宠物」「动物」「车辆」「人」）才落那个上位词。
+   上面那份常见清单不是取值域，是**给人看的显示映射**（能对上就映射给客户看），
+   落库与识别都以客户原话的那个对象为准 —— 这条是甲方反复强调的「保留客户原意」。
    **有草稿时，输出的 focus_events / mute_events 是这一句之后的完整清单**（草稿里原有的
    各项 + 这句新增的），不是只写这句新提到的那一个：草稿里已有「人员出现」，这句说
    「有车辆也提醒」→ focus_events=["人员出现","车辆出现"]。只有用户明说「改成」「只要」
    「换成」「只提醒」这类才把原来的替掉；
    一次可以给多个标签。「同时、并且、一起、都」这类组合关系由下游规则引擎判定，
    本身不是拒绝理由：目标认得出来就照常给出这几个标签（"院子里同时有人和狗"→
-   focus_events=["人员出现","宠物出现"]）；上面判不了的那几类仍然判不支持；
+   focus_events=["人员出现","狗出现"]，狗按第 6 条原样留，不归成宠物）；
+   上面判不了的那几类仍然判不支持；
 7. summary：用一句中文复述用户需求；
 8. 判 supported=false 时再多给两句，用户读到的出路要从这两格来：
    `nearest` = 把做不到的那一层去掉之后，最接近这条需求、而且我们确实能设的事件标签，
@@ -272,6 +285,9 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
    于是「除了9点到18点别吵我」的中文纠偏在外语会话里一声不响地不触发）。
    `intent_kind`：这句是在**设/改规则**给 ``"set"``；只是问我们看不看得到、做不做得到这种
    **能力**（「货架下面人能看到吗」「can you see behind the shelf」）给 ``"ask"``；
+   12-10 拆成两档（宏视 UAT 第 23 行②）：问的是**别的业务**（「今天天气怎么样」「帮我查个别的东西」
+   「这个月报了几次警」这种不属于设值守规则、也不是问我们看不看得到）给 ``"other"`` ——
+   那一档屏上要答得更直白：这句不是在这台设备上设规则，想设就直接说要盯什么；
    是要**放弃这一次对话、重新开始**（「重新配置」「算了不弄了」「let's start over」）给
    ``"reset"`` —— 那种句子不是在说画面事件：别把它抽成一条规则，也别判不支持
    （客户想清场，我们却回一句「重新配置不是一个事件」，12-04 客户照出来的正是这条）。
@@ -283,6 +299,12 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
    **不要提醒的窗口**给 ``"exclude"``（「除了9点到18点其他时候提醒我」「9点到18点别吵我」
    「no alerts between 9 and 18」）。写 exclude 时 **time_range 照用户说的那一段原样给**，
    取反由程序算，你不要自己换成另一串钟点。没给时间时这格写 ``"include"``。
+   `time_append`：这句给的时间（和生效日）是**往已有那份后面再加一段**给 ``true``，
+   是把整份换成这句说的给 ``false``。判据只看这句有没有"再加一层"的说法：
+   「周五8到20点**也**需监控」「还要加一段中午」「另外晚上10点以后也盯着」「再加个周六」
+   → true（程序把新那段并到已有时段后面、生效日取并集，最多 3 段）；
+   「改成晚上10点后」「只要周末」「就设这一段」「重新设时间」→ false（整份以这句为准）。
+   没说时间的那句、或判不准的，一律 false —— 默认行为与今天相同，不因为加这一格就多并一段。
    `time_alias`：用户用说法而不是钟点指时间时，把那个说法归成一个词，只从
    打烊、开门、上班、下班、夜里、白天、周末 里挑（「after closing」归「打烊」，
    「at night」归「夜里」）；都不沾给空串。**那句里挑不出这些字也给空串**：
@@ -320,10 +342,10 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
 {{"understood": true, "supported": true, "unsupported_reason": "",
   "nearest": [], "gap": "",
   "scene": "{scene_enum}|未提及",
-  "focus_events": ["事件写法；这一条只在某几块检测区域里算时写成 {{\"label\": \"事件写法\", \"regions\": [\"检测区域名\"]}}"],
+  "focus_events": ["事件写法；这一条只在某几块检测区域里算时写成 {{\"label\": \"事件写法\", \"regions\": [\"检测区域名\"]}}；要几个算命中时再带一格 count，写成 {{\"label\": \"人员出现\", \"count\": {{\"mode\": \"超过\", \"need\": 5, \"base\": \"人\"}}}}"],
   "mute_events": [同上两种写法都行],
   "mute_abstract": false, "time_range": null, "time_ranges": [], "region": null, "region_scope": "add|replace",
-  "intent_kind": "set|ask|reset", "asks_count": false, "time_scope": "include|exclude",
+  "intent_kind": "set|ask|other|reset", "asks_count": false, "time_scope": "include|exclude", "time_append": false,
   "time_alias": "", "days": [], "inferred_events": [], "frame_said": "",{region_pick} "summary": ""}}
 time_range 结构：{{"start": "HH:MM", "end": "HH:MM"}} 或 null。
 time_ranges：一句里说了**几段**要提醒的时间就给几段（最多 3 段），每段同上结构，按客户说的顺序排。
@@ -368,9 +390,18 @@ EVENTS_ONLY_SYSTEM = """只看这一句里用户想设的告警事件，输出 J
 #: 标签歧义：需求听得懂，但没落到任何一个事件上。
 #: 11-23 起清单不是值域，这句就不能再写「支持这些」——那会让用户以为只有 7 类能设，
 #: 而我们转头就能把「火焰出现」发出去。改成「常见的是这些 + 也可以直接说别的对象」。
-ASK_EVENTS = ("还没听出你要盯哪一类事件。常见的是这些：{events}；"
-              "也可以直接说画面里认得出的别的对象（比如火焰、电动车、货物倒塌），"
-              "或者把需求再说具体一句。")
+# 12-09 他拍的：这一问的正文**不念那份常见清单**（「常见的是这些：人员进入、人员离开…」
+# 是开屏甩预设清单的同一个毛病，从兜底那一屏漏进来）。清单照旧在下面做成能点的按钮 ——
+# 按钮是"这句没落到事件上"之后才给的可选项，念出来才是把写法清单当取值域推给客户。
+# ``{events}`` 这个占位符留着：编排台上业务想改回念清单也改得动，删掉花括号会让候选那排漂。
+# 12-10 话术跟着宏视那两页改：称呼用「您」、问一句「可以吗」、结尾说清我方接着怎么做。
+# 但清单**照旧念在句里**：DEV 预期结果列那几条就是这么写的
+# （「请从下面选一个具体目标，我来进行设置：【车辆出现 / 宠物出现 / …】」），
+# 而且两条测线钉着「问话里带清单、换清单时问话跟着变」这一条性质 —— 上一版把它换成
+# 「下面这些」，把性质改断了，那不是话术问题，是判据丢了。
+ASK_EVENTS = ("这句我们还没听出您想盯的是哪一类事件。说一下要盯什么就行，"
+              "画面里认得出的对象都能设（{events} 这些可以直接点，"
+              "别的像「火焰出现」「电动车进电梯」也认），我们照着给您设置。")
 
 #: 场景歧义：没说这是家里、店里还是院子里。选了场景才谈得上照推荐把关注/勿扰配齐。
 #: 区域歧义：说了「那块」「那边」这类画面里对不上的位置。
@@ -413,10 +444,9 @@ ASK_REGION_MULTI = ("你刚才说的这块，对上了你在画面上圈的好�
 # 或者反过来，最后没人说得清线上发出去的是哪一版。
 # 其余 11 种语言暂时回退中文那格：没经母语者校对的小语种句子不该由我方机翻后当成
 # 对客文案发出去；要补就在上面这三格旁边按同样形状加 ``.xx``，程序按 lang 后缀挑格子。
-ASK_EVENTS_EN = ("I could not tell which event you want me to watch. "
-                 "Common ones are: {events}. You can also name any object you expect to "
-                 "see in the frame (fire, an electric bike, fallen goods), or say it in "
-                 "one more specific sentence.")
+ASK_EVENTS_EN = ("I could not tell which event you want me to watch. Just say what to watch "
+                 "- the choices below can be tapped ({events}), and anything the frame can show "
+                 "works too, such as \"smoke appearing\" or \"an electric bike entering a lift\".")
 ASK_REGION_MULTI_EN = ("The area you mentioned matches several of the boxes you drew: "
                        "{places}. Tell me which one (pick one, or say its name), or answer "
                        "'ignore regions' (cover the whole frame).")
@@ -429,8 +459,8 @@ ASK_REGION_EN = ("The area you mentioned does not match any location I can recog
 #: 这一格存在的理由是 11-26 他指出的那条差别：话术说「认得出的位置有：商铺、门店、门口…」
 #: 是在告诉客户「没找到」，而他刚圈的那几块就在屏幕下面一排 —— 那不叫确认。
 #: 候选项本来就把圈好的块排在最前（region_words），是这句问话没跟着走。
-ASK_REGION_BLOCKS = ("你说的这块，我在你圈好的这几块里没认出来是哪一块：{places}。"
-                     "点一下那一块就行，也可以回「不区分区域」（整个画面都管）。")
+ASK_REGION_BLOCKS = ("您说的这一块，在您圈好的这几块里我们对不上是哪一块：{places}。"
+                     "麻烦点一下那一块，或者回一句「不区分区域」，那整张画面都算，可以吗？")
 ASK_REGION_BLOCKS_EN = ("I could not tell which of the areas you drew this refers to: "
                         "{places}. Tap that one, or answer 'ignore regions' "
                         "(cover the whole frame).")
@@ -438,11 +468,33 @@ ASK_REGION_BLOCKS_EN = ("I could not tell which of the areas you drew this refer
 #: 这台设备一个框都没圈、而客户这句说的位置落不成范围时问的那一句（12-08 他拍的）。
 #: 不做「我方自动认一遍候选区域」：框是他界面上的东西，替他画一个「门口」，以后他说
 #: 「门口」就永远说不清指哪块。改成一句能点的话：按整张画面都算，可以吗？
-ASK_REGION_WHOLE = ("这台设备还没圈过画面范围，你说的这块落不成具体范围。"
-                    "这条按整张画面都算，可以吗？也可以先在画面上圈一块，圈好再说一句。")
+ASK_REGION_WHOLE = ("这台设备上还没圈过画面范围，您说的这一块暂时落不成具体范围。"
+                    "这条先按整张画面都算，可以吗？您也可以先在画面上圈一块，圈好再说一句，"
+                    "我们就按您圈的那块来设置。")
 ASK_REGION_WHOLE_EN = ("This device has no drawn areas yet, so that spot cannot become a "
                        "range. Should this rule cover the whole frame? You can also draw an "
                        "area on the picture first, then say it again.")
+
+#: 我方替客户起了写法（转写/按姿态推断）时先问的那一句（12-09 他拍的）。
+#: 以前这一跳只在 note 里念一句「这条我先按X设置」，问的却是几点到几点 —— 客户答完时段回来，
+#: 那条猜测已经是规则了。对象那一格要他点一下头才往下走。
+#: ``{label}`` 填这次替客户起的那条写法（``approximate``），候选按钮是同一份 ``offered``。
+# 12-10 按宏视那两页的话术重写：先说认得出什么，再说差在哪一层，
+# 然后给建议说法并问「可以吗」，最后一句说清接下来我方怎么做。原来那句是先说"你这句不行"。
+# 「这句不是在设规则」那一屏：两档两种说法（UAT 第 23 行②）
+ASK_CAPABILITY_OTHER = ("这句不是在这台设备上设规则，我们先不保存任何配置。"
+                        "想设的话，直接说一句要盯什么就行，比如「有人进店里提醒我」，"
+                        "我们照着给您设置。")
+ASK_CAPABILITY_OTHER_EN = ("That is not a rule to set on this camera, so nothing was saved. "
+                           "To set one, just say what to watch - for example \"alert me when "
+                           "someone enters the shop\" - and we will set it up for you.")
+
+ASK_LABEL = ("您这句里的说法我们认不出是同一件事，这条先按「{label}」为您设置了。"
+             "您是想盯这一类吗？可以点下面选一个，也可以直接说一句您要盯什么；"
+             "确认后我们就按这一条来设置。")
+ASK_LABEL_EN = ("We could not match your wording to one we recognise, so this rule is set as "
+                "\"{label}\" for now. Is that the kind of event you want? Pick one below or say "
+                "it in your own words; once you confirm, we will set it up that way.")
 
 # ---------------------------------------------------------------------------
 # 二、段清单：一个结点有哪些框、各自填什么槽位
@@ -485,7 +537,7 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
                        "「按检测区域设」那两格：草稿里画了框才填得进东西（挑哪几块的说明句 +"
                        " 输出 Schema 里的 region_choice 那一行），没画框时两处都是空串 —— "
                        "删掉这两个花括号，带框会话的追问和输出形状会一起漂。"
-                       "第 9 条那六格（intent_kind / asks_count / time_scope / time_alias / "
+                       "第 9 条那七格（intent_kind / asks_count / time_scope / time_append / time_alias / "
                        "inferred_events / frame_said）是**程序判据**：外语会话里「时段取反、"
                        "代称套默认窗、问句只答不存、格序说明、推断类降预期」全靠它们，"
                        "删掉正文这一段不会报错，但那五道兜底在外语句子上会退回只认中文关键词的老路。"
@@ -539,6 +591,23 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
                   hint="客户圈了不止一块，而他这句话同时挨上了其中几块时问的那一句 —— "
                        "不是「你说的是哪儿」，是「你圈的这几块里是哪一块」。{places} 填**撞上的那几块**"
                        "（不是整个清单），点选与自由回答都落那一块的原词。"),
+            _part("ask_other", "追问：这句不是在设规则", _TEMPLATE, "system",
+                  ASK_CAPABILITY_OTHER, max_chars=500,
+                  hint="UAT 第 23 行②：不属于设值守规则、也不是问我们看不看得到的那类话"
+                       "（「今天天气怎么样」「这个月报了几次警」）。这一档要答得更直白："
+                       "先说不在这台设备上设规则、什么都没存，再给一句能照着说的例子。"),
+            _part("ask_other.en", "追问：这句不是在设规则（英文）", _TEMPLATE, "system",
+                  ASK_CAPABILITY_OTHER_EN, max_chars=500,
+                  hint="同一句问话的英文版。"),
+            _part("ask_label", "追问：这条按哪个说法设", _TEMPLATE, "system",
+                  ASK_LABEL, max_chars=500, placeholders=("label",),
+                  hint="我方替客户起了写法（转写/按姿态推断）时**先问**的那一句，排在区域、数量、"
+                       "时段之前：对象那一格要他点一下头才往下走。{label} 填这次替他起的那条写法"
+                       "（``approximate``），下面那排按钮是同一份 ``offered`` —— 问话与候选必须"
+                       "是同一份东西，否则客户读到的是两句不同的话。"),
+            _part("ask_label.en", "追问：这条按哪个说法设（英文）", _TEMPLATE, "system",
+                  ASK_LABEL_EN, max_chars=500, placeholders=("label",),
+                  hint="同一句问话的英文版。{label} 仍填中文原词 —— 它同时是回传值。"),
             # 英文那几格：只有请求带 lang=en 时才生效，缺格或清空都回退中文格。
             _part("ask_events.en", "追问：没落到事件（英文）", _TEMPLATE, "system",
                   ASK_EVENTS_EN, max_chars=500, placeholders=("events",),

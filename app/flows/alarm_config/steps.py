@@ -5,9 +5,12 @@
 API 调用可传任意回答文本（decision 参数）。歧义那一问的候选直接来自设置中心的清单和
 场景推荐表，点选不花模型钱。
 """
+import re
+
 from flows.engine import Flow, FlowSuspend, StepResult, step
 
 from common import alarm_core as core
+from common import alarm_prompts as ap
 from common import error_codes as ec
 from common.result import billed
 
@@ -81,6 +84,18 @@ def _finalize_draft(draft: dict, text: str) -> dict:
         if said_n > kept:
             draft = dict(draft, time_overflow=max(int(draft.get("time_overflow") or 0),
                                                   said_n - kept))
+    # 这句命中的「易漏/易错」族记一格：客户答完「全天」之后，往下的屏传进来的句子已经不是那句
+    # 原话，落库那一屏要念的那句只能从这格里读（族表与为什么不每轮重扫，见 core.misread_note）
+    fresh = core.misread_keys(core.rule_labels(draft.get("focus_events") or []), text)
+    hits = list(dict.fromkeys(fresh + [str(k or "") for k in (draft.get("misread_hits") or [])]))
+    draft = dict(draft, misread_hits=hits)
+    # ⚠️ 那几族的出路也记进 ``offered``：客户在确认屏点「明火出现」时那是**换说法**，
+    # 不是再并一条。不记的话点一下屏上就同时留着「烟雾出现」和「明火出现」两条，
+    # 正是 12-08 那三步序列照出来的形状（判据见 :func:`common.alarm_core.risk_ways`）。
+    ways = core.risk_ways(draft, text)
+    if ways["values"]:
+        draft = dict(draft, offered=list(dict.fromkeys(
+            [*(draft.get("offered") or []), *ways["values"]])))
     # 「时段这一格客户说没说」的记账，放在摘窗**之后**：被摘掉的那种就是没说明白，
     # 连"说过"这一条一起撤销 —— 模型给过窗不等于客户定过窗，那种窗恰恰是要问清楚的那一段
     # （全量照出来的：不撤销就变成"多段否定不再追问时段"，直接进确认屏）。
@@ -106,6 +121,10 @@ def _swap_if_choice(draft: dict, said: str) -> dict:
     said = str(said or "").strip()
     if offered and said in offered:
         draft, _gone = core.drop_approximate_rules(draft, offered=offered, keep=said)
+        # ⚠️ 那几族的出路换掉的是**同族那条按原话正常抽出来的写法**，上面那一刀接不住
+        # （它只摘"我方起的近似"与"上一轮点过的"两族来路）。不补这一刀，点「明火出现」
+        # 之后屏上是「烟雾出现」+「明火出现」两条并排 —— 12-10 台上照出来的。
+        draft, _risk_gone = core.drop_risk_replaced(draft, said)
     return draft
 
 
@@ -145,7 +164,7 @@ def _keep_spoken_region(ext: dict, text: str, draft: dict) -> dict:
     return {**ext, "region": phrase, "region_choice": []}
 
 
-def _capability_answer(ctx: dict, lang: str, text: str, ext: dict | None = None) -> None:
+def _capability_answer(ctx: dict, lang: str, text: str, ext: dict | None = None):
     """「这句只是在问我们能不能看」那一屏：把答案问回去、一步都不存。
     到轮次上限要收口时回一个 ``StepResult``，否则当场抛 ``FlowSuspend``。
 
@@ -160,6 +179,14 @@ def _capability_answer(ctx: dict, lang: str, text: str, ext: dict | None = None)
         return stopped
     asks_count = core.count_requested(ext, text)
     tail = core.ui_text("capability_count_tail", "") if asks_count else ""
+    # 两档两句话（UAT 第 23 行②）：问别的业务时不答能力，直接说这句不在这里设、什么都没存
+    # 中文尺子先判（零调用那一路 ext 是 None，只能看句子本身），模型那一格兜外语
+    if core.non_config_said(text) or core.capability_other(ext, text):
+        raise FlowSuspend(ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "ask_other")
+                          + tail,
+                          options=[core.NO_QUESTION],
+                          display=(ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "ask_other.en")
+                                   if core.wants_display(lang) else ""))
     raise FlowSuspend(core.ui_text("ask_capability", "cn") + tail,
                       options=[core.NO_QUESTION],
                       display=(core.ui_text("ask_capability", lang)
@@ -188,6 +215,11 @@ async def understand(ctx: dict) -> StepResult:
     # 这一族没有「改成什么就能设」那条路（不是精度问题，是不做），所以当场拒、一次模型都不打。
     if core.legal_review_said(text):
         return StepResult.fail(f"{ec.NOT_SUPPORTED}: {core.ui_text('legal_unsupported', lang)}",
+                               valuetype="json", data=billed({}))
+    # 「1234567890」「？？？」这种整句没有可解析内容的：当场问一句，一次模型都不打
+    # （DEV N-043/N-045 期望就是这个；以前要等模型回「这不是一个事件」，白花一次调用）
+    if core.said_nothing(text):
+        return StepResult.fail(f"{ec.NEED_MORE_INFO}: {core.no_event_text(text)}",
                                valuetype="json", data=billed({}))
     if core.is_capability_question(text):
         # 「货架下面有人能看到吗」这类句子问的是能力，不是在设规则。以前它会被抽成
@@ -242,7 +274,7 @@ async def understand(ctx: dict) -> StepResult:
     if not ext.get("understood") or not ext.get("supported"):
         # 先试转写：这句做不到、但模型给了「改成什么就能设」，那就替客户起好草稿、
         # 进确认屏（12-07 他拍：能引导完成的就别当拒绝）。转写不了才回不支持。
-        draft0 = core.merge_draft(base, ext)
+        draft0 = core.merge_draft(base, ext, text)
         drop = core.suspicious_labels(draft0) or core.rule_labels(ext.get("focus_events") or [])
         guided = core.guided_downgrade(ext, draft0, drop=drop, lang=lang)
         if guided is not None:
@@ -283,10 +315,39 @@ async def understand(ctx: dict) -> StepResult:
                                    data={**billed(usage), "alternatives": block})
         # 「这句不支持」是模型答完才判的，那一次调用的钱照样花出去了 —— 语料里三成输入
         # 走的就是这条出口，不带上账就成了「越多人问不支持，越说不清烧了多少」。
-        # 带 NOT_SUPPORTED 码：宏视那句「按异常状态做业务兜底」要的是能判值的码，
-        # 而模型给的业务文案是会为了让人看懂而改的句子，不能当分支条件。
-        return StepResult.fail(f"{ec.NOT_SUPPORTED}: {core.unsupported_text(ext, lang)}",
-                               valuetype="json", data=_dead_end(usage, ext, lang))
+        # 环境现象那句勿扰（「光影变化不用报」「镜头反光别吵我」）：模型没勾 ``mute_abstract``
+        # 时程序按词表兜一次 —— 这一族本来就是"整类都别报"，落到事件清单上是错的，
+        # 判方向靠句子里那个"别/不用"，不猜别的
+        if (not (ext.get("focus_events") or ext.get("mute_events") or ext.get("mute_abstract"))
+                and core.is_abstract_mute([text])
+                and re.search(r"别|不用|不要|不提醒|免打扰", text)):
+            ext = dict(ext, mute_abstract=True)
+        # 这句没说到任何一个要盯的对象（「工作日早上」「中英文混输的提醒设置」）。
+        # 分两种走法（DEV S-047/S-053 与 S-060/S-075 四行的期望不一样）：
+        # ① 这句里**还有别的需求要素**（指了一处、说了时段、说了"别推"）—— 客户是在设规则，
+        #    只是没说对象 → 交回追问那一问（带可点的候选），不是一个失败出口；
+        # ② 整句除了时间、场景什么都没有 → 当场问一句，一次模型都不再多打。
+        if not (ext.get("focus_events") or ext.get("mute_events") or ext.get("mute_abstract")
+                or ext.get("nearest")):
+            # 「每天傍晚」这类只说了周期/代称的也算"还有别的要素"（DEV S-048 期望=能、
+            # 动作是追问后设）：客户确实在设规则，只是没说对象
+            if (core.region_pointing(text) or core.windows_of(ext) or core.time_pointing(text)
+                    or core.is_abstract_mute([text]) or core.cycle_phrase({}, text)
+                    or core.days_from_text(text) or core.alias_tr(text)[0]
+                    or core.alias_tr(text)[1]):
+                ext = dict(ext, understood=True, supported=True)
+            else:
+                return StepResult.fail(f"{ec.NEED_MORE_INFO}: {core.no_event_text(text)}",
+                                       valuetype="json", data=billed(usage))
+        # 上面那一档认到了"这句还有别的要素"时，ext 已经被改回 understood/supported=True：
+        # 那就**别再回做不到**，带着空事件往下走，由追问那一问把对象问出来（S-060/S-075）。
+        if ext.get("understood") and ext.get("supported"):
+            pass
+        else:
+            # 带 NOT_SUPPORTED 码：宏视那句「按异常状态做业务兜底」要的是能判值的码，
+            # 而模型给的业务文案是会为了让人看懂而改的句子，不能当分支条件。
+            return StepResult.fail(f"{ec.NOT_SUPPORTED}: {core.unsupported_text(ext, lang)}",
+                                   valuetype="json", data=_dead_end(usage, ext, lang))
     if base["focus_events"] or base["mute_events"]:
         # 草稿里已经有事件 = 这是接着说的一句。整份意图正文那一趟倾向把草稿那份清单原样
         # 抄回来（11-26 实测 6 轮只并上 3 轮），所以再拿一份只问「这句新提到哪些事件」的
@@ -312,7 +373,9 @@ async def understand(ctx: dict) -> StepResult:
             ext["region"], text, base.get("regions")):
         ext = {**ext, "region": None}
     ext = _keep_spoken_region(ext, text, base)
-    draft = _finalize_draft(core.merge_draft(base, ext), text)
+    # 同一道检查也管正常那一路：这句自己给出的写法没主体时，主体从上一份草稿带过来
+    draft = _finalize_draft(core.reseat_count_subject(
+        core.merge_draft(base, ext, text), base)[0], text)
     guided_from = ""
     if flagged:
         # 尺子命中而模型说「能设」：它按字面起出了标签（「货架两米内人员出现」「人员结账」），
@@ -325,7 +388,24 @@ async def understand(ctx: dict) -> StepResult:
                 return StepResult.fail(
                     f"{ec.NOT_SUPPORTED}: {core.ui_text('distance_unsupported', lang, said=dist)}",
                     valuetype="json", data=billed(usage))
+            # 模型说「能设」却把判不了的那一层写进了标签里（「增氧机停了/水面有漂浮物」→
+            # 它给 ["增氧机停止","水面漂浮物出现"]）：这句里**自己就有能设的那条**。
+            # 摘掉踩尺子的那条，剩下的按转写留痕走 —— 出路仍全部来自模型这份输出，
+            # 我方不建映射表、不凭空起写法（DEV A-035 期望的就是「水面出现漂浮物」+说明）
+            keep = [w for w in (core.rule_labels(ext.get("focus_events"))
+                                + core.rule_labels(ext.get("mute_events")))
+                    if core.way_out_candidate(w) and not core.unreadable_change(w)[0]]
+            if keep:
+                guided = core.guided_downgrade(dict(ext, nearest=keep, gap=""), draft,
+                                               drop=core.suspicious_labels(draft), lang=lang)
+        if guided is None:
             sentence, block = core.change_unsupported(text, lang, ext)
+            # 出路一个都给不出（「看好那边那块」「我只想看这块」这种指代不明）：
+            # 那不是在说"这件事判不了"，是**还没说清要盯什么** —— DEV 那页 S-047/S-053/A-023
+            # 三行期望的是追问一句，不是回「做不到」。有出路时照旧（那句说清了差在哪一层）。
+            if not (block or {}).get("options"):
+                return StepResult.fail(f"{ec.NEED_MORE_INFO}: {core.no_event_text(text)}",
+                                       valuetype="json", data=billed(usage))
             return StepResult.fail(f"{ec.NOT_SUPPORTED}: {sentence}", valuetype="json",
                                    data={**billed(usage), "alternatives": block})
         draft = guided
@@ -438,11 +518,31 @@ async def clarify_scope(ctx: dict) -> StepResult:
     # 这一句里出现的写法（合并之前看，合并之后新旧两份已经并成一串分不出了）
     merged_fresh = (core.rule_labels(merged_src.get("focus_events"))
                     + core.rule_labels(merged_src.get("mute_events")))
-    merged = core.merge_draft(merged_src, draft)
+    merged = core.merge_draft(merged_src, draft, answer)
     # 并完之后还有一道：模型自己同时回了「超过五人出现」和「多人出现」，草稿摘干净了
     # 也会在合并这一环重新留双（12-07 真链路）。不限 kinds：那句被**区域/时段**那一问
     # 顶掉时同样会留双（:8017 实测第 2 轮就是这种），而客户刚给的准数在哪一问里都优先。
     merged = core.drop_shadowed_vague(merged, merged_fresh)
+    # 这一句是在回答**数量那一问**：数字归到那条规则的 ``count`` 格里，写法不动。
+    # 为什么在这儿补而不是让模型直接给这一格：实测同一句答「4个」，它给的写法有四种
+    # （4人出现 / 4个出现 / 4个scene出现 / 4个focusevents出现），数字长在写法里
+    # 就等于同一条规则今天叫这个、明天叫那个（12-10 定的这一格）。
+    if kind == core.ASK_COUNT or core.is_bare_count_answer(answer):
+        # 数字进那条规则的 ``count`` 格，写法保持主体那句（12-10 定的这一格）。
+        # 主体取**上一轮那条**而不是这一句新落的那条：12-10 实测答「3个」后模型把写法
+        # 重述成「人员出现」，从 merged 自己推主体会推不出，那一格当场消失
+        merged = core.apply_count_answer(merged, answer,
+                                         core.rule_labels(draft.get("focus_events"))
+                                         + core.rule_labels(draft.get("mute_events"))
+                                         + core.rule_labels(merged.get("focus_events"))
+                                         + core.rule_labels(merged.get("mute_events")))
+    # 同一道检查也管这一路：这句自己给出的写法没主体时，主体从被这句顶掉的那几条带回来
+    # （补不出就原样留着，不静默删客户刚设的那一格）
+    if kind == core.ASK_LABEL:
+        # 他没用按钮、自己打了一句：这就算对「按哪个说法设」表过态了，下一屏问时段，
+        # 不再拿这句里新的转写痕迹把同一问顶回去（不记这一格会出现「答完又把这句问一遍」，
+        # 判据与 :func:`common.alarm_core.ambiguity_kind` 里 ASK_LABEL 那一条同一处）
+        merged = dict(merged, label_ok=True)
     if kind == core.ASK_EVENTS and not merged["focus_events"] \
             and not merged["mute_events"] and not merged["mute_abstract"]:
         # 追问都答了还是落不到任何事件上 —— 这才回那句「挑一个再说一句」（带上事件清单），
@@ -459,6 +559,13 @@ async def clarify_scope(ctx: dict) -> StepResult:
       requires=["clarify_scope"])
 async def clarify_time(ctx: dict) -> StepResult:
     draft = ctx["clarify_scope"]["draft"]
+    iface = ctx.get("interface")
+    if isinstance(iface, dict):
+        # 界面上那份是**眼前的事实**（客户刚点了两块、勾了哪几块）。并在这一处而不是
+        # ``clarify_scope``：续跑那一步是缓存的、根本不重跑，写在那儿等于没写
+        # （12-09 实测：两块亮着点确认，回包 regions 空）。只并规则绑定这两格，
+        # 其余照旧由抽取那一步说（判据见 :func:`common.alarm_core.merge_interface`）。
+        draft = core.merge_interface(draft, iface)
     # 只说了代称（打烊后、凌晨、上班时间…）时不再追问：按宏视 11-23 给的那张默认值表先填上，
     # 把「按 X 默认取 Y，要改直接说」写进 note，让下一屏一定念得出来。
     # 这一步排在「模型给了时间就用」之前。上线当天本机就撞出这一条：同一句
@@ -588,7 +695,7 @@ async def clarify_time(ctx: dict) -> StepResult:
                                           **pp.llm_args("understand"))
     for k, v in more.items():
         usage[k] = usage.get(k, 0) + v if isinstance(v, (int, float)) else v
-    draft = core.merge_draft(draft, ext2)
+    draft = core.merge_draft(draft, ext2, answer)
     # 时间抽取器答「全天」时给的就是 00:00~23:59（它的正文写着「全天为 00:00~23:59」）。
     # 这一格必须过 norm_window 再进草稿：不然确认句念着 00:00~23:59、回包 config 却是空表，
     # 同一件事两种说法（12-07 台上照出来的：「把时间段改成全天」那一屏就是这么混的）。
@@ -651,11 +758,17 @@ async def confirm_save(ctx: dict) -> StepResult:
                                                core.lang_of(ctx.get("lang")))
                           if core.wants_display(core.lang_of(ctx.get("lang"))) else "")
     c = ctx["clarify_time"]
+    # 界面那份在这里再并一次：续跑是从挂起那一步**之后**起的，``clarify_time`` 命中缓存
+    # 根本不重跑，只在那一处并等于没并（12-09 实测：客户点了两块，点确认存下的是没块那份）。
+    if isinstance(ctx.get("interface"), dict):
+        c = dict(c, draft=core.merge_interface(c["draft"], ctx["interface"]))
     # 内部记账（时段说没说、摘了哪几条、格号算出的那一块…）不跟着存进配置：
     # 存下去就有了「库里的一格」和「对客没有的一格」两套说法，早晚漂
     saved = {k: v for k, v in c["draft"].items()
              if k not in core._PANEL_INTERNAL_KEYS}
-    return StepResult.success({"config": saved,
+    # 保存这一刻给一份映射（12-09 定的标准：正常按语义理解客户原话，只在出口映射给对方对接）
+    mapping = core.saved_mapping(saved)
+    return StepResult.success({"config": saved, "mapping": mapping,
                                # 存的是中文底稿（这一屏读的那一版由出口按 config 现算）
                                "confirm_text": core.confirm_text(c["draft"], "cn"),
                                "note": c.get("note", ""), "saved": True,

@@ -183,7 +183,10 @@ class LangRulesTest(unittest.TestCase):
         #   不许推荐要轨迹/要计时的写法（「人员徘徊」「逗留」「尾随」「离群」）、gap 只写一层
         # ab312cb8003e/7005 = 同日晚他拍的条数：按宏视 40 条维度的「2~3 个可行替代」，
         #   不收成 1~2 条（代码上限一直是 3，改的是正文那一句）
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "ab312cb8003e")
+        # 8aea5f6f3c08/7290 = 12-09 他第三次强调「保留客户原意」：第 6 条写明客户说的对象
+        #   原样留在写法里、不要往上归（狗子→狗出现，不是宠物出现），那份常见清单只是给人看
+        #   的显示映射、不是取值域
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "6c878e540100")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")
@@ -195,7 +198,7 @@ class LangRulesTest(unittest.TestCase):
         zh = core.ask_question(core.ASK_EVENTS)
         en = core.ask_question(core.ASK_EVENTS, "en")
         ja = core.ask_question(core.ASK_EVENTS, "ja")
-        self.assertTrue(zh.startswith("还没听出你要盯哪一类事件"), zh[:24])
+        self.assertTrue(zh.startswith("这句我们还没听出您想盯的是哪一类事件"), zh[:24])
         self.assertTrue(en.startswith("I could not tell"), en[:24])
         self.assertEqual(ja, core.ask_question(core.ASK_EVENTS, "en"),
                          "没给日文模板时回英文底稿（11-25 起不再回中文），本地化再把这句改成日文")
@@ -888,7 +891,9 @@ class ModelSignalTest(unittest.TestCase):
         self.assertEqual(got["time_alias"], "打烊后")
         self.assertEqual(got["frame_said"], "2nd panel")
         self.assertEqual(got["inferred_events"], [], "不是数组就不收")
+        # 12-09 加第 7 格 time_append（「周五8到20点**也**需监控」= 再加一段，不是换掉整份）
         self.assertEqual(core.signals(None), {"intent_kind": "", "time_scope": "",
+                                              "time_append": None,
                                               "asks_count": None, "frame_said": "",
                                               "time_alias": "", "inferred_events": []})
 

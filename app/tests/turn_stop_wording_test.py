@@ -38,8 +38,9 @@ class StopTextTest(unittest.TestCase):
         """同族的另一句（答完还是落不到事件上）也一样：整句写死的话，谁问都是那一句。"""
         got = core.no_event_text("有人在结账")
         self.assertIn("有人在结账", got)
-        self.assertIn("未识别到需要关注或勿扰的事件", got, "清单那句照旧要在，别把可挑的写法弄丢")
-        self.assertIn("、".join(core.supported_events()), got)
+        self.assertIn("说一下要盯什么", got, "12-09 他拍的：兜底那句不念清单，给一个能直接说的动作")
+        for word in core.supported_events():
+            self.assertNotIn(word, got, f"清单里那个「{word}」不该被念出来")
         self.assertEqual(core.no_event_text(), core.no_event_text(""), "没原话时与今天逐字相同")
 
     def test_generic_example_only_when_nothing_is_known(self) -> None:

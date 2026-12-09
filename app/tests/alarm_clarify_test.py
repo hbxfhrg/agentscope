@@ -38,6 +38,8 @@ EVENTS, REGION = ac.ASK_EVENTS, ac.ASK_REGION
 REGION_MULTI = ac.ASK_REGION_MULTI
 # 12-08：这台设备一块都没圈时不再是那句「认得出的位置有…」，改问「按整张画面算可以吗」
 REGION_WHOLE = ac.ASK_REGION_WHOLE
+# 12-09：我方替他起的写法（转写来的那条）先问他「这条按哪个说法设」，再问别的
+LABEL = ac.ASK_LABEL
 
 
 def draft(**over) -> dict:
@@ -463,10 +465,15 @@ class DeadEndSentencesTest(_Clean):
             ac.unsupported_text({"unsupported_reason": "徘徊是连续行为，暂不支持"}),
             "徘徊是连续行为，暂不支持")
 
-    def test_the_no_event_dead_end_lists_what_can_be_picked(self):
+    def test_the_no_event_dead_end_gives_an_action_not_the_list(self):
+        """12-09 他把这个出口也点了：兜底那句不许念那 7 格清单（开屏不摆预设清单是同一口径）。
+
+        钉的是性质：说清这句没落到事件上，并给一个当下做得动的动作（直接说要盯什么）。
+        """
         got = ac.no_event_text()
-        self.assertIn("未识别到需要关注或勿扰的事件", got)
-        self.assertIn("、".join(ac.supported_events()), got)
+        self.assertIn("说一下要盯什么", got)
+        for word in ac.supported_events():
+            self.assertNotIn(word, got, f"清单里那个「{word}」不该被念出来")
 
     def test_the_nearest_way_out_replaces_the_readout_list(self):
         """模型给了最近可行说法时，回的就是这一条出路，不再念那 5 类边界。
@@ -517,10 +524,13 @@ class DeadEndSentencesTest(_Clean):
         """出路自己踩同一把尺子时整条丢掉，不念给客户听（12-09 他第 4 条）。
 
         以前这道闸只装在转写那一路（``guided_downgrade``），于是「这句不支持」那一屏照样
-        能把「行人经过」「人员徘徊」推荐成能设上的说法 —— 客户照着设，下一轮还是判不出。
-        「经过」要靠前后两帧（12-08 已定），「徘徊」声称的是一段持续行为。
+        能把「人员走过」「人员徘徊」推荐成能设上的说法 —— 客户照着设，下一轮还是判不出。
+        「走过」要靠前后两帧，「徘徊」声称的是一段持续行为。
+        （12-10 改过：原来这里用的是「行人经过」，而 DEV 那页 S-040/S-041/S-059 三行
+         期望判定是**能** —— 裸「经过/通过/路过」与清单里的「人员进入/车辆离开」同族，
+         画面里有没有这个主体就是依据，所以它不再是踩尺子的那一条，换成「人员走过」。）
         """
-        labels, way = ac._nearest_way_out({"nearest": ["行人经过", "人员徘徊", "人员出现"],
+        labels, way = ac._nearest_way_out({"nearest": ["人员走过", "人员徘徊", "人员出现"],
                                            "gap": "连续行为要跟踪"})
         self.assertEqual(labels, ["人员出现"], f"判不出的出路被念给客户了：{labels}")
         self.assertIn("最接近、而且能设上的是「人员出现」", way)
@@ -602,7 +612,7 @@ class StepTest(_Clean):
         with self.assertRaises(st.FlowSuspend) as ctx:
             self._run({"understand": {"draft": draft(focus_events=[], mute_events=[])}})
         self.assertEqual(ctx.exception.options[1:], ac.supported_events())
-        self.assertIn("还没听出你要盯哪一类事件", ctx.exception.reason)
+        self.assertIn("还没听出您想盯的是哪一类事件", ctx.exception.reason)
 
     def test_a_choice_shortcuts_the_model(self):
         """点选那一问：抽取函数被叫到就是测试失败，钱一次都不该花。"""
@@ -660,7 +670,7 @@ class StepTest(_Clean):
         with mock.patch.object(ac, "extract_intent", fake):
             got = self._run(ctx)
         self.assertFalse(got.ok)
-        self.assertIn("未识别到需要关注或勿扰的事件", got.error)
+        self.assertIn("说一下要盯什么", got.error)
 
     def test_an_unsupported_answer_is_passed_through_with_the_bill(self):
         async def fake(message, draft=None, pending=None, **kw):
@@ -1170,6 +1180,606 @@ class RegionWholeScreenTest(_Clean):
         self.assertNotIn("region_whole_ok",
                          ac.outward_config(self._d(region_whole_ok=True)))
 
+
+class LabelWordFirstTest(_Clean):
+    """我方替他起的写法先要他点头，再去问几点到几点（12-09 他拍的）。
+
+    「有人在门口踩点」以前回的是「这条规则要限定在几点到几点吗」—— 对象那一格根本没让他确
+    认过，只在 note 里念了一句「先按「门口出现人员」设置」。他答完「全天」回来，那条猜测已经
+    是规则了。判据挂在 :func:`guided_downgrade` 落的 ``approximate`` 上（只装「这条不是原话」
+    那几条），所以客户自己说出来的写法永远不会凭空多出这一问。
+    """
+
+    def _d(self, **over) -> dict:
+        base = draft(focus_events=["门口出现人员"], approximate=["门口出现人员"],
+                     offered=["门口出现人员", "人员进入门口"],
+                     time_range=None, time_ranges=[], region=None)
+        base.update(over)
+        return base
+
+    def test_only_an_invented_wording_opens_this_question(self) -> None:
+        self.assertEqual(ac.ambiguity_kind(self._d()), LABEL)
+        # 一句没有任何转写痕迹的话（客户用的就是清单原词）不多问这一句
+        self.assertEqual(ac.ambiguity_kind(self._d(approximate=[], offered=[])), "",
+                         "approximate 空 = 这条是他自己的说法，不用再问一遍")
+        # 答过一次就不再拦（点选与自由文本两条路都记这一格）
+        self.assertEqual(ac.ambiguity_kind(self._d(label_ok=True)), "", self._d())
+
+    def test_it_ranks_before_region_and_count(self) -> None:
+        """对象都还没定，问「哪一块」「几个人」都是空谈 —— 这一问排在它们之前。"""
+        self.assertEqual(ac.ambiguity_kind(self._d(region="那块空地")), LABEL)
+        self.assertEqual(ac.ambiguity_kind(self._d(focus_events=["人群聚集"],
+                                                   approximate=["人群聚集"]),
+                                           "门口人群聚集就通知我"), LABEL)
+        # 三格全空时仍是事件那一问排第一（那时连对象都没有）
+        self.assertEqual(ac.ambiguity_kind(self._d(focus_events=[], approximate=[])), EVENTS)
+
+    def test_the_sentence_and_the_buttons_are_one_list(self) -> None:
+        """问话念的那条 = note 说的那条 = 按钮第一条：三份不同源，客户对不上号。"""
+        d = self._d()
+        self.assertEqual(ac.ask_options(LABEL, d), d["offered"], d)
+        zh = ac.ask_question(LABEL, "cn", d, "有人在门口踩点")
+        self.assertIn("门口出现人员", zh, zh)
+        self.assertNotIn("{", zh, zh)
+        self.assertNotIn("几点到几点", zh, "这一问只问说法，不许顺手把时段也问了")
+        # 外语屏出那一门语言，且不留汉字（12-09 那条「外语屏中英混排」的同一条口径）
+        en = ac.ask_question(LABEL, "en", d, "someone casing my door")
+        self.assertIn("门口出现人员", en, "候选值是回传比对键，任何语言都不翻译")
+        self.assertNotIn("先按", en, en)
+
+    def test_picking_our_own_guess_keeps_the_rule(self) -> None:
+        """他点的正是我方替他起的那条：换说法那一步不能把它整条删掉。
+
+        ``_swap_if_choice`` 在回答路径上先跑（这句 ∈ ``offered``），以前只从「上一轮点过的
+        那族」里放过 keep，approximate 那一族照摘 —— 屏上看着像确认，落到规则里少一条。
+        """
+        boom = mock.AsyncMock(side=AssertionError("点选不该打模型"))
+        d = self._d()
+        ctx = {"understand": {"draft": d}, "clarify_scope": {"draft": d},
+               "__decision__": "门口出现人员"}
+        with mock.patch.object(ac, "extract_intent", boom):
+            got = asyncio.run(st.clarify_scope(ctx))
+        self.assertEqual(boom.call_count, 0)
+        self.assertEqual(got.data["via"], "choice")
+        self.assertEqual([str(i) for i in got.data["draft"]["focus_events"]],
+                         ["门口出现人员"], got.data["draft"])
+        self.assertTrue(got.data["draft"]["label_ok"], got.data["draft"])
+
+    def test_picking_the_other_wording_swaps_it(self) -> None:
+        """他点另一条：那条说法进关注，我方起的那条整条让位（同一条规则，不是加一条）。"""
+        boom = mock.AsyncMock(side=AssertionError("点选不该打模型"))
+        d = self._d()
+        ctx = {"understand": {"draft": d}, "clarify_scope": {"draft": d},
+               "__decision__": "人员进入门口"}
+        with mock.patch.object(ac, "extract_intent", boom):
+            got = asyncio.run(st.clarify_scope(ctx))
+        self.assertEqual(boom.call_count, 0)
+        draft2 = got.data["draft"]
+        self.assertEqual([str(i) for i in draft2["focus_events"]], ["人员进入门口"], draft2)
+        self.assertEqual(draft2["approximate"], [], "换成他要的说法后不该再留转写痕迹")
+        self.assertTrue(draft2["label_ok"], draft2)
+
+    def test_a_free_text_answer_closes_the_question_too(self) -> None:
+        """他自己打了一句：这就算表过态，下一屏问时段，不能再拿这句问一遍同一件事。"""
+        async def fake(message, draft=None, pending=None, **kw):
+            return {"understood": True, "supported": True, "scene": "商铺/门店",
+                    "focus_events": ["人员在门口停留"], "mute_events": [],
+                    "mute_abstract": False, "time_range": None, "region": None}
+
+        ctx = {"understand": {"draft": self._d()}, "__decision__": "就盯着在门口磨蹭的人"}
+        with mock.patch.object(ac, "extract_intent", fake):
+            got = asyncio.run(st.clarify_scope(ctx))
+        self.assertEqual(got.data["via"], "model")
+        self.assertTrue(got.data["draft"]["label_ok"], got.data["draft"])
+        self.assertEqual(ac.ambiguity_kind(got.data["draft"], "就盯着在门口磨蹭的人"), "",
+                         "答完又问同一问 = 永远答不完")
+
+    def test_answering_it_leaves_the_time_question_next(self) -> None:
+        """这一问不能把后面的追问一起吞掉：答完说法，时段那一问照旧要问。"""
+        d = self._d()
+        ctx = {"understand": {"draft": d}, "clarify_scope": {"draft": d},
+               "__decision__": "门口出现人员"}
+        with mock.patch.object(ac, "extract_intent",
+                               mock.AsyncMock(side=AssertionError("点选不该打模型"))):
+            got = asyncio.run(st.clarify_scope(ctx))
+        with self.assertRaises(st.FlowSuspend) as box:
+            asyncio.run(st.clarify_time({"text": "有人在门口踩点", "lang": "cn",
+                                         "understand": {},
+                                         "clarify_scope": {"draft": got.data["draft"]}}))
+        self.assertIn("几点到几点", box.exception.reason, box.exception.reason)
+
+    def test_the_choice_does_not_mutate_the_cached_draft(self) -> None:
+        d = self._d()
+        ac.apply_choice(LABEL, "人员进入门口", d)
+        self.assertEqual(d["focus_events"], ["门口出现人员"], d)
+        self.assertNotIn("label_ok", d, d)
+
+    def test_the_bookkeeping_cell_stays_inside(self) -> None:
+        for key in ("label_ok", "offered"):
+            self.assertIn(key, ac._PANEL_INTERNAL_KEYS, key)
+            self.assertIn(key, ac._PROMPT_HIDDEN_KEYS, key)
+        self.assertNotIn("label_ok",
+                         ac.outward_config(dict(ac.draft_default(), label_ok=True)))
+        self.assertNotIn("label_ok", ac._prompt_draft(self._d()))
+
+
+class MisreadNoteBeforeOptionsTest(_Clean):
+    """有异议那一排的**选项前面**要有那句误判提醒（12-09 他这条链）。
+
+    措辞逐字取自《AI值守-测试用例.xlsx · DEV测试记录》「预期结果」列的 ⚠️ 提示（宏视写的口径），
+    不是我方编的通用款；表外的类别一个字都不加 —— 没有出处的风险话不能替我方承诺。
+    """
+
+    def _d(self, labels) -> dict:
+        return dict(ac.draft_default(), approximate=list(labels),
+                    offered=list(labels) + ["人员出现"])
+
+    def test_off_list_person_wording_unchanged(self) -> None:
+        """表外写法：问句逐字节不变（钉正文的基线读的就是这个「不变」）。"""
+        q = ac.ask_question(LABEL, "cn", self._d(["门口出现人员"]), "有人在门口踩点")
+        self.assertNotIn("提醒一句", q, q)
+        # 钉的是性质：这句问话结尾要给一个客户当下做得动的动作（不是"请再看一遍说明"）
+        self.assertIn("也可以直接说一句您要盯什么", q, q)
+
+    def test_smoke_wording_gets_the_hongshi_sentence(self) -> None:
+        q = ac.ask_question(LABEL, "cn", self._d(["烟雾出现"]), "仓库冒烟了提醒我")
+        self.assertIn("初起小火可能漏看", q, q)
+        self.assertIn("蒸汽、油烟、雾气可能被认成烟", q, q)
+
+    def test_a_longer_root_owns_the_word(self) -> None:
+        """「吸烟」「油烟」不能被「烟」抢走：两族说的是两种错法。"""
+        self.assertIn("烟头小、动作快", ac.misread_note(["有人吸烟出现"], "", "cn"))
+        self.assertIn("油烟、蒸汽和烟雾外观接近", ac.misread_note(["厨房油烟出现"], "", "cn"))
+        self.assertNotIn("初起小火", ac.misread_note(["有人吸烟出现"], "", "cn"))
+
+    def test_the_flame_wording_gets_the_same_sentence(self) -> None:
+        """「火苗」「易燃」「燃气灶」以前都不在词根里：那句风险提示整条不出（12-10 客户照的屏）。
+
+        客户说的是「电动车停放区出现火苗通知我」，落库写法「火苗出现」，标签和原话两头
+        都扫不到词根 —— 而宏视那句话管的正是「看烟看火」这一族，画面事实同一件就得挂同一句。
+        """
+        self.assertIn("初起小火", ac.misread_note(["火苗出现"], "", "cn"))
+        self.assertIn("初起小火", ac.misread_note([], "电动车停放区出现火苗通知我", "cn"))
+        self.assertIn("初起小火", ac.misread_note([], "充电区堆放易燃杂物要提醒我", "cn"))
+        self.assertIn("初起小火", ac.misread_note([], "老人靠近燃气灶要马上通知我", "cn"))
+        # 字面带「火」不等于看得见火：打火机那种不能挂
+        self.assertEqual("", ac.misread_note(["人员出现"], "有人拿打火机提醒我", "cn"))
+
+    def test_one_wording_does_not_swallow_the_next(self) -> None:
+        """跨条写法各算各的：上一轮的占位不能把这一轮的车牌那句吃掉。"""
+        got = ac.misread_note(["烟雾出现", "车牌识别"], "", "cn")
+        self.assertIn("初起小火可能漏看", got, got)
+        self.assertIn("车牌字符能认", got, got)
+
+    def test_the_reason_comes_from_the_sentence_too(self) -> None:
+        """原因常在原话里不在落库写法上（全景、夜里模糊、数车）—— 只比标签就永远挂不上。"""
+        self.assertIn("全景画面远", ac.misread_note(["人员出现"], "全景画面右边有人提醒", "cn"))
+        self.assertIn("夜间光线差", ac.misread_note(["人员出现"], "夜里照片模糊有人进来", "cn"))
+        self.assertIn("车多、有遮挡", ac.misread_note(["车辆出现"], "数一下有多少辆车", "cn"))
+        self.assertEqual("", ac.misread_note(["人员进入"], "晚上10点到早上8点有人进入提醒我", "cn"),
+                         "钟点不是画面条件，不能替客户编一句「夜间可能漏报」")
+
+    def test_foreign_screen_gets_one_language(self) -> None:
+        q = ac.ask_question(LABEL, "en", self._d(["烟雾出现"]), "alert me when there is smoke")
+        self.assertIn("One thing to keep in mind:", q, q)
+        self.assertNotIn("提醒一句", q, q)
+
+    def test_english_wording_is_not_invisible_to_the_ruler(self) -> None:
+        """外语会话落下来的写法就是英文（实测 ``smoke appearing``）：只扫中文表 = 外语屏没这句。"""
+        got = ac.misread_note(["smoke appearing"], "", "en")
+        self.assertIn("a fire that has just started", got, got)
+        self.assertIn("with many vehicles", ac.misread_note(["car appearing"],
+                                                            "count how many cars", "en"))
+        self.assertEqual("", ac.misread_note(["person entering"],
+                                             "someone enters the shop at 10pm", "en"))
+
+    def test_the_families_survive_the_next_answer(self) -> None:
+        """答完「全天」那句还在：那时传进来的句子已经不是原话，重扫就扫不到了（12-09 实测）。"""
+        first = st._finalize_draft(draft(focus_events=["车辆出现"], time_ranges=[]),
+                                   "帮我识别一下车牌号")
+        self.assertIn("misread_plate", first["misread_hits"], first["misread_hits"])
+        later = st._finalize_draft(first, "全天")
+        self.assertIn("车牌字符能认", ac.misread_note(["车辆出现"], "全天", "cn",
+                                                     later["misread_hits"]), later)
+        for key in ("misread_hits",):
+            self.assertIn(key, ac._PANEL_INTERNAL_KEYS, key)
+            self.assertIn(key, ac._PROMPT_HIDDEN_KEYS, key)
+        self.assertNotIn("misread_hits", ac.outward_config(dict(ac.draft_default(),
+                                                               misread_hits=["misread_plate"])))
+
+
+class RiskWayOutTest(unittest.TestCase):
+    """⚠️ 那句之后的三条出路（12-10 他勾的前三条）：点了真会变，变不了就不给按钮。"""
+
+    def test_smoke_family_offers_the_flame_wording(self) -> None:
+        d = dict(ac.draft_default(), focus_events=["烟雾出现"])
+        self.assertEqual(["明火出现"], ac.risk_ways(d, "车棚有烟雾了提醒我")["values"])
+
+    def test_no_button_when_the_wording_is_already_the_way_out(self) -> None:
+        """客户已经说「有明火就提醒」，再挂一条「改成明火出现」是个空按钮。"""
+        d = dict(ac.draft_default(), focus_events=["明火出现"])
+        self.assertEqual([], ac.risk_ways(d, "车棚有明火就提醒我")["values"])
+
+    def test_count_family_only_offers_when_a_threshold_exists(self) -> None:
+        with_th = dict(ac.draft_default(),
+                       focus_events=[{"label": "人员出现",
+                                      "count": {"mode": ">=", "need": 8, "base": 8}}])
+        no_th = dict(ac.draft_default(), focus_events=["人员出现"],
+                     misread_hits=["misread_count_people"])
+        self.assertEqual([ac.RISK_COUNT_OFF], ac.risk_ways(with_th, "人多的时候提醒我")["actions"])
+        self.assertEqual([], ac.risk_ways(no_th, "好多人提醒我")["actions"],
+                         "没带阈值时这颗按钮点了等于没点")
+
+    def test_strip_counts_moves_nothing_but_the_threshold(self) -> None:
+        """摘阈值只动阈值：主体、绑的块、时段、生效日都得原地留着。"""
+        d = dict(ac.draft_default(),
+                 focus_events=[{"label": "人员出现", "regions": ["门口"],
+                                "count": {"mode": ">=", "need": 8, "base": 8}}],
+                 time_ranges=[{"start": "09:00", "end": "18:00"}], days=["周六"])
+        new, gone = ac.strip_counts(d)
+        self.assertEqual(["人员出现"], gone)
+        self.assertEqual([{"label": "人员出现", "regions": ["门口"]}], new["focus_events"])
+        self.assertEqual([{"start": "09:00", "end": "18:00"}], new["time_ranges"])
+        self.assertEqual(["周六"], new["days"])
+        _same, gone2 = ac.strip_counts(dict(ac.draft_default(), focus_events=["人员出现"]))
+        self.assertEqual([], gone2, "本来没按个数算，就不能说成改过了")
+
+    def test_pano_points_at_the_area_row_only_when_blocks_exist(self) -> None:
+        with_blocks = dict(ac.draft_default(), focus_events=["人员出现"],
+                           regions=[{"name": "门口", "bbox": [0.0, 0.0, 0.5, 0.5]}],
+                           misread_hits=["misread_pano"])
+        no_blocks = dict(with_blocks, regions=[])
+        self.assertTrue(ac.risk_ways(with_blocks, "右上角有人提醒我")["point"])
+        self.assertFalse(ac.risk_ways(no_blocks, "右上角有人提醒我")["point"],
+                         "一块都没圈，就别指着那排块名说「点一块」")
+
+    def test_the_count_button_is_not_chinese_on_a_foreign_screen(self) -> None:
+        """动作句不在写法显示表里：不特判的话英文屏上这颗按钮是一串汉字。"""
+        from api import intent
+        self.assertEqual(["stop counting — alert whenever a person appears"],
+                         intent._options_display([ac.RISK_COUNT_OFF], "en"))
+
+
+class DoableLabelInSameSentenceTest(_Clean):
+    """模型说「能设」却把判不了的那层写进标签时，用**同一句里那条能设的**降级并留痕。
+
+    DEV A-035「增氧机停了/水面有漂浮物」期望：「水面有漂浮物能识别，不过『增氧机停了』是
+    设备运行状态，单张画面判断不了」+ 建议「水面出现漂浮物就提醒您」。
+    出路仍全部来自模型这份输出：我方只摘掉踩尺子的那条，不建映射表、不凭空起写法
+    （12-08 收回过"用写死的出路起草稿"那一招，理由是不分主体）。
+    """
+
+    def test_the_doable_label_in_the_same_sentence_becomes_the_draft(self) -> None:
+        async def fake(message, draft=None, pending=None, **kw):
+            return {"understood": True, "supported": True,
+                    "focus_events": ["增氧机停止", "水面漂浮物出现"], "mute_events": [],
+                    "mute_abstract": False, "time_range": None, "time_ranges": [],
+                    "region": None, "nearest": [], "gap": "设备运行状态需推断"}
+
+        ctx = {"text": "增氧机停了/水面有漂浮物", "lang": "cn"}
+        with mock.patch.object(ac, "extract_intent", fake):
+            got = asyncio.run(st.understand(ctx))
+        self.assertTrue(got.ok, got.error)
+        labels = ac.rule_labels(got.data["draft"]["focus_events"])
+        self.assertIn("水面漂浮物出现", labels, labels)
+        self.assertNotIn("增氧机停止", labels, "踩尺子那条不该留在规则里")
+        self.assertIn("水面漂浮物出现", got.data["draft"]["approximate"],
+                      "降级来的写法必须挂『这条不是你原话』")
+
+    def test_no_candidate_means_still_a_dead_end(self) -> None:
+        """整句没有能设的对象时不硬造：照旧走那句「说一下要盯什么」。"""
+        async def fake(message, draft=None, pending=None, **kw):
+            return {"understood": True, "supported": True, "focus_events": ["增氧机停止"],
+                    "mute_events": [], "mute_abstract": False, "time_range": None,
+                    "time_ranges": [], "region": None, "nearest": [], "gap": ""}
+
+        ctx = {"text": "增氧机停了告诉我", "lang": "cn"}
+        with mock.patch.object(ac, "extract_intent", fake):
+            got = asyncio.run(st.understand(ctx))
+        self.assertFalse(got.ok, got.data)
+
+    def test_device_state_words_are_change_class(self) -> None:
+        """「停止 / 停掉」与「停了」是同一件事的两种写法（12-08 主动/被动同形那条，反过来也成立）。"""
+        for said in ["增氧机停止提醒我", "设备停掉就提醒", "传送带停止就报"]:
+            self.assertEqual(ac.unreadable_change(said)[1], "change", said)
+
+    def test_a_bare_abnormal_claim_is_subjective(self) -> None:
+        # DEV N-003 原话：「异常」没有统一的画面标准
+        self.assertEqual(ac.unreadable_change("牲畜有异常就提醒")[1], "subjective")
+
+
+class OtherElementStillAskedTest(_Clean):
+    """句子里还有别的要素（指了一处、说了"这个时间段"）→ 那是**在设规则**，该追问而不是回做不到。
+
+    DEV 四行期望摆在这儿：S-060「这个时间段内不用通知我」与 S-075「我只想看这块，别的地方不用管」
+    期望判定都是**能**、系统动作是「追问后设」；而 S-047「工作日早上」、S-053「中英文混输的提醒设置」
+    整句除了时间/场景什么都没有，才是当场问一句。
+    """
+
+    def _run(self, text, ext):
+        async def fake(message, draft=None, pending=None, **kw):
+            return ext
+
+        ctx = {"text": text, "lang": "cn"}
+        with mock.patch.object(ac, "extract_intent", fake):
+            return asyncio.run(st.understand(ctx))
+
+    def test_a_pointed_area_falls_through_to_the_event_question(self) -> None:
+        ext = {"understood": True, "supported": False, "focus_events": [], "mute_events": [],
+               "mute_abstract": False, "nearest": [], "gap": "要有人员名单", "summary": ""}
+        got = self._run("我只想看这块，别的地方不用管", ext)
+        self.assertTrue(got.ok, got.error)
+        draft = got.data["draft"]
+        self.assertEqual(ac.ambiguity_kind(draft, "我只想看这块，别的地方不用管"), ac.ASK_EVENTS)
+
+    def test_a_pointed_period_does_the_same(self) -> None:
+        ext = {"understood": True, "supported": False, "focus_events": [], "mute_events": [],
+               "mute_abstract": False, "nearest": [], "gap": "", "summary": ""}
+        got = self._run("这个时间段内不用通知我", ext)
+        self.assertTrue(got.ok, got.error)
+        self.assertEqual(ac.ambiguity_kind(got.data["draft"], "这个时间段内不用通知我"),
+                         ac.ASK_EVENTS)
+
+    def test_a_period_word_alone_counts_as_another_element(self) -> None:
+        """「工作日早上」有生效日没对象 —— 客户是在设规则，交回追问那一问（DEV S-047 期望=能）。"""
+        ext = {"understood": False, "supported": False, "focus_events": [], "mute_events": [],
+               "mute_abstract": False, "nearest": [], "gap": "", "summary": ""}
+        got = self._run("工作日早上", ext)
+        self.assertTrue(got.ok, got.error)
+        self.assertEqual(ac.ambiguity_kind(got.data["draft"], "工作日早上"), ac.ASK_EVENTS)
+
+    def test_a_sentence_with_nothing_at_all_is_still_a_dead_end(self) -> None:
+        """整句既没对象、也没时间/区域/环境线索（「提醒我一下」）→ 当场问一句，不再多打模型。"""
+        ext = {"understood": False, "supported": False, "focus_events": [], "mute_events": [],
+               "mute_abstract": False, "nearest": [], "gap": "", "summary": ""}
+        got = self._run("提醒我一下", ext)
+        self.assertFalse(got.ok)
+        self.assertIn("说一下要盯什么", str(got.error))
+
+    def test_the_pointing_rulers_do_not_over_fire(self) -> None:
+        for said in ["有人进店里提醒我", "门口有人就报", "晚上10点以后有人出现提醒我"]:
+            self.assertFalse(ac.time_pointing(said), said)
+            self.assertFalse(ac.region_pointing(said), said)
+
+class EmptyInputTest(_Clean):
+    """「1234567890」「？？？」这种整句没有可解析内容的：当场问一句，一次模型都不打。
+
+    DEV N-043/N-045 两行期望就是这个；以前要送进模型等它回「这不是一个事件」。
+    「4个」「全天」是追问的回答，不是空输入 —— 收得太宽会把答完的那一步拦死。
+    """
+
+    def test_digits_alone_are_answered_without_a_call(self) -> None:
+        boom = mock.AsyncMock(side=AssertionError("空输入不该打模型"))
+        with mock.patch.object(ac, "extract_intent", boom):
+            got = asyncio.run(st.understand({"text": "1234567890", "lang": "cn", "turn": 1}))
+        self.assertEqual(boom.call_count, 0, boom.call_args_list)
+        self.assertFalse(got.ok)
+        self.assertIn("说一下要盯什么", str(got.error))
+
+    def test_punctuation_alone_is_the_same(self) -> None:
+        self.assertTrue(ac.said_nothing("？？？/。。。"))
+
+    def test_an_answer_to_a_question_is_not_empty_input(self) -> None:
+        for said in ["4个", "全天", "门口出现人员"]:
+            self.assertFalse(ac.said_nothing(said), said)
+
+class NonConfigSentenceTest(_Clean):
+    """「今天天气怎么样」这类句子：零调用当场答，且**不许把正常需求一起收进来**。
+
+    12-10 实测的教训：这一档接上之后，六句话全部等到 120 秒回 running —— 出口里引用了一个
+    本模块没导入的名字，抛 NameError 被流程当成失败反复重投。测线当时全绿，因为**没有一条
+    走到这一档**。所以这里第一条钉的就是"零调用 + 当场挂起"，不是事后查日志。
+    """
+
+    def test_a_weather_question_is_answered_without_a_model_call(self) -> None:
+        boom = mock.AsyncMock(side=AssertionError("这一档不该打模型"))
+        with mock.patch.object(ac, "extract_intent", boom):
+            with self.assertRaises(st.FlowSuspend) as box:
+                asyncio.run(st.understand({"text": "今天天气怎么样", "lang": "cn", "turn": 1}))
+        self.assertEqual(boom.call_count, 0, boom.call_args_list)
+        self.assertIn("不是在这台设备上设规则", box.exception.reason)
+
+    def test_a_display_switch_sentence_is_the_same_tier(self) -> None:
+        self.assertEqual(ac.non_config_said("我切到四画面，刚才全景设的也跟着过去吧"), "切到四画面")
+        self.assertEqual(ac.non_config_said("这个月一共报了几次警"), "一共报了")
+
+    def test_a_real_rule_sentence_is_never_swept_in(self) -> None:
+        for said in ["有人进店里提醒我", "有人进店里怎么样", "门口有人就报",
+                     "有人出现就提醒我，别每次都报"]:
+            self.assertEqual(ac.non_config_said(said), "", said)
+            self.assertFalse(ac.is_capability_question(said), said)
+
+class RulerBackscanTest(_Clean):
+    """12-10 对着 DEV 那页复查两把尺子的边界，钉住"别把同族说法判成两种结果"。
+
+    - 变化类：裸「经过 / 通过 / 路过」与清单里的「人员进入 / 车辆离开」同族，单帧看得见
+      （S-040/S-041/S-059 期望判定是能）；「走过 / 跑过 / 穿过」仍是要轨迹；
+      「门被打开」是状态（S-087 期望=能），而「被拿走 / 位置变化」确实是前后两帧的事。
+    - 环境类勿扰：「光影变化」「天气变化」说的是画面环境，不是目标被挪动（S-079 期望=能）。
+    """
+
+    def test_passing_by_words_are_not_rejected_as_change(self) -> None:
+        for said in ["有车辆经过通知我", "路过的人都提醒我", "白天路过的车和人都别推",
+                     "有人通过闸机提醒我"]:
+            self.assertEqual(ac.unreadable_change(said), ("", ""), said)
+
+    def test_a_run_of_frames_still_is(self) -> None:
+        # 「走过 / 跑过 / 穿过」说的是一段位移，落在 change 那一档（要靠前后两帧）；
+        # 12-10 只摘掉了裸「经过 / 通过 / 路过」，这三个没动
+        for said in ["那人走过院子提醒我", "有人跑过走廊就报", "从他身边穿过提醒我"]:
+            self.assertEqual(ac.unreadable_change(said)[1], "change", said)
+
+    def test_a_door_state_is_not_a_change(self) -> None:
+        self.assertEqual(ac.unreadable_change("门被打开就通知我"), ("", ""))
+        self.assertEqual(ac.unreadable_change("后备箱开着提醒我"), ("", ""))
+
+    def test_a_moved_object_still_is_a_change(self) -> None:
+        for said in ["东西被人拿走提醒我", "货架上的物品位置变化了提醒我", "购物袋被移动通知我"]:
+            self.assertEqual(ac.unreadable_change(said)[1], "change", said)
+
+    def test_environment_change_words_are_not_a_change(self) -> None:
+        for said in ["光影变化不用报", "天气变化不用报", "树影晃动别吵我"]:
+            self.assertEqual(ac.unreadable_change(said)[0], "", said)
+
+    def test_the_environment_mute_word_list_covers_them(self) -> None:
+        self.assertTrue(ac.is_abstract_mute(["光影变化"]))
+        self.assertTrue(ac.is_abstract_mute(["树影晃动"]))
+        self.assertFalse(ac.is_abstract_mute(["人员出现"]))
+
+class CountGoesToFieldTest(_Clean):
+    """12-10 定的这一格：数字归 ``count``，写法只放主体与状态。
+
+    数字长在写法里，同一条规则每答一次就换一个名字（实测答「4个」出过 4人出现 /
+    4个出现 / 4个scene出现 三种），宏视那边历史命中与阈值全断；没主体的那种存下去
+    还是一条永远不响的规则。
+    """
+
+    _rule = [{"label": "多人出现", "count": {"mode": "至少", "need": 4, "base": "人"}}]
+
+    def test_the_number_is_read_from_the_field_not_the_wording(self) -> None:
+        self.assertEqual(ac.rule_thresholds(self._rule),
+                         {"多人出现": {"mode": "至少", "need": 4, "base": "人"}})
+        self.assertEqual(ac.rule_labels(self._rule), ["多人出现"], "写法里不该有数字")
+
+    def test_a_plain_string_rule_still_has_no_threshold(self) -> None:
+        """老形状（纯字符串）零变化：没这一格就等于没阈值，回包与今天相同。"""
+        self.assertEqual(ac.rule_thresholds(["人员出现"]), {})
+
+    def test_a_bad_shape_is_dropped_not_guessed(self) -> None:
+        self.assertEqual(ac.rule_thresholds(
+            [{"label": "人员出现", "count": {"mode": "大约", "need": 0, "base": "外"}}]), {})
+
+    def test_the_confirm_sentence_reads_the_field(self) -> None:
+        got = ac.confirm_text({"focus_events": self._rule, "mute_events": [],
+                               "time_ranges": []}, "cn")
+        self.assertIn("多人出现（至少4人）", got, got)
+        self.assertNotIn("按 3 人及以上算", got, "阈值已经定了，那句「没给准数」该整段退场")
+
+    def test_the_config_threshold_beats_the_model_answer(self) -> None:
+        """个数由代码按 base 数：配置说至少 4，模型说至少 99 也不压。"""
+        per = {"detected_events": ["人员出现"],
+               "rule_hits": [{"rule": "多人出现", "kind": "focus", "hit": True,
+                              "basis": "人员出现",
+                              "count": {"mode": "至少", "need": 99, "base": "人"}}],
+               "targets": [{"label": "人", "base": "人", "bbox": [0, 0, .1, .1]} for _ in range(5)]}
+        self.assertEqual(ac.match(per, {"focus_events": self._rule, "mute_events": []},
+                                 )["focus_hit"], ["多人出现"])
+
+class CountAnswerKeepsSubjectTest(_Clean):
+    """答数量那一问不能把主体答丢（12-09 他问的「4个啥？对象不齐如何能做标签？」）。
+
+    「有很多人的时候通知我」→ 草稿是「多人出现」；答「4个」后模型给过三种写法：
+    「4人出现」（对）、「4个出现」（没主体）、「4个scene出现」（把 Schema 的键当词吐出来）。
+    后两种存下去就是一条永远不会命中的规则，而且宏视那边没人报错。
+    """
+
+    def test_a_bare_number_answer_keeps_the_subject(self) -> None:
+        got, fixed = ac.reseat_count_subject(
+            dict(ac.draft_default(), focus_events=["4个出现"]), ["多人出现"])
+        self.assertEqual(got["focus_events"], ["4个人出现"], got)
+        self.assertEqual(fixed, ["4个出现"], fixed)
+
+    def test_an_internal_token_is_not_a_subject(self) -> None:
+        self.assertEqual(ac.subject_of("4个scene出现"), "", "Schema 的键不算主体")
+        self.assertEqual(ac.subject_of("targets出现"), "", "同上")
+        got, _ = ac.reseat_count_subject(
+            dict(ac.draft_default(), focus_events=["4个scene出现"]), ["多人出现"])
+        self.assertEqual(got["focus_events"], ["4个人出现"], got)
+
+    def test_a_foreign_word_is_still_a_subject(self) -> None:
+        """外语会话里真的英文对象要留住，别一刀切当噪声（forklift 是主体，scene 不是）。"""
+        self.assertEqual(ac.subject_of("forklift进场"), "forklift进场")
+
+    def test_nothing_is_deleted_when_there_is_no_subject_to_borrow(self) -> None:
+        """补不出主体时原样留着：静默删掉客户刚设的那格比留着更难查。"""
+        got, _ = ac.reseat_count_subject(
+            dict(ac.draft_default(), focus_events=["4个出现"]), [])
+        self.assertEqual(got["focus_events"], ["4个出现"], got)
+
+    def test_the_field_survives_a_later_answer(self) -> None:
+        """答完时段那一问，阈值还在：上一轮已经落好的 ``count`` 不能被这一句的重述抹掉。"""
+        base = dict(ac.draft_default(),
+                    focus_events=[{"label": "人员出现",
+                                   "count": {"mode": "至少", "need": 3, "base": "人"}}],
+                    time_said=True)
+        merged = ac.merge_draft(base, {"focus_events": ["人员出现"],
+                                       "time_ranges": [{"start": "22:00", "end": "08:00"}]})
+        self.assertEqual(ac.rule_thresholds(merged["focus_events"]),
+                         {"人员出现": {"mode": "至少", "need": 3, "base": "人"}}, merged)
+
+    def test_a_bare_number_answer_is_recognised_as_such(self) -> None:
+        """「3个」「超过5」是在回答数量那一问；「全天」「门口出现人员」不是。
+
+        续跑那一轮 ``kind`` 是拿当前草稿重算的 —— 模型把写法换掉之后草稿已经不模糊，
+        只看 ``kind`` 就永远进不了落 ``count`` 那一步（12-10 实测整格消失）。
+        """
+        for said in ["3个", "超过5", "至少 8 辆", "4"]:
+            self.assertTrue(ac.is_bare_count_answer(said), said)
+        for said in ["全天", "门口出现人员", "有人进店里提醒我", "晚上10点到早上8点"]:
+            self.assertFalse(ac.is_bare_count_answer(said), said)
+
+class SecondWindowAddsTest(_Clean):
+    """「周五8到20点**也**需监控」是再加一段，不是把上一句那段换掉（12-09 他拍的）。
+
+    12-08 那条只做了「一句里几段」；跨句追加那一路实测会把前一段顶没，客户看到的
+    是一条只剩周五的规则。追加还是替换由模型判（第 9 条 ``time_append``），代码只做
+    并集、去重、上限三段的算术。
+    """
+
+    _base = {"start": "07:00", "end": "20:00"}
+
+    def _d(self) -> dict:
+        return dict(ac.draft_default(), time_ranges=[self._base],
+                    days=["周六", "周日"], time_said=True)
+
+    def test_an_add_word_appends_the_second_window(self) -> None:
+        got = ac.merge_draft(self._d(), {"time_ranges": [{"start": "08:00", "end": "20:00"}],
+                                        "days": ["周五"], "time_append": True})
+        self.assertEqual(ac.windows_of(got), [self._base,
+                                             {"start": "08:00", "end": "20:00"}], got)
+        self.assertEqual(got["days"], ["周五", "周六", "周日"], got)
+
+    def test_a_replace_word_still_replaces_the_whole_window(self) -> None:
+        """「改成/只要/就设」那一路行为与今天逐字相同：整份以这句为准。"""
+        got = ac.merge_draft(self._d(), {"time_ranges": [{"start": "08:00", "end": "20:00"}],
+                                        "days": ["周五"]})
+        self.assertEqual(ac.windows_of(got), [{"start": "08:00", "end": "20:00"}], got)
+        self.assertEqual(got["days"], ["周五"], got)
+
+    def test_the_same_window_twice_is_one_window(self) -> None:
+        got = ac.merge_draft(self._d(), {"time_ranges": [self._base], "time_append": True})
+        self.assertEqual(ac.windows_of(got), [self._base], got)
+
+    def test_a_fourth_window_is_said_not_swallowed(self) -> None:
+        """并到第四段时留前三段，但溢出那一格要记下来由确认屏说破（与一句内四段同一条路）。"""
+        extra = [{"start": f"{h:02d}:00", "end": f"{h:02d}:30"} for h in (9, 10, 11)]
+        got = ac.merge_draft(self._d(), {"time_ranges": extra, "time_append": True})
+        self.assertEqual(len(ac.windows_of(got)), ac.TIME_RANGE_MAX, got)
+        self.assertEqual(got["time_overflow"], 1, got)
+
+class KeepTheUsersOwnNounTest(_Clean):
+    """客户说的对象原样留在写法里，不往上归（甲方定的「保留客户原意」，12-09 他又强调过）。
+
+    清单那 7 格是**给人看的显示映射**，不是落库的取值域：「狗子过来不提醒」以前落成
+    「宠物出现」，猫也跟着不提醒 —— 那是我方替他把范围放大。
+    这一格钉的是程序侧那条兜得住的形状：原样落、且不会因为"清单里没有"被摘掉。
+    """
+
+    def test_a_lower_wording_is_not_swallowed_by_its_upper_one(self) -> None:
+        d = draft(focus_events=[], mute_events=["狗出现"])
+        self.assertEqual(ac.ambiguity_kind(d, "狗子过来不提醒"), "",
+                         "「狗出现」清单里没有，不该因此再问一句或判不成")
+        self.assertEqual(ac.rule_labels(d["mute_events"]), ["狗出现"], d)
+
+    def test_an_off_list_label_survives_the_cleaning(self) -> None:
+        kept, bad = ac.clean_events(["狗出现", "三轮车出现", "牛出现"])
+        self.assertEqual(kept, ["狗出现", "三轮车出现", "牛出现"], bad)
+        self.assertEqual(bad, [])
+
+    def test_the_upper_word_still_works_when_that_is_what_he_said(self) -> None:
+        # 客户自己说「宠物」，落「宠物出现」是对的 —— 这条不是把映射一刀切掉
+        d = draft(focus_events=[], mute_events=["宠物出现"])
+        self.assertEqual(ac.rule_labels(d["mute_events"]), ["宠物出现"], d)
 
 class ConfirmScreenSaysOneAreaThing(_Clean):
     """12-09 UAT N-014：确认屏那一行关于区域**只有一种说法**。

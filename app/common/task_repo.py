@@ -685,23 +685,20 @@ async def release_to_pending(task_id: str, node_id: str,
         await s.commit()
 
 
-async def requeue(task_id: str, decision: str | None = None) -> FlowTaskRow | None:
+async def requeue(task_id: str, decision: str | None = None,
+            input_extra: dict | None = None) -> FlowTaskRow | None:
     """resume / 人工重推：awaiting|failed -> pending，并带上人工决策。
+
+    ``input_extra`` 是给**续跑这一轮**带过去的界面事实（客户在确认屏点好的那几块）：
+    worker 只认 ``task.input`` 建 ctx，续跑时调用方那份 ctx 根本进不去 —— 不并这一格，
+    点确认存下的就是缓存里那份没块的旧草稿（12-09 实测：两块亮着点确认，回包 regions 空）。
 
     回调状态一并清空：重跑成功后终态会重新 arm 一次回调，避免用旧投递记录
     挡住新结果的推送。
     """
     now = utcnow()
     async with session() as s:
-        res = await s.execute(
-            update(FlowTaskRow)
-            .where(
-                and_(
-                    FlowTaskRow.task_id == task_id,
-                    FlowTaskRow.status.in_((AWAITING, FAILED, PENDING)),
-                )
-            )
-            .values(
+        values: dict = dict(
                 status=PENDING,
                 decision=decision,
                 next_retry_at=now,
@@ -710,6 +707,21 @@ async def requeue(task_id: str, decision: str | None = None) -> FlowTaskRow | No
                 callback_status=None,
                 updated_at=now,
             )
+        if input_extra:
+            # 只并给出来的那几格，旧 input 里其余（text/lang/那一轮的草稿）照旧留着
+            prior = await s.get(FlowTaskRow, task_id)
+            merged = dict(prior.input or {})
+            merged.update({k: v for k, v in input_extra.items() if v is not None})
+            values["input"] = merged
+        res = await s.execute(
+            update(FlowTaskRow)
+            .where(
+                and_(
+                    FlowTaskRow.task_id == task_id,
+                    FlowTaskRow.status.in_((AWAITING, FAILED, PENDING)),
+                )
+            )
+            .values(**values)
         )
         await s.commit()
         if res.rowcount != 1:

@@ -780,6 +780,43 @@ class FlowModelRow(Base):
     __table_args__ = ({"comment": "大模型清单表"},)
 
 
+class FlowTestCorpusRow(Base):
+    """宏视测试页收进来的一句语料：谁说的、哪把钥匙说的、接口当时回了什么。
+
+    为什么要单独一张表而不是回头查 ``flow_tasks``：任务行是**一轮流程**的账（挂起、
+    续跑、回调都在里面），一句"人多的时候提醒我"可能占两三行；导给业务看的是
+    「测试人说了什么 → 屏上回了什么 → 落成了哪条规则」这一列对齐的表，
+    而且测试人姓名与钥匙用途这两格只在这件事上有意义，不该塞进任务表。
+
+    ``key_hint`` / ``key_label`` 是发钥匙时填的那两格（前缀 + 用途），**只存这两个**：
+    密钥本身不落库，导出的时候按这两格分人分组就够。
+    """
+
+    __tablename__ = "flow_test_corpus"
+
+    row_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment="记录ID")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, comment="提问时间")
+    tenant_id: Mapped[str | None] = mapped_column(String(32), comment="归属租户")
+    key_hint: Mapped[str | None] = mapped_column(String(16), comment="钥匙前缀")
+    key_label: Mapped[str | None] = mapped_column(String(64), comment="钥匙用途")
+    tester: Mapped[str | None] = mapped_column(String(64), comment="测试人")
+    session_id: Mapped[str | None] = mapped_column(String(32), comment="会话ID")
+    task_id: Mapped[str | None] = mapped_column(String(32), comment="任务ID")
+    said: Mapped[str] = mapped_column(Text, comment="测试人那句原话")
+    status: Mapped[str | None] = mapped_column(String(16), comment="回包状态")
+    code: Mapped[str | None] = mapped_column(String(32), comment="业务码")
+    reply: Mapped[str | None] = mapped_column(Text, comment="屏上那句话")
+    config_json: Mapped[str | None] = mapped_column(Text, comment="落成的配置")
+    lang: Mapped[str | None] = mapped_column(String(8), comment="屏面语言")
+    elapsed_ms: Mapped[int | None] = mapped_column(Integer, comment="耗时毫秒")
+
+    __table_args__ = (
+        Index("ix_test_corpus_tenant_time", "tenant_id", "created_at"),
+        Index("ix_test_corpus_session", "session_id"),
+        {"comment": "宏视测试语料表"},
+    )
+
+
 # ---------------------------------------------------------------------------
 # 合规数字员工（PIA 预审）知识底座
 # ---------------------------------------------------------------------------

@@ -215,6 +215,11 @@ class SecurityHeadersTest(_HttpBase):
         self.assertIn("script-src 'self' 'unsafe-inline'",
                       policy_for("/h5/index.html"), "H5 那份单文件页面会被自家脚本挡住")
         self.assertIn("script-src 'self' 'unsafe-inline'", policy_for("/api/qc/view"))
+        # 宏视测试语料页也是单文件交付页，同一条例外（加了它才跑得起来，否则自家脚本被 CSP 挡死）
+        self.assertIn("script-src 'self' 'unsafe-inline'", policy_for("/hstest/index.html"))
+        # 但例外只到这三个前缀：别的路径拿到内联脚本放行，就等于把 CSP 的脚本那一半关了
+        for other in ("/", "/api/ai/intent", "/hstestx/index.html", "/web/index.html"):
+            self.assertNotIn("script-src 'self' 'unsafe-inline'", policy_for(other), other)
 
     async def test_hsts_only_over_https(self) -> None:
         """这台 ECS 现在是纯 HTTP：先发 HSTS 会把明文那次记进「只能走 https」的名单。"""

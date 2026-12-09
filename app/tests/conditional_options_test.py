@@ -17,6 +17,7 @@ if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
 from alarm_api_test import _AlarmBase, _intent_json  # noqa: E402
+from common import alarm_core as core  # noqa: E402
 
 DRAFT = {"scene": "未提及", "focus_events": [], "mute_events": [], "mute_abstract": False,
          "time_range": None, "region": None, "regions": [], "days": []}
@@ -49,22 +50,32 @@ class ConditionalOptionsApiTest(_AlarmBase):
                          "点选之前照客户原话存 —— 「建议 + 点选」不是自动降级")
 
     async def test_no_options_when_the_model_gave_no_way_out(self) -> None:
-        """模型没填 nearest = 没有就不给，不许回一排空按钮。"""
+        """模型没填 nearest = 不许回一排**具体写法**；这一排由「改哪儿」三条兜着出。
+
+        12-09 他拍的「没依据就不给按钮」照旧有效，它管的是凭空摆「人员出现」「物品出现」
+        这种我方起的写法。12-10 他把屏上那一排定成**每轮必出**：换成问一句「要改哪儿」
+        不是假按钮 —— 那三问本来就能问、点下去真会问（见 ``test_tapping_an_edit_entry_*``）。
+        """
         self.script_chat(_intent_json(focus_events=["人员跌倒"], mute_events=[],
                                       time_range={"start": "22:00", "end": "08:00"},
                                       inferred_events=["人员跌倒"], nearest=[], gap=""))
         d = await self._one("有人摔倒在走道", "sess-cond-2")
-        self.assertIsNone((d.get("clarify") or {}).get("options") or None,
-                          f"没有出路时这一格该整格不给：{d}")
+        opts = (d.get("clarify") or {}).get("options") or []
+        self.assertNotIn("人员跌倒", opts, f"没有出路时不许把原写法当降级选项回：{opts}")
+        self.assertTrue(set(opts) <= set(core.EDIT_ASKS),
+                        f"这一排只能是要改哪儿那三个入口：{opts}")
 
     async def test_plain_event_gets_no_downgrade_row(self) -> None:
-        """标准事件不挂降级：「人员出现」本身就是能直接认的，挂一排选项是噪音。"""
+        """标准事件不挂降级写法：「人员出现」本身就是能直接认的，摆写法是噪音。"""
         self.script_chat(_intent_json(focus_events=["人员出现"], mute_events=[],
                                       time_range={"start": "22:00", "end": "08:00"},
                                       inferred_events=[], nearest=["人员出现"], gap=""))
         d = await self._one("有人出现就提醒我", "sess-cond-3")
         self.assertEqual(d.get("status"), "pending_confirm", d)
-        self.assertIsNone(d.get("clarify"), f"没标推断类却挂了降级选项：{d}")
+        opts = (d.get("clarify") or {}).get("options") or []
+        self.assertNotIn("人员出现", opts, f"没标推断类却挂了降级写法：{opts}")
+        self.assertEqual(list(core.EDIT_ASKS), opts,
+                         "没有异议时这一排给的就是那三个入口（每轮必出）")
 
     async def test_ask_screen_keeps_its_own_options_and_parks_the_way_out(self) -> None:
         """追问屏那一排仍是当前这个问题的答案；降级写法另走顶层 alternatives，不并排混。"""

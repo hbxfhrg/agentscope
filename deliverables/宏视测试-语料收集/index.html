@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>宏视测试 · 语料收集</title>
+<style>
+  :root{
+    --ink:#1f2933;--ink2:#4a5866;--ink3:#7b8794;--line:#e3e7eb;--bg:#f4f6f8;
+    --teal:#17604f;--teal-soft:#e4f0ec;--amber:#a8631a;--amber-soft:#fdf1e2;
+    --red:#a52a2a;--red-soft:#fbeaea;--slate:#41586e;--slate-soft:#eef1f4;--card:#fff;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:"Microsoft YaHei",system-ui,-apple-system,sans-serif;font-size:14px;line-height:1.65}
+  .wrap{max-width:760px;margin:0 auto;padding:16px 14px 0;display:flex;flex-direction:column;min-height:100vh}
+  header.top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+  header.top h1{font-size:17px;margin:0}
+  .tag{font-size:11.5px;color:var(--ink3)}
+  .fields{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+  .fields label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--ink2);flex:1;min-width:150px}
+  .fields input{font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
+  .fields input:focus{outline:2px solid var(--teal-soft);border-color:var(--teal)}
+  .count{font-size:12px;color:var(--ink2);background:var(--card);border:1px solid var(--line);
+    border-radius:8px;padding:6px 10px}
+  #log{flex:1;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;
+    overflow:auto;min-height:220px;margin-bottom:10px}
+  .empty{color:var(--ink3);font-size:13px}
+  .msg{margin:0 0 12px}
+  .msg .who{font-size:11.5px;color:var(--ink3);margin-bottom:3px}
+  .msg.me{text-align:right}
+  .msg.me .who{text-align:right}
+  .bubble{display:inline-block;max-width:100%;text-align:left;background:var(--slate-soft);
+    border-radius:12px;padding:9px 12px}
+  .msg.me .bubble{background:var(--teal);color:#fff}
+  .st{display:inline-block;font-size:11px;border-radius:6px;padding:1px 7px;margin-bottom:4px}
+  .st.clarify{background:var(--amber-soft);color:var(--amber)}
+  .st.pending_confirm{background:var(--teal-soft);color:var(--teal)}
+  .st.saved{background:var(--teal-soft);color:var(--teal)}
+  .st.unsupported{background:var(--red-soft);color:var(--red)}
+  .st.running{background:var(--slate-soft);color:var(--slate)}
+  .mnote{font-size:11.5px;color:var(--ink3);margin-top:5px}
+  .opts{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}
+  .chip{font:inherit;font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);
+    background:var(--card);color:var(--ink);cursor:pointer}
+  .chip:hover{border-color:var(--teal)}
+  .chip.go{background:var(--teal);border-color:var(--teal);color:#fff}
+  .dock{position:sticky;bottom:0;background:var(--bg);padding:8px 0 12px;border-top:1px solid var(--line)}
+  .composer{display:flex;gap:8px}
+  .composer textarea{flex:1;font:inherit;resize:none;height:56px;padding:9px 11px;
+    border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
+  .composer textarea:focus{outline:2px solid var(--teal-soft);border-color:var(--teal)}
+  .btn{font:inherit;border:0;border-radius:10px;padding:0 18px;background:var(--teal);color:#fff;cursor:pointer}
+  .btn[disabled]{opacity:.5;cursor:not-allowed}
+  .hint{font-size:11.5px;color:var(--ink3);margin:6px 2px 0}
+  .hint b{color:var(--amber)}
+  .foot{font-size:11.5px;color:var(--ink3);text-align:center;padding:6px 0 10px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1>宏视测试 · 语料收集</h1>
+    <span class="tag">只收配置那一段：说一句，看屏上怎么回</span>
+  </header>
+
+  <div class="fields">
+    <label>测试人（写谁在测，导出按这个分人）
+      <input id="tester" placeholder="例如：张三 / 门店组-李四" autocomplete="off"></label>
+    <label>接口钥匙（找我们要，一把钥匙对应一家）
+      <input id="apikey" type="password" placeholder="qk-…" autocomplete="off"></label>
+    <div class="count" id="count">本次已说 0 句</div>
+  </div>
+
+  <div id="log"></div>
+
+  <div class="dock">
+    <div class="composer">
+      <textarea id="said" placeholder="说一句你想怎么管这个画面，比如「晚上10点到早上8点，有人进店里就提醒我」"></textarea>
+      <button class="btn" id="send">发送</button>
+    </div>
+    <p class="hint" id="hint"></p>
+  </div>
+  <p class="foot">这一屏没有图片、没有识别候选区域，也不写库；你说的每一句会被记下来用于整理语料。</p>
+</div>
+
+<script>
+const LS = { tester: "hs.tester", key: "hs.key", sess: "hs.session", n: "hs.count" };
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => (
+  { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+const S = {
+  chat: [],
+  session: "",
+  busy: false,
+  n: 0,
+};
+
+function lsGet(k) { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } }
+function lsSet(k, v) { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch (e) { /* 隐私模式 */ } }
+
+function hint(text, warn) {
+  $("hint").innerHTML = warn ? "<b>" + esc(text) + "</b>" : esc(text);
+}
+
+function push(m) { S.chat.push(m); render(); }
+
+function render() {
+  const box = $("log");
+  box.innerHTML = "";
+  if (!S.chat.length) {
+    box.innerHTML = '<div class="empty">还没有内容。在下面输入一句你想怎么管这个画面，发出去就行；'
+      + "屏上怎么回，我们就怎么记。</div>";
+  }
+  S.chat.forEach((m, i) => {
+    const wrap = document.createElement("div");
+    wrap.className = "msg " + (m.role === "me" ? "me" : "ai");
+    if (m.role === "me") {
+      wrap.innerHTML = '<div class="who">我</div><div class="bubble">' + esc(m.text) + "</div>";
+    } else {
+      const stName = { pending_confirm: "待确认", clarify: "需补充", unsupported: "不支持",
+                       saved: "已保存", running: "仍在处理", error: "没走通" }[m.status] || m.status;
+      let html = '<div class="who">宏视测试 · 真实接口</div><div class="bubble">'
+        + '<span class="st ' + esc(m.status) + '">' + esc(stName) + "</span>"
+        + "<div>" + esc(m.reply || "") + "</div>";
+      if (m.note) html += '<div class="mnote">' + esc(m.note) + "</div>";
+      const opts = (m.clarify && m.clarify.options) || [];
+      if (opts.length) {
+        const shown = (m.clarify.options_display) || [];
+        html += '<div class="opts">' + opts.map((o, j) => '<button class="chip" data-opt="'
+          + i + ":" + j + '">' + esc(shown[j] || o) + "</button>").join("") + "</div>";
+      }
+      if (m.status === "pending_confirm") {
+        html += '<div class="opts"><button class="chip go" data-confirm="' + i
+          + '">确认</button><button class="chip" data-reject="' + i + '">先不保存</button></div>';
+      }
+      html += "</div>";
+      wrap.innerHTML = html;
+    }
+    box.appendChild(wrap);
+  });
+  box.scrollTop = box.scrollHeight;
+  $("count").textContent = "这台设备累计说过 " + S.n + " 句";
+  $("send").disabled = S.busy;
+  box.querySelectorAll("[data-opt]").forEach(b => b.addEventListener("click", () => {
+    const p = b.dataset.opt.split(":").map(Number);
+    const m = S.chat[p[0]];
+    if (!m || !m.clarify) return;
+    send(m.clarify.options[p[1]]);
+  }));
+  box.querySelectorAll("[data-confirm]").forEach(b => b.addEventListener("click", () => send("确认")));
+  box.querySelectorAll("[data-reject]").forEach(b => b.addEventListener("click", () => send("先不保存")));
+}
+
+async function post(body) {
+  const key = $("apikey").value.trim();
+  const res = await fetch("/api/ai/intent", {
+    method: "POST",
+    headers: Object.assign({ "Content-Type": "application/json" }, key ? { "X-API-Key": key } : {}),
+    body: JSON.stringify(body),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || json.ok === false) {
+    throw new Error((json && (json.error || json.detail)) || ("HTTP " + res.status));
+  }
+  return json.data || {};
+}
+
+async function send(text) {
+  const said = String(text || "").trim();
+  if (!said || S.busy) return;
+  if (!$("apikey").value.trim()) { hint("先把上面那格「接口钥匙」填上再发。", true); return; }
+  if (!$("tester").value.trim()) { hint("先填一下测试人姓名，导出的时候要按人分。", true); return; }
+  S.busy = true;
+  push({ role: "me", text: said });
+  S.n += 1; lsSet(LS.n, String(S.n));
+  render();
+  hint("在想这句话…");
+  try {
+    const d = await post({
+      message: said,
+      session_id: S.session || undefined,
+      wait_secs: 120,
+      source: "hstest",
+      tester: $("tester").value.trim(),
+    });
+    S.session = d.session_id || S.session;
+    lsSet(LS.sess, S.session);
+    push({ role: "ai", status: d.status || "error", reply: d.reply, note: d.note,
+           clarify: d.clarify });
+    hint("");
+  } catch (e) {
+    push({ role: "ai", status: "error", reply: "这一句没走通：" + String(e.message || e) });
+    hint("上面那条没走通，可以直接重发这一句，或者换一句。");
+  }
+  S.busy = false;
+  render();
+}
+
+$("send").addEventListener("click", () => { send($("said").value); $("said").value = ""; });
+$("said").addEventListener("keydown", e => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { send($("said").value); $("said").value = ""; }
+});
+$("tester").addEventListener("input", () => lsSet(LS.tester, $("tester").value.trim()));
+$("apikey").addEventListener("input", () => lsSet(LS.key, $("apikey").value.trim()));
+
+(function boot() {
+  $("tester").value = lsGet(LS.tester);
+  $("apikey").value = lsGet(LS.key);
+  S.session = lsGet(LS.sess);
+  S.n = parseInt(lsGet(LS.n) || "0", 10) || 0;
+  render();
+})();
+</script>
+</body>
+</html>

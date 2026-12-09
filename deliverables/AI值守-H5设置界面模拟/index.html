@@ -16,8 +16,8 @@
   }
   *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
   html,body{margin:0; padding:0;}
-  /* 带 display 的规则会盖掉浏览器给 [hidden] 的默认 display:none（.timerow 就是 flex），
-     所以「全天检测」打开后那两个时间框照旧露着 —— 隐藏一律以属性为准。 */
+  /* 带 display 的规则会盖掉浏览器给 [hidden] 的默认 display:none（.askfoot 就是 flex），
+     所以只要给元素写过 display，光加 hidden 是藏不住的 —— 隐藏一律以属性为准。 */
   [hidden]{display:none !important;}
   body{
     background:#0e1215; color:var(--ink);
@@ -51,7 +51,7 @@
     font-size:12px; padding:6px 10px; cursor:pointer; white-space:nowrap;
   }
   .iconbtn:active{background:var(--bg);}
-  .scroll{flex:1 1 auto; overflow-y:auto; overscroll-behavior:contain; padding:12px 14px 96px;}
+  .scroll{flex:1 1 auto; overflow-y:auto; overscroll-behavior:contain; padding:12px 14px;}
   .card{background:var(--card); border:1px solid var(--line); border-radius:var(--radius); padding:12px; margin-bottom:12px;}
   .card > h3{margin:0 0 8px; font-size:14px; display:flex; align-items:center; gap:8px;}
   .card > h3 .no{
@@ -136,40 +136,6 @@
   .btn.gray{background:var(--slate-soft); color:var(--slate);}
   .btn.block{display:block; width:100%;}
   .btn.sm{padding:6px 12px; font-size:12.5px; border-radius:9px;}
-  /* 事件三态 */
-  .evrow{display:flex; align-items:center; gap:8px; padding:7px 0; border-bottom:1px dashed var(--line); flex-wrap:wrap;}
-  /* 一条规则的生效范围：默认「整张图都算」，勾了某几块就只在那几块里算。
-     单独占一行，是因为它只在「这条要报」时才出现，挤在同一行会把三选一的按钮顶变形。 */
-  .evscope{flex:1 0 100%; display:flex; align-items:center; gap:6px; flex-wrap:wrap;
-           margin:2px 0 1px; font-size:11.5px; color:var(--slate);}
-  .evscope button{border:1px solid var(--line); background:#fff; border-radius:999px;
-                  padding:2px 9px; font-size:11.5px; cursor:pointer; color:var(--slate);}
-  .evscope button[aria-pressed="true"]{border-color:var(--teal); background:var(--teal-soft);
-                                       color:var(--teal); font-weight:600;}
-  .evrow:last-child{border-bottom:none;}
-  .evrow .name{flex:1; font-size:13.5px;}
-  .seg{display:flex; border:1px solid var(--line); border-radius:9px; overflow:hidden; flex:0 0 auto;}
-  .seg button{
-    border:none; background:var(--card); color:var(--ink3); font-size:11.5px; padding:5px 9px; cursor:pointer;
-  }
-  .seg button + button{border-left:1px solid var(--line);}
-  .seg button[aria-pressed="true"][data-v="focus"]{background:var(--amber); color:#fff; font-weight:600;}
-  .seg button[aria-pressed="true"][data-v="mute"]{background:var(--slate); color:#fff; font-weight:600;}
-  .seg button[aria-pressed="true"][data-v="off"]{background:var(--slate-soft); color:var(--slate); font-weight:600;}
-  .switchrow{display:flex; align-items:center; gap:10px; padding:8px 0 2px;}
-  .switchrow .name{flex:1; font-size:13px;}
-  .sw{width:44px; height:26px; border-radius:999px; background:#d5dcd9; border:none; position:relative; cursor:pointer; flex:0 0 44px; transition:background .15s;}
-  .sw::after{content:""; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#fff; transition:left .15s; box-shadow:0 1px 3px rgba(0,0,0,.25);}
-  .sw[aria-checked="true"]{background:var(--teal);}
-  .sw[aria-checked="true"]::after{left:21px;}
-  /* 时间 */
-  .timerow{display:flex; align-items:center; gap:8px; margin-top:8px;}
-  .timerow input[type="time"]{
-    flex:1; border:1px solid var(--line); border-radius:9px; padding:7px 8px; font-size:14px;
-    font-family:inherit; color:var(--ink); background:var(--card); min-width:0;
-  }
-  .timerow .sep{color:var(--ink3); font-size:12px;}
-  .crossday{margin-top:7px; font-size:11.5px; color:var(--amber); background:var(--amber-soft); border-radius:8px; padding:5px 9px;}
   /* 区域 chips */
   .rchip{display:inline-flex; align-items:center; gap:6px;}
   /* ✎ 与 × 是 chip 上唯一两个「点下去会改名 / 会少一块」的动作。原来热区只有 11×14 px，
@@ -196,20 +162,18 @@
   .ren-tip{flex-basis:100%; font-size:10.5px; color:#b91c1c; line-height:1.3;}
   .ren-ok,.ren-no{border:none; background:transparent; cursor:pointer; font-size:12px; padding:0 3px; line-height:1;}
   .ren-ok{color:#0f766e;} .ren-no{color:var(--ink3);}
+  /* 底部固定这一层：说一句的格子 + 读回 + 保存。放在滚区外面（.phone 的 flex 里占固定高度），
+     客户任何时候低头就能打字，不用先把页面拉到底。 */
+  .dock{
+    flex:0 0 auto; background:rgba(255,255,255,.96); border-top:1px solid var(--line);
+    padding:8px 14px calc(8px + env(safe-area-inset-bottom)); backdrop-filter:blur(6px);
+  }
+  .dock .composer{margin-top:0; align-items:center;}
+  .dock .composer textarea{height:46px; padding:7px 10px;}
+  .dock .composerFoot{margin-top:4px;}
   /* 底栏 */
-  .savebar{
-    position:absolute; left:0; right:0; bottom:0; background:rgba(255,255,255,.96);
-    border-top:1px solid var(--line); padding:10px 14px calc(10px + env(safe-area-inset-bottom));
-    display:flex; align-items:center; gap:10px; backdrop-filter:blur(6px);
-  }
+  .savebar{display:flex; align-items:center; gap:10px; margin-top:6px;}
   .savebar .sum{flex:1; font-size:11.5px; color:var(--ink2); line-height:1.5; min-width:0;}
-  /* 页签 */
-  .tabs{display:flex; background:var(--card); border-bottom:1px solid var(--line); flex:0 0 auto;}
-  .tabs button{
-    flex:1; border:none; background:transparent; padding:11px 4px 9px; font-size:14px; color:var(--ink3);
-    cursor:pointer; border-bottom:2px solid transparent; font-weight:600;
-  }
-  .tabs button[aria-selected="true"]{color:var(--teal); border-bottom-color:var(--teal);}
   /* 对话 */
   .modebar{display:flex; align-items:center; gap:8px; margin-bottom:10px;}
   .badge{font-size:11px; border-radius:999px; padding:3px 10px; font-weight:600;}
@@ -228,6 +192,10 @@
   .st.saved{background:#e8f5e9; color:#2e7d32;}
   .st.running{background:var(--slate-soft); color:var(--slate);}
   .cfgline{font-size:12px; color:var(--ink2); margin-top:6px; display:flex; flex-wrap:wrap; gap:5px; align-items:center;}
+  /* 「去圈一块」跳过去时点亮那一格：不闪一下，客户不知道要动的是上面那张画面。 */
+  .flash{outline:2px solid var(--amber); outline-offset:3px; border-radius:12px;}
+  /* 区域那一排行首那句：和标签同排走，换行时跟着一起折，不像单独一行标题。 */
+  .cfglead{font-size:12px; color:var(--ink2); align-self:center;}
   .optrow{display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;}
   /* 服务端回来的句子可能是 24 种语言之一（宏视 11-28 清单四.5）。两件事要处理：
      ① 阿拉伯语、希伯来语是从右往左写 —— 用 unicode-bidi:plaintext 按每段第一个强方向字符
@@ -238,6 +206,47 @@
     unicode-bidi:plaintext; overflow-wrap:anywhere;
   }
   .optrow .chip{white-space:normal; text-align:start;}
+  /* 追问/重问那一排：几个字的动态标签压成一行小药丸，「点下去会发生什么」进 title。
+     带一行说明的选项卡一问六七条能把半屏吃掉，比原先那排开关还占地方。 */
+  .ask{display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:6px;}
+  .ask .q{width:100%; font-size:13px; font-weight:600; line-height:1.5; unicode-bidi:plaintext;}
+  .ask .q .sub{display:block; font-weight:400; font-size:11.5px; color:var(--ink3);}
+  /* 答完的那一问收成一行回显：留一整排「看着还点得着」的选项，客户点了不动，
+     三问叠起来又回到「全堆一屏」。改从上面句子里那一格进。 */
+  .ask.answered .q{color:var(--ink3); font-weight:500;}
+  .ask .ans{font-size:13px; line-height:1.5; unicode-bidi:plaintext; overflow-wrap:anywhere;}
+  .ask .done{width:100%; margin-top:0;}
+  .ask .chip{touch-action:manipulation; -webkit-tap-highlight-color:transparent; unicode-bidi:plaintext; overflow-wrap:anywhere;}
+  /* 那一问的「不选」：动作是关掉这一问，不是又一个候选，别和药丸长一样 */
+  .ask .chip.ghost{border-color:transparent; background:transparent; color:var(--ink3); text-decoration:underline;}
+  .ask .empty{width:100%;}
+  .askfoot{display:flex; gap:8px; align-items:center; margin-top:2px;}
+  .askfoot .hint{flex:1; margin:0;}
+  /* 点选落成的标：本体是一枚标签，右上角 ✎ 重问那一问、× 撤掉这条。
+     两个动作各占 22×24（与区域 chip 那两处同一把尺子），别做成要点偏才中的小点。 */
+  .tagland{display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;}
+  .tg.landed{display:inline-flex; align-items:center; gap:2px; padding-right:2px;}
+  .tg .ted,.tg .tdel{
+    border:none; background:transparent; color:inherit; cursor:pointer; font-size:11.5px;
+    display:inline-flex; align-items:center; justify-content:center;
+    min-width:22px; min-height:24px; margin:0 -2px; padding:0; opacity:.75;
+    touch-action:manipulation; -webkit-tap-highlight-color:transparent;
+  }
+  .tg .ted{border-radius:6px 0 0 6px; background:rgba(255,255,255,.5);}
+  .tg .tdel{border-radius:0 6px 6px 0; background:rgba(255,255,255,.5);}
+  .tg .ted:hover,.tg .tdel:hover{opacity:1;}
+  .done{font-size:11.5px; color:var(--ink3); margin-top:6px; unicode-bidi:plaintext;}
+  /* 这一句规则：坑就在句子里，不是旁边一排表单。填过的格子是实底，没填的是虚线待补。 */
+  .tpl{font-size:15px; line-height:2.05; margin:2px 0 0; color:var(--ink); unicode-bidi:plaintext;}
+  .slot{
+    font:inherit; font-size:14.5px; border:none; cursor:pointer; padding:1px 6px 2px;
+    border-radius:7px; background:var(--teal-soft); color:var(--teal); font-weight:600;
+    border-bottom:1.5px dashed var(--teal); touch-action:manipulation; -webkit-tap-highlight-color:transparent;
+    unicode-bidi:plaintext; max-width:100%; overflow-wrap:anywhere;
+  }
+  .slot:not(.filled){background:transparent; color:var(--ink3); font-weight:500; border-bottom:1.5px dashed var(--line2, #cfd8d4);}
+  .slot.more{background:transparent; color:var(--ink3); font-weight:500; letter-spacing:1px; border-bottom:none; padding-left:2px;}
+  .slot:focus-visible{outline:2px solid var(--teal); outline-offset:1px;}
   .composer{display:flex; gap:8px; align-items:flex-end; margin-top:4px;}
   /* 输入框下面这一行：左半边是提示，右半边是「重新开始」——说话的人视线本来就在这儿，
      放在页签顶上会被聊天滚出视野（12-04 客户就是没找到它）*/
@@ -253,6 +262,11 @@
     background:#10201d; color:#c9e6e0; border-radius:10px; padding:10px; font-size:11.5px; line-height:1.6;
     overflow-x:auto; margin:8px 0 0; font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
   }
+  /* 契约字段那一层默认收起：这一屏先答「这句读成了什么」，字段清单是给对接的人查的 */
+  details.raw{margin-top:8px;}
+  details.raw summary{cursor:pointer; font-size:12px; color:var(--ink3); touch-action:manipulation;}
+  details.raw[open] summary{margin-bottom:2px;}
+  details.raw code{font-size:11px;}
   /* 弹层：只允许显式关闭 */
   .layer{
     position:absolute; inset:0; background:rgba(14,18,21,.45); display:none;
@@ -275,6 +289,10 @@
      以前这一格只在管理台和接口回包里有，H5 这一屏从不显示 —— 我方替客户做了一件事却不在这屏说，
      客户看到的就是「我说的和它配的不一样，但没人解释」。 */
   .mnote{font-size:11px; color:var(--ink3); margin-top:6px; line-height:1.6;}
+  /* 待确认屏那句风险提示：12-10 他这句「放在最后那提示效果有啥用，输完就要出提示」。
+     原来是 .mnote 那一档（11px、最弱一级灰、排在确认句之后），客户读完复述句只剩一个
+     「保存设置」可点，等于提示没生效。这一档跟正文同字号，排在复述句**前面**。 */
+  .mrisk{font-size:13.5px; color:var(--ink2); margin:2px 0 6px; line-height:1.6;}
   .spin{display:inline-block; width:12px; height:12px; border:2px solid var(--teal-soft); border-top-color:var(--teal); border-radius:50%; animation:sp .8s linear infinite; vertical-align:-2px; margin-right:6px;}
   @keyframes sp{to{transform:rotate(360deg)}}
 </style>
@@ -292,15 +310,10 @@
       <button class="iconbtn" id="btnAbout">说明</button>
       <select class="iconbtn" id="langSel" title="这一屏给人看的文字与候选块名用哪种语言" aria-label="屏面语言"></select>
     </header>
-    <div class="tabs" role="tablist">
-      <button role="tab" id="tabScene" aria-selected="true">按区域设置</button>
-      <button role="tab" id="tabNl" aria-selected="false">用一句话设置</button>
-    </div>
-
     <div class="scroll" id="scroll">
-      <!-- 设备预览（两个页签共用） -->
+      <!-- 设备预览：圈块是按在手上的手势，做不成对话里的选项，只有这一块留在画面 -->
       <section class="card" id="previewCard">
-        <h3><span class="no">0</span>设备画面与检测区域</h3>
+        <h3><span class="no">0</span>画面与检测区域（可选）</h3>
         <div class="devbar">
           <button class="chip small" id="devLocal" aria-pressed="false" title="选一张本机图片传进服务：落到 uploads/ 目录（刷新不丢、可拿去推报警），传不进只在浏览器内存显示。候选区域识别认的就是这张上传图">上传图片</button>
           <button class="chip small" id="btnDefaultShot" hidden>换回默认图</button>
@@ -318,90 +331,57 @@
         <div class="chips" id="regionChips" style="margin-top:8px"></div>
         <div style="margin-top:8px; display:flex; gap:8px;">
           <button class="btn gray sm" id="btnRegionReset">重置候选区域</button>
-          <button class="btn gray sm" id="btnRegionNone">全不选（整幅画面）</button>
+          <button class="btn gray sm" id="btnRegionNone">全不选（整张画面）</button>
           <button class="btn gray sm" id="btnUndo" hidden>撤销上一次调整</button>
         </div>
       </section>
 
-      <!-- 页签一：按区域设置（区域在上面的画面卡里圈，场景降到最后、可选） -->
-      <div id="paneScene">
-        <section class="card">
-          <h3><span class="no">1</span>事件开关</h3>
-          <div id="eventRows"></div>
-          <div class="switchrow">
-            <span class="name">环境干扰不提醒<br><span style="font-size:11px;color:var(--ink3)">镜头起雾、反光、风吹晃动等，画面没有有效目标时不提醒</span></span>
-            <button class="sw" id="swAbstract" role="switch" aria-checked="false" aria-label="环境干扰不提醒"></button>
-          </div>
-          <p class="hint">每个事件三选一：关注 = 命中就提醒；勿扰 = 命中也不提醒；不检测 = 不参与判定。</p>
-        </section>
+      <!-- 一句话规则：这一屏的核心。空格就是句子的一部分，点哪一格才在下面的对话里出那一问的选项。
+           引导的目标不是「把开关拨对」，是客户最后能自己写出这一句完整的话。 -->
+      <section class="card">
+        <h3><span class="no">1</span>这一句规则</h3>
+        <p class="tpl" id="tpl"></p>
+        <div class="tagland" id="tagLand"></div>
+        <div class="askfoot">
+          <button class="btn" id="btnUseTpl" disabled>就用这句设置</button>
+          <span class="hint" id="tplHint"></span>
+        </div>
+        <!-- 「这样配之后会推给你什么」那一卡整卡删了（12-09 他这句：「这个没有存在的意义」）：
+             那句复述与上面这句模板是同一份数据说两遍。留下的只有对接的人要查的契约字段，
+             收在这一格底下，默认折起。 -->
+        <div id="pushBox"></div>
+      </section>
 
-        <section class="card">
-          <h3><span class="no">2</span>检测时间</h3>
-          <div class="switchrow" style="padding-top:0">
-            <span class="name">全天检测</span>
-            <button class="sw" id="swAllDay" role="switch" aria-checked="true" aria-label="全天检测"></button>
-          </div>
-          <div class="timerow" id="timeRow" hidden>
-            <!-- 几段时间就几行（最多三行）：以前只有一行，客户说「早上9点到11点、晚上8点到10点」
-                 第二段在界面上根本无处安放，存下来也只剩第一段 -->
-            <div id="timeRows"></div>
-            <div><button class="btn gray sm" id="btnTimeAdd">加一段时间</button></div>
-          </div>
-          <div class="crossday" id="crossHint" hidden></div>
-          <!-- 这句跟着时间框一起藏：留着就成了「全天开着、下面还在讲起止时间」 -->
-          <p class="hint" id="timeHint">开始晚于结束表示跨天（如 22:00 到第二天 08:00）。</p>
-          <!-- 生效日是第二把尺子：时段管「每天的那几个小时」，这一行管「哪几天」。
-               默认每天，所以这一行只在配过之后才在复述句里出现。 -->
-          <div class="switchrow" style="padding-top:8px">
-            <span class="name">生效日</span>
-            <span class="hint" id="daysSum" style="margin-left:auto">每天</span>
-          </div>
-          <div class="chips" id="dayChips"></div>
-          <p class="hint" id="dayHint">跨天的时段算的是<b>窗起点那天</b>：配「周六 22:00~08:00」管的是周六夜里到周日早上那一段，周日夜里不算。</p>
-        </section>
-
-        <section class="card">
-          <h3><span class="no">3</span>使用场景（可选）</h3>
-          <div class="chips" id="sceneChips"></div>
-          <p class="hint" style="margin:8px 0 0">选一个可以一次把关注/勿扰按这个场景的常用配配好；不选也行，上面配好的照旧。</p>
-        </section>
-
-        <section class="card">
-          <h3><span class="no">4</span>该场景的推荐配置</h3>
-          <div id="recBox"></div>
-        </section>
-
-      </div>
-
-      <!-- 页签二：自然语言 -->
-      <div id="paneNl" hidden>
-        <section class="card">
-          <h3><span class="no">1</span>试着说一句</h3>
-          <div class="chips" id="exChips"></div>
-        </section>
-        <section class="card">
-          <h3><span class="no">2</span>对话</h3>
-          <div id="chat"></div>
-          <div class="composer">
-            <textarea id="nlInput" placeholder="例如：晚上10点到早上8点，有人进入店铺就提醒我，宠物不要提醒。"></textarea>
-            <button class="btn" id="btnSend">发送</button>
-          </div>
-          <div class="composerFoot">
-            <p class="hint" id="nlHint"></p>
-            <button class="chip small" id="btnClearChat" hidden
-                    title="结束这一次对话：刚才没谈拢的半截不带进下一句，也不去问模型。已经保存好的配置不受影响。">重新开始</button>
-          </div>
-        </section>
-      </div>
+      <!-- 客户先说一句，接口抽取：命中就当场落成标（上面「这一句规则」跟着变），只在拿不准/有冲突时
+           才在这一条下面列出可设的标签让人挑。引导那一问也从这儿进，不再一开屏就摆预设清单。
+           这一卡不再自己摆一份"已选要素"汇总（12-09 他这句：「这块的显示功能直接用上面的
+           这一句规则来替代」）—— 上面那句模板就是那份汇总，两处各摆一份迟早对不上。 -->
+      <section class="card">
+        <h3><span class="no">2</span>对话</h3>
+        <div id="chat"></div>
+      </section>
 
       <!-- 全页就留这一句，而且放在最底下：上面每一屏显示的都是接口真回的东西，
            不需要一段前言告诉客户「这是什么」；要看细节有右上角「说明」。 -->
       <p class="footnote" style="text-align:center;margin:2px 0 10px">本页不写库、不下发设备；保存动作只展示将写入的契约字段。</p>
     </div>
 
-    <div class="savebar" id="saveBar">
-      <div class="sum" id="saveSum"></div>
-      <button class="btn" id="btnSave">保存设置</button>
+    <!-- 说这句话的格子钉在屏幕下沿：这一屏的第一件事是「说一句」，不该先滚多远去找输入框。
+         它和滚区一起排在 .phone 的纵向 flex 里，占固定高度、滚区自己收缩，不用猜底部留白。 -->
+    <div class="dock">
+      <div class="composer">
+        <textarea id="nlInput" placeholder="说一句你想怎么管这个画面……"></textarea>
+        <button class="btn" id="btnSend">发送</button>
+      </div>
+      <div class="composerFoot">
+        <p class="hint" id="nlHint"></p>
+        <button class="chip small" id="btnClearChat" hidden
+                title="结束这一次对话：刚才没谈拢的半截不带进下一句，也不去问模型。已经保存好的配置不受影响。">重新开始</button>
+      </div>
+      <div class="savebar" id="saveBar">
+        <div class="sum" id="saveSum"></div>
+        <button class="btn" id="btnSave">保存设置</button>
+      </div>
     </div>
 
     <!-- 保存确认弹层 -->
@@ -430,7 +410,6 @@
         <pre class="json" id="savedJson"></pre>
         <div style="display:flex; gap:8px; margin-top:12px;">
           <button class="btn ghost" style="flex:1" data-close="layerSaved">继续调整</button>
-          <button class="btn" style="flex:1" id="btnToNl">去用一句话设置</button>
         </div>
       </div>
     </div>
@@ -487,6 +466,12 @@
         <div class="kv"><b>哪些是模拟</b></div>
         <p class="kv">默认图上<b>图是真的宏视抓图，识别也是真打模型</b>；只有上面那几个候选框是手工标的演示值 —— 要模型给的框请点「上传图片」走一次「识别候选区域」。</p>
         <p class="kv">「保存」只展示将要写入的契约字段，不写库：配置写库接口在文档 §7.1 的嵌入表格里，尚未拿到。</p>
+        <!-- 例句那一排从对话屏挪进这里（12-09 他问「这两个每次带上干啥用」）：走查时点一句对结果有用，
+             客户正经录规则时它每屏都挂在对话下面，占半屏还抢注意力。 -->
+        <div class="divider"></div>
+        <div class="kv"><b>现成的说法（走查用）</b></div>
+        <p class="kv">点一句就发到对话里，用来对某一类句子的结果：</p>
+        <div class="chips" id="exChips"></div>
                 <div class="divider"></div>
         <p class="footnote">离线打开（file://）时值域取代码默认；对话那一屏要打到接口，得从服务上打开这一屏，或在「接口钥匙」里填一把。</p>
         <div style="margin-top:12px;display:flex;gap:8px">
@@ -542,12 +527,16 @@ const S = {
   customSeq: 0, renaming: null, hist: [],
   local: {img: "", name: ""}, aiNote: "", aiBusy: false, imgSize: [],
   justHit: [], addRow: null,   // 刚被这句话点亮的块 / 从「新增一块」等出来的那次拉框
+  regionDecided: false,      // 这一次对话里区域那一格是否已定（改别的格不该回头重问）
+  savedSig: "",              // 对话里刚存过的那一份：底部「保存设置」据此决定还要不要再亮着
   scene: "未提及",
   ev: {}, evScope: {}, abstract: false, allDay: true, wins: [],
+  /* 数量阈值那一格（写法 -> {mode, need, base}）：回包里有就得在界面留着 ——
+     12-10 实测 ``draft()`` 重建时把它丢了，卡片那句和复述那句都念不出「至少3人」 */
+  evCount: {},
   /* 生效日（哪几天）：空表 = 每天。值域与后端 alarm_core.WEEK_DAYS 同一份（周一..周日），
      页面不另列一套英文/数字写法 —— 两套值域迟早会在「保存下来的是什么」上对不上。 */
   days: [],
-  tab: "scene",
   session: null, chat: [], busy: false,
   // 这一次对话的代号：点「重新开始」会把它推进一格，
   // 还在路上的那一趟回来时发现自己过期了就直接丢掉 —— 否则客户清了场，十几秒后
@@ -560,7 +549,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-09 R49";
+const BUILD = "2026-12-10 R92";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -602,7 +591,11 @@ function draft(onlyChosen) {
      后端那边等于一条永远不响的规则。 */
   const mk = list => list.map(e => {
     const sc = (S.evScope[e] || []).filter(nm => names.indexOf(nm) >= 0);
-    return sc.length ? {label: e, regions: sc} : e;
+    const c = S.evCount[e];
+    const extra = {};
+    if (sc.length) extra.regions = sc;
+    if (c && c.need) extra.count = c;
+    return Object.keys(extra).length ? Object.assign({label: e}, extra) : e;
   });
   return {
     scene: S.scene,
@@ -636,8 +629,10 @@ function lightHit(cfg) {
   return used;
 }
 function trText(tr) {
-  // 跨天必须写出「次日」：只打 22:00~08:00，读的人得先自己判断这不是填反了，判断错就会手工
-  // 改成 08:00~22:00 —— 夜间时段当场变白天时段。与后端 alarm_core.tr_text 同一口径。
+  // 跨天必须写出「第二天」：只打 22:00~08:00，读的人得先自己判断这不是填反了，判断错就会手工
+  // 改成 08:00~22:00 —— 夜间时段当场变白天时段。字面逐字取后端 alarm_core.tr_text（12-09 14:38
+  // 那笔把它定成「当天 22:00 到第二天 08:00」）：这一屏拼的句子既是要发回接口的原话，第 3 卡又要
+  // 和接口回的复述对着读，界面自创一套写法就是同一件事两说法（12-03 客户照出来的那类冲突）。
   if (!tr) return "全天";
   return tr.start > tr.end ? "当天 " + tr.start + " 到第二天 " + tr.end : tr.start + "~" + tr.end;
 }
@@ -656,16 +651,25 @@ function winsOf(cfg) {
   return list.filter(w => w && w.start && w.end).map(w => ({start: w.start, end: w.end}));
 }
 function trOpt(a, b) { return trText({start: a, end: b}); }
+/* 复述句尾巴：圈了块、规则一条都没绑上时说的这句话，逐字取后端 alarm_core.UI_TEXTS
+   .area_unbound_suffix（12-09 N-014 定的口径：块名一个都不列，只说「按整张画面算」+ 一个做得动的动作）。 */
+const AREA_UNBOUND_SUFFIX = "（这条规则按整张画面都算）";
 function restate(d) {
   const t = winsText(d.time_ranges || (d.time_range ? [d.time_range] : []));
   const parts = [];
-  if (d.focus_events.length) parts.push("重点关注：" + d.focus_events.join("、"));
-  if (d.mute_events.length) parts.push("勿扰事件：" + d.mute_events.join("、"));
+  /* 阈值在这一处也要接上：卡片那句走 tplBits（已接），保存前那句复述走这里 ——
+     12-10 实测「至少3人」在卡片上有、到复述这句就没了，两处两种话 */
+  if (d.focus_events.length) parts.push("重点关注：" + withCounts(d.focus_events).join("、"));
+  if (d.mute_events.length) parts.push("勿扰事件：" + withCounts(d.mute_events).join("、"));
   if (d.mute_abstract) parts.push("画面只有环境类干扰（起雾/反光等）、没有有效目标时不提醒");
-  const region = d.region ? "，检测区域：" + d.region : "";
+  // 「检测区域」只念真的挂上规则的那几块（后端 confirm_text 读的是 bound_blocks，不是整份圈过的清单）
+  const bound = usedBlocks(d);
+  const region = bound.length ? "，检测区域：" + bound.join("、") : "";
+  const drawn = d.region || (d.regions && d.regions.length);
+  const qual = (bound.length || !drawn) ? "" : AREA_UNBOUND_SUFFIX;
   // 生效日那一截与后端 alarm_core.days_part 同一写法：没配就不出现，配了才念「生效日：周六」
   const dpart = (d.days && d.days.length) ? "，生效日：" + d.days.join("、") : "";
-  return "你希望设置为：" + t + dpart + "，" + parts.join("；") + region + "。";
+  return "你希望设置为：" + t + dpart + "，" + parts.join("；") + region + qual + "。";
 }
 
 /* ---------- 弹层：只允许显式关闭 ---------- */
@@ -765,7 +769,8 @@ function renderRegionHint() {
       || "这张图还没有候选区域：按下面「识别候选区域」让大模型认一次，或在空白处按住拉一个框。";
     return;
   }
-  $("regionHint").textContent = "这几块是演示值。要真实识别请上传图片后按「识别候选区域」。";
+  $("regionHint").textContent = "这几块是演示值：真链路里图由宏视推给我们，这一屏不必传图。"
+    + "圈块只是限定这句话管哪一块，一块都不圈就是整张画面。";
 }
 function renderRegionChips() {
   const wrap = $("regionChips");
@@ -1263,221 +1268,363 @@ $("btnRegionNone").addEventListener("click", () => { S.regions.forEach(r => r.on
   });
 })();
 
-/* ---------- 场景 / 推荐 / 事件 / 时间 ---------- */
-function renderScenes() {
-  const wrap = $("sceneChips");
-  wrap.innerHTML = "";
-  const pick = sc => { S.scene = sc; renderScenes(); renderRecommend(); renderSaveBar(); };
-  S.scenes.forEach(sc => {
-    const b = document.createElement("button");
-    b.className = "chip"; b.textContent = sc;
-    b.setAttribute("aria-pressed", String(sc === S.scene));
-    b.addEventListener("click", () => pick(sc));
-    wrap.appendChild(b);
-  });
-  const none = document.createElement("button");
-  none.className = "chip"; none.textContent = "不指定场景";
-  none.setAttribute("aria-pressed", String(S.scene === "未提及"));
-  none.addEventListener("click", () => pick("未提及"));
-  wrap.appendChild(none);
-}
-function renderRecommend() {
-  const box = $("recBox");
-  const rec = S.recommend[S.scene];
-  if (S.scene === "未提及") {
-    // 场景是可选的一格，不是没填完：这一屏不摆一句像报错的话，也不催用户去另一个页签
-    box.innerHTML = '<div class="empty">没选场景 —— 上面配好的就是最终配置。</div>';
-    return;
-  }
-  if (!rec) {
-    box.innerHTML = '<div class="empty">场景「' + esc(S.scene) + '」暂无推荐模板，可直接用自然语言描述需求；已有模板的场景：'
-      + esc(Object.keys(S.recommend).join("、")) + '。</div>'
-      + '<div style="margin-top:8px"><button class="btn ghost sm" id="recToNl">去用一句话设置</button></div>'
-      + '';
-    $("recToNl").addEventListener("click", () => setTab("nl"));
-    return;
-  }
-  // 这两格是模板里的数组，少给一格就当作没有：这一屏不在 boot 那个 try 里，抛出去就是白屏
-  const rF = rec.focus_events || [], rM = rec.mute_events || [];
-  box.innerHTML = '<div class="rec"><div class="lab">' + esc(rec.label) + "</div>"
-    + '<div class="row"><span class="k">重点关注</span><span class="taglist">' + rF.map(e => '<span class="tg f">' + esc(e) + "</span>").join("") + "</span></div>"
-    + '<div class="row"><span class="k">勿扰事件</span><span class="taglist">' + rM.map(e => '<span class="tg m">' + esc(e) + "</span>").join("") + "</span></div>"
-    + '<div class="row"><span class="k">说明</span><span>' + esc(rec.notes) + "</span></div>"
-    + '<button class="btn sm" id="recApply">套用推荐</button></div>'
-    + '<p class="hint">套用后仍可逐项调整。</p>';
-  $("recApply").addEventListener("click", () => {
-    S.events.forEach(e => S.ev[e] = "off");
-    rF.forEach(e => { if (rLabel(e) in S.ev) S.ev[rLabel(e)] = "focus"; });
-    rM.forEach(e => { if (rLabel(e) in S.ev) S.ev[rLabel(e)] = "mute"; });
-    renderEvents(); renderSaveBar();
-  });
-}
-function renderEvents() {
-  const wrap = $("eventRows");
-  wrap.innerHTML = "";
-  S.events.forEach(ev => {
-    const row = document.createElement("div");
-    row.className = "evrow";
-    row.innerHTML = '<span class="name">' + esc(ev) + "</span>"
-      + '<span class="seg" role="group" aria-label="' + esc(ev) + '">'
-      + ["focus","mute","off"].map(v => '<button data-v="' + v + '" aria-pressed="' + (S.ev[ev] === v) + '">'
-        + ({focus:"关注", mute:"勿扰", off:"不检测"})[v] + "</button>").join("") + "</span>";
-    row.querySelectorAll(".seg button").forEach(b => {
-      b.addEventListener("click", () => {
-        S.ev[ev] = b.dataset.v;
-        if (b.dataset.v === "off") delete S.evScope[ev];
-        renderEvents(); renderSaveBar();
-      });
-    });
-    /* 只有真画了块才给这一排：没圈块时「按区域设」这件事根本不存在，摆一排空芯片等于
-       让客户以为能点。默认「全部区域」= 发出去是字符串，与今天逐字一致。
-       候选（虚线）也列进来 —— 客户把某条规则点到这块上，本身就是「这块要」的决定，
-       所以下面 click 里顺手把它点亮，画面和这条规则是同一件事。 */
-    const onNames = S.regions.map(r => r.name);
-    if (S.ev[ev] !== "off" && onNames.length) {
-      const sc = document.createElement("div");
-      sc.className = "evscope";
-      const picked = S.evScope[ev] || [];
-      sc.innerHTML = '<span class="lb">' + (picked.length ? "只在这几块里算" : "整张图都算") + "</span>"
-        + '<button data-v="" aria-pressed="' + (picked.length === 0) + '">全部区域</button>'
-        + onNames.map(nm => '<button data-v="' + esc(nm) + '" aria-pressed="'
-            + (picked.indexOf(nm) >= 0) + '">' + esc(nm) + "</button>").join("");
-      sc.querySelectorAll("button").forEach(b => {
-        b.addEventListener("click", () => {
-          const nm = b.dataset.v;
-          if (!nm) delete S.evScope[ev];
-          else {
-            const cur = S.evScope[ev] ? S.evScope[ev].slice() : [];
-            const at = cur.indexOf(nm);
-            if (at >= 0) cur.splice(at, 1); else cur.push(nm);
-            if (cur.length) S.evScope[ev] = cur; else delete S.evScope[ev];
-            const rr = S.regions.find(r => r.name === nm);
-            if (rr && cur.indexOf(nm) >= 0) rr.on = true;
-          }
-          renderEvents(); renderShot();
-        });
-      });
-      row.appendChild(sc);
-    }
-    wrap.appendChild(row);
-  });
-  $("swAbstract").setAttribute("aria-checked", String(S.abstract));
-}
-$("swAbstract").addEventListener("click", () => { S.abstract = !S.abstract; renderEvents(); renderSaveBar(); });
-const TIME_MAX = 3;   // 与后端 alarm_core.TIME_RANGE_MAX 同一格，两处不许各写一个数
-function renderTime() {
-  $("swAllDay").setAttribute("aria-checked", String(S.allDay));
-  $("timeRow").hidden = S.allDay;
-  $("timeHint").hidden = S.allDay;
-  const box = $("timeRows");
-  box.innerHTML = "";
-  S.wins.forEach((w, i) => {
-    const row = document.createElement("div");
-    row.className = "timerow";
-    row.innerHTML = '<input type="time" value="' + esc(w.start) + '" data-w="' + i
-      + '" data-side="start" aria-label="第' + (i + 1) + '段时间的开始">'
-      + '<span class="sep">至</span>'
-      + '<input type="time" value="' + esc(w.end) + '" data-w="' + i
-      + '" data-side="end" aria-label="第' + (i + 1) + '段时间的结束">'
-      + '<button class="btn gray sm" data-wdel="' + i + '">删掉这段</button>';
-    box.appendChild(row);
-  });
-  const add = $("btnTimeAdd");
-  add.disabled = S.wins.length >= TIME_MAX;
-  add.title = add.disabled ? "最多三段；要更多时间分开配，或把这几段并成一段" : "再加一段时间";
-  // 跨天那句按段说：三段里有一段跨天，藏起来就成了「屏上没提、判定却按次日算」
-  const hint = $("crossHint");
-  const cross = S.wins.filter(w => w.start && w.end && w.start > w.end);
-  const same = S.wins.filter(w => w.start && w.start === w.end);
-  if (!S.allDay && cross.length) {
-    hint.hidden = false;
-    hint.textContent = cross.map(w => "跨天：当天 " + w.start + " 到第二天 " + w.end).join("；") + "。";
-  } else if (!S.allDay && same.length) {
-    hint.hidden = false; hint.textContent = "有一段起止时间相同，请确认是否想设全天。";
-  } else hint.hidden = true;
-  renderDays();
-}
-$("swAllDay").addEventListener("click", () => {
-  S.allDay = !S.allDay;
-  // 关掉「全天检测」时给一段现成的，别留一个空表：空表就是全天，开关一关屏上却没变
-  if (!S.allDay && !S.wins.length) S.wins = [{start: "22:00", end: "08:00"}];
-  renderTime(); renderSaveBar();
-});
-$("timeRows").addEventListener("change", e => {
-  const i = +e.target.dataset.w;
-  if (!e.target.dataset.side || isNaN(i) || !S.wins[i]) return;
-  S.wins[i][e.target.dataset.side] = e.target.value || "00:00";
-  renderTime(); renderSaveBar();
-});
-$("timeRows").addEventListener("click", e => {
-  const b = e.target.closest("[data-wdel]");
-  if (!b) return;
-  S.wins.splice(+b.dataset.wdel, 1);
-  if (!S.wins.length) S.allDay = true;   // 最后一段删掉就是全天，开关跟着走，不留「开着全天却没有窗」
-  renderTime(); renderSaveBar();
-});
-$("btnTimeAdd").addEventListener("click", () => {
-  if (S.wins.length >= TIME_MAX) return;
-  S.wins.push({start: "09:00", end: "18:00"});
-  renderTime(); renderSaveBar();
-});
 
-/* 生效日这一行：值域抄后端那一处（alarm_core.WEEK_DAYS），两词组是 DAY_ALIASES 的展开。
-   「每天」不是一个值，是「一个都没选」的读法 —— 所以它是一颗清空键，不是一枚选中态。 */
-const WEEK = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+/* ---------- 值域：这两份和后端是同一处定义，页面不再各写一份 ---------- */
+const TIME_MAX = 3;   // alarm_core.TIME_RANGE_MAX
+const WEEK = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];   // alarm_core.WEEK_DAYS
 const DAY_GROUPS = {"工作日": ["周一", "周二", "周三", "周四", "周五"],
                     "周末": ["周六", "周日"]};
-function renderDays() {
-  const wrap = $("dayChips");
-  wrap.innerHTML = "";
-  const mk = (label, on, kind, val) => {
-    const b = document.createElement("button");
-    b.className = "chip small" + (on ? " on" : "");
-    b.textContent = label;
-    b.setAttribute("aria-pressed", String(!!on));
-    b.dataset.dayKind = kind;
-    if (val) b.dataset.dayVal = val;
-    if (kind === "clear") b.title = "清掉所有具体日子 = 每天都算";
-    else if (DAY_GROUPS[label]) b.title = "勾上这 " + DAY_GROUPS[label].length + " 天";
-    else b.title = on ? "这句不算了" : "这句算";
-    wrap.appendChild(b);
-  };
-  mk("每天", S.days.length === 0, "clear");
-  Object.keys(DAY_GROUPS).forEach(g =>
-    mk(g, DAY_GROUPS[g].every(d => S.days.indexOf(d) >= 0)
-          && S.days.length === DAY_GROUPS[g].length, "group", g));
-  WEEK.forEach(d => mk(d, S.days.indexOf(d) >= 0, "day", d));
-  $("daysSum").textContent = S.days.length ? S.days.join("、") : "每天";
-  // 生效日那句提醒讲的是「配了日子又跨天」——几段里有一段跨天就要说
-  $("dayHint").hidden = !(S.days.length && !S.allDay
-                          && S.wins.some(w => w.start && w.end && w.start > w.end));
+
+/* ---------- 一句话规则：这几格拼成一句人话，那句原样发给接口 ---------- */
+/* 拼句只用接口认得下来的写法：事件用清单里的规范词（客户点出来的本来就是它），
+   时间用界面那一份读法（与后端 confirm_text 同一个 winsText）。
+   缺的格子在句子里留一个可点的坑 —— 填的是这句话，不是另一排表单。 */
+function rLabels(list) { return (list || []).map(rLabel); }
+function usedBlocks(d) {
+  const u = [];
+  [].concat((d && d.focus_events) || [], (d && d.mute_events) || [])
+    .forEach(r => rScope(r).forEach(nm => { if (u.indexOf(nm) < 0) u.push(nm); }));
+  return u;
 }
-$("dayChips").addEventListener("click", e => {
-  const b = e.target.closest("button[data-day-kind]");
-  if (!b) return;
-  const kind = b.dataset.dayKind, val = b.dataset.dayVal;
-  if (kind === "clear") S.days = [];
-  else if (kind === "group") {
-    const g = DAY_GROUPS[val];
-    // 再点一次同一组 = 取消这一组（勾上去是"要这几天"，不是"切到这一套"）
-    const all = g.every(d => S.days.indexOf(d) >= 0);
-    S.days = all ? S.days.filter(d => g.indexOf(d) < 0)
-                 : WEEK.filter(d => S.days.indexOf(d) >= 0 || g.indexOf(d) >= 0);
-  } else {
-    S.days = S.days.indexOf(val) >= 0 ? S.days.filter(d => d !== val)
-                                      : WEEK.filter(d => S.days.indexOf(d) >= 0 || d === val);
+/* 一条规则的写法后面接上它自己的阈值：``人员出现`` + ``至少4人`` → ``人员出现（至少4人）``。
+   与后端 :func:`common.alarm_core.count_part` 同一份形状（mode 只认 超过/至少/正好）。 */
+function countPart(item) {
+  const c = item && item.count;
+  if (!c || !c.need) return "";
+  const unit = ({人: "人", 车: "辆", 宠: "只", 包裹: "件", 车牌: "个"})[c.base] || "个";
+  return "（" + (c.mode || "至少") + c.need + unit + "）";
+}
+function withCounts(list) {
+  const src = list || [];
+  return src.map(item => {
+    const label = (item && item.label) || item;
+    return String(label || "") + countPart(item);
+  }).filter(Boolean);
+}
+
+function tplBits() {
+  const d = draft();
+  const wins = winsOf(d);
+  return {
+    days: (d.days || []).join("、"),
+    time: wins.length ? winsText(wins) : "",
+    // 一块都没绑 = 这一格还没定：留空（句子里那个坑自己写着「只管哪一块」），
+    // 不写「整张画面」——那是替他决定（12-09 他这句：「我没选之前你又为我做决定」）。
+    region: usedBlocks(d).join("、"),
+    /* 数字不写在写法里（12-10 定的 ``count`` 那一格），所以这里要把它接回句子里念出来，
+       否则后端那句念「人员出现（至少4人）」、上面这句只念「人员出现」，两处两种话 */
+    focus: withCounts(d.focus_events).join("、"),
+    mute: withCounts(d.mute_events).join("、"),
+    abstract: !!d.mute_abstract,
+    scene: d.scene && d.scene !== "未提及" ? d.scene : "",
+  };
+}
+function tplSentence(b) {
+  let s = "";
+  if (b.days) s += b.days;
+  if (b.time) s += (s ? " " : "") + b.time;
+  if (s) s += "，";
+  if (b.region) s += b.region + (b.focus ? "" : "");
+  s += b.focus;
+  if (b.focus) s += "就提醒我";
+  if (b.mute) s += (b.focus ? "，" : "") + b.mute + "不要提醒";
+  if (b.abstract) s += (b.focus || b.mute ? "，" : "") + "画面只有环境干扰时不要提醒";
+  if (b.scene) s += "。场景：" + b.scene;
+  return s ? s + "。" : "";
+}
+/* 只有「要提醒什么」是缺了就不成一句；时间不填就是全天，那是个有效的配置，不是没填完。 */
+function tplMissing(b) { return !b.focus ? "rule" : ""; }
+const SLOT_TITLES = {
+  days: ["哪天算", "不点就是每天"],
+  time: ["什么时候管", "不点就是全天"],
+  region: ["只管哪一块", "不点就是整张画面"],
+  focus: ["要提醒什么", "点这里选"],
+  mute: ["什么不要提醒", "点这里选"],
+  scene: ["什么场景", "点这里选"],
+};
+function renderTpl() {
+  const b = tplBits();
+  const slot = (k, text, tail) => {
+    const t = SLOT_TITLES[k];
+    return '<button class="slot' + (text ? " filled" : "") + '" data-slot="' + k + '"'
+      + ' title="' + esc(text ? "点这一格重问一遍" : t[1]) + '">'
+      + (text ? esc(text) : esc(t[0])) + "</button>" + (tail || "");
+  };
+  const parts = [];
+  parts.push(slot("days", b.days, " ") + slot("time", b.time, "") + "，");
+  parts.push(slot("region", b.region, ""));
+  parts.push(slot("focus", b.focus, "") + (b.focus ? "就提醒我" : ""));
+  parts.push("，" + slot("mute", b.mute, "") + (b.mute ? "不要提醒" : ""));
+  if (b.abstract) parts.push((b.focus || b.mute ? "，" : "") + "画面只有环境干扰时不要提醒");
+  if (b.scene) parts.push("。场景：" + slot("scene", b.scene, ""));
+  $("tpl").innerHTML = parts.join("") + '<button class="slot more" data-slot="more" title="还有别的话要说，直接在下面对话里讲">……</button>';
+  const need = tplMissing(b);
+  $("btnUseTpl").disabled = !!need;
+  $("btnUseTpl").textContent = need ? "这句话还缺一格" : "就用这句设置";
+  $("tplHint").textContent = need === "rule"
+    ? "点句子里「要提醒什么」那一格，至少选一条。"
+    : (!tplBits().time && !tplBits().days ? "时间那一格还没点。" : "");
+  renderTagLand(b);
+  renderPush();
+}
+/* 落成的标：每条带 ✎（重问那一问）和 ×（撤这条）。行上只留这两个动作，不在标里就地编辑。 */
+function renderTagLand(b) {
+  const d = draft();
+  const one = (e, kind) => {
+    const item = (kind === "focus" ? d.focus_events : d.mute_events).find(r => rLabel(r) === e);
+    // 没绑块就不写区域：那一格还没定，写「（整张画面）」等于替他定（12-09）
+    const sc = rScope(item).length ? "（仅 " + rScope(item).join("、") + "）" : "";
+    return '<span class="tg ' + (kind === "focus" ? "f" : "m") + ' landed">'
+      + (kind === "focus" ? "关注 " : "勿扰 ") + esc(e) + esc(sc)
+      + '<button class="ted" data-tagfix="' + kind + ":" + esc(e) + '" title="重问这一块管哪几块">✎</button>'
+      + '<button class="tdel" data-tagdel="' + kind + ":" + esc(e) + '" title="这条不要了">×</button></span>';
+  };
+  const f = rLabels(d.focus_events).map(e => one(e, "focus"));
+  const m = rLabels(d.mute_events).map(e => one(e, "mute"));
+  if (b.abstract) m.push('<span class="tg m landed">勿扰 画面只有环境干扰<button class="tdel" data-abs="1" title="取消这一条">×</button></span>');
+  $("tagLand").innerHTML = (f.length || m.length)
+    ? f.concat(m).join("")
+    : '<span class="done">还没点任何一条 —— 点上面句子里那个坑，或直接说一句。</span>';
+}
+/* 契约字段那一层：只给对接的人查「这一句写下去是什么」，复述句不再重说一遍
+   （12-09 他对着那一卡说的就是这句：「这个没有存在的意义」）。 */
+function renderPush() {
+  const d = draft(true);
+  const box = $("pushBox");
+  if (!box) return;
+  if (tplMissing(tplBits()) === "rule") { box.hidden = true; box.innerHTML = ""; return; }
+  box.hidden = false;
+  box.innerHTML = '<details class="raw"><summary>这一句写下去的契约字段</summary>'
+    + '<pre class="json">' + esc(JSON.stringify(d, null, 2)) + "</pre>"
+    + '<p class="hint">scene / focus_events / mute_events / mute_abstract / time_ranges / days /'
+    + " region / regions。改句子里任何一格，这一段当场跟着变；focus_events 写成"
+    + " 「只在某几块算」时是 <code>{label, regions}</code> 那种对象写法。</p></details>";
+}
+
+/* ---------- 句子里那一格被点开时才出的一问 ----------
+   这一排不是向导：客户先说一句，接口抽取到的直接落成标；他点上面句子里的某格（或标上的 ✎），
+   才针对那一格列出「能设的写法」给他挑。有歧义时的那一排可选项来自接口回包，不在这里预设。 */
+const ASKS = {
+  focus: {
+    q: "哪些事一出现就要提醒你？",
+    sub: "点一下就加进「关注」，再点一下取消。可以多选。",
+    skip: "一个都没选：这句里还没有要提醒的事件",
+    multi: true,
+    opts: () => S.events.map(e => ({v: e, on: S.ev[e] === "focus", label: e,
+                                    desc: "命中就推送给你"})),
+    commit: picked => {
+      S.events.forEach(e => { if (S.ev[e] === "focus" && picked.indexOf(e) < 0) S.ev[e] = "off"; });
+      picked.forEach(e => S.ev[e] = "focus");
+    },
+  },
+  region: {
+    q: "这些只管画面上的哪几块？",
+    sub: "在上面画面里圈过的块会列在这儿；一块都不点 = 整张画面都算。",
+    /* 从某条标上的 ✎ 进来的：问的是那一条，不说清客户不知道点下去改的是谁。 */
+    subOf: m => m.forEvent ? ("「" + m.forEvent + "」这一条只管哪几块；一块都不点 = 整张画面都算。") : "",
+    skip: "一块都没点：整张画面都算",
+    multi: true,
+    opts: () => (S.regions.length
+      ? S.regions.map(r => ({v: r.name, on: usedBlocks(draft()).indexOf(r.name) >= 0,
+                             label: r.name, desc: "只有出现在这块里的目标才算命中"}))
+      : []),
+    empty: "画面上一块都还没圈。可以先在上面那张图里按住拉一个框，或直接跳过（整张画面都算）。",
+    commit: (picked, m) => {
+      const keys = m && m.forEvent ? [m.forEvent]
+        : [].concat(rLabels(draft().focus_events), rLabels(draft().mute_events));
+      S.regions.forEach(r => { if (picked.indexOf(r.name) >= 0) r.on = true; });
+      keys.forEach(e => { if (e in S.ev) { if (picked.length) S.evScope[e] = picked.slice(); else delete S.evScope[e]; } });
+    },
+  },
+  time: {
+    q: "这条规则什么时候要管？",
+    sub: "几段时间、或不规则的钟点，直接在下面输入框里说一句。",
+    skip: "没选时段：全天都算",
+    multi: false,
+    opts: () => [
+      {v: "all", on: !S.wins.length, label: "全天都算", desc: "不分昼夜，命中就提醒"},
+      {v: "night", on: false, label: "当天 22:00 到第二天 08:00", desc: "下班后到开门前，跨夜这一种"},
+      {v: "day", on: false, label: "白天 08:00~18:00", desc: "营业/上班时间"},
+    ],
+    commit: picked => {
+      const v = picked[0];
+      if (v === "all") { S.allDay = true; S.wins = []; }
+      else if (v === "night") { S.allDay = false; S.wins = [{start: "22:00", end: "08:00"}]; }
+      else if (v === "day") { S.allDay = false; S.wins = [{start: "08:00", end: "18:00"}]; }
+    },
+  },
+  days: {
+    q: "哪几天算？",
+    sub: "不点就是每天。要指定具体日子（如「每逢十五」）就在下面说一句。",
+    skip: "没选日子：每天都算",
+    multi: true,
+    opts: () => Object.keys(DAY_GROUPS).map(g => ({v: g,
+      on: DAY_GROUPS[g].every(x => S.days.indexOf(x) >= 0) && S.days.length === DAY_GROUPS[g].length,
+      label: g, desc: "只在这 " + DAY_GROUPS[g].length + " 天生效"})),
+    commit: picked => {
+      const want = [];
+      picked.forEach(g => DAY_GROUPS[g].forEach(x => { if (want.indexOf(x) < 0) want.push(x); }));
+      S.days = WEEK.filter(x => want.indexOf(x) >= 0);
+    },
+  },
+  mute: {
+    q: "有什么是明确不要提醒我的？",
+    sub: "命中这些就不推送；一都不选也行。",
+    skip: "没有要勿扰的事件",
+    multi: true,
+    opts: () => S.events.map(e => ({v: e, on: S.ev[e] === "mute", label: e,
+                                    desc: "命中也不算报警"}))
+      .concat([{v: "__abstract", on: S.abstract, label: "画面只有环境干扰",
+                desc: "镜头起雾、反光、风吹晃动这类没有有效目标的画面，不提醒"}]),
+    commit: picked => {
+      S.events.forEach(e => { if (S.ev[e] === "mute" && picked.indexOf(e) < 0) S.ev[e] = "off"; });
+      picked.filter(x => x !== "__abstract").forEach(e => S.ev[e] = "mute");
+      S.abstract = picked.indexOf("__abstract") >= 0;
+    },
+  },
+  scene: {
+    q: "这是什么场景？（可选）",
+    sub: "选一个可以把关注/勿扰按这个场景的常用配重设一遍；不选也行。",
+    skip: "不指定场景",
+    multi: false,
+    opts: () => S.scenes.map(sc => ({v: sc, on: S.scene === sc, label: sc,
+                                     desc: S.recommend[sc] ? "有常用配可以套用" : "只当个说明记着"}))
+      .concat([{v: "未提及", on: S.scene === "未提及", label: "不指定场景", desc: "上面点好的就是最终配置"}]),
+    commit: picked => {
+      const sc = picked[0] || "未提及";
+      S.scene = sc;
+      const rec = S.recommend[sc];
+      if (rec && rec.focus_events) pushMsg({role: "ai", kind: "ask", ask: "__applyrec", scene: sc});
+    },
+  },
+  __applyrec: {
+    q: "按这个场景的常用配重设一遍吗？",
+    multi: false,
+    opts: m => {
+      const rec = S.recommend[m.scene] || {};
+      return [
+        {v: "yes", label: "套用常用配", desc: "关注：" + rLabels(rec.focus_events).join("、")
+          + "；勿扰：" + rLabels(rec.mute_events).join("、") + "（画面上的圈块和时间不动）"},
+        {v: "no", label: "保持我刚点的", desc: "只把场景记下来，事件一条都不改"},
+      ];
+    },
+    commit: (picked, m) => {
+      if (picked[0] !== "yes") return;
+      const rec = S.recommend[m.scene] || {};
+      S.events.forEach(e => S.ev[e] = "off");
+      S.evScope = {};
+      rLabels(rec.focus_events).forEach(e => { if (e in S.ev) S.ev[e] = "focus"; });
+      rLabels(rec.mute_events).forEach(e => { if (e in S.ev) S.ev[e] = "mute"; });
+    },
+  },
+};
+function pushAsk(k, ctx) {
+  if (!ASKS[k]) return;
+  const forEvent = (ctx && ctx.event) || "";
+  /* 同一问（且同为那一条规则问的）还开着就别再叠一排：客户多点两下句子里那一格，
+     屏上就回到「全堆一屏」。 */
+  const same = m => m.kind === "ask" && !m.done && m.ask === k && (m.forEvent || "") === forEvent;
+  const at = S.chat.findIndex(same);
+  if (at >= 0) {
+    renderChat();
+    const el = $("chat").children[at];
+    if (el) el.scrollIntoView({block: "center"});
+    return;
   }
-  renderTime(); renderSaveBar();
+  /* 换问法重开同一问（比如从某条标上的 ✎ 单问那一条）：把还开着的那一问顶掉 ——
+     两排「只管哪几块」并排，客户不知道点哪一排算数。点过的选项当场已落进配置（多选那类
+     一点就 commit），所以顶掉这一问只是不再问第二遍，不撤已经点好的。 */
+  S.chat.forEach(m => { if (m.kind === "ask" && !m.done && m.ask === k) m.done = true; });
+  S.chat.push({role: "ai", kind: "ask", ask: k, forEvent: forEvent, done: false});
+  renderChat();
+}
+function refreshAll() { renderTpl(); renderSaveBar(); renderShot(); renderChat(); }
+function onAskPick(i, j) {
+  const m = S.chat[i];
+  if (!m || m.kind !== "ask" || m.done) return;
+  const A = ASKS[m.ask];
+  const opts = (typeof A.opts === "function") ? A.opts(m) : A.opts;
+  const o = opts[j];
+  if (!o) return;
+  m.picked = m.picked || [];
+  if (A.multi) {
+    const at = m.picked.indexOf(o.v);
+    if (at >= 0) m.picked.splice(at, 1); else m.picked.push(o.v);
+  } else {
+    m.picked = [o.v];
+    A.commit(m.picked.slice(), m);
+    m.done = true;
+    /* 这一问是客户自己点句子里那一格开出来的，答完就回到他那句话上：
+       不再顺着清单追问下一问 —— 问什么是他的原话决定的，不是这一屏的格子顺序。 */
+    refreshAll();
+    return;
+  }
+  A.commit(m.picked.slice(), m);
+  refreshAll();
+}
+function onAskDone(i) {
+  const m = S.chat[i];
+  if (!m || m.kind !== "ask" || m.done) return;
+  ASKS[m.ask].commit((m.picked || []).slice(), m);
+  m.done = true;
+  refreshAll();
+}
+
+/* ---------- 区域 chip 那两处动作（标上的 ✎ / ×） ---------- */
+$("tagLand").addEventListener("click", e => {
+  const fx = e.target.closest("[data-tagfix]");
+  if (fx) {
+    const p = fx.dataset.tagfix.split(":");
+    pushAsk("region", {event: p[1]});
+    return;
+  }
+  const dl = e.target.closest("[data-tagdel]");
+  if (dl) {
+    const p = dl.dataset.tagdel.split(":");
+    if (p[0] === "abstract") S.abstract = false;
+    else { S.ev[p[1]] = "off"; delete S.evScope[p[1]]; }
+    refreshAll();
+    return;
+  }
+  if (e.target.closest("[data-abs]")) { S.abstract = false; refreshAll(); }
 });
+$("tpl").addEventListener("click", e => {
+  const s = e.target.closest("[data-slot]");
+  if (!s) return;
+  const k = s.dataset.slot;
+  if (k === "more") { $("nlInput").focus(); return; }
+  pushAsk(k);
+});
+/* 「就用这句设置」把屏上点出来的那几格拼成一句人话，原样发给接口 ——
+   这一步是引导的落点：客户看到的不是「表单提交成功」，是这句话被读成了什么。
+   回包里的 config 与上面点的一致，就说明这句话他以后自己打得出来。 */
+$("btnUseTpl").addEventListener("click", () => {
+  const b = tplBits();
+  if (tplMissing(b) || S.busy) return;
+  const s = tplSentence(b);
+  if (!s) return;
+  pushMsg({role: "me", text: s});
+  sendLive(s);
+});
+
 
 function renderSaveBar() {
   const d = draft();
+  /* 「保存设置」管的是手工那条路（上面那句模板 + 勾选）。对话里刚存过的同一份内容，
+     这颗不再重复亮着 —— 两个入口做同一件事，客户问的就是「那下面的保存设置是干啥用的」（12-09）。
+     改动任意一格后签名对不上，它自己会恢复可用。 */
+  const btn = $("btnSave"), same = S.savedSig && S.savedSig === JSON.stringify(draft(true));
+  /* 存过同一份就只**标一下**，不锁住：保存是手工动作，客户选完块还要再点一次它。
+     锁住等于替他决定"你不用再存了"（12-09 他这句：保存动作由我自己手工点）。 */
+  if (btn) { btn.disabled = false; btn.textContent = same ? "保存设置（这份已存过）" : "保存设置"; }
   const t = winsText(winsOf(d));
+  /* 这一行只念真的挂上规则的那几块（与上面那句、与接口回的复述同一把尺子）：
+     圈过但没绑的块名摆在这儿，读起来就像每条规则都只盯那几块。 */
+  const bound = usedBlocks(d);
   $("saveSum").innerHTML = "关注 <b>" + d.focus_events.length + "</b> · 勿扰 <b>" + d.mute_events.length + "</b>"
     + (d.mute_abstract ? " · 环境干扰不提醒" : "") + "<br>" + esc(t)
     + (d.days && d.days.length ? " · " + esc(d.days.join("、")) : "")
-    + (d.region ? " · " + esc(d.region) : " · 整幅画面");
-  $("saveBar").style.display = S.tab === "scene" ? "flex" : "none";
+    + " · " + (bound.length ? esc(bound.join("、")) : "整张画面");
 }
 /* 这份配置能不能算「保存」只在这一处判：勾了关注或勿扰、或打开了环境类干扰，三选一。
    同一条判据要挡三个入口——点「保存」、「确认保存」（隐藏层里的按钮被脚本点到时照样跑得动），
@@ -1516,20 +1663,6 @@ $("btnConfirmSave").addEventListener("click", () => {
   postHost("saved", {config: d});
   openLayer("layerSaved");
 });
-$("btnToNl").addEventListener("click", () => { closeLayer("layerSaved"); setTab("nl"); });
-
-/* ---------- 页签 ---------- */
-function setTab(t) {
-  S.tab = t;
-  $("tabScene").setAttribute("aria-selected", String(t === "scene"));
-  $("tabNl").setAttribute("aria-selected", String(t === "nl"));
-  $("paneScene").hidden = t !== "scene";
-  $("paneNl").hidden = t !== "nl";
-  renderSaveBar();
-  $("scroll").scrollTop = 0;
-}
-$("tabScene").addEventListener("click", () => setTab("scene"));
-$("tabNl").addEventListener("click", () => setTab("nl"));
 
 /* ---------- 能力边界 / 说明 ---------- */
 function renderBoundary() {
@@ -1577,6 +1710,17 @@ function emptyDraft() {
 }
 
 /* ---------- 自然语言：对话渲染 ---------- */
+/* 区域这一格现在该是哪一拍：``ask`` = 还没定，要问；``done`` = 定过了，只回显。
+   三个出处任一即算定过（12-09 他抓的那条：复述里明明写着「检测区域：…」，改完时间又被拉回去重问）：
+   ① 这条规则已经绑了块；② 这一次对话里点过那颗「确认」（选「整张图」也是决定，= 决定不绑）；
+   ③ 这一屏自己已经确认过。
+   抽成一处是为了能拿假消息直接验（不花钱、不等模型），渲染那边只问它要答案。 */
+function regionBeat(m) {
+  if (m.regionDone || S.regionDecided || usedBlocks(draft()).length > 0) return "done";
+  return "ask";
+}
+
+
 function pushMsg(m) { S.chat.push(m); renderChat(); }
 function renderChat() {
   const clr = $("btnClearChat");
@@ -1589,7 +1733,8 @@ function renderChat() {
   const wrap = $("chat");
   wrap.innerHTML = "";
   if (!S.chat.length) {
-    wrap.innerHTML = '<div class="empty">还没有对话。点上面的例句，或自己写一句需求。</div>';
+    wrap.innerHTML = '<div class="empty">还没有对话。先在下面说一句你想怎么管这个画面：'
+      + "说得准的我直接落成规则，拿不准或撞到几块的地方再把能选的列给你挑。</div>";
     return;
   }
   S.chat.forEach((m, i) => {
@@ -1597,63 +1742,71 @@ function renderChat() {
     div.className = "msg " + (m.role === "me" ? "me" : "ai");
     if (m.role === "me") {
       div.innerHTML = '<div class="who">我</div><div class="bubble">' + esc(m.text) + "</div>";
+    } else if (m.kind === "ask") {
+      /* 这一问的选项压成一行小药丸：都是几个字的动态标签（事件名、块名、周几），
+         做成带说明的卡片时一问六七条能吃掉半屏。「点下去会发生什么」进 title，长按/悬停看。 */
+      const A = ASKS[m.ask] || {};
+      const opts = (typeof A.opts === "function" ? A.opts(m) : A.opts) || [];
+      const picked = m.picked || [];
+      const sub = (A.subOf ? A.subOf(m) : "") || A.sub || "";
+      const labelOf = v => { const o = opts.filter(x => x.v === v)[0]; return o ? o.label : String(v); };
+      let body = '<div class="ask' + (m.done ? " answered" : "") + '"><div class="q">' + esc(A.q || "")
+        + (!m.done && sub ? '<span class="sub">' + esc(sub) + "</span>" : "") + "</div>";
+      if (m.done) {
+        body += (picked.length ? '<div class="ans">' + picked.map(labelOf).map(esc).join("、") + "</div>"
+                               : '<div class="ans">' + esc(A.skip || "这问没选") + "</div>")
+          + '<div class="done">要改，点上面句子里那一格重问。</div>';
+      } else {
+        body += (!opts.length && A.empty ? '<div class="empty">' + esc(A.empty) + "</div>" : "")
+          + opts.map((o, j) => '<button class="chip small" data-ask="' + i + ":" + j + '"'
+              + ' aria-pressed="' + (picked.indexOf(o.v) >= 0) + '"'
+              + (o.desc ? ' title="' + esc(o.desc) + '"' : "")
+              + ">" + esc(o.label) + "</button>").join("")
+          + '<button class="chip small ghost" data-asknext="' + i + '">'
+          + (A.multi ? "就这样" : "不选") + "</button>";
+      }
+      div.innerHTML = '<div class="who">AI 值守</div><div class="bubble">' + body + "</div>";
     } else {
       const st = m.status;
       const stName = {pending_confirm:"待确认", clarify:"需补充", unsupported:"不支持", saved:"已保存", running:"仍在处理"}[st] || st;
+      /* 确认屏上区域**只在下面那排标签说一次**（12-09 他这句：「你这段话把『你希望设置为…（这条规则
+         按整张画面都算）』干啥，检测区域 整张画面都算，只管哪几块…，你写句话到底是要说啥子」）。
+         所以接口复述里那个括弧在这一屏剥掉：绑没绑都由那排标签的选中态说，屏上不留三份同一事实。
+         后端那句照旧留着 —— 宏视自己的 App 没有这排标签，它要读的就是那一句。 */
+      const fixArea = s => String(s || "")
+        .replace("（这条规则按整张画面都算）", "")
+        .replace(" (this rule covers the whole frame)", "");
       let html = '<div class="who">AI 值守' + (m.src ? " · " + esc(m.src) : "") + "</div><div class=\"bubble\">"
         + '<span class="st ' + esc(st) + '">' + esc(stName) + "</span>"
-        + "<div>" + esc(shown(m.reply_display, m.reply || "")) + "</div>"
+        /* 这一行只用接口那句（区域剥掉）：第二拍现在是**另一条消息**，那边按本地这份现算。
+           上一版就地改状态时这一行要跟着改，现在两处各说各的，再说一遍就是同一件事两个出处。 */
+        /* 待确认那一屏：风险提示排在复述句**前面**（12-10 他选的接法）。
+           同一份 note 在别的屏仍按原来的弱一档收尾，追问屏照旧不画（12-09 那条）。 */
+        + (st === "pending_confirm" && (m.note || m.note_display)
+            ? '<div class="mrisk">' + esc(shown(m.note_display, m.note || "")) + "</div>" : "")
+        + "<div>" + esc(fixArea(shown(m.reply_display, m.reply || ""))) + "</div>"
+        /* 存完之后屏上要留「存的到底是哪一条」：后端那句只说「已保存」，
+           整条结果由本地这份现算（12-09 他这句：「把整个结果显示给人最终确认」）。 */
+        + (st === "saved" ? '<div class="cfgline"><span class="tg f">'
+            + esc(restate(draft(true))) + "</span></div>" : "")
         /* note 两版任一非空就要画出来：中文会话后端根本不发 note_display，
-           只判 m.note 的话这一句永远不出来（12-08 客户照出来的：note 只在接口回包里看得见）。 */
-        + (m.note || m.note_display
+           只判 m.note 的话这一句永远不出来（12-08 客户照出来的：note 只在接口回包里看得见）。
+           但**追问那一屏不画**：那一屏要的是「这一问 + 能点的几个」，note 讲的是另一格
+           （为什么这么起、还能改成哪条），客户刚问的是选哪个 —— 12-09 他这句：
+           「每次问的问题只显示和问题有关的，不相关的不要显示」。
+           待确认屏那份已经挪到复述句前面了，这里别再画第二遍（同一事实两个出处）。 */
+        + (st !== "clarify" && st !== "pending_confirm" && (m.note || m.note_display)
             ? '<div class="mnote">' + esc(shown(m.note_display, m.note || "")) + "</div>" : "");
       const cfg = m.config;
-      /* 值本身是规范层的中文原词（回传要逐字比对的键），给人看的是接口贴上去的显示名：
-         有 display 就用 display，按下标对齐；没有就回规范值，这一屏不自己翻译。 */
-      const dv = (key, i, v) => { const a = m.display && m.display[key]; return (Array.isArray(a) && a[i]) || v; };
-      // 这两格是回包里的数组：少给一格就当作没有，别让 .length 抛出去把整屏白掉
-      const fcs = (cfg && cfg.focus_events) || [], mts = (cfg && cfg.mute_events) || [];
-      /* 我方转写过的标签要标出来：两周后翻这一屏，客户看见的是「人员出现」，
-         想不起这不是他的原话。原话不另存一格（回包只有 approximate），上面那句 note
-         已经念了「这条规则我先按「X」设置」，这里只做一枚看得见的小标记。 */
-      const apx = (cfg && cfg.approximate) || [];
-      const apxTag = v => (apx.indexOf(v) >= 0
-        ? '<i class="apx" title="这条不是原话，是我方按画面能认的说法改写的（见上方那句说明）">改</i>'
-        : "");
-      if (cfg && (fcs.length || mts.length || cfg.mute_abstract || winsOf(cfg).length)) {
-        html += '<div class="cfgline">'
-          + (cfg.scene && cfg.scene !== "未提及" ? '<span class="tg m">' + esc((m.display && m.display.scene) || cfg.scene) + "</span>" : "")
-          + fcs.map((e, i) => '<span class="tg f">关注 ' + esc(dv("focus_events", i, rLabel(e)))
-            + apxTag(rLabel(e))
-            + (rScope(e).length ? "（仅 " + esc(rScope(e).join("、")) + "）" : "") + "</span>").join("")
-          + mts.map((e, i) => '<span class="tg m">勿扰 ' + esc(dv("mute_events", i, rLabel(e)))
-            + apxTag(rLabel(e))
-            + (rScope(e).length ? "（仅 " + esc(rScope(e).join("、")) + "）" : "") + "</span>").join("")
-          + (cfg.mute_abstract ? '<span class="tg m">环境干扰不提醒</span>' : "")
-          + '<span class="tg m">' + esc(winsText(winsOf(cfg))) + "</span>"
-          // 圈过的框必须在这一条里露出来：这一条就是接口回的那份 config，
-          // 客户要能看出「我圈的这两块还在、这句话只改了时间」
-          + (function () {
-              /* 「圈了几何框」和「规则生效在哪几块」是两件事，以前这里只念前者：
-                 画面上圈了 6 块、这句话只管其中 1 块，卡片却把 6 块全列成「检测区域」，
-                 客户自然问「其他几块为啥自动选上了」。现在分开念。 */
-              const drawn = (cfg.regions || []).map(r => r.name);
-              const used = [];
-              [].concat(cfg.focus_events || [], cfg.mute_events || [])
-                .forEach(r => rScope(r).forEach(nm => { if (used.indexOf(nm) < 0) used.push(nm); }));
-              if (!drawn.length) return "";
-              if (!used.length) return '<span class="tg m">已圈区域 ' + esc(drawn.join("、"))
-                + "（规则未限定，整张图都算）</span>";
-              const rest = drawn.filter(nm => used.indexOf(nm) < 0);
-              return '<span class="tg f">检测区域 仅 ' + esc(used.join("、")) + "</span>"
-                + (rest.length ? '<span class="tg m">已圈未用 ' + esc(rest.join("、")) + "</span>" : "");
-            }())
-          + "</div>";
-      }
+      /* 气泡里不再摆「已选要素」汇总（12-09 他这句：「这块的显示功能直接用上面的这一句规则来替代」）：
+         上面那一卡那句模板就是同一份数据（都读本地这份 draft），两处各摆一份迟早对不上。 */
       /* 可点选项两屏都画：追问屏给的是「这个问题的答案」，确认屏给的是「改成能直接认的说法」
          （12-07 拍的「建议 + 点选」）。点下去走的是同一条 answerOpt：回传规范值、续同一轮会话。 */
-      if ((st === "clarify" || st === "pending_confirm")
-          && m.clarify && m.clarify.options && m.clarify.options.length) {
+      /* 可点选项**每一屏都画**（12-10 他定的模型：每发一句下面都得有得选，不许一会有一会没有）。
+         原先只画追问屏与确认屏两态，已保存与不支持那两屏后端也给了候选，却被这一行条件丢掉。
+         追问屏给的是「这个问题的答案」，确认屏给的是「改成能直接认的说法 + 改哪儿」，
+         点下去走的是同一条 answerOpt：回传规范值、续同一轮会话。 */
+      if (m.clarify && m.clarify.options && m.clarify.options.length) {
         const shown = m.clarify.options_display || [];
         html += '<div class="optrow">' + m.clarify.options.map((o, j) =>
           '<button class="chip small" data-opt="' + i + ":" + j + '">' + esc(shown[j] || o) + "</button>").join("") + "</div>";
@@ -1662,7 +1815,16 @@ function renderChat() {
          note 里念了「最接近、而且能设上的有这几个」却一个都点不到，等于我方念一遍就替客户定了。
          点了其中一条 = 拿这句说法再走一遍，与客户自己打字说同一说法同一条路。 */
       const al = m.alternatives || {};
-      if ((st === "clarify" || st === "pending_confirm") && al.options && al.options.length) {
+      /* 「这条按哪个说法设」那一问：候选就是上一轮那排出路（判据在 common.alarm_core.ask_options），
+         追问屏上再画一排 = 同一份名单摆两遍，客户看到的是「这两排有什么区别」。
+         12-09 他又往前推了一步：**别的追问屏也不画**。正问「几点到几点」时下面摆一排说法，
+         客户点哪条算哪条意思，而那一排本来管的是上一问 —— 追问屏只留「这一问 + 这一问的候选」，
+         出路那排到确认屏再给（那一屏上面没有别的问题的答案那一排，且不点就照原话存）。 */
+      const co = (st === "clarify" && m.clarify && m.clarify.options) || [];
+      const sameRow = co.length && al.options && al.options.length === co.length
+        && al.options.every(o => co.indexOf(o) >= 0);
+      if (st === "pending_confirm" && !sameRow
+          && al.options && al.options.length) {
         const ashown = al.options_display || [];
         html += '<div class="cfgline"><span class="tg m">换成这些说法试试</span></div>'
           + '<div class="optrow">' + al.options.map((o, j) =>
@@ -1670,18 +1832,52 @@ function renderChat() {
             + ' title="点这一条会替换上一轮那条（不是多加一条）；想几条都要，直接在下面输入「X和Y都要」">'
             + esc(ashown[j] || o) + "</button>").join("") + "</div>";
       }
-      if (st === "pending_confirm") {
-        /* 这一屏的三个动作就是客户的全部出路：亮着的几块就这样（确认）、还要再管一块（新增）、
-           亮错了或框要动（改）。一句话都没点到时一块都不亮，那句提示必须当场说清「确认=整张图都算」。 */
-        const lit = [];
-        [].concat((cfg && cfg.focus_events) || [], (cfg && cfg.mute_events) || [])
-          .forEach(r => rScope(r).forEach(nm => { if (lit.indexOf(nm) < 0) lit.push(nm); }));
-        html += (lit.length
-            ? '<div class="cfgline"><span class="tg f">亮起来的块 ' + esc(lit.join("、")) + "</span></div>"
-            : '<div class="cfgline"><span class="tg m">这句话没点到图上任何一块 —— 确认就是整张图都算</span></div>')
-          + '<div class="optrow"><button class="btn sm" data-confirm="' + i + '">确认</button>'
-          + '<button class="btn gray sm" data-add="' + i + '">新增一块</button>'
-          + '<button class="btn gray sm" data-edit="' + i + '">改这几块</button></div>';
+      if (st === "pending_confirm" && !m.finalPage) {
+        /* 区域这一拍（12-09 他这两句定的顺序）：
+           「在区域都还没选择之前这里应该是需补充」→ 这一屏状态是**需补充**，给多选列表 + 一颗「确认」；
+           「点了确认之后，再出现一个完整的页面才是待确认」→ 确认之后**新出一条 AI 消息**标「待确认」，
+           而不是就地改这一格（上一版就地改，屏上顺序成了"待确认"在上、"选择区间"在下，读着是反的）。
+           那颗「确认」不发接口、不存库：它只把选中的块写进本地这一条，然后让出新的一条消息。 */
+        const names = S.regions.map(r => r.name);
+        const lit = m.regionPick === undefined ? usedBlocks(draft()) : m.regionPick;
+        const beat = regionBeat(m);
+        if (beat === "ask") {
+          html = html.replace(">待确认<", ">需补充<").replace('st pending_confirm"', 'st clarify"');
+          html += '<div class="cfgline"><span class="tg m">这条规则要管画面上哪几块？您点几块就管几块，一块都不点就整张画面都算，可以吗？</span></div>'
+            + '<div class="optrow">'
+            + '<button class="chip small" data-rg="' + i + ':ALL" aria-pressed="' + (!lit.length) + '"'
+            + ' title="一块都不选：画面里出现就算命中，可以吗">整张图</button>'
+            + names.map(nm => '<button class="chip small" data-rg="' + i + ':'
+                + encodeURIComponent(nm) + '" aria-pressed="' + (lit.indexOf(nm) >= 0) + '"'
+                + ' title="选上这一块；要几块都管就点几块">' + esc(nm) + "</button>").join("")
+            + '<button class="chip small ghost" data-draw="' + i + '"'
+            + ' title="滚到上面那张画面，在空白处按住拉一个框；拉好的那块回来点选">图中框选</button>'
+            + "</div>"
+            + '<div class="optrow"><button class="btn sm" data-rpok="' + i + '"'
+            + ' title="把您选中的这几块写进这一条，并出完整的一页等您保存">确认</button></div>';
+        } else if (beat === "done") {
+          /* 定过之后这一排不再摆按钮，只留一行"选好的是哪几块"。
+             读的是本地这份（点选那排自己记的 + 已生效的绑定）：改别的格时后端那句重述
+             会把这一条的绑定弄没（实测 focus_events 退回裸写法），屏上就不能跟着变成空白。 */
+          const shownBlocks = (m.regionPick && m.regionPick.length) ? m.regionPick : usedBlocks(draft());
+          /* 复述里已经念了「检测区域：…」就不要再补一行「已选好 …」—— 同一屏同一事实两处
+             （这条口径他今天说过好几轮）。只有复述里没有它时才补这一行。 */
+          const said = String(m.reply || "") + String(m.reply_display || "");
+          html += (shownBlocks.length && said.indexOf("检测区域") < 0
+            ? '<div class="cfgline"><span class="tg f">已选好 ' + esc(shownBlocks.join("、"))
+              + '，这样可以吗？' + '</span></div>'
+            : "")
+            /* 定过区域之后每一屏都要有这一颗：改完时间那一屏以前只有复述、没有动作，
+               客户只能去底下找那颗（12-09 他问「那下面的保存设置是干啥用的」就是这一处绕）。 */
+            + '<div class="optrow"><button class="btn sm" data-save="' + i + '"'
+            + ' title="把这一条存下来（本页只展示将写入的契约字段，不写库）">保存设置</button></div>';
+        }
+      }
+      if (m.finalPage) {
+        /* 完整的一页：一行复述（按本地这份现算，含刚点的检测区域）+ 一颗「保存设置」。
+           保存由客户手工点，我方不替他按。 */
+        html += '<div class="optrow"><button class="btn sm" data-save="' + i + '"'
+          + ' title="把这一条存下来（本页只展示将写入的契约字段，不写库）">保存设置</button></div>';
       }
       if (st === "running" && m.task_id) {
         html += '<div class="cfgline"><span class="tg m">task_id ' + esc(m.task_id) + "</span></div>"
@@ -1695,29 +1891,165 @@ function renderChat() {
     wrap.appendChild(div);
   });
   wrap.querySelectorAll("[data-opt]").forEach(b => b.addEventListener("click", () => answerOpt(b.dataset.opt)));
+  wrap.querySelectorAll("[data-ask]").forEach(b => b.addEventListener("click", () => {
+    const p = b.dataset.ask.split(":").map(Number);
+    onAskPick(p[0], p[1]);
+  }));
+  wrap.querySelectorAll("[data-asknext]").forEach(b => b.addEventListener("click", () => onAskDone(+b.dataset.asknext)));
   wrap.querySelectorAll("[data-alt]").forEach(b => b.addEventListener("click", () => answerAlt(b.dataset.alt)));
   wrap.querySelectorAll("[data-confirm]").forEach(b => b.addEventListener("click", () => confirmNl(+b.dataset.confirm)));
-  wrap.querySelectorAll("[data-edit]").forEach(b => b.addEventListener("click", () => applyToScene(+b.dataset.edit)));
-  wrap.querySelectorAll("[data-add]").forEach(b => b.addEventListener("click", () => addRegionFor(+b.dataset.add)));
+  wrap.querySelectorAll("[data-rg]").forEach(b => b.addEventListener("click", () => {
+    /* 多选的一拍：点一下只记在这一屏的暂存里，画面上/上面那句模板/契约字段都不动 ——
+       那些读的是**已生效**那份。写进规则要等「确认」（判据见 confirmNl）。 */
+    const p = String(b.dataset.rg).split(":");
+    const m = S.chat[+p[0]];
+    if (!m || !m.config) return;
+    const cur = m.regionPick === undefined ? usedBlocks(draft()) : m.regionPick;
+    const want = p[1] === "ALL" ? "" : decodeURIComponent(p[1]);
+    m.regionPick = p[1] === "ALL" ? []
+      : (cur.indexOf(want) >= 0 ? cur.filter(x => x !== want) : cur.concat(want));
+    renderChat();
+  }));
+  wrap.querySelectorAll("[data-rpok]").forEach(b => b.addEventListener("click", () => {
+    /* 确认这一拍：选中的块写进这一条（本地那份，上面那句模板与契约字段跟着变），
+       再在对话里回显那一句「选择区间：…」。一次模型都不打、不发接口。 */
+    const m = S.chat[+b.dataset.rpok];
+    if (!m || !m.config) return;
+    if (m.regionPick === undefined) return;
+    if (!m.localSynced) { syncFromCfg(m.config, heldWords(m)); m.localSynced = true; }
+    ASKS.region.commit(m.regionPick.slice(), {});
+    /* commit 只改数据，不重画：上面那句模板、已选那排标、底下那行汇总都停在旧的一份，
+       客户点了确认却什么都没变（实测「只管哪一块」那颗还是虚线）。 */
+    m.regionDone = true;                       // 这一排收起，改由新出一条「待确认」
+    S.regionDecided = true;                    // 改别的格时不能再回头重问区域
+    refreshAll();
+    pushMsg({role: "me", text: m.regionPick.length
+      ? "选择区间：" + m.regionPick.join("，") : "选择区间：整张画面"});
+    /* 完整的一页是**新的一条消息**（待确认），不是把上面那一格改状态：
+       顺序要跟着客户的动作走 —— 选完、确认，然后才轮到"这条可以存了"。 */
+    pushMsg({role: "ai", src: "真实接口", status: "pending_confirm", finalPage: true,
+             reply: restate(draft(true)), config: m.config});
+  }));
+  wrap.querySelectorAll("[data-save]").forEach(b => b.addEventListener("click", () => {
+    /* 完整那一页上的「保存设置」与底下 dock 那颗是同一个动作：直接点那颗，判据只有一处。 */
+    document.getElementById("btnSave").click();
+  }));
+  wrap.querySelectorAll("[data-draw]").forEach(b => b.addEventListener("click", () => {
+    /* 「图中框选」= 滚到那张画面并点亮它，同时记下"这一条正在等一个新框"：
+       在空白处拉出来的那块一亮，就并进刚才那句话的规则里（原来这颗叫「新增一块」，
+       和新加的这排区域标签是同一件事，合成一颗）。 */
+    addRegionFor(+b.dataset.draw);
+    const card = $("previewCard");
+    if (!card) return;
+    // 用即时滚动：smooth 那段动画会被对话自己那条「让最后一条露面」的滚动顶回去（实测滚到 -1276）
+    card.scrollIntoView({block: "center"});
+    card.classList.add("flash");
+    setTimeout(() => card.classList.remove("flash"), 1600);
+  }));
   wrap.querySelectorAll("[data-poll]").forEach(b => b.addEventListener("click", () => pollTask(+b.dataset.poll)));
   wrap.querySelectorAll("[data-key]").forEach(b => b.addEventListener("click", () => openKeyLayer()));
-  $("scroll").scrollTop = $("scroll").scrollHeight;
+  /* 让最后一条自己露面就行：输入框在屏幕下沿不跟着滚，硬拉到整页底部会把这一条顶出视野，
+     客户看到的是「推给你什么」那一格而不是刚回的那句。 */
+  const last = wrap.lastElementChild;
+  if (last) last.scrollIntoView({block: "nearest"});
 }
-function applyToScene(i) {
-  const cfg = S.chat[i].config;
+/* 接口回的这一份 config 就是现在这一句 —— 页面不再另存一份"界面上的选择"。
+   清单外的写法（客户说的「人员钻入围栏」这种细节层）也要落进 S.events，
+   否则这一句拼回去的时候它会被静默抹掉，保存下去就少一条规则。 */
+/* 「说法那一问还挂着」= 这一屏的候选就是那排说法（clarify.options 与 alternatives.options
+   同一份名单）。这一屏里我方起的那几条写法**不进上面那句模板的槽位**：他还没点，填上去就等于
+   替他选了，下面那排候选也成了摆设（12-09 他两条连着说的同一件事；对话卡那份汇总撤掉之后，
+   屏上就剩这一句在汇总，所以这条判据跟着搬到同步这一步）。
+   不能用 config.approximate 单独判 —— 点过之后那一格还留着，它记的是「这条不是原话」。 */
+function heldWords(d) {
+  const cfg = (d && d.config) || {};
+  const apx = cfg.approximate || [];
+  if (!apx.length || !d || d.status !== "clarify") return [];
+  const co = (d.clarify && d.clarify.options) || [];
+  const al = ((d.alternatives || {}).options) || [];
+  return (co.length && al.length === co.length && al.every(o => co.indexOf(o) >= 0)) ? apx : [];
+}
+function heldWords(d) {
+  const cfg = (d && d.config) || {};
+  const apx = cfg.approximate || [];
+  if (!apx.length || !d || d.status !== "clarify") return [];
+  const co = (d.clarify && d.clarify.options) || [];
+  const al = ((d.alternatives || {}).options) || [];
+  return (co.length && al.length === co.length && al.every(o => co.indexOf(o) >= 0)) ? apx : [];
+}
+/* 这句原话里到底说没说这个词：**字面包含**判据，不建同义词表（同义词表就是我方替客户
+   猜意思，12-09 那条「别用映射表解语义对齐」说的同一件事）。
+   写法拆成 2 字以上的片段，原话里一个都没有 → 这个词是我方起的，不是他说的。
+   「有人来了通知我」→「人员出现」：「人员」「出现」都不在原话 → 扣住；
+   「有人进入店铺就提醒我」→「人员进入」：「进入」在原话 → 放过。
+   以前只扣 `approximate`（转写那一路才写那一格），清单原词的归一化（有人→人员出现）
+   漏在这一格之外，客户看到的就成了「我没选，你先替我定了」（12-09 他这句）。 */
+function ownWordsSaid(label, said) {
+  const text = String(said || "");
+  const body = String(label || "").replace(/[^一-龥A-Za-z0-9]/g, "");
+  if (body.length < 2) return text.indexOf(body) >= 0;
+  // 整串比不了：客户说「有人进入」，落成的写法是「人员进入」——整串对不上，但「进入」是他说的
+  for (let i = 0; i + 2 <= body.length; i++) { if (text.indexOf(body.slice(i, i + 2)) >= 0) return true; }
+  return false;
+}
+/* 一份 config 里的数量阈值：``{写法: {mode, need, base}}``。
+   与后端 ``alarm_core.rule_thresholds`` 同一形状，只认对象写法里带 count 的那几条。 */
+function thresholdsOf(cfg) {
+  const out = {};
+  [].concat((cfg && cfg.focus_events) || [], (cfg && cfg.mute_events) || []).forEach(item => {
+    if (item && typeof item === "object" && item.count && item.count.need) {
+      out[String(item.label || "")] = item.count;
+    }
+  });
+  return out;
+}
+
+/* 这一屏里「客户还没表过态」的那几条写法：不进上面那句模板的槽位、不进已选那排标。 */
+function heldWords(d) {
+  const cfg = (d && d.config) || {};
+  /* 待确认与已保存那一屏不扣：那一屏客户要点的就是「确认」这颗，槽位空着反而和屏上的
+     「待确认」自相矛盾。扣只扣在还在追问的那几屏。 */
+  if (d && (d.status === "pending_confirm" || d.status === "saved")) return [];
+  /* 只扣 ``approximate`` 里那几条 —— 那一格是程序唯一知道"这条是我方替他起的"的地方。
+     12-10 曾再加一条"客户原话里没这个词就扣"，实测把规则整个抹掉了：
+     客户答「3个」之后回包里的写法是上一轮带过来的，原话里当然没有「人员出现」，
+     于是每一轮都被扣、界面 ``focus_events`` 变空，下一条报文把这条规则当没设过。
+     判据要能扣住"刚替他起的那一条"，不能扣"上一轮已经定下来的一条"。 */
+  const apx = cfg.approximate || [];
+  const out = [];
+  [].concat(cfg.focus_events || [], cfg.mute_events || []).forEach(r => {
+    const w = rLabel(r);
+    if (w && apx.indexOf(w) >= 0) out.push(w);
+  });
+  return out;
+}
+function syncFromCfg(cfg, hold) {
   if (!cfg) return;
+  /* hold 不给就自己判一遍（调用点漏传时不至于退成"照旧全填"，那条判据就白加了）。
+     只认 approximate 那一格，见 :func:`heldWords` 上面那段理由。 */
+  const held = hold || heldWords({config: cfg, status: "clarify"});
+  const ths = thresholdsOf(cfg);
+  const seen = [];
+  [].concat(cfg.focus_events || [], cfg.mute_events || [])
+    .forEach(r => { const w = rLabel(r); if (w && S.events.indexOf(w) < 0 && seen.indexOf(w) < 0) seen.push(w); });
+  if (seen.length) { S.events = S.events.concat(seen); seen.forEach(w => S.ev[w] = "off"); }
   if (S.scenes.includes(cfg.scene)) S.scene = cfg.scene;
   S.events.forEach(e => S.ev[e] = "off");
   S.evScope = {};
-  cfg.focus_events.forEach(e => { const w = rLabel(e); if (w in S.ev) { S.ev[w] = "focus"; if (rScope(e).length) S.evScope[w] = rScope(e); } });
-  cfg.mute_events.forEach(e => { const w = rLabel(e); if (w in S.ev) { S.ev[w] = "mute"; if (rScope(e).length) S.evScope[w] = rScope(e); } });
+  S.evCount = ths;
+  cfg.focus_events.forEach(e => { const w = rLabel(e); if (held.indexOf(w) >= 0) return;
+    S.ev[w] = "focus"; if (rScope(e).length) S.evScope[w] = rScope(e);
+    if (ths[w]) S.evCount[w] = ths[w]; });
+  cfg.mute_events.forEach(e => { const w = rLabel(e); if (held.indexOf(w) >= 0) return;
+    S.ev[w] = "mute"; if (rScope(e).length) S.evScope[w] = rScope(e);
+    if (ths[w]) S.evCount[w] = ths[w]; });
   S.abstract = !!cfg.mute_abstract;
   S.wins = winsOf(cfg);
   S.allDay = !S.wins.length;
   // 生效日跟着接口那份 config 走（后端已按 WEEK_DAYS 洗过），页面不猜、不并集
   S.days = WEEK.filter(d => (cfg.days || []).indexOf(d) >= 0);
-  renderScenes(); renderRecommend(); renderEvents(); renderTime(); renderSaveBar();
-  setTab("scene");
+  S.tabBase = null;      // 界面这一份被接口那一份顶掉了，下一句要覆盖的「改动」得重算
+  refreshAll();
 }
 async function answerOpt(key) {
   const [i, j] = key.split(":").map(Number);
@@ -1743,6 +2075,9 @@ async function answerAlt(key) {
 }
 async function confirmNl(i) {
   const m = S.chat[i];
+  /* 确认这一拍才落地：先把这一屏选中的几块写进这条规则（一次模型都不打），
+     再发确认 —— 发出去的那份 current 就是客户眼前选定的那份。
+     回显照他给的那句：「选择区间：店门口桌椅区，花箱隔离带」（12-09 那张图）。 */
   pushMsg({role: "me", text: "确认保存"});
   /* 落库这一趟只交点亮过的块：虚线那些是 AI 认的候选、客户一句话都没提到，
      混进他的检测区域等于替他做了一次没经确认的决定。 */
@@ -1757,7 +2092,7 @@ function addRegionFor(i) {
   let said = "";
   for (let k = i - 1; k >= 0; k--) { if (S.chat[k] && S.chat[k].role === "me") { said = S.chat[k].text; break; } }
   S.addRow = {msg: i, said: said};
-  setTab("scene");
+  $("previewCard").scrollIntoView({block: "start"});
   S.aiNote = "在画面空白处按住拉一个框：这块一亮，刚才那句话"
     + (said ? "（" + said.slice(0, 24) + "）" : "") + "的范围里就把它算进去。";
   renderShot();
@@ -1777,10 +2112,9 @@ function takeNewRegionForRule(name) {
   });
   /* 面板必须跟着这份改过的规则走：否则「确认保存」那一趟的 current 取的是回包里
      那份旧范围（只有店门口），新拉的那一块永远进不了他的检测区域。 */
-  applyToScene(row.msg);
+  syncFromCfg(m.config, heldWords(m));
   renderChat();
 }
-/* 「修改」走 applyToScene：把这份回包搬到「按区域设置」那一屏，块、事件、时段都在那里改。 */
 
 /* ---------- 自然语言：真实接口 ---------- */
 async function fetchJson(path, opt) {
@@ -1820,10 +2154,13 @@ async function api(path, opt) {
    圈好的框永远以界面为准。 */
 function currentForTurn(onlyChosen) {
   const tab = draft(onlyChosen);
-  if (S.tabBase === null) S.tabBase = JSON.parse(JSON.stringify(tab));
+  /* 基准是**接口上一份**，不是界面这一份：客户在确认屏点了两块之后，界面这份就成了改动。
+     以前这里把基准设成当前界面那份，改动永远算不出来 —— 点确认发出去的还是没块的那份
+     （12-09 实测：两块亮着点确认，存下来的写着「按整张画面都算」）。 */
+  if (S.tabBase === null) S.tabBase = JSON.parse(JSON.stringify(S.nlCfg || tab));
   if (!S.nlCfg) { S.tabBase = JSON.parse(JSON.stringify(tab)); return tab; }
   const changed = {};
-  ["scene", "focus_events", "mute_events", "mute_abstract", "time_ranges"].forEach(k => {
+  ["scene", "focus_events", "mute_events", "mute_abstract", "time_ranges", "days"].forEach(k => {
     if (JSON.stringify(tab[k]) !== JSON.stringify(S.tabBase[k])) changed[k] = tab[k];
   });
   const cur = Object.assign(JSON.parse(JSON.stringify(S.nlCfg)), changed);
@@ -1858,10 +2195,13 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
     if (d.config) S.nlCfg = JSON.parse(JSON.stringify(d.config));
     if (d.session_id) postHost("session", {session: d.session_id});
     if (d.status === "saved" && d.config) postHost("saved", {config: d.config});
+    if (d.status === "saved") S.savedSig = JSON.stringify(draft(true));
     /* 这句话点到哪几块，由后端那份 config 说了算（模型挑块名、代码验名字存在）；
        页面只负责把它亮出来。一句都没点到就一块都不亮 —— 那就是「没命中则不高亮」。 */
     lightHit(d.config);
-    renderShot();
+    /* 接口回的那一份就是现在这一句：上面那句、已选的标、契约预览都跟着它重算。
+       回包没有 config（不支持那一类）时不动屏上已有的选择，别把客户点好的抹了。 */
+    if (d.config) syncFromCfg(d.config, heldWords(d)); else renderShot();
     const m = {role: "ai", src: "真实接口", status: d.status, reply: d.reply, config: d.config || cfgHint,
       /* 追问候选那一格：渲染与点选两头读的都是 m.clarify.options（下面 1470/1524 那两处），
          以前这里没带这一格，选项行**一次都没画出来过** —— 宏视 12-05 DEV 清单第 6 条
@@ -1920,8 +2260,8 @@ async function pollTask(i) {
         clarify: {question: p.question, question_display: p.question_display || "",
                   options: p.options || [], options_display: []},
         config: p.config || m.config, task_id: null});
-      if (p.config) S.nlCfg = JSON.parse(JSON.stringify(p.config));
-      renderChat();
+      if (p.config) { S.nlCfg = JSON.parse(JSON.stringify(p.config)); syncFromCfg(p.config, heldWords(m)); }
+      else renderChat();
       return;
     }
     if (d.status === "succeeded" || d.status === "failed") {
@@ -1969,7 +2309,7 @@ $("nlInput").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shif
 $("btnClearChat").addEventListener("click", async () => {
   // 不再用 `if (S.busy) return` 挡：那正是客户最想清场的时候。
   // 先作废在路上的那一趟（代号 +1，它回来发现自己过期就直接丢），再走清场。
-  S.gen += 1; S.busy = false;
+  S.gen += 1; S.busy = false; S.regionDecided = false;   // 新的一轮对话，区域那一格重新算
   // 「重新开始」不是前端自己清一下就算了：服务端那一侧还挂着一条等回答的任务，
   // 不清掉它，这个会话会被那句没答完的追问占住（三天后才过期）。所以发一次 action=reset，
   // 由服务端取消挂起、换一个新会话号，屏上留的是**接口回的那一句**（这页的原则是
@@ -1997,8 +2337,7 @@ async function boot() {
   S.session = lsJson(LS_SESSION) || "";   // 重载前那条对话：接得上就不该开成新的一轮
   const last = lsJson(LS_IMG);        // 上传模式选过的图：重开页面还该是它
   if (last && last.id && last.name) useLocalImg(last);
-  renderShot(); renderScenes(); renderRecommend(); renderEvents(); renderTime(); renderSaveBar();
-  renderExamples(); renderChat();
+  renderShot(); renderTpl(); renderSaveBar(); renderExamples(); renderChat();
   if (location.protocol === "http:" || location.protocol === "https:") {
     try {
       const d = await api("api/ai/sim/scripts");
@@ -2033,7 +2372,9 @@ async function boot() {
   // renderShot 也要在这一趟里跑一次：清单是 await 回来的，默认那一张的 URL 到这一步才换好，
   // 不重渲染就还停在代码里那份字面量（离线打开时那份才是唯一来源，在线时以服务说的为准）
   renderShot();
-  renderScenes(); renderRecommend(); renderEvents(); renderSaveBar();
+  renderTpl(); renderSaveBar();
+  /* 开屏不预设任何一问：这一屏等的是客户先说一句，抽取到就直接落标。
+     要提醒什么、只管哪几块这些格子，是他点了上面句子里那一格才展开的。 */
   const mk = readMark();          // 上一次选过图、这次却是重开出来的画面 —— 说明整页重载过
   if (mk && Date.now() - mk.at < 10 * 60 * 1000) {
     const cap = $("shotCap");

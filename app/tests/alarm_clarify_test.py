@@ -414,7 +414,8 @@ class WordingOnTheConsoleTest(_Clean):
             calls.append(1)
             return {"understood": True, "supported": True, "focus_events": ["人员出现"]}
 
-        for text in ("这张报警图片是否符合隐私法规", "按消防法规看下这张图有没有问题"):
+        for text in ("这张报警图片是否符合隐私法规", "按消防法规看下这张图有没有问题",
+                     "这个报警图片有没有违反消防法"):
             with self.subTest(text=text), mock.patch.object(ac, "extract_intent", fake):
                 got = asyncio.run(st.understand({"text": text, "lang": "cn"}))
             self.assertFalse(got.ok, text)
@@ -424,11 +425,19 @@ class WordingOnTheConsoleTest(_Clean):
         self.assertEqual(calls, [], "这类句子在门口就该拒，不该先烧一次抽取")
 
     def test_the_legal_ruler_does_not_eat_a_normal_rule(self):
-        """误伤面：「违法」不进名单 —— 「门口有人违法停车提醒我」是能设的需求。"""
+        """误伤面：「违法」不进名单，且**带通知动词的句子不算审查请求**。
+
+        「有人违反消防法停车提醒我」里也有「违反…法」，但客户是在设一条要提醒他的规则；
+        把这种句子拒掉，就是拿一条对客口径砸了另一条本来能设的需求。
+        """
         self.assertEqual(ac.legal_review_said("门口有人违法停车提醒我"), "")
         self.assertEqual(ac.legal_review_said("有人违规占道提醒我"), "")
+        self.assertEqual(ac.legal_review_said("有人违反消防法停车提醒我"), "")
         self.assertEqual(ac.legal_review_said("有人进店就提醒我"), "")
         self.assertEqual(ac.legal_review_said("这张图合不合规"), "合规")
+        # 台上量到的漏网形（上一版抓不到，这句会一路走到时段那一问）
+        self.assertEqual(ac.legal_review_said("这个报警图片有没有违反消防法"),
+                         "有没有违反消防法")
 
     def test_an_empty_question_means_no_asking(self):
         """业务把这一格清空白是一次合法表态：这一类歧义不再追问，按原话往下走。"""

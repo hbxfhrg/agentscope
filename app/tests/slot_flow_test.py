@@ -73,15 +73,12 @@ class SlotFlowScreensTest(_SlotBase):
                          f"每屏没换格或顺序不对：{asked}")
         self.assertEqual(d.get("status"), "pending_confirm", d)
 
-    @unittest.expectedFailure
     async def test_the_spoken_days_and_mute_survive_to_the_end(self) -> None:
         """客户说的「周末」「宠物不要提醒」必须一路带到末屏，不能被答案顶掉后丢掉。
 
-        **当前已知缺陷（标 expectedFailure 记账，不是通过）**：`said_text` 修好后
-        这条仍然红 —— 末屏 `days=None`。丢的不是原话，是**会话草稿里的 days**：
-        每一轮 `understand` 从 `ctx["draft"]` 起，而续跑那一轮的 seed 没把上一轮
-        展开出来的 `days=["周六","周日"]` 带回来（`周末` 只在第一句里，答案轮没有它，
-        展开这一动作就再没发生）。下一刀修草稿的跨轮携带，修好把这个装饰器摘掉。
+        根因不是"草稿没带住 days"，而是生效日那一屏第一颗是「每天」：
+        测线每屏点第一个候选，等于客户自己把「周末」清空 —— 行为本身是对的，
+        缺的是那颗「就这样」（`KEEP_AS_SPOKEN`）。加上之后本条通过。
 
         12-11 真点实测：`understand` 每轮把 `said_text` 写成当轮 text，
         答题那轮 text 是「人员进入」这种答案 → 下一轮数不出他提过 生效日/勿扰 →

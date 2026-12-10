@@ -2315,7 +2315,13 @@ class AskMuteSlotTest(unittest.TestCase):
 
     def test_the_options_never_come_from_the_common_list(self) -> None:
         """「无」排第一（不设置是合法答案），其余只跟这份配置里真有的勿扰项。"""
-        self.assertEqual([ac.MUTE_NONE, "宠物出现"], ac.ask_options(ac.ASK_MUTE, self.draft, ""))
+        # 这份草稿里客户已经说了「宠物不要提醒」→ 第一颗是「就这样」（照他说的别改），
+        # 「无」退到第二：否则为了往下走点第一颗，等于把自己刚说的勿扰清空（12-11 定）
+        self.assertEqual([ac.KEEP_AS_SPOKEN, ac.MUTE_NONE, "宠物出现"],
+                         ac.ask_options(ac.ASK_MUTE, self.draft, ""))
+        # 没说过勿扰时「无」仍排第一（不设置是合法答案）
+        empty = ac.merge_draft(ac.draft_default(), {"focus_events": ["人员出现"]})
+        self.assertEqual([ac.MUTE_NONE], ac.ask_options(ac.ASK_MUTE, empty, ""))
         self.assertNotIn("车辆出现", ac.ask_options(ac.ASK_MUTE, self.draft, ""),
                          "清单里那些写法不许自己冒出来当按钮（12-10 他原话）")
 

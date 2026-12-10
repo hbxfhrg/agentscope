@@ -3995,6 +3995,10 @@ DAY_ALL = "每天"
 #: 「无」= 不设勿扰（空表），不是"全都提醒"。
 ASK_MUTE = "ask_mute"
 MUTE_NONE = "无"
+#: 逐条确认里，**这一格客户已经说过**时排第一的那颗：点了就是"照我说的，别改"。
+#: 12-11 他对着截图问的：「这种周末，后台的周六、周日没显示出来」——回显要看得见，
+#: 而且第一颗不能是「每天」这种会把他说过的东西清掉的选项。
+KEEP_AS_SPOKEN = "就这样"
 #: 我方替客户起的写法（转写/按姿态推断来的那条）先要他点头，再问别的（12-09 他拍的）：
 #: 「有人在门口踩点」以前直接挂上「门口出现人员」就去问几点到几点，对象这一格从没让他确认过
 #: —— 说明只在 note 里念了一句，而他答完时段回来，那条猜测就已经是规则了。
@@ -5389,10 +5393,17 @@ def ask_options(kind: str, draft: dict, text: str = "") -> list[str]:
         # 没圈过块，候选里就没有「块名」可摆：能点的只有两件事 —— 按整张画面算，或先去圈一块
         return [NO_REGION, GO_DRAW]
     if kind == ASK_DAYS:
+        _cur = [str(x) for x in ((draft or {}).get("days") or []) if x]
+        if _cur:
+            # 客户说过哪几天 → 第一颗是「就这样」，别让他为了往下走而把自己说的清掉
+            return [KEEP_AS_SPOKEN, DAY_ALL, "工作日", "周末"]
         return [DAY_ALL, "工作日", "周末"]
     if kind == ASK_MUTE:
         # 「无」永远排第一（不设置是合法答案），后面只跟这句真带上的勿扰项
         now = [x for x in rule_labels((draft or {}).get("mute_events") or []) if x]
+        if now:
+            # 已经说了哪些不要提醒 → 第一颗是「就这样」，不是「无」
+            return [KEEP_AS_SPOKEN, MUTE_NONE] + now[:3]
         return [MUTE_NONE] + now[:3]
     if kind == ASK_COUNT:
         return count_options(text, draft)
@@ -5430,6 +5441,9 @@ def apply_choice(kind: str, answer: str, draft: dict) -> dict | None:
                      != norm_label(answer)]
             return dict(draft, focus_events=focus,
                         mute_events=list((draft or {}).get("mute_events") or []) + [answer])
+        return dict(draft)
+    if answer == KEEP_AS_SPOKEN:
+        # 照客户自己说的走：一个字不改。记账由调用方在那一步做（slot_answered）
         return dict(draft)
     if kind == ASK_DAYS:
         # 「每天」= 空表（契约里空表就是不设限）；两组走现成展开。

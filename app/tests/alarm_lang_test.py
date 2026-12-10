@@ -186,7 +186,8 @@ class LangRulesTest(unittest.TestCase):
         # 8aea5f6f3c08/7290 = 12-09 他第三次强调「保留客户原意」：第 6 条写明客户说的对象
         #   原样留在写法里、不要往上归（狗子→狗出现，不是宠物出现），那份常见清单只是给人看
         #   的显示映射、不是取值域
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "6c878e540100")
+        # 12-10 深夜「孩子学习」那一族补了第 6 条那段（行为也要原样留在写法里）→ 同一枚新号
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "5f66e6f6b0ba")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")

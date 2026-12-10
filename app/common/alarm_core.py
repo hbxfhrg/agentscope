@@ -302,6 +302,16 @@ MISREAD_WORDS = {
                            "fire", "flame", "smoke", "burning", "ember", "combustible", "flammable"),
     "misread_fall": ("跌倒", "摔倒", "倒地", "跌到", "摔到",
                      "fallen", "fall down", "fell down", "collapse"),
+    # 「学习」那一族（12-10 他把 DEV 那行贴过来：提示要的是「学习和玩手机等姿态接近，可能混淆」）。
+    # 这一族以前不在词根里：客户说「孩子在书桌前学习」，屏上挂的是**通用那句**
+    # 「这类是按人的姿态和位置看出来的…建议当线索用」，而甲方为这一族写好了一句更具体的话术。
+    # 收的词只限那句里点名的两件事（学习/写作业 与 玩手机）；「看电视」「下棋」没有出处，不收。
+    # **裸「作业」不收**（12-10 回扫 102 句真语料照出来的）：施工作业、高空作业车辆、作业人员、
+    # 工地作业 四句全被它咬进来，那句「学习和玩手机等姿态接近」挂在工地屏上就是胡说。
+    # 英文同理不收裸 `study`（"the study" 是书房，与学习同形）。
+    "misread_study": ("学习", "写作业", "做作业", "温习功课", "功课",
+                      "玩手机", "看书", "读书",
+                      "studying", "homework", "schoolwork"),
     "misread_lying": ("躺卧", "躺着", "卧倒", "趴着", "卧姿", "睡姿", "躺",
                       "lying", "lie down", "lying down"),
     "misread_plate": ("车牌", "牌照", "号牌", "licence", "license"),
@@ -1290,6 +1300,12 @@ UI_TEXTS = {
         "zh": "躺卧和倒地容易混；画面远或不清楚时可能看不准。",
         "en": "resting lying down and collapsing are easily confused, and a far or "
               "blurry frame can be misread.",
+    },
+    # 文案照甲方 DEV 那行原文（「学习和玩手机等姿态接近，可能混淆，请留意」），不自己改写
+    "misread_study": {
+        "zh": "学习和玩手机等姿态接近，可能混淆，请留意。",
+        "en": "studying and using a phone look similar in posture, so they can be "
+              "confused - please keep that in mind.",
     },
     "misread_count_people": {
         "zh": "人多、有遮挡时可能数不准。",

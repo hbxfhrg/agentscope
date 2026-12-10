@@ -1562,6 +1562,39 @@ class OpenStateWayOutTest(unittest.TestCase):
         self.assertIn("misread_open_state", ac.misread_keys(["门被打开"], "门被打开就通知我"))
         self.assertNotIn("misread_open_state", ac.misread_keys(["人员出现"], "有人出现提醒我"))
 
+    def test_the_study_family_is_ruled_but_not_the_construction_one(self) -> None:
+        """「学习/写作业/玩手机/看书」这一族挂 DEV 写好的那句；裸「作业」不收。
+
+        12-10 回扫 107 句真语料照出来的：带裸「作业」那一条时，施工作业、高空作业车辆、
+        作业人员、工地作业 四句全被咬进来 —— 把「学习和玩手机等姿态接近」挂在工地屏上是胡说。
+        英文同理：`study` 与「书房」同形不收，`homework` 收。
+        """
+        for t in ("孩子在书桌前学习通知我", "小孩在写作业提醒我",
+                  "孩子在玩手机通知我", "孩子在看书提醒我", "the kid is doing homework"):
+            with self.subTest(text=t):
+                self.assertIn("misread_study", ac.misread_keys([], t), t)
+        for t in ("有施工作业就提醒我", "高空作业车辆进场通知我", "作业人员未戴安全帽提醒我",
+                  "有人在工地作业提醒我", "someone in the study", "书房里有人出现提醒我"):
+            with self.subTest(text=t):
+                self.assertNotIn("misread_study", ac.misread_keys([], t), t)
+
+    def test_the_study_caveat_is_the_clients_own_sentence(self) -> None:
+        """那句是甲方 DEV 原文，不许我方改写（「学习和玩手机等姿态接近，可能混淆，请留意」）。"""
+        got = ac.misread_note(["儿童在书桌前学习"], "孩子在书桌前学习就提醒我", "cn")
+        self.assertIn("学习和玩手机等姿态接近，可能混淆，请留意", got, got)
+
+    def test_the_prompt_keeps_the_behavior_in_the_label(self) -> None:
+        """提示词第 6 条那段"行为也要留在写法里"要在渲染出来的正文里。
+
+        钉这一句的理由：12-10 台上 18 跑实测，模型把「在书桌前学习/写作业」稳定地抹平成
+        「儿童出现」（玩手机、看书反而保得住）—— 第 6 条当时只管住**对象**，没管住**行为**，
+        抹平之后还标 `approximate`，于是多问一句「这条按哪个说法设」、出路给出「人员进入」
+        这种与这句无关的写法。DEV 那行要的是**直接设（回显确认）**、念的是他说的行为。
+        """
+        body = ac._intent_system(ac.merge_draft(ac.draft_default(), {}), None)
+        self.assertIn("行为也要原样留在写法里", body)
+        self.assertIn("不是「儿童出现」", body)
+
     def test_the_caveat_says_state_not_the_moment(self) -> None:
         got = ac.misread_note(["门被打开"], "门被打开就通知我", "cn")
         self.assertIn("这一帧里的状态", got, got)

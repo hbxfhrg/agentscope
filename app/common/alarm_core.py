@@ -2536,7 +2536,7 @@ PLATE_LINE_EN = ("\nThis rule needs license plates: for every plate you can actu
 #: （同一份名单在这一模块里被剥三次，早晚会漏一处 —— 漏一次就是宏视看见我方内部键名）。
 #: ``regions`` 与 ``approximate`` **不在这里**：它们是对客字段（客户圈的框要原样带回去、
 #: 转写留痕按「没有就不给」出），只有提示词那一头不给。
-_PANEL_INTERNAL_KEYS = ("time_said", "conflict_dropped",
+_PANEL_INTERNAL_KEYS = ("time_said", "slot_ok", "conflict_dropped",
                         "time_overflow", "image_size", "frame_layout",
                         # 这句说了但没吃进去的钟点（确认屏要说破，不进对客 config、不存库）
                         "time_dropped",
@@ -4343,6 +4343,48 @@ def slot_filled(draft: dict | None, slot: str) -> bool:
     if slot == "mute":
         return bool(rule_labels(d.get("mute_events") or []) or d.get("mute_abstract"))
     return False
+
+
+#: 某一格已经逐条确认过的记号（内部键，不外发）：游标靠它决定下一格问谁
+SLOT_CONFIRMED = "slot_ok"
+
+
+def slot_flow_on(tenant_id: str | None = None) -> bool:
+    """这一家开没开逐条确认（`ALARM_SLOT_FLOW`，默认关）。
+
+    单独收在一处：`clarify_scope` / `clarify_time` 两边都要读它，两处各读一次
+    迟早出现"一格开了另一格没开"那种半截流程。
+    """
+    try:
+        from common import settings
+        return bool(settings.get_bool("ALARM_SLOT_FLOW", tenant_id))
+    except Exception:      # 设置层没起来（单测里常见）→ 按默认关走，别把整条链拖坏
+        return False
+
+
+def next_slot(draft: dict | None, text: str) -> str:
+    """B 口径下**下一个要确认的格子**；都确认完了回空串（→ 进确认屏）。
+
+    顺序固定 事件→时间→生效日→区域→勿扰，只在这句提过、或我方填了非默认值时占屏
+    （判据见 :func:`slots_to_confirm`）。已确认的格子记在 ``draft["slot_ok"]`` 里，
+    那是内部键 —— 对客报文里不该出现我方自己的进度记号。
+    """
+    d = draft or {}
+    done = {str(x) for x in (d.get(SLOT_CONFIRMED) or [])}
+    for slot in slots_to_confirm(d, text):
+        if slot not in done:
+            return slot
+    return ""
+
+
+def slot_answered(draft: dict | None, slot: str) -> dict:
+    """把某一格标成"已确认"，回新草稿（不改原对象，跟其他 merge 那套一致）。"""
+    d = dict(draft or {})
+    done = [str(x) for x in (d.get(SLOT_CONFIRMED) or [])]
+    if slot and slot not in done:
+        done.append(slot)
+    d[SLOT_CONFIRMED] = done
+    return d
 
 
 def slots_to_confirm(draft: dict | None, text: str) -> list[str]:

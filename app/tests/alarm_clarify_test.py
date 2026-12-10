@@ -2258,3 +2258,38 @@ class AskDaysSlotTest(unittest.TestCase):
         self.assertIn("哪几天算", zh)
         self.assertIn("Which days", en)
         self.assertNotEqual(zh, en, "两版撞成同一句 = 英文那格没注册上")
+
+
+class SlotCursorTest(unittest.TestCase):
+    """逐条确认的游标（第 4 步前半）：按 B 口径一格格推进，纯函数、零行为变更。"""
+
+    def setUp(self):
+        self.text = "周末门口有人出现，宠物不要提醒"
+        self.draft = ac.merge_draft(ac.draft_default(), {
+            "focus_events": ["人员出现"], "days": ["周六", "周日"], "region": "门口",
+            "mute_events": ["宠物出现"]})
+
+    def test_the_cursor_walks_the_five_slot_order(self) -> None:
+        got = []
+        d = self.draft
+        while True:
+            slot = ac.next_slot(d, self.text)
+            if not slot:
+                break
+            got.append(slot)
+            d = ac.slot_answered(d, slot)
+        self.assertEqual(["events", "days", "area", "mute"], got,
+                         f"顺序或占屏集合不对：{got}")
+
+    def test_a_slot_answered_twice_does_not_duplicate(self) -> None:
+        d = ac.slot_answered(ac.slot_answered(self.draft, "events"), "events")
+        self.assertEqual(["events"], d[ac.SLOT_CONFIRMED], d)
+
+    def test_the_cursor_key_stays_internal(self) -> None:
+        """进度记号不许出现在对客报文里（内部键那张名单）。"""
+        d = ac.slot_answered(self.draft, "events")
+        self.assertNotIn("slot_ok", ac.outward_config(d))
+
+    def test_the_switch_defaults_off(self) -> None:
+        """开关默认关：这一刀不接流程，今天那套一次抽完的路径不受影响。"""
+        self.assertFalse(ac.slot_flow_on())

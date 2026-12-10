@@ -527,7 +527,7 @@ SPEC: dict[str, dict[str, Any]] = {
                 "照样排队跑，只是把拥塞如实告诉上游。",
     },
     "ALARM_TURNS_MAX": {
-        "label": "一轮对话最多追问几轮", "group": "AI值守", "kind": "int", "default": 6,
+        "label": "一轮对话最多追问几轮", "group": "AI值守", "kind": "int", "default": 8,
         "min": 0, "max": 50, "unit": "轮", "hot": True,
         "desc": "同一个 session_id 里累计说到第几轮就**不再追问**，改回一句收尾话术并把这轮"
                 "结束掉（0 = 不限，保持今天「想问几轮问几轮」的行为）。设计上一轮只问一件事，"

@@ -33,9 +33,13 @@ class FlowSuspend(Exception):
     """
 
     def __init__(self, reason: str = "", options: list | None = None,
-                 display: str = ""):
+                 display: str = "", asked: str = ""):
         super().__init__(reason)
         self.reason = reason
+        # 这一问属于哪一格（12-10 五格逐条确认）。**必须随断点带下去**：
+        # resume 会从头重跑挂起那一步，而那时 `ctx["text"]` 已经是客户的**答案**，
+        # 再拿它重算 kind 会得到另一个值 → 记账永远不触发（三版接线都不前进的真因）。
+        self.asked = asked
         # 可选的候选回答（如澄清问题的快捷选项），随 suspended 事件下发给前端
         self.options = list(options) if options else None
         # 这一屏读到的那一版（12-03：``reason`` 恒中文底稿，外语版随这一格带下去）。
@@ -508,6 +512,7 @@ class Flow:
                         ctx["_suspend_reason"] = susp.reason
                         ctx["_suspend_reason_display"] = getattr(susp, "display", "") or ""
                         ctx["_suspend_options"] = getattr(susp, "options", None)
+                        ctx["_suspend_asked"] = getattr(susp, "asked", "") or ""
                         break  # 跳出 while，外层 for 检测到 _suspended 后结束
                     except Exception as e:
                         sr = StepResult.fail(str(e))

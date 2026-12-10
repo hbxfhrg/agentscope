@@ -585,6 +585,17 @@ async def clarify_scope(ctx: dict) -> StepResult:
     draft = ctx["understand"]["draft"]
     # 原话一起传：模型会把「几个人聚集」洗成「人员聚集出现」，只看标签就永远不触发数量那一问
     kind = core.ambiguity_kind(draft, str(ctx.get("text") or ""))
+    # 逐条确认（`ALARM_SLOT_FLOW`，默认关）。答题那一轮的 kind **不能重算**：
+    # 那时 text 已是答案，重算会得到另一个值 —— 用挂起时带回的那一格。
+    SLOT_KIND = {"events": core.ASK_EVENTS, "days": core.ASK_DAYS,
+                 "area": core.ASK_REGION, "mute": core.ASK_MUTE}
+    SLOT_OF = {v: k for k, v in SLOT_KIND.items()}
+    _resumed = ctx.get("_suspend_asked") or ""
+    if _resumed and ctx.get("__decision__") is not None:
+        kind = _resumed
+    elif core.slot_flow_on(ctx.get("tenant_id")) and ctx.get("__decision__") is None:
+        kind = kind or SLOT_KIND.get(core.next_slot(draft, str(ctx.get("text") or ""),
+                                                   tuple(SLOT_KIND)), "")
     decision = ctx.get("__decision__")
     if decision is None:
         if not kind:
@@ -604,6 +615,7 @@ async def clarify_scope(ctx: dict) -> StepResult:
             return stopped
         raise FlowSuspend(core.ask_question(kind, "cn", draft, said),
                           options=core.ask_options(kind, draft, said),
+                          asked=kind,
                           display=question if core.wants_display(
                               core.lang_of(ctx.get("lang"))) else "")
     ctx.pop("__decision__", None)  # 已消费，防同次续跑里后面的步骤误读为已确认
@@ -627,9 +639,16 @@ async def clarify_scope(ctx: dict) -> StepResult:
                           options=[core.NO_QUESTION],
                           display=(core.ui_text("region_draw_first", lang)
                                    if core.wants_display(lang) else ""))
+    if picked is not None and kind in SLOT_OF:
+        # 记账落在**返回的草稿**上（挂起那步没有草稿可留）
+        picked = core.slot_answered(picked, SLOT_OF[kind])
     if picked is not None:
         return StepResult.success({"draft": picked, "asked": kind, "via": "choice",
                                    "answer": answer, "note": "",
+                                   "usage": {"calls": 0}}, valuetype="json")
+    if not kind:
+        # 没有这一问（五格都确认完了）：把这句当新需求放过，别拿空 kind 去取问句正文
+        return StepResult.success({"draft": draft, "asked": "", "via": "", "note": "",
                                    "usage": {"calls": 0}}, valuetype="json")
     # 这一句是**回答**（客户自己打的），重述上一问时按这句里的数字走，与点选那条同一判据
     question = core.ask_question(kind, core.lang_of(ctx.get("lang")), draft, answer)

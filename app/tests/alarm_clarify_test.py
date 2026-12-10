@@ -2438,3 +2438,21 @@ class CandidateClickableTest(unittest.TestCase):
         d = ac.merge_draft(ac.draft_default(), {})
         got = ac.apply_choice(ac.ASK_EVENTS, "车辆出现", d)
         self.assertIn("车辆出现", ac.rule_labels((got or {}).get("focus_events") or []))
+
+
+class SuspendCarriesAskedTest(unittest.TestCase):
+    """挂起必须带上"问的是哪一格"：resume 会重跑那一步，而那时 text 已是答案。
+
+    12-10 三版接线都不前进的真因就在这 —— 答题那轮 `ambiguity_kind(draft, 答案)` 重算出
+    另一个 kind，记账永远不触发。修法照 `_suspend_options` 那条现成模式加一格 `asked`。
+    """
+
+    def test_flow_suspend_carries_the_asked_slot(self) -> None:
+        from flows.engine import FlowSuspend
+        s = FlowSuspend("问句", options=["a"], asked="ask_days")
+        self.assertEqual("ask_days", s.asked)
+
+    def test_plain_construction_stays_compatible(self) -> None:
+        """老调用点不传 asked 也不能坏（识别流程共用这个异常）。"""
+        from flows.engine import FlowSuspend
+        self.assertEqual("", FlowSuspend("问句").asked)

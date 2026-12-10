@@ -585,7 +585,15 @@ async def understand(ctx: dict) -> StepResult:
     # （12-10 端到端实测：开关开着时第一问仍是 time，events/area 两格根本没问）
     # 原话只在**开新规则**那一句写；答题那一轮 `text` 是「人员进入」「全天」这种答案，
     # 覆盖上去会让游标在第二轮数不出他原话提过哪些格（12-10 端到端照出来的）
-    draft = dict(draft, said_text=(str(base.get("said_text") or "").strip() or text))
+    # 原话只在**开新规则**那一句写。两种情况不算开新规则：
+    # ① 草稿里已经带着上一句的原话（跨轮续跑）；
+    # ② 这一轮是在**回答刚才那一问**（`_suspend_asked` / `__decision__` 有值）——
+    #    此时 text 是「人员进入」「每天」这种答案，覆盖上去会让游标在下一轮数不出
+    #    客户原话提过哪些格（12-11 真点实测：`slot_total` 从 3 缩成 2，
+    #    「周末」「宠物不要提醒」两格没进序列，末屏 days/mute 全空 = 客户说的被丢了）
+    _answering = bool(ctx.get("_suspend_asked") or ctx.get("__decision__"))
+    _kept = str(base.get("said_text") or "").strip()
+    draft = dict(draft, said_text=(_kept or ("" if _answering else text) or text))
     draft = core.bind_panel(draft, text, core.labels_added(base_labels, draft))
     return StepResult.success({"draft": draft, "summary": ext.get("summary", ""),
                                # 这一句新带进来的那几个写法：回答数量那一问时要摘的就是它们

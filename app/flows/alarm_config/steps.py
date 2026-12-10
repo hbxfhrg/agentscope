@@ -585,14 +585,6 @@ async def clarify_scope(ctx: dict) -> StepResult:
     draft = ctx["understand"]["draft"]
     # 原话一起传：模型会把「几个人聚集」洗成「人员聚集出现」，只看标签就永远不触发数量那一问
     kind = core.ambiguity_kind(draft, str(ctx.get("text") or ""))
-    # 逐条确认（`ALARM_SLOT_FLOW`，默认关）：原来不问的句子也按游标一格格确认。
-    # 只在 `not kind` 时接管；时间那格归 `clarify_time`，白名单跳过它，不会卡住游标。
-    SLOT_KIND = {"events": core.ASK_EVENTS, "days": core.ASK_DAYS,
-                 "area": core.ASK_REGION, "mute": core.ASK_MUTE}
-    SLOT_OF = {v: k for k, v in SLOT_KIND.items()}
-    if not kind and ctx.get("__decision__") is None and core.slot_flow_on(ctx.get("tenant_id")):
-        kind = SLOT_KIND.get(core.next_slot(draft, str(ctx.get("text") or ""),
-                                           tuple(SLOT_KIND)), "")
     decision = ctx.get("__decision__")
     if decision is None:
         if not kind:
@@ -635,17 +627,9 @@ async def clarify_scope(ctx: dict) -> StepResult:
                           options=[core.NO_QUESTION],
                           display=(core.ui_text("region_draw_first", lang)
                                    if core.wants_display(lang) else ""))
-    if picked is not None and kind in SLOT_OF:
-        picked = core.slot_answered(picked, SLOT_OF[kind])
     if picked is not None:
         return StepResult.success({"draft": picked, "asked": kind, "via": "choice",
                                    "answer": answer, "note": "",
-                                   "usage": {"calls": 0}}, valuetype="json")
-    if not kind:
-        # 没有这一问（五格都确认完了）：把这句当新需求放过。
-        # 少了这一防护，开关一开就 500：`ask_question("")` 去取不存在的问句正文
-        # （`KeyError: alarm_config:understand/`，上一轮探针抓到的）
-        return StepResult.success({"draft": draft, "asked": "", "via": "", "note": "",
                                    "usage": {"calls": 0}}, valuetype="json")
     # 这一句是**回答**（客户自己打的），重述上一问时按这句里的数字走，与点选那条同一判据
     question = core.ask_question(kind, core.lang_of(ctx.get("lang")), draft, answer)

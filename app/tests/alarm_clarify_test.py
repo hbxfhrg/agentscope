@@ -2194,3 +2194,35 @@ class AllEventsWordingTest(unittest.TestCase):
         words = ac.supported_events()
         self.assertGreaterEqual(len(words), 5, words)
         self.assertIn("人员出现", words)
+
+
+class SlotFlowCriteriaTest(unittest.TestCase):
+    """五格逐条确认的 B 口径：**这句提过、或我方填了非默认值**的那一格才占屏。
+
+    依据是 12-10 基线（`devtools/slot_baseline.py`，96 句）：客户原话提到 事件 73% /
+    时间 26% / 区域 18% / 生效日 9% / 勿扰 9%，今天平均 1.92 屏/句。
+    五格无差别各占一屏 = 91% 的句子多看三屏纯回显默认值，所以按 B 收。
+    """
+
+    def test_only_mentioned_or_filled_slots_take_a_screen(self) -> None:
+        cases = [
+            ({"focus_events": ["人员出现"]}, "有人出现就提醒我", ["events"]),
+            ({"focus_events": ["人员出现"]}, "门口有人出现提醒我", ["events", "area"]),
+            ({"focus_events": ["人员出现"], "days": ["周六", "周日"],
+              "mute_events": ["宠物出现"]}, "周末有人出现提醒我，宠物不要提醒",
+             ["events", "days", "mute"]),
+        ]
+        for draft, text, want in cases:
+            with self.subTest(text=text):
+                self.assertEqual(want, ac.slots_to_confirm(draft, text))
+
+    def test_the_order_is_the_five_slot_order(self) -> None:
+        got = ac.slots_to_confirm({"focus_events": ["人员出现"], "days": ["周六"],
+                                   "mute_events": ["宠物出现"]},
+                                  "周末门口有人出现，宠物不要提醒")
+        self.assertEqual(got, [s for s in ac.SLOT_ORDER if s in got], got)
+
+    def test_rule_regions_dict_is_not_treated_as_filled(self) -> None:
+        """`rule_regions` 回的是字典（恒真）—— 直接 `bool()` 会把每句的区域格都点亮。"""
+        self.assertFalse(ac.slot_filled({"focus_events": ["人员出现"]}, "area"))
+        self.assertTrue(ac.slot_filled({"focus_events": ["人员出现"], "region": "门口"}, "area"))

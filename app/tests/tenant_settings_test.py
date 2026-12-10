@@ -114,8 +114,10 @@ class ChainTest(ScopeBase):
         # 12-08 再加「配置链路开不开思考」（ALARM_LLM_THINKING）：和 ALARM_VL_THINKING 同一族，
         # 一家换了自己的模型档，慢不慢这件事也该它自己说了算。名单里那格 PLATE_MATCH 后来
         # 随松口径一起撤了，所以这里是 28 而不是 29。
+        # 12-10 再加「五格逐条确认」开关（ALARM_SLOT_FLOW）：默认关，宏视 App 认了
+        # `clarify.slot`/`slot_total` 之后由这一家自己开 —— 所以它是"这一家的事"。
         # 第二批（ASR / 标签提取）再加之前先让宏视用这一批
-        self.assertEqual(len(allowed), 28)
+        self.assertEqual(len(allowed), 29)
 
     async def test_blank_value_undoes_the_override(self) -> None:
         """留空 = 撤掉这一格（删行），不是「存了个空值」。"""

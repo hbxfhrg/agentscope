@@ -4296,6 +4296,61 @@ def hedged_alias(text: str, word: str) -> str:
     return ""
 
 
+# === 五格逐条确认（12-10 基线定的 B 口径）=================================
+# 基线读数（`devtools/slot_baseline.py`，96 句）：客户原话提到 事件 73% / 时间 26% /
+# 区域 18% / 生效日 9% / 勿扰 9%，而今天平均 1.92 屏/句。
+# 若五格无差别各占一屏 → 固定 5 屏，91% 的句子要多看三屏**纯回显默认值**。
+# 所以 B 口径：**这句提过、或我方替客户填了非默认值的那一格才占屏**。
+SLOT_ORDER = ("events", "time", "days", "area", "mute")
+SLOT_NAMES = {"events": "重点关注事件", "time": "监控时间", "days": "生效日",
+              "area": "检测区域", "mute": "勿扰事件"}
+_SLOT_SAID = {
+    "events": re.compile(r"人|车|狗|猫|包裹|消防|电动车|访客|孩子|工人|人员|车辆"),
+    "time": re.compile(r"\d+\s*[:：点]\s*\d*|上午|下午|晚上|早上|凌晨|夜里|半夜|全天|打烊|"
+                       r"上班|下班|白天|傍晚|随时|任何时间"),
+    "days": re.compile(r"工作日|周末|周[一二三四五六日天]|星期|节假日|每月|每逢"),
+    "area": re.compile(r"门口|院子|走道|车库|店前|路边|室内|室外|走廊|电梯|仓库|货架|区域|"
+                       r"这块|那片"),
+    "mute": re.compile(r"不要提醒|别吵|勿扰|不用管|屏蔽|别报|不用通知"),
+}
+
+
+def slot_said(text: str, slot: str) -> bool:
+    """客户这句自己有没有提到那一格（判据只看原话，不看模型抽出了什么）。"""
+    rx = _SLOT_SAID.get(slot)
+    return bool(rx.search(str(text or ""))) if rx else False
+
+
+def slot_filled(draft: dict | None, slot: str) -> bool:
+    """那一格里有**非默认值**（我方填的或客户说的）：默认值不算填过。"""
+    d = draft or {}
+    if slot == "events":
+        return bool(rule_labels(d.get("focus_events") or []))
+    if slot == "time":
+        return bool(windows_of(d))
+    if slot == "days":
+        return bool(d.get("days") or [])
+    if slot == "area":
+        # `rule_regions` 回的是**字典**（恒真），要的是里面那两份块名
+        regs = rule_regions(d) or {}
+        bound = [b for key in ("focus_events", "mute_events")
+                 for b in (regs.get(key) or [])]
+        return bool(d.get("region") or any(bound) or d.get("regions"))
+    if slot == "mute":
+        return bool(rule_labels(d.get("mute_events") or []) or d.get("mute_abstract"))
+    return False
+
+
+def slots_to_confirm(draft: dict | None, text: str) -> list[str]:
+    """B 口径下这一句需要占屏的格子，按 ①→⑤ 顺序回。
+
+    判据是「这句说没说」+「这一格有没有非默认值」——两样都没有的格子不占屏，
+    它在确认屏那排标签里照样回显（同一事实仍只有一个出处）。
+    """
+    return [slot for slot in SLOT_ORDER
+            if slot_said(text, slot) or slot_filled(draft, slot)]
+
+
 def alias_word(ext: dict | None) -> str:
     """模型归出来的时间代称，只认 ``TIME_ALIASES`` 表里那几个词。
 

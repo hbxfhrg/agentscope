@@ -543,6 +543,15 @@ SPEC: dict[str, dict[str, Any]] = {
                 "失败直接按七类异常码出去。纪要技术接口段：「模型调用异常或限额时自动切换"
                 "备用模型，不触发重试」。图片下载不到、鉴权失败不换档 —— 换模型治不了这两种。",
     },
+    "ALARM_SLOT_FLOW": {
+        "label": "五格逐条确认", "group": "AI值守", "kind": "bool", "default": False,
+        "hot": True,
+        "desc": "开着时，配置对话按 事件→时间→生效日→区域→勿扰 逐格回显确认："
+                "客户这句提过、或我方替客户填了非默认值的那一格才占一屏（12-10 基线：96 句里"
+                "客户提到 事件 73%、时间 26%、区域 18%、生效日 9%、勿扰 9%，今天平均 1.92 屏/句）。"
+                "默认关 = 照今天这套一次抽完、五格同屏勾选。宏视 App 侧要认 `clarify.slot`/"
+                "`slot_total` 之后再由这一家打开。",
+    },
     "ALARM_LLM_THINKING": {
         "label": "值守配置调用开思考", "group": "AI值守", "kind": "bool", "default": False,
         "hot": True,
@@ -656,6 +665,8 @@ TENANT_KEYS: tuple[str, ...] = (
     "ALARM_MAX_FRAME_PIXELS",
     # 判据：多密算聚集、多虚算可疑、对话多少轮、时段按哪个钟
     "ALARM_CROWD_MIN", "ALARM_COUNT_OPTIONS", "ALARM_PLATE_LIST", "ALARM_SUSPECT_CONFIDENCE", "ALARM_TURNS_MAX", "ALARM_TIMEZONE",
+    # 五格逐条确认的开关（12-10 基线定的 B 口径）：off = 今天这套一次抽完；on = 逐格回显确认
+    "ALARM_SLOT_FLOW",
     # 清单：这一家认哪些场景/事件、哪些明确不做、哪几类是推断的、标签怎么说
     "ALARM_SCENES", "ALARM_EVENTS", "ALARM_UNSUPPORTED", "ALARM_CAVEAT_EVENTS",
     "ALARM_LABEL_I18N",

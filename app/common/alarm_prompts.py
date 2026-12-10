@@ -562,6 +562,12 @@ ASK_DAYS_EN = ("Which days of the week should this rule cover? Leave it unset an
                "Public holidays and dates like \"the 15th of each month\" aren't supported - "
                "use weekday names instead. Is that okay?")
 
+#: 勿扰那一问（第 4b-1 刀）：候选只有「无」+ 这句真带上的勿扰项，不从清单抓无关写法
+ASK_MUTE = ("有什么是明确不用提醒我的？一都不选就是没有 —— 选「无」也行，"
+            "那表示所有命中的事件都照常提醒。")
+ASK_MUTE_EN = ("Anything you never want to be alerted about? Choosing none means everything "
+               "that matches still alerts - \"None\" is a valid answer too.")
+
 # ---------------------------------------------------------------------------
 # 二、段清单：一个结点有哪些框、各自填什么槽位
 # ---------------------------------------------------------------------------
@@ -644,6 +650,14 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
             _part("ask_region_blocks.en", "追问：圈过块但对不上是哪一块（英文）", _TEMPLATE, "system",
                   ASK_REGION_BLOCKS_EN, max_chars=500, placeholders=("places",),
                   hint="同一句问话的英文版。{places} 仍是块名原词 —— 候选值同时是回传值。"),
+            _part("ask_mute", "追问：哪些明确不用提醒", _TEMPLATE, "system",
+                  ASK_MUTE, max_chars=500,
+                  hint="勿扰那一问（第 4b-1 刀）。候选是「无」+ 这句配置里真有的勿扰项，"
+                       "绝不从常见清单里抓客户整句没提的写法 —— 那会出现「车辆出现有语境有"
+                       "任何关系吗」那种按钮。「无」= 空表，不是「全都提醒」这种含糊说法。"),
+            _part("ask_mute.en", "追问：哪些明确不用提醒（英文）", _TEMPLATE, "system",
+                  ASK_MUTE_EN, max_chars=500,
+                  hint="同一句问话的英文版。"),
             _part("ask_days", "追问：一周里哪几天算", _TEMPLATE, "system",
                   ASK_DAYS, max_chars=500,
                   hint="生效日那一问（12-10 五格逐条确认第 3 步）。候选是 每天/工作日/周末，"

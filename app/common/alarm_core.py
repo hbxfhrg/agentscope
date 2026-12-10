@@ -3988,6 +3988,12 @@ ASK_REGION_WHOLE = "ask_region_whole"
 #: 不在这一格另列一套星期几；表外说法（「每逢十五」）不在这排按钮里，交回自由文本。
 ASK_DAYS = "ask_days"
 DAY_ALL = "每天"
+#: 勿扰那一问（第 4b-1 刀）：候选**只放这份配置里真有的勿扰项**，不从清单抓 ——
+#: 上一版界面那格摆过「车辆出现」这种客户整句没提的东西（12-10 他原话：
+#: 「车辆出现有语境有任何关系吗？没关系你为啥加上去，客户也没提到空着就好」）。
+#: 「无」= 不设勿扰（空表），不是"全都提醒"。
+ASK_MUTE = "ask_mute"
+MUTE_NONE = "无"
 #: 我方替客户起的写法（转写/按姿态推断来的那条）先要他点头，再问别的（12-09 他拍的）：
 #: 「有人在门口踩点」以前直接挂上「门口出现人员」就去问几点到几点，对象这一格从没让他确认过
 #: —— 说明只在 note 里念了一句，而他答完时段回来，那条猜测就已经是规则了。
@@ -5342,6 +5348,10 @@ def ask_options(kind: str, draft: dict, text: str = "") -> list[str]:
         return [NO_REGION, GO_DRAW]
     if kind == ASK_DAYS:
         return [DAY_ALL, "工作日", "周末"]
+    if kind == ASK_MUTE:
+        # 「无」永远排第一（不设置是合法答案），后面只跟这句真带上的勿扰项
+        now = [x for x in rule_labels((draft or {}).get("mute_events") or []) if x]
+        return [MUTE_NONE] + now[:3]
     if kind == ASK_COUNT:
         return count_options(text, draft)
     if kind == ASK_LABEL:
@@ -5367,6 +5377,18 @@ def apply_choice(kind: str, answer: str, draft: dict) -> dict | None:
     确认文案里看着完全合理。用户打的是自然语言，那本来就交给意图理解。
     """
     answer = (answer or "").strip()
+    if kind == ASK_MUTE:
+        # 点「无」= 空表；点某条勿扰 = 加进勿扰并把同一条从关注摘掉
+        # （与 `drop_conflicting_focus` 同一口径：同一条不能既关注又勿扰）
+        if answer == MUTE_NONE:
+            return dict(draft, mute_events=[])
+        if answer not in rule_labels((draft or {}).get("mute_events") or []):
+            focus = [x for x in ((draft or {}).get("focus_events") or [])
+                     if norm_label(str((x or {}).get("label") if isinstance(x, dict) else x or ""))
+                     != norm_label(answer)]
+            return dict(draft, focus_events=focus,
+                        mute_events=list((draft or {}).get("mute_events") or []) + [answer])
+        return dict(draft)
     if kind == ASK_DAYS:
         # 「每天」= 空表（契约里空表就是不设限）；两组走现成展开。
         # 表外说法回 None → 交回自由文本那条路（要打模型），不在这里硬猜。

@@ -2293,3 +2293,37 @@ class SlotCursorTest(unittest.TestCase):
     def test_the_switch_defaults_off(self) -> None:
         """开关默认关：这一刀不接流程，今天那套一次抽完的路径不受影响。"""
         self.assertFalse(ac.slot_flow_on())
+
+
+class AskMuteSlotTest(unittest.TestCase):
+    """勿扰那一问（第 4b-1 刀）：候选只有「无」+ 这句真带上的勿扰项。"""
+
+    def setUp(self):
+        self.draft = ac.merge_draft(ac.draft_default(), {
+            "focus_events": ["人员出现"], "mute_events": ["宠物出现"]})
+
+    def test_the_options_never_come_from_the_common_list(self) -> None:
+        """「无」排第一（不设置是合法答案），其余只跟这份配置里真有的勿扰项。"""
+        self.assertEqual([ac.MUTE_NONE, "宠物出现"], ac.ask_options(ac.ASK_MUTE, self.draft, ""))
+        self.assertNotIn("车辆出现", ac.ask_options(ac.ASK_MUTE, self.draft, ""),
+                         "清单里那些写法不许自己冒出来当按钮（12-10 他原话）")
+
+    def test_none_clears_the_slot(self) -> None:
+        got = ac.apply_choice(ac.ASK_MUTE, ac.MUTE_NONE, self.draft)
+        self.assertEqual([], (got or {}).get("mute_events"), got)
+
+    def test_choosing_a_new_one_moves_it_out_of_focus(self) -> None:
+        """同一条不能既关注又勿扰：点进勿扰就把那条从关注摘掉（与 drop_conflicting_focus 同口径）。"""
+        d = ac.merge_draft(ac.draft_default(), {"focus_events": ["人员出现", "车辆出现"],
+                                                "mute_events": []})
+        got = ac.apply_choice(ac.ASK_MUTE, "车辆出现", d) or {}
+        self.assertEqual(["车辆出现"], got.get("mute_events"), got)
+        self.assertEqual(["人员出现"], [str((x or {}).get("label") if isinstance(x, dict) else x)
+                                        for x in got.get("focus_events") or []], got)
+
+    def test_the_question_is_registered_in_both_languages(self) -> None:
+        zh = ac.ask_question(ac.ASK_MUTE, "", self.draft)
+        en = ac.ask_question(ac.ASK_MUTE, "en", self.draft)
+        self.assertIn("不用提醒", zh)
+        self.assertIn("alerted", en)
+        self.assertNotEqual(zh, en, "两版撞成同一句 = 英文那格没注册上")

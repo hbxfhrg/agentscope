@@ -110,6 +110,43 @@ class Region(BaseModel):
         return box
 
 
+class RuleCount(BaseModel):
+    """一条规则的「要几个才算」：类别 + 个数 + 比较方向。
+
+    为什么这一格必须收进对象写法（12-10 他自己指出的第 5 条）：数量阈值是**跟着写法走的**
+    （``{"label":"人员出现","count":{...}}``），而 ``RuleEvent`` 以前只有 ``label``/``regions``
+    —— 宏视把带阈值的配置原样推回来时，pydantic 把 ``count`` 当多余键扔掉，于是
+    「至少 8 个人才报」在他们库里存着、到我们判定这一头变成「有人就报」。
+    值域外**当场 400 并说清能认什么**，不静默退成「无」：``无`` 也在 ``TARGET_BASE`` 八个里，
+    拿它去数目标就是数到 0 → 客户配的规则当场不命中（12-10 撤回过一次）。
+    """
+    base: str = Field(description="数的是哪一类目标：人、车、宠、包裹、车牌、火焰、烟雾")
+    need: int = Field(gt=0, description="几个才算命中，正整数")
+    mode: str = Field(default="至少", description="比较方向：至少（≥）或超过（>）")
+
+    @field_validator("base")
+    @classmethod
+    def _base_is_countable(cls, v: str):
+        want = [b for b in core.TARGET_BASE if b != "无"]
+        if v not in want:
+            raise PydanticCustomError(
+                "count_base_unknown",
+                "count.base 只能数这几类：{ok}（本次「{bad}」；「无」不是一类对象，"
+                "拿它去数会数到 0，那条规则就永远不响）",
+                {"ok": "、".join(want), "bad": v})
+        return v
+
+    @field_validator("mode")
+    @classmethod
+    def _mode_is_supported(cls, v: str):
+        if v not in ("至少", "超过"):
+            raise PydanticCustomError(
+                "count_mode_unknown",
+                "count.mode 只认「至少」（大于等于）和「超过」（大于）；要「正好等于」这一类"
+                "目前配不了（本次「{bad}」）", {"bad": v})
+        return v
+
+
 class RuleEvent(BaseModel):
     """一条关注/勿扰规则，可以只挂在某几块检测区域上（宏视 11-30 在问题记录里提的「多个区域」）。
 
@@ -123,6 +160,10 @@ class RuleEvent(BaseModel):
         default=None, max_length=core.REGION_LIMIT,
         description="这一条规则生效的检测区域名，逐字取 config.regions 里的 name；"
                     "不传或传空 = 全局")
+    count: Optional[RuleCount] = Field(
+        default=None,
+        description="这一条的数量阈值（如「至少 8 个人才算」）。不传 = 出现即命中。"
+                    "把我方返回里的那一格原样回传即可，别把它拼进 label 写法里")
 
     @field_validator("regions")
     @classmethod
@@ -184,10 +225,23 @@ def _rules_with_shape(raw: list, field: str) -> list:
     # 于是「人员出现」+「只在机动车道的人员出现」被清洗成只剩绑定那条（收窄、少报），
     # 与本函数文档里那句「全局那份赢」正好相反。
     scope = core.rule_regions(raw)
+    # 阈值同一份读法（``rule_thresholds`` 认字符串/dict/对象三种形状），别在这里另抄一套：
+    # 以前这一层重建行时只带 label 与 regions，``count`` 就在这一步掉了 —— 宏视把带阈值的
+    # 配置原样推回来，到我们判定这一头就成了「有人就报」（12-10 他点的第 5 条）。
+    # 同一个标签写了几条不同阈值：取第一条，与上面 regions 的并集口径是两回事（个数没法并）。
+    ths = core.rule_thresholds(raw)
     out: list = []
     for lab in kept:
-        regs = scope.get(lab)
-        out.append({"label": lab, "regions": list(regs)} if regs else lab)
+        regs, cnt = scope.get(lab), ths.get(lab)
+        if not regs and not cnt:
+            out.append(lab)
+            continue
+        row: dict = {"label": lab}
+        if regs:
+            row["regions"] = list(regs)
+        if cnt:
+            row["count"] = cnt
+        out.append(row)
     return out
 
 

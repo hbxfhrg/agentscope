@@ -556,7 +556,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R101";
+const BUILD = "2026-12-10 R102";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -591,7 +591,6 @@ function draft(onlyChosen) {
   const focus = S.events.filter(e => S.ev[e] === "focus");
   const mute = S.events.filter(e => S.ev[e] === "mute");
   const drawn = onlyChosen ? S.regions.filter(r => r.on) : S.regions;
-  const chosen = S.regions.filter(r => r.on);
   const names = drawn.map(r => r.name);
   /* 勾了块才写成对象；一块都没勾就是字符串（全局）。块名只认这份配置里真勾着的块 ——
      框被取消勾选或删掉之后，残留的名字会把这条规则绑到一块不存在的区域上，
@@ -613,7 +612,11 @@ function draft(onlyChosen) {
     /* 生效日：空表也照样给（后端 outward_config 那一步按「没有就不给」剔掉，
        老回包形状不变），这里给出去是为了让 ② 那一栏拿到的是同一份事实。 */
     days: S.days.slice(),
-    region: chosen.length ? chosen.map(r => r.name).join("、") : null,
+    /* `region` 这一格在对客契约里是**客户自己说的那句区域提示**（如「院子」），块名归 `regions`。
+       以前这里把勾选的块名拼成串塞进来，保存预览那份 JSON 就多了个看着像对客字段、值却是内部
+       块名的东西（12-10 他自己指出这条）。发接口那一头本来就 `cur.region = null`，所以漏的只有
+       这份预览 —— 但预览正是给宏视照着对接的。界面那句「只管哪一块」由 tplBits 那份显示，不靠这里。 */
+    region: (S.nlCfg && S.nlCfg.region) || null,
     /* 几何框跟着名字一起出去：后端 config.regions 收的是「拼接整图」的 0~1 归一化 bbox，
        与 targets[].bbox 同一把尺子。页面只存百分比这一份，这里现算现换，不落第二份事实。
        没勾选任何框时给 null —— 那一格在后端契约里就是「结果里不多 in_region，老形状零变化」。 */

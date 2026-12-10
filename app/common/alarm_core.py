@@ -5689,6 +5689,11 @@ def _clean_count(raw: Any) -> dict | None:
     类别只认那八个 ``base``（值域锁死，与 :func:`target_base_of` 同一把尺子），
     个数要正整数，模式只认「超过 / 至少」；「恰好等于」那一类在配置侧就拒了，这里不收。
     """
+    if hasattr(raw, "model_dump"):
+        # 入参闸门那一头 ``RuleEvent.count`` 是 pydantic 模型对象，不是 dict：
+        # 只认 dict 的话这条阈值在这里当没给，宏视原样推回来的「至少 8 个人才算」就没了
+        # （12-10 他点的第 5 条；``rule_regions`` 那边早就两种形状都认，这一格不该例外）。
+        raw = raw.model_dump()
     if not isinstance(raw, dict):
         return None
     base = str(raw.get("base") or "").strip()

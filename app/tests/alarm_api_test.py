@@ -5914,5 +5914,49 @@ class ApplyActionTest(_AlarmBase):
         self.assertNotEqual(again["status"], "running", again)
 
 
+class RuleCountRoundTripTest(unittest.TestCase):
+    """阈值跟着配置走一个来回：宏视原样推回来不该变成「有人就报」（12-10 他点的第 5 条）。
+
+    以前 ``RuleEvent`` 只有 label/regions，清洗那一层重建行时又只带这两样 ——
+    ``count`` 在入参闸门就被当多余键扔了。存他们在库里、推给我们判定的那一头就成了
+    「至少 8 个人才算」没了。
+    """
+
+    def test_the_field_survives_the_shape_gate(self) -> None:
+        from api.recognize import AlarmConfig
+        cfg = AlarmConfig(focus_events=[{"label": "多人出现",
+                                         "count": {"mode": "至少", "need": 4, "base": "人"}}])
+        self.assertEqual(cfg.focus_events,
+                         [{"label": "多人出现",
+                           "count": {"mode": "至少", "need": 4, "base": "人"}}], cfg.focus_events)
+
+    def test_regions_and_count_travel_together(self) -> None:
+        """两块闸门谁也不许吃掉谁：绑块与阈值同时存在时两份都要在。"""
+        from api.recognize import AlarmConfig
+        cfg = AlarmConfig(
+            regions=[{"name": "门口", "bbox": [0.0, 0.0, 0.5, 0.5]}],
+            focus_events=[{"label": "多人出现", "regions": ["门口"],
+                           "count": {"mode": "超过", "need": 8, "base": "人"}}])
+        row = cfg.focus_events[0]
+        self.assertEqual(row["regions"], ["门口"], row)
+        self.assertEqual(row["count"]["need"], 8, row)
+
+    def test_a_plain_string_rule_still_has_no_count(self) -> None:
+        """老形状零变化：纯字符串不该被升成带空 count 的对象。"""
+        from api.recognize import AlarmConfig
+        self.assertEqual(AlarmConfig(focus_events=["人员出现"]).focus_events, ["人员出现"])
+
+    def test_uncountable_base_and_mode_are_refused_not_dropped(self) -> None:
+        """「无」也在 TARGET_BASE 八个里，拿它数目标就是数到 0 → 那条规则永远不响；
+        「正好」这一类配置侧本来就不收。两种都要当场说清，不能悄悄当没给。"""
+        from pydantic import ValidationError
+        from api.recognize import AlarmConfig
+        for bad, want in (({"mode": "至少", "need": 3, "base": "无"}, "不是一类对象"),
+                          ({"mode": "正好", "need": 3, "base": "人"}, "只认「至少」")):
+            with self.assertRaises(ValidationError) as cm:
+                AlarmConfig(focus_events=[{"label": "多人出现", "count": bad}])
+            self.assertIn(want, str(cm.exception), bad)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

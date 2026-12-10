@@ -3063,8 +3063,14 @@ class RuleRulerTest(unittest.TestCase):
     def test_capability_questions_are_told_apart_from_rules(self) -> None:
         """问句只答不存 —— 判据必须能把「能看到吗」和「能看到就提醒我」分开。"""
         for q in ("货架下面有人能看到吗", "全景里能看清脸吗", "这根柱子后面拍得到吗",
-                  "门口有几个人？", "是不是陌生人"):
+                  "门口有几个人？", "门是不是开着"):
             self.assertTrue(core.is_capability_question(q), q)
+        # 「是不是陌生人」不在上面那一列了（12-10 他对着「是不是小偷」定的：
+        # 问身份不是问视野，回一段"看不看得到"就是答非所问）。它落回抽取那一路，
+        # 由"身份/意图判不了"那一族给联想替代。
+        # 只钉这一条：它不再被零调用的能力说明兜住。往后归哪一族由模型判
+        # （「陌生人」不在主观族词根里，硬加字表就是替模型下结论——12-10 定过的分工）
+        self.assertFalse(core.is_capability_question("是不是陌生人"))
         for a in ("有人进店就提醒我", "能看到有人就提醒我，好吗", "货架下面有人就别吵我",
                   "打烊后有人进店提醒我", ""):
             self.assertFalse(core.is_capability_question(a), repr(a))

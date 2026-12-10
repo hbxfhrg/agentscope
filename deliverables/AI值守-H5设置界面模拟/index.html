@@ -561,7 +561,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R117";
+const BUILD = "2026-12-10 R118";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1833,11 +1833,20 @@ function renderChat() {
          做不到那一问）不硬塞：那一问照旧单独列在三格下面。 */
       const cOpts = (m.clarify && m.clarify.options) || [];
       const cShown = (m.clarify && m.clarify.options_display) || [];
+      /* 「先不设，我就问问」与那三条「改哪儿」是**出口**，不是某一格的答案；
+         「至少 3 个」那种是数量那一问的答案，也不许被当成事件写法摆进 ①。 */
+      const EXIT_WORDS = ["先不设，我就问问", "换个时间段", "改检测区域", "换个事件说法"];
+      const COUNT_WORD = /^(至少|超过|正好)\s*\d+/;
+      /* 判据改一条（12-10 他照出来的：屏上写「点下面一个就行」，可下面那一排根本没画出来）：
+         原来这一问要归进 ① 得「候选里有一条等于**已经存进规则**的写法」，而问能力/问是什么
+         那一屏什么都没存（只答不存），于是永远归不进去、候选一个都看不见。
+         现在按候选本身判：不是那几条固定出口、不是数量那种形状，就是**能点的写法**。 */
       const slotKind = st !== "clarify" ? "" : (
         cOpts.indexOf(TIME_ALL) >= 0 ? "time"
         : cOpts.some(o => o === NO_REGION || o === GO_DRAW) ? "area"
         : cOpts.some(o => (cd.focus_events || []).some(
-            x => ((x && x.label) || String(x || "")) === o)) ? "wording" : "");
+            x => ((x && x.label) || String(x || "")) === o)) ? "wording"
+        : cOpts.some(o => EXIT_WORDS.indexOf(o) < 0 && !COUNT_WORD.test(o)) ? "wording" : "");
       /* 需补充那一屏 = 三格清单（12-10 他给的内容）：① 重点关注事件（单选，带推荐）
          ② 监控时间（单选）③ 检测区域（可多选，「全部」与具体块互斥），底下那颗「确认」
          把三格一起交（action=apply，不发模型 —— 判据见 app/api/intent._apply_screen）。
@@ -1860,9 +1869,11 @@ function renderChat() {
       (((m.alternatives || {}).options) || []).forEach(x => {
         if (x && evCands.indexOf(x) < 0) evCands.push(x);
       });
-      /* 「这条按哪个说法设」那一问被 ① 吃掉时，候选就是那一问自己那份名单（同一批写法）。 */
+      /* 「这条按哪个说法设」那一问被 ① 吃掉时，候选就是那一问自己那份名单（同一批写法）。
+         出口那几条（「先不设，我就问问」/「改哪儿」三条）不摆进 ① —— 它们不是写法，
+         摆进去等于让客户点一下就把某个事件设上。 */
       if (slotKind === "wording") cOpts.forEach(x => {
-        if (x && evCands.indexOf(x) < 0) evCands.push(x);
+        if (x && EXIT_WORDS.indexOf(x) < 0 && evCands.indexOf(x) < 0) evCands.push(x);
       });
       m.evCands = evCands.slice(0, 3);   // 点选那边要按同一份名单取第几格
       /* 第一个是「这条规则现在按它设」那颗（推荐）；话里原样出现过的写法标「您说的」——

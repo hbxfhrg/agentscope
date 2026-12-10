@@ -2093,7 +2093,8 @@ class StudyDowngradeTest(unittest.TestCase):
         # 不是这一族的不碰
         self.assertEqual("", ac.study_downgrade("儿童玩手机"))
 
-    def test_the_model_alternative_wins_when_it_is_grounded(self) -> None:
+    def test_the_first_model_alternative_becomes_the_default(self) -> None:
+        """模型给的第一条联想写法直接当默认（12-10 他定的门槛：「不太离谱就行」）。"""
         e, old, rest = ac.study_swap(
             {"focus_events": ["儿童在书桌前学习"], "nearest": ["儿童玩手机", "儿童看书"]},
             "孩子在书桌前学习就提醒我")
@@ -2101,27 +2102,28 @@ class StudyDowngradeTest(unittest.TestCase):
         self.assertEqual(old, "儿童在书桌前学习")
         self.assertEqual(rest, ["儿童看书", "儿童在书桌前学习"], rest)
 
-    def test_an_invented_place_is_not_allowed_as_the_default(self) -> None:
-        """「小孩在写作业」没提书桌：模型给「儿童在书桌前」当第一条也不许拿它当默认。
+    def test_an_associated_place_is_allowed_as_the_default(self) -> None:
+        """「写作业」联想出「儿童在书桌前」：地点是他那句带出来的，**不再当离谱挡掉**。
 
-        代码只校验这一件事实（方位词得是他这句说过的），语义归模型 —— 台上照出来的正是这条。
+        上一版这里挡过（方位词必须原话说过），他这句把门槛定死了：
+        「只要依据客户的输入去联想，只要不太离谱就行」—— 错了客户看着不对就不选。
         """
         e, old, rest = ac.study_swap(
             {"focus_events": ["儿童写作业"], "nearest": ["儿童在书桌前", "儿童玩手机"]},
             "小孩在写作业提醒我")
-        self.assertEqual(e["focus_events"], ["儿童玩手机"], f"凭空加的地点被当默认设上了：{e}")
-        # 但它**照样摆出来给他点**（12-10 他定的通则：联想错了无所谓，看着不对不选就完事了）
-        self.assertIn("儿童在书桌前", rest, rest)
+        self.assertEqual(e["focus_events"], ["儿童在书桌前"], f"联想出来的第一条该当默认：{e}")
+        self.assertEqual(rest, ["儿童玩手机", "儿童写作业"], rest)
 
     def test_a_bare_object_is_never_the_default(self) -> None:
-        """模型给的替代是光对象名（「儿童」）时不许当默认——设上去比原话还宽。
+        """唯一还挡的底线：光对象名（「儿童」）当不了默认——设上去比客户原话还宽。
 
-        摆着让他不选可以；替他设上不行。这一条是台上跑出来第二种跑偏。
+        那不是引导，是把需求换掉了。它照样出现在可点那一排，客户要就点。
         """
         e, old, rest = ac.study_swap(
             {"focus_events": ["儿童写作业"], "nearest": ["儿童在书桌前", "儿童"]},
             "小孩在写作业提醒我")
-        self.assertEqual(e["focus_events"], ["儿童写作业"], f"没有够格的默认就不换：{e}")
+        self.assertEqual(e["focus_events"], ["儿童在书桌前"], f"光对象名被当默认设上了：{e}")
+        self.assertIn("儿童", rest, rest)
 
     def test_no_alternative_falls_back_to_the_strip(self) -> None:
         e, old, rest = ac.study_swap({"focus_events": ["儿童在书桌前学习"], "nearest": []},

@@ -490,27 +490,18 @@ def study_swap(ext: dict | None, text: str = "") -> tuple[dict, str, list[str]]:
     走现成的换说法通道：点它=换过来，不是多加一条（护栏与 :func:`open_state_swap` 同一套）。
     """
     e = dict(ext or {})
-    body = str(text or "")
     swapped, kept = "", []
 
-    def _grounded(cand: str) -> bool:
-        """候选里出现的**方位词必须是这句原话说过的**（不带方位的候选不受这一闸约束）。
-
-        12-10 他最后那句定的通则：「让大模型根据客户的输入去联想，错了也无所谓，
-        客户看着不对，不选就完事了。」所以联想出来的写法**照样摆给他点**，这一闸只挡
-        "当默认" —— 台上照出来的正是这一条：「小孩在写作业提醒我」一个字没提书桌，
-        模型给的第一条替代却是「儿童在书桌前」，摆着可以，当默认不行（默认不是"选"，
-        是我方替他设上了）。
-        """
-        return all(p in body for p in _STUDY_PLACE_RE.findall(cand))
-
     def _as_default(cand: str) -> bool:
-        """能不能当默认那条：既要有依据，也要**是一个事件说法**。
+        """默认那条只要求**是一个事件说法**（带动作或状态），别的不管。
 
-        台上照出来的第二种跑偏：模型给的替代里有一条就是「儿童」——光一个对象名，
-        设上去等于"画面里有小孩就报"，比原话还宽。摆着让他不选可以，当默认不行。
+        12-10 他这句把门槛定死了：「只要依据客户的输入去联想，只要不太离谱就行」。
+        所以「写作业」联想出「儿童在书桌前」这种**带出来的地点不再挡** —— 那是从他那句
+        联想出来的，不离谱；错了客户看着不对就不选。
+        唯一还挡的是光对象名：模型给过「儿童」，设上去等于"画面里有小孩就报"，
+        比客户原话还宽，那不是引导，是把需求换掉了。
         """
-        return _grounded(cand) and bool(_STUDY_EVENT_RE.search(cand))
+        return bool(_STUDY_EVENT_RE.search(cand))
 
     alt_all = [x for x in (str(v or "").strip() for v in (e.get("nearest") or [])) if x]
     alt = [x for x in alt_all if _as_default(x)]

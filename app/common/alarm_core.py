@@ -427,6 +427,109 @@ def open_state_swap(ext: dict | None, obj: str, state: str) -> tuple[dict, str]:
     return e, swapped
 
 
+#: 「学习」那一族里**判不了**的行为词（与 ``MISREAD_WORDS["misread_study"]`` 同源的那一半）。
+#: 玩手机/看书/读书不收在这儿：12-10 台上 18 跑实测那三种模型本来就保得住，
+#: 甲方 DEV 也按「能」判，降级它们等于替客户把需求改窄。
+_STUDY_BEHAVIORS = ("写作业", "做作业", "温习功课", "学习", "功课",
+                    "studying", "homework", "schoolwork")
+
+
+#: 剥掉行为后**还得剩下个方位**才允许降级（判据见 :func:`study_downgrade`）。
+_STUDY_PLACE_RE = re.compile(r"(在|前|后|里|外|下|上|旁|边|门口|桌|屋|房间|院子|走廊|楼梯)")
+
+
+def study_said(text: str) -> bool:
+    """这句在说「学习/写作业」那一族（要降级的只有这一族）。"""
+    body = str(text or "").lower()
+    return any(w in body for w in _STUDY_BEHAVIORS)
+
+
+def study_downgrade(label: str) -> str:
+    """把这条写法里的行为词剥掉 → 「对象 + 画面里看得见的位置」；剥不出位置就回空串。
+
+    12-10 他这两句连着定的：先答「算能判」，紧接着改口「屏上说破『学习这个判不了，
+    先按「儿童在书桌前」设，要改说一句就行』，按这种方式」—— 所以这一族**存降级后那条**，
+    原话那条留在旁边可点回，让他确认的是真会响的那条。
+
+    护栏与 :func:`open_state_swap` 同一条道理：**降级换得出"另一件看得见的事"才换**。
+    「儿童在书桌前学习」→「儿童在书桌前」（位置在画面里直接看得见）；
+    「儿童学习」→ 剥完只剩「儿童」，不换 —— 那等于把"在学什么"换成"有个小孩"，
+    客户看到的是同一条规则在响，判的却是完全不同的事，比原样设更糟。
+    """
+    body = str(label or "").strip()
+    cut = body
+    for w in _STUDY_BEHAVIORS:
+        cut = cut.replace(w, "")
+    if cut == body:
+        return ""
+    cut = cut.strip("，,。 、的在里")
+    # 剩下那段必须**还带一个方位**才算"另一件看得见的事"：「儿童在书桌前学习」→「儿童在书桌前」✓，
+    # 「儿童学习」→「儿童」✗（那等于把"在学什么"换成"有个小孩"，比原样设更糟，宁可不换）。
+    # 上一版这里用 _region_parts 判，它把光秃秃的对象名也算进去了，所以「儿童」漏过闸门。
+    if not cut or not _STUDY_PLACE_RE.search(cut):
+        return ""
+    return cut
+
+
+def study_swap(ext: dict | None, text: str = "") -> tuple[dict, str, list[str]]:
+    """这一族的默认位给"判得了的那条" → ``(新抽取结果, 被换掉的原话, 摆给客户选的其余几条)``。
+
+    12-10 他这三句连着定的：先答「算能判」，再改口「屏上说破『学习这个判不了，先按
+    「儿童在书桌前』设』，按这种方式」，最后一句「或者儿童玩手机或儿童看书都可以，
+    反正是让客户选有啥关系？」—— 落点是：**不替客户定死哪条对**，默认那条是判得了的，
+    其余几条（模型给的替代 + 他自己那句原话）就在同一格可点，点哪条按哪条设。
+
+    默认取哪一条：
+    ① 模型给的替代（``nearest`` 第一条）优先 —— 语义归模型，程序不猜（「儿童玩手机」
+      「儿童看书」这种我方剥不出来的写法，只有它给得出）；
+    ② 模型没给，才退到"剥掉行为"那条（:func:`study_downgrade`，剥不出位置就不换，
+      宁可不换也不摆一条"有个小孩"当默认）。
+    换过去的那条按「我方起的写法」留痕（``approximate``），其余几条并进 ``offered``
+    走现成的换说法通道：点它=换过来，不是多加一条（护栏与 :func:`open_state_swap` 同一套）。
+    """
+    e = dict(ext or {})
+    body = str(text or "")
+    swapped, kept = "", []
+
+    def _grounded(cand: str) -> bool:
+        """候选里出现的**方位词必须是这句原话说过的**（不带方位的候选不受这一闸约束）。
+
+        台上照出来的：「小孩在写作业提醒我」一个字没提书桌，模型给的第一条替代却是
+        「儿童在书桌前」——拿它当默认等于我方凭空给客户加了个地点。代码只校验这一件
+        事实（语义归模型，依据归代码，12-10 定的那条分工）。
+        """
+        return all(p in body for p in _STUDY_PLACE_RE.findall(cand))
+
+    alt = [x for x in (str(v or "").strip() for v in (e.get("nearest") or []))
+           if x and _grounded(x)]
+    for key in ("focus_events", "mute_events"):
+        rows: list = []
+        for item in e.get(key) or []:
+            label = str((item or {}).get("label") if isinstance(item, dict) else item or "").strip()
+            if not label or not study_said(label):
+                rows.append(item)
+                continue
+            down = alt[0] if alt else study_downgrade(label)
+            if not down or norm_label(down) == norm_label(label):
+                rows.append(item)
+                continue
+            swapped = swapped or label
+            kept.append(down)
+            if any(norm_label(str((x or {}).get("label") if isinstance(x, dict) else x or ""))
+                   == norm_label(down) for x in rows):
+                continue          # 同组已经有那条，换完不该出现两条
+            rows.append(dict(item, label=down) if isinstance(item, dict) else down)
+        e[key] = rows
+    if not swapped:
+        return e, "", []
+    # 摆给客户选的其余几条：模型给的剩下那些 + 他自己那句原话（去重、不含已设的那条）
+    rest: list[str] = []
+    for x in alt[1:] + [swapped]:
+        if x and norm_label(x) not in {norm_label(k) for k in kept} and x not in rest:
+            rest.append(x)
+    return e, swapped, rest
+
+
 def misread_keys(labels, text: str = "") -> list[str]:
     """这批写法（+客户那句原话）落在哪几族「易漏/易错」上 → 那几格的名字；没沾 → 空表。
 

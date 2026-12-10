@@ -2075,3 +2075,56 @@ class IdentifyShapeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class StudyDowngradeTest(unittest.TestCase):
+    """「学习/写作业」这一族：默认那条给判得了的，其余连着原话摆成可点的（12-10 他定的）。
+
+    他那三句连着定的：先答「算能判」，再改口「按这种方式：说破判不了、先按降级那条设」，
+    最后「或者儿童玩手机或儿童看书都可以，反正是让客户选有啥关系？」
+    —— 落点是**不替客户定死哪条对**，但默认必须是真会响的那条。
+    """
+
+    def test_the_behavior_strip_keeps_a_place_and_drops_otherwise(self) -> None:
+        self.assertEqual("儿童在书桌前", ac.study_downgrade("儿童在书桌前学习"))
+        self.assertEqual("儿童在客厅", ac.study_downgrade("儿童在客厅写作业"))
+        # 剥完只剩对象 → 不换：那等于把"在学什么"换成"有个小孩"，比原样设更糟
+        self.assertEqual("", ac.study_downgrade("儿童学习"))
+        # 不是这一族的不碰
+        self.assertEqual("", ac.study_downgrade("儿童玩手机"))
+
+    def test_the_model_alternative_wins_when_it_is_grounded(self) -> None:
+        e, old, rest = ac.study_swap(
+            {"focus_events": ["儿童在书桌前学习"], "nearest": ["儿童玩手机", "儿童看书"]},
+            "孩子在书桌前学习就提醒我")
+        self.assertEqual(e["focus_events"], ["儿童玩手机"], e)
+        self.assertEqual(old, "儿童在书桌前学习")
+        self.assertEqual(rest, ["儿童看书", "儿童在书桌前学习"], rest)
+
+    def test_an_invented_place_is_not_allowed_as_the_default(self) -> None:
+        """「小孩在写作业」没提书桌：模型给「儿童在书桌前」当第一条也不许拿它当默认。
+
+        代码只校验这一件事实（方位词得是他这句说过的），语义归模型 —— 台上照出来的正是这条。
+        """
+        e, old, rest = ac.study_swap(
+            {"focus_events": ["儿童写作业"], "nearest": ["儿童在书桌前", "儿童玩手机"]},
+            "小孩在写作业提醒我")
+        self.assertEqual(e["focus_events"], ["儿童玩手机"], f"凭空加的地点被当默认设上了：{e}")
+        self.assertNotIn("儿童在书桌前", rest, rest)
+
+    def test_no_alternative_falls_back_to_the_strip(self) -> None:
+        e, old, rest = ac.study_swap({"focus_events": ["儿童在书桌前学习"], "nearest": []},
+                                     "孩子在书桌前学习就提醒我")
+        self.assertEqual((e["focus_events"], old), (["儿童在书桌前"], "儿童在书桌前学习"))
+        self.assertEqual(rest, ["儿童在书桌前学习"], rest)
+        # 剥不出方位、模型也没给：原样留着，只挂精度提示
+        e2, old2, rest2 = ac.study_swap({"focus_events": ["儿童学习"], "nearest": []},
+                                        "孩子在学习提醒我")
+        self.assertEqual((e2["focus_events"], old2, rest2), (["儿童学习"], "", []))
+
+    def test_the_family_is_only_learning_and_homework(self) -> None:
+        """只降这一族：玩手机/看书 台上 3/3 本来就保得住，降它等于替客户把需求改窄。"""
+        self.assertTrue(ac.study_said("孩子在书桌前学习"))
+        self.assertTrue(ac.study_said("小孩在写作业"))
+        self.assertFalse(ac.study_said("孩子在玩手机"))
+        self.assertFalse(ac.study_said("孩子在看书"))

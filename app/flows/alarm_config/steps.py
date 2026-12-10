@@ -345,6 +345,27 @@ async def understand(ctx: dict) -> StepResult:
                        # 不是猜的——是同物件的状态写法，且原话那颗按钮就在同一屏 ① 那一格里
                        # （点了就换回来，台上实测）。多问一句只会把「几点到几点」往后推一轮。
                        label_ok=True)
+    # 「学习/写作业」这一族（12-10 他这三句连着定的：「算能判」→「按这种方式：说破判不了、
+    # 先按降级那条设」→「或者儿童玩手机或儿童看书都可以，反正是让客户选有啥关系？」）。
+    # 落点：**默认那条是判得了的，其余几条在同一格里可点**，不替客户定死哪条对；
+    # 替代写法优先取模型给的那几条（「儿童玩手机」「儿童看书」这种我方剥不出来），
+    # 模型没给才退到"剥掉行为"那条（剥不出位置就不换）。判据与护栏见 core.study_swap。
+    if core.study_said(text):
+        _prev_offered = {core.norm_label(str(x)) for x in (base.get("offered") or [])}
+        _now = {core.norm_label(str((one or {}).get("label") if isinstance(one, dict) else one))
+                for one in (ext.get("focus_events") or []) + (ext.get("mute_events") or [])}
+        if not (_now & _prev_offered):          # 这句就是在挑上一轮摆过的那条：不再换
+            ext, _study_old, _study_rest = core.study_swap(ext, text)
+            if _study_old:
+                # 换过去的那条按「我方起的写法」留痕；其余几条（模型给的 + 他的原话）
+                # 进 offered，点下去走现成那条换说法通道，不会变成两条并存。
+                # ``_study_kept`` 是这一屏实际设上的那条，出口那句「先按 X 设置了，
+                # 还能改成 Y、Z」要说破的就是它（他要的是当场说清，不是悄悄换个写法）。
+                _study_kept = [x for x in core.rule_labels(ext.get("focus_events"))
+                               if core.norm_label(x) != core.norm_label(_study_old)]
+                ext = dict(ext, nearest=_study_rest, offered=_study_rest,
+                           approximate=_study_kept, guided=(_study_kept or [""])[0],
+                           label_ok=True)
     if core.reset_requested(ext, text):
         # 外语句子（"let's start over"）中文尺子量不出来，由模型这一格认。
         # 这里只留一个记号，不自己拼那一屏：会话号换新的、旧挂起当场取消，这些事
@@ -483,7 +504,9 @@ async def understand(ctx: dict) -> StepResult:
     # 同一道检查也管正常那一路：这句自己给出的写法没主体时，主体从上一份草稿带过来
     draft = _finalize_draft(core.reseat_count_subject(
         core.merge_draft(base, ext, text), base)[0], text)
-    guided_from = ""
+    # 「学习」那一族在程序侧换过去的那条也走这一格说破（上面 study_swap 那段设的 ``guided``）：
+    # 出口那句「先按 X 设置了，还能改成 Y、Z」读的就是这里，不另起一句。
+    guided_from = str(ext.get("guided") or "")
     if flagged:
         # 尺子命中而模型说「能设」：它按字面起出了标签（「货架两米内人员出现」「人员结账」），
         # 存下来就是「配好了，但每一帧都给一个没依据的命中」。转写成它能给的近似说法并留痕；

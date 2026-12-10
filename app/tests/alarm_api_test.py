@@ -6119,6 +6119,61 @@ class OpenStateWayOutApiTest(_AlarmBase):
                          "这是他自己话里的词，不该还标成我方起的写法")
 
 
+class StudyDowngradeApiTest(_AlarmBase):
+    """「孩子在书桌前学习」这一屏：默认设判得了的那条，原话与其余几条在同一格可点。
+
+    12-10 他这三句连着定的：「算能判」→「按这种方式：说破判不了、先按降级那条设」→
+    「或者儿童玩手机或儿童看书都可以，反正是让客户选有啥关系？」
+    """
+
+    async def test_the_default_is_a_wording_that_can_actually_fire(self) -> None:
+        chat = self.script_chat(_intent_json(
+            focus_events=["儿童在书桌前学习"], mute_events=[], time_range=None,
+            nearest=["儿童玩手机", "儿童看书"]))
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "孩子在书桌前学习就提醒我",
+                                    "session_id": "study-api-1"}))
+        cfg = data.get("config") or {}
+        self.assertEqual(cfg.get("focus_events"), ["儿童玩手机"],
+                         f"默认那条不是判得了的替代：{cfg}")
+        self.assertEqual(cfg.get("approximate"), ["儿童玩手机"], "换过去的那条要留痕")
+        opts = ((data.get("alternatives") or {}).get("options")) or []
+        self.assertIn("儿童在书桌前学习", opts, f"他自己那句必须还能点回来：{opts}")
+        note = str(data.get("note") or "")
+        self.assertIn("先按「儿童玩手机」为您设置", note, note)
+        self.assertIn("学习和玩手机等姿态接近", note, "甲方写好的那句精度提示要同在")
+        # 不多问一句「这条按哪个说法设」：替代就在同一格里可点
+        self.assertNotIn("听出几种可能", str((data.get("clarify") or {}).get("question") or ""),
+                         data.get("clarify"))
+        self.assertEqual(chat.n, 1, "替代是模型给的，这一族只花一次调用")
+
+    async def test_picking_the_original_wording_replaces_not_adds(self) -> None:
+        sid = "study-api-2"
+        self.script_chat(_intent_json(focus_events=["儿童在书桌前学习"], mute_events=[],
+                                      time_range=None, nearest=["儿童玩手机"]),
+                         _intent_json(focus_events=["儿童在书桌前学习"], mute_events=[]))
+        first = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "孩子在书桌前学习就提醒我", "session_id": sid}))
+        self.assertEqual((first.get("config") or {}).get("focus_events"), ["儿童玩手机"], first)
+        back = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "儿童在书桌前学习", "session_id": sid}))
+        cfg = back.get("config") or {}
+        self.assertEqual(core.rule_labels(cfg.get("focus_events") or []), ["儿童在书桌前学习"],
+                         f"点回原话那条变成两条并存：{cfg}")
+        self.assertEqual(cfg.get("approximate") or [], [], "这是他自己话里的词，不该还标成我方起的")
+
+    async def test_phone_playing_is_not_downgraded(self) -> None:
+        """反面钉住：玩手机/看书 本来就判得出，不许顺手降级（那等于替客户把需求改窄）。"""
+        self.script_chat(_intent_json(focus_events=["儿童玩手机"], mute_events=[],
+                                      time_range=None))
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "孩子在玩手机通知我", "session_id": "study-api-3"}))
+        cfg = data.get("config") or {}
+        self.assertEqual(cfg.get("focus_events"), ["儿童玩手机"], cfg)
+        self.assertEqual(cfg.get("approximate") or [], [], cfg)
+        self.assertIsNone(data.get("alternatives"), "没有降级就不该摆那一排")
+
+
 class OperationAskApiTest(_AlarmBase):
     """要我方做操作的句子（圈一块 / 把图发我）：当场答、一个模型都不打、什么都不存。
 

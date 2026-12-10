@@ -556,7 +556,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R102";
+const BUILD = "2026-12-10 R103";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1842,9 +1842,17 @@ function renderChat() {
             ? '<div class="cnote">' + esc(shown((m.note_slots_display || {})[key],
                                                 (m.note_slots || {})[key] || "")) + "</div>" : "")
         + '<div class="optrow">' + row + "</div></div>";
-      const showSlots = st === "clarify" || !!m.slotsFirst;
+      /* 三格只接管**后端直接回待确认**那一轮（12-10 他选的「每句都先出三格」）。
+         追问那一屏照旧是「这一问 + 这一问的候选」——上一版把 clarify 也换成三格，
+         结果那一问自己的候选被吃掉、① 那格空着只剩一个「其他」，
+         客户看到的就成了"随便给了一个回复"（12-10 他这句）。 */
+      const showSlots = !!m.slotsFirst;
+      /* ① 没有可点的说法就整格不给：光挂一个「其他」不给新信息，等于让客户再打一遍字，
+         还占掉一格看着像"有得选"（同 [[ui-text-says-only-what-a-click-does]]）。 */
+      const slot1 = evCands.length
+        ? slot("①", "重点关注事件：", evRow, "events") : "";
       const twoBlocks = !showSlots ? "" : (
-        slot("①", "重点关注事件：", evRow, "events")
+        slot1
         + slot("②", "监控时间：", timeRow, "time")
         + slot("③", "检测区域（可多选）：", areaRow, "area")
         + '<div class="optrow"><button class="btn sm" data-apply="' + i

@@ -324,10 +324,16 @@ MISREAD_WORDS = {
 #: 或就是 DEV 清单那条「没给准数的数量」尺子（:data:`_VAGUE_COUNT_RE`）——
 #: TC-CORP-A-014/015/021、S-101/102 点的都是这一句。
 _MISREAD_COUNT_RE = re.compile(
-    r"(?:\d+|[一二两三四五六七八九十]{1,3}|多少|几|若干|一些|好几个|很多|大量)\s*[人个辆只位头台]"
+    # 数词后面的名词是**屏/画面/路**或**次数**时不算"数目标"：「两个屏都看得到」说的是
+    # 几路画面，「只发一条」说的是推送条数 —— 12-10 客户那句「那个角两个屏都看得到，
+    # 能不能只给我发一条」被这一把尺子收成"车多会数不准"，答的与他问的不是同一件事。
+    r"(?:\d+|[一二两三四五六七八九十]{1,3}|多少|几|若干|一些|好几个|很多|大量)\s*"
+    r"[人个辆只位头台](?![^，。；]{0,3}(?:屏|画面|路|摄像头|相机|镜头|次|条|回|遍))"
     r"|聚集|多人|人群|扎堆|围观|数一?下"
     r"|how many|crowd|gathering|cluster|(?:\d+|many|several|a few)\s+(?:people|persons|cars|vehicles)")
-_MISREAD_VEHICLE_RE = re.compile(r"[辆只头台]|车|\b(?:cars?|vehicles?|trucks?)\b")
+# 「只」在「只给我发一条」里是副词，不是量词：量词必须跟在数词后面才算数了几只。
+_MISREAD_VEHICLE_RE = re.compile(
+    r"(?:[一二两三四五六七八九十\d]\s*[辆只头台])|车|\b(?:cars?|vehicles?|trucks?)\b")
 #: 「晚上」那一族要连着线索才算：客户说的是「晚上照片模糊」，不是「晚上10点提醒我」
 #: （后者挂一句"夜间可能漏报"就是拿默认钟点替客户编画面条件，12-09 那条等价说法让路规则同理）。
 _MISREAD_NIGHT_RE = re.compile(
@@ -1109,6 +1115,22 @@ UI_TEXTS = {
         "en": "We understand what you need. However, we provide camera-frame safety monitoring "
               "and abnormal-event recognition only; we cannot review alarm images against local "
               "laws and regulations for legal compliance.",
+    },
+    # 跨屏去重那一类（12-10 客户那句「两个屏都看得到，能不能只给我发一条」）。
+    # 话术按宏视 DEV 记录那一行的四拍写：先说能认出什么 → 哪一层判不了 → 建议说法 +「可以吗」
+    # → 我方接着怎么做。原句：「"两个屏只发一条"这个设置不了，跨画面判断是不是同一个人再去重，
+    # 需要跨屏目标识别。建议设置为：每个屏分开设提醒、各屏各自报告。」
+    "unsupported_cross_screen": {
+        "zh": "每个屏里有没有人、有没有车，我们看得出没出；不过「几个屏都拍到了只发一条」这一层"
+              "判不了 —— 那要先认出两个画面里是不是同一个目标，再去重，得跨画面认人，我方现在按"
+              "单张画面判。可以改成每个屏各设一条、各屏各自报告，可以吗？可以的话我按"
+              "「这个屏出现人就提醒您」分别给您设。",
+        "en": "We can tell whether a person or a vehicle appears in each frame. But "
+              "\"several cameras see it, send me only one alert\" needs the same target recognised "
+              "across screens and then de-duplicated, which we do not do: each frame is judged on "
+              "its own. We can set one rule per screen, each reporting on its own - is that "
+              "acceptable? If so, I will set \"alert me when a person appears in this screen\" "
+              "for each of them.",
     },
     # 「有条件能」那一支的可点降级（12-07 他拍：建议 + 点选，不自动落）。
     # 这句只说「下面这几个是改成就能直接设的」，不替客户判断该不该改 ——
@@ -4043,6 +4065,34 @@ _LEGAL_RE = re.compile(
 #: 故意不收裸「报警」：「这张**报警图片**是否符合法规」里它是名词，收进来会把该拒的句子放走
 #: （12-09 台上就是这么撞的：三句审查请求全被"报警"挡住，一路走到了时段那一问）。
 _NOT_A_REVIEW = re.compile(r"提醒|通知我|通知他|给她发|推送|告诉我|叫我|发条消息")
+
+
+#: 跨屏去重那一类（12-10 客户原话「那个角两个屏都看得到，能不能只给我发一条」）。
+#: 宏视 DEV 记录给的期望是**拒绝 + 替代**：跨画面判断是不是同一个目标再去重，需要跨屏
+#: 目标识别，我方按单张画面判 —— 这一句以前一半被抽成"数几个"、一半走到空事件那一问，
+#: 客户看到的是一个没有原因的回复。
+_CROSS_SCREENS_RE = re.compile(
+    r"[两几多]个?(?:屏|画面|镜头|摄像头|路)|每(?:一)?(?:块|个)?(?:屏|画面)|几个?画面|"
+    r"(?:都|均)(?:看|能|拍)(?:得到|见)")
+_CROSS_DEDUP_RE = re.compile(
+    r"只(?:给)?我?(?:发|推|报|提醒|通知)一[条次回]|合成一[条次]|并成一[条次]|合并成一条|"
+    r"只报一[次条]|算一[条次]|(?:别|不要|不想)重复")
+
+
+def cross_screen_dedupe_said(text: str) -> str:
+    """这句在要「几个屏都拍到，只发一条」时回命中的那段，否则空串。
+
+    两类线索**要挨着**（同一件事的两种说法，隔太远就是两句不相干的话）：
+    只写"句中有 A 且句中有 B"会把「两个屏各报一次就行」也判成去重 —— 那是明确要各报，
+    正好相反（同 [[word-list-rulers-backscan-adjacency]] 那条邻近绑定）。
+    """
+    s = str(text or "")
+    m1, m2 = _CROSS_SCREENS_RE.search(s), _CROSS_DEDUP_RE.search(s)
+    if not m1 or not m2:
+        return ""
+    if abs(m1.start() - m2.start()) > 24:
+        return ""
+    return s[max(0, min(m1.start(), m2.start())):max(m1.end(), m2.end())]
 
 
 def legal_review_said(text: str) -> str:

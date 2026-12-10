@@ -5958,5 +5958,38 @@ class RuleCountRoundTripTest(unittest.TestCase):
             self.assertIn(want, str(cm.exception), bad)
 
 
+class CrossScreenDedupeTest(_AlarmBase):
+    """「几个屏都拍到了，只发一条」这一类：当场拒、说清为什么，不许回一个没原因的三格屏。"""
+
+    _SAID = "那个角两个屏都看得到，能不能只给我发一条"
+
+    async def test_it_is_refused_with_the_reason_and_a_way_out(self) -> None:
+        chat = self.script_chat(_intent_json())
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": self._SAID}))
+        body = self.body_of(await self.client.post(
+            "/api/ai/intent", json={"message": self._SAID}))
+        self.assertEqual(chat.n, 0, "这一族不该打模型")
+        self.assertEqual(data["status"], "unsupported", data)
+        self.assertEqual(body["code"], ec.NOT_SUPPORTED, body)
+        # 原因（跨画面认人）与替代（每屏各设一条）都要在同一句里说到，缺一个就是「随便给一个回复」
+        self.assertIn("跨画面认人", data["reply"], data)
+        self.assertIn("每个屏各设一条", data["reply"], data)
+
+    async def test_each_screen_reporting_on_its_own_is_not_refused(self) -> None:
+        """反例：「两个屏各报一次就行」是要各报，不是要合并 —— 不能判成同一族。"""
+        self.assertEqual(core.cross_screen_dedupe_said("两个屏各报一次就行"), "")
+        self.assertTrue(core.cross_screen_dedupe_said(self._SAID),
+                        "正例要命中：两类线索都在，且挨着")
+
+    def test_the_count_ruler_does_not_swallow_screen_counts(self) -> None:
+        """「两个屏」「只发一条」都不是在数目标：数量那一族不该挂上来。"""
+        self.assertEqual(core.misread_keys([], self._SAID), [])
+        self.assertEqual(core.misread_keys([], "两个屏各报一次就行"), [])
+        # 正例一个不丢
+        self.assertIn("misread_count_people", core.misread_keys([], "超过8个人提醒我"))
+        self.assertIn("misread_count_vehicle", core.misread_keys([], "数一下有多少辆车"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

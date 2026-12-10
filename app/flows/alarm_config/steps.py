@@ -216,6 +216,14 @@ async def understand(ctx: dict) -> StepResult:
     if core.legal_review_said(text):
         return StepResult.fail(f"{ec.NOT_SUPPORTED}: {core.ui_text('legal_unsupported', lang)}",
                                valuetype="json", data=billed({}))
+    # 跨屏去重那一类（「那个角两个屏都看得到，能不能只给我发一条」）：宏视 DEV 那行的期望就是
+    # **拒绝 + 给替代**，而这一句以前会走到「没落到可监控事件」那一问，客户拿到的是一个
+    # 没有原因的回复（12-10 他这句：「不能做也没原因，随便给了一个回复」）。同样当场拒、
+    # 一次模型都不打 —— 判据在两处线索挨着（见 core.cross_screen_dedupe_said）。
+    if core.cross_screen_dedupe_said(text):
+        return StepResult.fail(
+            f"{ec.NOT_SUPPORTED}: {core.ui_text('unsupported_cross_screen', lang)}",
+            valuetype="json", data=billed({}))
     # 「1234567890」「？？？」这种整句没有可解析内容的：当场问一句，一次模型都不打
     # （DEV N-043/N-045 期望就是这个；以前要等模型回「这不是一个事件」，白花一次调用）
     if core.said_nothing(text):

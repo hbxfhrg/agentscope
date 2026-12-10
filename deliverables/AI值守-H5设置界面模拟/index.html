@@ -561,7 +561,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R118";
+const BUILD = "2026-12-10 R119";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1933,6 +1933,14 @@ function renderChat() {
       /* 那一问被哪一格吃掉了：吃掉了就不再单独列问句与候选（否则同一答案两个出处）；
          归不进去的（数量那一问、做不到那一问）照旧列在三格下面。 */
       const eaten = showSlots && !!slotKind;
+      /* 「吃掉那一行」要分两种（12-10 他这两句连着照出来的：「你这种的引导语呢？」）：
+         时段/区域那一问、以及「这条按哪个说法设」那一问，被那一格接管后**不必再念第二遍**；
+         但问能力/问是什么那一屏，那一行是**回答**（看不看得到 + 怎么设），不是问话——
+         候选并进 ① 不等于可以把回答吞掉，吞掉后屏上只剩一排没选的按钮，客户那句没人答。 */
+      const storedLabels = (cd.focus_events || []).map(
+        x => (x && x.label) || String(x || ""));
+      const eatenLead = eaten && (slotKind === "time" || slotKind === "area"
+        || (slotKind === "wording" && cOpts.some(o => storedLabels.indexOf(o) >= 0)));
       /* ① 没有可点的说法就整格不给：光挂一个「其他」不给新信息，等于让客户再打一遍字，
          还占掉一格看着像"有得选"（同 [[ui-text-says-only-what-a-click-does]]）。 */
       /* ④ 勿扰：三格屏上线上看不见这一格了（它只在卡 1 那排标签里），12-10 他这句
@@ -2007,7 +2015,7 @@ function renderChat() {
            一张只有角标的白卡）。三格只在待确认第一轮叠在后面，不替换这一行。
            兜底链：reply 空就用 confirm_text，再空就用 note —— 只要回包里有字，屏上就不该出现空卡。 */
         + (() => {
-            if (m.slotsFirst || eaten) return "";   // 分次说过的/被那一格吃掉的，不再念第二遍
+            if (m.slotsFirst || eatenLead) return "";   // 分次说过的/被那一格吃掉的，不再念第二遍
             const said = shown(m.reply_display, m.reply || "") || m.confirm_text
               || shown(m.note_display, m.note || "");
             return said ? "<div>" + esc(fixArea(said)) + "</div>" : "";

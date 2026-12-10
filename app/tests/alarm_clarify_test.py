@@ -1866,6 +1866,30 @@ class SecondWindowAddsTest(_Clean):
         self.assertEqual(len(ac.windows_of(got)), ac.TIME_RANGE_MAX, got)
         self.assertEqual(got["time_overflow"], 1, got)
 
+class OperationAskTest(unittest.TestCase):
+    """「能不能发张图片圈出来这块」这一类：在要我方做一个操作，不是问画面能力。
+
+    12-10 他照出来的那句「这句回复的话和客户问的话毫无关系」——裸「能不能」谁沾上都算
+    问能力，于是回了一整段「看不看得到」。判据要看那个线索**管的是谁**。
+    """
+
+    def test_asking_for_an_operation_is_not_a_capability_question(self) -> None:
+        for s in ("能不能发张图片圈出来这块", "能不能帮我圈一下这块", "这张图能不能重新圈一块"):
+            with self.subTest(s=s):
+                self.assertTrue(ac.operation_ask_said(s), s)
+                self.assertFalse(ac.is_capability_question(s), s)
+
+    def test_asking_what_the_camera_sees_is_still_a_capability_question(self) -> None:
+        for s in ("货架下面有人能看到吗", "能不能看到门口", "你能识别烟吗"):
+            with self.subTest(s=s):
+                self.assertFalse(ac.operation_ask_said(s), s)
+                self.assertTrue(ac.is_capability_question(s), s)
+
+    def test_an_ordinary_rule_sentence_is_neither(self) -> None:
+        self.assertFalse(ac.operation_ask_said("门口有人出现就提醒我"))
+        self.assertFalse(ac.is_capability_question("门口有人出现就提醒我"))
+
+
 class KeepTheUsersOwnNounTest(_Clean):
     """客户说的对象原样留在写法里，不往上归（甲方定的「保留客户原意」，12-09 他又强调过）。
 

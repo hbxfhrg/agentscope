@@ -236,6 +236,13 @@ async def understand(ctx: dict) -> StepResult:
     if core.said_nothing(text):
         return StepResult.fail(f"{ec.NEED_MORE_INFO}: {core.no_event_text(text)}",
                                valuetype="json", data=billed({}))
+    if core.operation_ask_said(text):
+        # 客户在要一个操作（发张图、圈一块），不是在问画面能力，也不是在设规则。
+        # 回那句「能，这么做」并什么都不存：一次模型都不打，也不拿能力说明答非所问
+        # （判据与出处见 core.operation_ask_said / UI_TEXTS.operation_upload_draw）。
+        return StepResult.fail(
+            f"{ec.NEED_MORE_INFO}: {core.ui_text('operation_upload_draw', lang)}",
+            valuetype="json", data=billed({}))
     if core.is_capability_question(text):
         # 「货架下面有人能看到吗」这类句子问的是能力，不是在设规则。以前它会被抽成
         # focus_events=[] 然后一路走到「未识别到事件」那句兜底，或者更糟：被复述成

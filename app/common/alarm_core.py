@@ -1075,6 +1075,16 @@ UI_TEXTS = {
               "you meant, just say in one sentence what to change - no need to repeat the whole "
               "rule; if it is right, tap Confirm to save this rule.",
     },
+    # 客户在要我方做一个操作（发张图、圈一块）：这两个动作界面上真做得动，所以答案是"能，这么做"。
+    # 为什么不能回那段能力说明（12-10 他这句「和客户问的话毫无关系」）：客户问的是操作，
+    # 回的是「画面看不看得到」，两句不在一件事上，而且那段话里没有一个字告诉他下一步怎么做。
+    "operation_upload_draw": {
+        "zh": "能。画面上方那张图旁边有「上传」，把那张图传上来；传好后在图上按住拉一个框，"
+              "圈出您说的这块，再说一句要盯什么就行，比如「这块有人出现就提醒我」。",
+        "en": "Yes. Use \"Upload\" next to the picture at the top to send that image; then drag a "
+              "box on it to mark the area you mean, and say what to watch - for example "
+              "\"alert me when someone appears in this area\".",
+    },
     # 客户在「按整张画面都算吗」那一问里选了「我先去圈一块」：这一轮什么都不存
     "region_draw_first": {
         "zh": "好，先在画面上圈一块范围，圈好再说一句就行（这一条我没存，也没按整张画面算）。",
@@ -3848,6 +3858,22 @@ def non_config_said(text: str) -> str:
     return ""
 
 
+#: 「能不能 + 我方操作」那一族（12-10 他照出来的：「能不能发张图片圈出来这块」被回了一整段
+#: 「看不看得到」的能力说明，与客户问的事**毫无关系**）。
+#: 裸「能不能」谁沾上都算问能力，是这把尺子的老毛病 —— 判据要看那个线索**管的是谁**：
+#: 「能不能看到门口」管的是画面；「能不能发张图 / 帮我圈一块」管的是我方做一个操作，
+#: 而那两个操作界面上真能做得（上传抓图 + 按住拉框），所以答案是「能，这么做」，不是能力科普。
+_OPERATION_ASK_RE = re.compile(
+    r"(?:能不能|能否|可不可以|可以帮我|帮忙|能不能帮忙)[^，。？?]{0,6}"
+    r"(?:发|给|传|上传|圈|画|标|框|截|存|导出|提供)[^，。？?]{0,8}"
+    r"(?:图|图片|张|画面|块|区域|框|范围)")
+
+
+def operation_ask_said(text: str) -> bool:
+    """这句是在要我方做一个操作（发图、圈一块），不是在问画面能力、也不是在设值守规则。"""
+    return bool(_OPERATION_ASK_RE.search(str(text or "")))
+
+
 def _zh_capability_clue(text: str) -> bool | None:
     """中文这把尺子对这句话有没有说法：``True`` 问句 / ``False`` 明确是设规则 / ``None`` 没线索。
 
@@ -3862,6 +3888,9 @@ def _zh_capability_clue(text: str) -> bool | None:
         return False
     if any(w in s for w in _NON_CONFIG_HINT):
         return True
+    # 要我方做操作的（发张图、圈一块）先摘出去：它不是问能力，回能力说明就是答非所问
+    if operation_ask_said(s):
+        return None
     if s.endswith(_QUESTION_TAIL) or any(w in s for w in _QUESTION_HINT):
         return True
     return None

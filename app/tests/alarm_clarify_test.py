@@ -1536,6 +1536,27 @@ class OpenStateWayOutTest(unittest.TestCase):
         self.assertEqual(("", ""), ac.open_state_wording("有人出现就提醒我"))
         self.assertEqual(("", ""), ac.open_state_wording("灯亮着提醒我"))
 
+    def test_the_swap_moves_the_rule_not_the_other_objects(self) -> None:
+        """换写法只换**同一个物件**那条，且换完不留重复、不碰别人的规则。"""
+        e, gone = ac.open_state_swap({"focus_events": ["门被打开"]}, "门", "门开着")
+        self.assertEqual((e["focus_events"], gone), (["门开着"], "门被打开"))
+        # 卷帘门不能被「门」这条换掉（长名先配那一条道理的同一处）
+        e2, gone2 = ac.open_state_swap({"focus_events": ["卷帘门被打开", "门被打开"]},
+                                       "门", "门开着")
+        self.assertEqual(e2["focus_events"], ["卷帘门被打开", "门开着"], e2)
+        self.assertEqual(gone2, "门被打开")
+        # 抽出来已经是状态写法：不换，也不给出路按钮（空按钮那条老规矩）
+        e3, gone3 = ac.open_state_swap({"focus_events": ["门开着"]}, "门", "门开着")
+        self.assertEqual((e3["focus_events"], gone3), (["门开着"], ""))
+        # 同组里已经有那条状态写法：换完去重，不该出现两条「门开着」
+        e4, _ = ac.open_state_swap({"focus_events": ["门开着", "门被打开"]}, "门", "门开着")
+        self.assertEqual(e4["focus_events"], ["门开着"], e4)
+        # 勿扰那一组同样要换（「门被打开不要提醒」也是这一族）
+        e5, gone5 = ac.open_state_swap({"mute_events": [{"label": "门被打开", "regions": ["门口"]}]},
+                                       "门", "门开着")
+        self.assertEqual(e5["mute_events"], [{"label": "门开着", "regions": ["门口"]}], e5)
+        self.assertEqual(gone5, "门被打开")
+
     def test_the_family_fires_on_both_the_label_and_the_sentence(self) -> None:
         self.assertIn("misread_open_state", ac.misread_keys(["门开着"], ""))
         self.assertIn("misread_open_state", ac.misread_keys(["门被打开"], "门被打开就通知我"))

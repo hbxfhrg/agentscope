@@ -561,7 +561,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R114";
+const BUILD = "2026-12-10 R115";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1857,8 +1857,13 @@ function renderChat() {
         if (x && evCands.indexOf(x) < 0) evCands.push(x);
       });
       m.evCands = evCands.slice(0, 3);   // 点选那边要按同一份名单取第几格
+      /* 第一个是「这条规则现在按它设」那颗（推荐）；话里原样出现过的写法标「您说的」——
+         可开合那一族 12-10 起默认位让给判得了的状态写法（门开着），原话那条（门被打开）
+         还在同一格里可点，不标出来客户会以为是自己那句被改掉了。 */
+      const saidRaw = String(m.said || "");
+      const evTag = (e, j) => (j === 0 ? "（推荐）" : (saidRaw.indexOf(e) >= 0 ? "（您说的）" : ""));
       const evRow = evCands.slice(0, 3).map((e, j) =>
-        chip('data-slot="' + i + ':ev:' + j + '"', e + (j === 0 ? "（推荐）" : ""),
+        chip('data-slot="' + i + ':ev:' + j + '"', e + evTag(e, j),
              pk.ev === e, "这条按这个说法设")).join("")
         + chip('data-other="' + i + ':events"', "其他", false, "在这一格里直接说要盯什么");
       /* ② 监控时间改成**可逐段开关**（12-10 他点头：「②改多选一起做 收进这一笔」）。
@@ -2533,6 +2538,10 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
        回包没有 config（不支持那一类）时不动屏上已有的选择，别把客户点好的抹了。 */
     if (d.config) syncFromCfg(d.config, heldWords(d)); else renderShot();
     const m = {role: "ai", src: "真实接口", status: d.status, reply: d.reply, config: d.config || cfgHint,
+      /* 这一屏是哪一句话换来的：① 那格要把「客户自己话里的词」和「我方换过去的那条」
+         分开标（12-10 他问「为啥不是门开着做推荐」）。整屏每次重画，所以这句要**记在卡上**，
+         不能读一个全局的"最后一句"——那样上一张卡的标注会在下一轮之后自己变。 */
+      said: text,
       /* 追问候选那一格：渲染与点选两头读的都是 m.clarify.options（下面 1470/1524 那两处），
          以前这里没带这一格，选项行**一次都没画出来过** —— 宏视 12-05 DEV 清单第 6 条
          「调试窗口有 option，为什么 demo 没有」量的就是这一处，不是样式问题。 */

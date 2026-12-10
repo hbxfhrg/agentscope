@@ -6048,6 +6048,52 @@ class OpenStateWayOutApiTest(_AlarmBase):
         self.assertNotIn("。。", note, note)
         self.assertNotIn("..", note, note)
 
+    async def test_the_recommended_wording_is_the_one_a_frame_can_decide(self) -> None:
+        """① 那格的推荐位给「门开着」，客户原话那条留在旁边可点回来（12-10 他选的）。
+
+        原先的形状自相矛盾：同一屏上 ⚠️ 说「门、卷帘门看的是这一帧里的状态，不是开合那一下」，
+        而写进规则的却是那条判不了的「门被打开」——客户默认点下去存的、复述句念的、
+        识别侧永远不报的都是它。出路那条（判得了的）反而排在第二个当"建议"。
+        """
+        chat = self.script_chat(_intent_json(focus_events=["门被打开"], mute_events=[],
+                                             time_range=None))
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "门被打开就通知我",
+                                    "session_id": "oswap-api-1"}))
+        cfg = data.get("config") or {}
+        self.assertEqual(cfg.get("focus_events"), ["门开着"],
+                         f"默认存的还是判得了的那条以外：{cfg}")
+        self.assertEqual(cfg.get("approximate"), ["门开着"],
+                         "换过去的那条要按「我方起的写法」留痕")
+        clickable = [*((data.get("clarify") or {}).get("options") or []),
+                     *((data.get("alternatives") or {}).get("options") or [])]
+        self.assertIn("门被打开", clickable, "原话那条必须还在同一格里点得到")
+        # 不多问一句「这条按哪个说法设」：那一问是替我方凭空起的词兜底的，这里不是凭空
+        self.assertNotIn("听出几种可能", str((data.get("clarify") or {}).get("question") or ""),
+                         data.get("clarify"))
+        self.assertIn("不是开合那一下", str(data.get("note") or ""), data.get("note"))
+        self.assertEqual(chat.n, 1, "换写法是程序按物件推的，不该多打一次模型")
+
+    async def test_typing_the_original_wording_back_also_replaces_it(self) -> None:
+        """客户不点按钮、照自己那句**再打一遍**，也必须换回原话，而不是被再换一次。
+
+        上一版只接住了点选那一路：打字这一路 `understand` 重跑，`open_state_swap` 又把
+        「门被打开」换成了「门开着」，等于他改不回自己的词（台上实测 T2 仍是 ['门开着']）。
+        """
+        sid = "oswap-api-3"
+        self.script_chat(_intent_json(focus_events=["门被打开"], mute_events=[], time_range=None),
+                         _intent_json(focus_events=["门被打开"], mute_events=[], time_range=None))
+        first = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "门被打开就通知我", "session_id": sid}))
+        self.assertEqual((first.get("config") or {}).get("focus_events"), ["门开着"], first)
+        back = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "门被打开", "session_id": sid}))
+        cfg = back.get("config") or {}
+        self.assertEqual(core.rule_labels(cfg.get("focus_events") or []), ["门被打开"],
+                         f"再说一遍自己的那句没换回来：{cfg}")
+        self.assertEqual(cfg.get("approximate") or [], [],
+                         "这是他自己话里的词，不该还标成我方起的写法")
+
 
 class OperationAskApiTest(_AlarmBase):
     """要我方做操作的句子（圈一块 / 把图发我）：当场答、一个模型都不打、什么都不存。

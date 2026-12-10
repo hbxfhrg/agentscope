@@ -385,6 +385,38 @@ def is_open_state_label(label: str) -> bool:
     return bool(obj and state)
 
 
+def open_state_swap(ext: dict | None, obj: str, state: str) -> tuple[dict, str]:
+    """把**同一个物件**的动作写法换成它的状态写法 → ``(换过的抽取结果, 被换掉的原话)``。
+
+    12-10 他对着 ① 那一格问的：「都已经知道门被打开可能会出问题，也给了门开着，
+    为啥不是门开着做推荐？」—— 推荐位取的是**已经写进规则那一条**，所以那条只要还是
+    「门被打开」，客户默认点下去存的就是我方自己在 ⚠️ 里说"单帧判不了开合那一下"的写法，
+    而识别正文也写明「不许把两帧之间的变化当这一帧的事实报」（报出来的是状态）。
+    默认位因此让给状态写法，原话那条并进出路那排（点它=换回原话，``offered`` 那条通道现成的）。
+
+    三条护栏：只换**同一物件**（门 ↔ 卷帘门 互不碰）；抽出来已经是状态写法就不换、
+    也不给出路按钮（空按钮那条老规矩）；换完与同组已有那条重了就去重，不摆两条。
+    """
+    e = dict(ext or {})
+    if not (obj and state):
+        return e, ""
+    swapped = ""
+    for key in ("focus_events", "mute_events"):
+        rows: list = []
+        for item in e.get(key) or []:
+            label = str((item or {}).get("label") if isinstance(item, dict) else item or "").strip()
+            o, s = open_state_wording(label)
+            if label and o == obj and s and norm_label(s) != norm_label(label):
+                swapped = swapped or label
+                item = dict(item, label=state) if isinstance(item, dict) else state
+                if any(norm_label(str((x or {}).get("label") if isinstance(x, dict) else x or ""))
+                       == norm_label(state) for x in rows):
+                    continue          # 同组已经有那条状态写法，换完不该出现两条
+            rows.append(item)
+        e[key] = rows
+    return e, swapped
+
+
 def misread_keys(labels, text: str = "") -> list[str]:
     """这批写法（+客户那句原话）落在哪几族「易漏/易错」上 → 那几格的名字；没沾 → 空表。
 

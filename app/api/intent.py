@@ -381,7 +381,12 @@ def _conditional_options(result: dict, draft: dict | None, lang: str) -> dict | 
     u = result.get("understand") or {}
     labels = core.rule_labels((draft or {}).get("focus_events") or []) + \
         core.rule_labels((draft or {}).get("mute_events") or [])
-    if not core.inferred_events(u.get("signals") or {}, labels):
+    # 两种"这条不是客户原话"：模型自己标了推断类，或**我方按可开合那一族把写法换成了状态那条**
+    # （换过去时 approximate 记了账，见 steps.understand 里 core.open_state_swap 那一段）。
+    # 只认前一种的话，换过那一屏的原话按钮会没有出处 —— 客户想点回自己说的那条就没地方点。
+    ours = {core.norm_label(str(x)) for x in ((draft or {}).get("approximate") or [])}
+    if not core.inferred_events(u.get("signals") or {}, labels) \
+            and not (ours & {core.norm_label(x) for x in labels}):
         return None
     return core.alternatives_block({"nearest": u.get("nearest") or [],
                                    "gap": u.get("gap") or ""}, "cn")

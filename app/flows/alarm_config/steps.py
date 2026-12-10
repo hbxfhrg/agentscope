@@ -286,19 +286,34 @@ async def understand(ctx: dict) -> StepResult:
         # 按 §5.4.4.5 归一类出去，宏视才分得清「这句需求不支持」和「这次调用挂了」。
         return StepResult.fail(ec.classify_exc(e).as_text(),
                                valuetype="json", data=billed(usage))
-    # 可开合物件那一族（12-10 他这两句定的：「降级替写法，也说有精度识别说明」）。
-    # 客户说的是「门被打开」——那是**要两帧才知道的变化**，而这一帧能判的是状态「门开着」。
-    # DEV S-085/086/087 三行期望判定都是**能**，所以不拒；改给一条同一件事的状态写法当可点替代。
-    # 并进 ``nearest`` 走的是现成那条通道（note 那句「还能改成…」、① 那格的候选、
-    # 点下去=换说法而不是加一条），不另接一套；模型自己给了 ``nearest`` 时不覆盖它。
+    # 可开合物件那一族（12-10 他这三句定的：「降级替写法，也说有精度识别说明」→
+    # 「为啥不是门开着做推荐？」）。客户说的是「门被打开」——那是**要两帧才知道的变化**，
+    # 这一帧能判的是状态「门开着」；DEV S-085/086/087 三行期望判定都是**能**，所以不拒。
+    # 12-10 定的落点：**默认位给判得了的那条**（换成状态写法入库，原话那条进出路那排可点回来），
+    # 而不是原话入库、判得了的那条排在第二个当"建议"。判据与三条护栏见 core.open_state_swap。
     _open_obj, _open_state = core.open_state_wording(text)
     if _open_state and not (ext.get("nearest") or []):
-        # 已经就是状态写法时不给（「卷帘门开启报警」抽出来就是「卷帘门开启」——
-        # 再摆一颗同样的按钮，客户点了等于没点，同 [[ui-text-says-only-what-a-click-does]]）。
-        _set = {core.norm_label(str((one or {}).get("label") if isinstance(one, dict) else one))
+        # 这句**就是在挑上一轮给过的那条写法**时不再换：上一轮我方把「门被打开」换成了
+        # 「门开着」，客户不认、又照自己那句打一遍「门被打开」——再换一次就等于他改不回
+        # 自己的词（台上实测：点那颗按钮走得通，打字这条路被这一行堵死过）。
+        _prev_offered = {core.norm_label(str(x)) for x in (base.get("offered") or [])}
+        _now = {core.norm_label(str((one or {}).get("label") if isinstance(one, dict) else one))
                 for one in (ext.get("focus_events") or []) + (ext.get("mute_events") or [])}
-        if core.norm_label(_open_state) not in _set:
-            ext = dict(ext, nearest=[_open_state])
+        if not (_now & _prev_offered):
+            ext, _swapped = core.open_state_swap(ext, _open_obj, _open_state)
+        if _swapped:
+            # 原话那条并进出路那排（① 那格与 note 那句都从这一格现算，不另造一份），
+            # 换过去那条按"我方起的写法"留痕（宏视规则列表要标出这不是客户原话）。
+            # ``offered`` 必须一起记：那一排点下去走的是"换说法"那条通道
+            # （:func:`common.alarm_core.drop_approximate_rules`），只记 ``nearest`` 的话
+            # 客户回头说「门被打开」会变成**两条并存** —— 台上实测就是这样。
+            ext = dict(ext, nearest=[_swapped], approximate=[_open_state],
+                       offered=[_swapped],
+                       # ``label_ok``：这一族**不再另问一句「按哪个说法设」**。
+                       # 那条追问是 12-10 为「我方凭空起了个词」定的，而这里换过去的那条
+                       # 不是猜的——是同物件的状态写法，且原话那颗按钮就在同一屏 ① 那一格里
+                       # （点了就换回来，台上实测）。多问一句只会把「几点到几点」往后推一轮。
+                       label_ok=True)
     if core.reset_requested(ext, text):
         # 外语句子（"let's start over"）中文尺子量不出来，由模型这一格认。
         # 这里只留一个记号，不自己拼那一屏：会话号换新的、旧挂起当场取消，这些事

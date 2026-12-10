@@ -489,12 +489,17 @@ ASK_CAPABILITY_OTHER_EN = ("That is not a rule to set on this camera, so nothing
                            "To set one, just say what to watch - for example \"alert me when "
                            "someone enters the shop\" - and we will set it up for you.")
 
-ASK_LABEL = ("您这句里的说法我们认不出是同一件事，这条先按「{label}」为您设置了。"
-             "您是想盯这一类吗？可以点下面选一个，也可以直接说一句您要盯什么；"
-             "确认后我们就按这一条来设置。")
-ASK_LABEL_EN = ("We could not match your wording to one we recognise, so this rule is set as "
-                "\"{label}\" for now. Is that the kind of event you want? Pick one below or say "
-                "it in your own words; once you confirm, we will set it up that way.")
+# 12-10 他这句：「有多项选的时候，你告诉客户存在歧义、让客户选，别动不动就说按人员出现设置」。
+# 原句两处不对：①「认不出是同一件事」是我拼的话，客户不知道"同一件事"指什么；
+# ②「先按X为您设置了」在这一屏（还没选）说得太硬 —— 草稿里确实已经填了那条（他这次定的是
+# 只改话术、不动草稿），所以话要说准：**列进这条规则了**，选完才按他选的设。
+# 另外两句同样写「为您设置了」（``guided_note``、``time_unrecognized``）不动：
+# 那两句是照宏视 UAT N-007 / N-006 的骨架重写的，改它们等于改客户自己定的话术。
+ASK_LABEL = ("这句我们听出几种可能，先按「{label}」列进这条规则了。"
+             "您选一个，或者直接说一句要盯什么；确认后我们按您定的那条设置。")
+ASK_LABEL_EN = ("Your wording matches a few possibilities, so this rule is drafted as "
+                "\"{label}\". Pick one below, or say what to watch in your own words; "
+                "once you confirm, we will set it the way you chose.")
 
 # ---------------------------------------------------------------------------
 # 二、段清单：一个结点有哪些框、各自填什么槽位

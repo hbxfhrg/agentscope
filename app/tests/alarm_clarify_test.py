@@ -1318,8 +1318,10 @@ class MisreadNoteBeforeOptionsTest(_Clean):
         """表外写法：问句逐字节不变（钉正文的基线读的就是这个「不变」）。"""
         q = ac.ask_question(LABEL, "cn", self._d(["门口出现人员"]), "有人在门口踩点")
         self.assertNotIn("提醒一句", q, q)
-        # 钉的是性质：这句问话结尾要给一个客户当下做得动的动作（不是"请再看一遍说明"）
-        self.assertIn("也可以直接说一句您要盯什么", q, q)
+        # 钉的是性质：这句问话结尾要给一个客户当下做得动的动作（不是"请再看一遍说明"）。
+        # 12-10 话术换过一次（「也可以直接说一句您要盯什么」→「或者直接说一句要盯什么」，
+        # 因为「认不出是同一件事…先按X设置了」读着像替客户定了），断言跟着换、不删。
+        self.assertIn("或者直接说一句要盯什么", q, q)
 
     def test_smoke_wording_gets_the_hongshi_sentence(self) -> None:
         q = ac.ask_question(LABEL, "cn", self._d(["烟雾出现"]), "仓库冒烟了提醒我")

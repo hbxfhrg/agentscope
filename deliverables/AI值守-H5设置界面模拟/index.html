@@ -561,7 +561,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R120";
+const BUILD = "2026-12-11 R121";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -2000,9 +2000,10 @@ function renderChat() {
          不再把五格一次铺满。没带（开关关着）就照今天这样一次画完 —— 两种模式共用一套格子渲染。 */
       const onlySlot = m.slot && SLOT_KEYS[m.slot] ? m.slot : "";
       const slotTotal = Number(m.slot_total || 0) || 0;
+      const slotNo = Number(m.slot_index || 0) + 1;   // 第几项由后端数，页面不自己猜
+      const isLastSlot = !onlySlot || (slotTotal ? slotNo >= slotTotal : true);
       const head = onlySlot
-        ? '<div class="cnote">第 ' + (Object.keys(SLOT_KEYS).indexOf(onlySlot) + 1)
-            + " / " + (slotTotal || Object.keys(SLOT_KEYS).length) + " 项 · "
+        ? '<div class="cnote">第 ' + slotNo + " / " + (slotTotal || "?") + " 项 · "
             + esc(SLOT_KEYS[onlySlot]) + "</div>"
         : "";
       const twoBlocks = !showSlots ? "" : (head + (onlySlot ? (
@@ -2020,7 +2021,7 @@ function renderChat() {
         + (cs ? slot("⑥", "数量阈值（几个算命中）：", numRow, "count") : "")
       ))
         + '<div class="optrow"><button class="btn sm" data-apply="' + i
-        + '">确认</button></div>');
+        + '">' + (onlySlot && !isLastSlot ? "下一项" : "确认") + "</button></div>");
       let html = '<div class="who">AI 值守' + (m.src ? " · " + esc(m.src) : "") + "</div><div class=\"bubble\">"
         + '<span class="st ' + esc(st) + '">' + esc(stName) + "</span>"
         /* 这一行只用接口那句（区域剥掉）：第二拍现在是**另一条消息**，那边按本地这份现算。
@@ -2099,7 +2100,7 @@ function renderChat() {
         const names = S.regions.map(r => r.name);
         const lit = m.regionPick === undefined ? usedBlocks(draft()) : m.regionPick;
         const beat = regionBeat(m);
-        if (beat === "ask") {
+        if (beat === "ask" && !m.slot) {
           html = html.replace(">待确认<", ">需补充<").replace('st pending_confirm"', 'st clarify"');
           html += '<div class="cfgline"><span class="tg m">这条规则要管画面上哪几块？您点几块就管几块，一块都不点就整张画面都算，可以吗？</span></div>'
             + '<div class="optrow">'
@@ -2254,6 +2255,20 @@ function renderChat() {
   wrap.querySelectorAll("[data-apply]").forEach(b => b.addEventListener("click", () => {
     const m = S.chat[+b.dataset.apply];
     if (!m || S.busy) return;
+    /* 游标模式（回包带了 `slot`）且不是最后一格 → 这颗是「下一项」：
+       把这一格里**选中的那条**当答案发回去，让后端接着问下一格。
+       发 apply 会直接跳到确认屏，剩下几格永远问不到（12-11 浏览器真点照出来的这一处）。 */
+    const total = Number(m.slot_total || 0) || 0;
+    const no = Number(m.slot_index || 0) + 1;
+    if (m.slot && total && no < total) {
+      const card = b.closest(".msg") || b.closest("div");
+      const on = card ? card.querySelector(".chip small.on, .chip.on") : null;
+      const label = on ? on.textContent.replace(/（推荐）|（您说的）/g, "").trim() : "";
+      if (!label) return;
+      pushMsg({role: "me", text: label});
+      sendLive(label);
+      return;
+    }
     pushMsg({role: "me", text: "就按这三条设"});
     sendLive("就按这三条设", null, "apply");
   }));
@@ -2630,7 +2645,7 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
       // 这一份是不是"刚抽完、还没让客户核对三格"那一份（渲染那边按它决定画三格还是画待确认）
       slotsFirst: !!d.slotsFirst,
       // 一屏一问：后端说这一问属于哪一格、这句一共几格（没带就是今天的一次画完）
-      slot: d.slot || "", slot_total: d.slot_total || 0,
+      slot: d.slot || "", slot_total: d.slot_total || 0, slot_index: d.slot_index || 0,
       task_id: d.task_id,
       lang: d.lang, display: d.display || null,
       // 返回码在顶层信封那一格（原来在 data.code）；成功码不标出来，界面只在非 SUCCESS 上多一行

@@ -49,6 +49,8 @@ class SlotFlowScreensTest(_SlotBase):
             "message": "周末有人出现，宠物不要提醒", "session_id": sid}))
         self.assertEqual(d.get("status"), "clarify", d)
         self.assertEqual(d.get("slot"), "events", f"第一问该是事件格：{d}")
+        # 第几项由后端数：页面自己按固定五格顺序数，只问两格时会显示「第 3 / 2 项」
+        self.assertEqual(d.get("slot_index"), 0, f"第一问的序号应是 0：{d}")
         self.assertEqual(d.get("slot_total"), 3,
                          "这句提过 事件/生效日/勿扰 三格（B 口径），时间没提不算")
 
@@ -63,6 +65,10 @@ class SlotFlowScreensTest(_SlotBase):
             if d.get("status") != "clarify":
                 break
             asked.append(d.get("slot"))
+            if d.get("slot") is not None:
+                # 每往下一格，序号要 +1（页面那颗按钮靠它决定写「下一项」还是「确认」）
+                self.assertEqual(d.get("slot_index"), len(asked) - 1,
+                                 f"第 {len(asked)} 屏的序号不对：{d.get('slot_index')}")
         self.assertEqual(["events", "days", "mute"], asked,
                          f"每屏没换格或顺序不对：{asked}")
         self.assertEqual(d.get("status"), "pending_confirm", d)

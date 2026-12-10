@@ -983,6 +983,12 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 "slot": core.slot_of_question(asked, draft, req.message),
                 "slot_total": len(core.slots_to_confirm(
                     draft, str(draft.get("said_text") or req.message))),
+                # 第几项由后端数（页面按固定五格顺序自己数会错：只问两格时会显示「第 3 / 2 项」）
+                "slot_index": (core.slots_to_confirm(
+                    draft, str(draft.get("said_text") or req.message))
+                    .index(core.slot_of_question(asked, draft, req.message))
+                    if core.slot_of_question(asked, draft, req.message) in core.slots_to_confirm(
+                        draft, str(draft.get("said_text") or req.message)) else 0),
                 "clarify": {"question": reason,
                             "options": asked,
                             "options_display": _options_display(asked, lang)},

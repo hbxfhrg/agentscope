@@ -1,0 +1,96 @@
+{"id": "alias01", "text": "白天所有事件都通知，晚上只通知有人靠近收银台", "lang": "", "fams": ["alias", "clock", "place"]}
+{"id": "alias02", "text": "有人夜里在塘边打手电钓鱼", "lang": "", "fams": ["alias", "clock", "place"]}
+{"id": "alias03", "text": "每天傍晚", "lang": "", "fams": ["alias"]}
+{"id": "alias04", "text": "工作日早上", "lang": "", "fams": ["days", "alias", "clock"]}
+{"id": "alias05", "text": "工作时间有人进机房通知我", "lang": "", "fams": ["alias", "place"]}
+{"id": "alias06", "text": "深夜有人在门外徘徊提醒我", "lang": "", "fams": ["alias", "change", "place"]}
+{"id": "alias07", "text": "半夜有人进仓库通知我", "lang": "", "fams": ["alias", "place"]}
+{"id": "alias08", "text": "打烊后有人进店提醒我", "lang": "", "fams": ["alias", "place"]}
+{"id": "alias09", "text": "快打烊的时候有人来通知我", "lang": "", "fams": ["hedged"]}
+{"id": "alias10", "text": "下班前有人到店里提醒我", "lang": "", "fams": ["hedged"], "synthetic": true}
+{"id": "neg01", "text": "白天不用管，其他时间都要报", "lang": "", "fams": ["neg_window", "clock"]}
+{"id": "neg02", "text": "白天不用管，有人进店就提醒我", "lang": "", "fams": ["neg_window", "clock", "place"]}
+{"id": "neg03", "text": "除了9点到18点，其他时候有人就提醒", "lang": "", "fams": ["neg_window", "clock"]}
+{"id": "neg04", "text": "9点到18点以外的时间有人提醒", "lang": "", "fams": ["neg_window", "clock"]}
+{"id": "neg05", "text": "打烊后到开门前不用管，其他时候有人提醒我", "lang": "", "fams": ["neg_window", "alias", "place"]}
+{"id": "clock01", "text": "晚上10点以后，门口有人进入就提醒我，宠物不要提醒", "lang": "", "fams": ["clock", "place", "mute"]}
+{"id": "clock02", "text": "每天下午三点到五点，仓库有人进入就通知我", "lang": "", "fams": ["clock", "place"]}
+{"id": "clock03", "text": "晚上10点以后有人进入提醒我", "lang": "", "fams": ["clock"]}
+{"id": "clock04", "text": "晚上10点到早上8点，有人进入店铺就提醒我，宠物不要提醒", "lang": "", "fams": ["clock", "place", "mute"]}
+{"id": "clock05", "text": "晚上10点后，门口有人且拿着包裹时提醒我", "lang": "", "fams": ["clock", "place"]}
+{"id": "clock06", "text": "凌晨有人靠近车辆提醒我", "lang": "", "fams": ["clock", "alias"], "synthetic": true}
+{"id": "days01", "text": "只在工作日早上有人通知我", "lang": "", "fams": ["days", "alias", "clock"]}
+{"id": "days02", "text": "只在周末有人通知我", "lang": "", "fams": ["days", "alias"]}
+{"id": "days03", "text": "周末有人就提醒", "lang": "", "fams": ["days", "alias"]}
+{"id": "days04", "text": "周末有人靠近店铺告诉我", "lang": "", "fams": ["days", "alias", "place"]}
+{"id": "days05", "text": "隔周一次", "lang": "", "fams": ["days"]}
+{"id": "count01", "text": "门口超过5个人提醒我", "lang": "", "fams": ["count", "place"], "synthetic": true}
+{"id": "count02", "text": "四个画面里第 3 个有人就通知我", "lang": "", "fams": ["count", "frame"]}
+{"id": "count03", "text": "第 3 个画面不用提醒", "lang": "", "fams": ["count", "frame", "mute"]}
+{"id": "count04", "text": "第 2 个画面有人就提醒", "lang": "", "fams": ["count", "frame"]}
+{"id": "vague01", "text": "店里人多的时候告诉我", "lang": "", "fams": ["vague_count", "place"]}
+{"id": "vague02", "text": "会议室人很多的时候提醒我", "lang": "", "fams": ["vague_count", "place"]}
+{"id": "vague03", "text": "会议室里人多的时候通知我", "lang": "", "fams": ["vague_count", "place"]}
+{"id": "vague04", "text": "门口人群聚集就通知我", "lang": "", "fams": ["vague_count", "place"]}
+{"id": "vague05", "text": "院子里的猫狗太多了通知我", "lang": "", "fams": ["vague_count", "place"]}
+{"id": "place01", "text": "过两天晚些时候，有人进店就提醒我", "lang": "", "fams": ["place"]}
+{"id": "place02", "text": "有人进店的时候提醒我", "lang": "", "fams": ["place"]}
+{"id": "place03", "text": "门口有人时提醒我", "lang": "", "fams": ["place"]}
+{"id": "place04", "text": "有人进店就提醒我", "lang": "", "fams": ["place"]}
+{"id": "place05", "text": "有人进入店内提醒我", "lang": "", "fams": ["place"], "synthetic": true}
+{"id": "place06", "text": "店门口有人逗留超过10分钟提醒我", "lang": "", "fams": ["place", "change"], "synthetic": true}
+{"id": "place07", "text": "车库有人进入时提醒我", "lang": "", "fams": ["place"]}
+{"id": "place08", "text": "家里有人进入就提醒我", "lang": "", "fams": ["place"]}
+{"id": "place09", "text": "有人靠近围栏提醒我", "lang": "", "fams": ["place"], "synthetic": true}
+{"id": "place10", "text": "货架那边有人就拿东西提醒我", "lang": "", "fams": ["place", "change"], "synthetic": true}
+{"id": "change01", "text": "如果有人鬼鬼祟祟地在店门口徘徊超过5分钟就提醒我", "lang": "", "fams": ["change", "place"]}
+{"id": "change02", "text": "店门口有宠物经过的时候不要提醒我", "lang": "", "fams": ["change", "place", "mute"]}
+{"id": "change03", "text": "办公室很热闹", "lang": "", "fams": ["change"]}
+{"id": "change04", "text": "有人把包裹拿走了", "lang": "", "fams": ["change"]}
+{"id": "change05", "text": "有人经过阺门口", "lang": "", "fams": ["change", "place"]}
+{"id": "change06", "text": "增氧机停了告诉我", "lang": "", "fams": ["change"]}
+{"id": "change07", "text": "购物袋被移动通知我", "lang": "", "fams": ["change"]}
+{"id": "change08", "text": "车被剐蹭了通知我", "lang": "", "fams": ["change"]}
+{"id": "change09", "text": "东西被人拿走提醒我", "lang": "", "fams": ["change"]}
+{"id": "change10", "text": "吊车动着就报", "lang": "", "fams": ["change"]}
+{"id": "change11", "text": "有人从围栏底下钻进来", "lang": "", "fams": ["change", "place"]}
+{"id": "dist01", "text": "全景里离柱子三米就报", "lang": "", "fams": ["distance"]}
+{"id": "dist02", "text": "离货架两米内有人就提醒", "lang": "", "fams": ["distance", "place"]}
+{"id": "dist03", "text": "有人离车3米内提醒", "lang": "", "fams": ["distance", "place"]}
+{"id": "ask01", "text": "帮我看看孩子有没有在写作业", "lang": "", "fams": ["ask_only"]}
+{"id": "ask02", "text": "这根柱子后面拍得到吗", "lang": "", "fams": ["ask_only"]}
+{"id": "ask03", "text": "帮我数一下田里有多少只羊", "lang": "", "fams": ["ask_only"]}
+{"id": "ask04", "text": "货架下面有人能看到吗", "lang": "", "fams": ["ask_only"]}
+{"id": "ask05", "text": "数一下有多少辆车", "lang": "", "fams": ["ask_only"]}
+{"id": "ask06", "text": "全景里能看到有人摔倒吗", "lang": "", "fams": ["ask_only"]}
+{"id": "ask07", "text": "帮我预测明天有没有人来店里", "lang": "", "fams": ["ask_only", "place"]}
+{"id": "ask08", "text": "帮我判断这个人是不是小偷", "lang": "", "fams": ["ask_only", "change"]}
+{"id": "foreign01", "text": "Someone at the door, alert me", "lang": "en", "fams": ["foreign"]}
+{"id": "foreign02", "text": "Alert me if someone comes after closing time", "lang": "en", "fams": ["foreign", "alias"]}
+{"id": "foreign03", "text": "Notify me if someone arrives at the store entrance in the morning", "lang": "en", "fams": ["foreign", "clock", "place"]}
+{"id": "foreign04", "text": "Alguém pulou o muro e entrou no quintal.", "lang": "pt", "fams": ["foreign", "change"]}
+{"id": "foreign05", "text": "Alguém chegou em casa.", "lang": "pt", "fams": ["foreign"]}
+{"id": "foreign06", "text": "Человек с посылкой и зонтом.", "lang": "ru", "fams": ["foreign"]}
+{"id": "foreign07", "text": "Ada orang datang ke rumah.", "lang": "id", "fams": ["foreign"]}
+{"id": "foreign08", "text": "打烊後有人進店提醒我", "lang": "cht", "fams": ["foreign", "alias", "place"]}
+{"id": "foreign09", "text": "yǒu rén jīng guò", "lang": "", "fams": ["pinyin"]}
+{"id": "plain01", "text": "把画面左上角那个角落圈起来，有人出现就提醒我", "lang": "", "fams": ["plain", "place"]}
+{"id": "plain02", "text": "光线反射的时候不要提醒我", "lang": "", "fams": ["plain", "mute"]}
+{"id": "plain03", "text": "镜头起雾的时候不要提醒我", "lang": "", "fams": ["plain", "mute"]}
+{"id": "plain04", "text": "帮我看着点，有情况提醒我", "lang": "", "fams": ["plain"]}
+{"id": "plain05", "text": "看到有人攀爬围栏通知我", "lang": "", "fams": ["plain", "place"]}
+{"id": "plain06", "text": "有人出现就提醒我", "lang": "", "fams": ["plain"], "synthetic": true}
+{"id": "plain07", "text": "有包裹出现提醒我，别管猫和狗", "lang": "", "fams": ["plain", "mute"], "synthetic": true}
+{"id": "plain08", "text": "周六周日全天，有人进店提醒我，别管猫狗和车辆", "lang": "", "fams": ["plain", "days", "mute"], "synthetic": true}
+{"id": "draft01", "text": "有车辆也提醒", "lang": "", "fams": ["draft", "mute"], "draft": {"focus_events": [{"label": "人员进入", "regions": ["店门口"]}], "regions": [{"name": "店门口", "bbox": [0.05, 0.2, 0.45, 0.8]}]}}
+{"id": "draft02", "text": "换到晚上10点以后", "lang": "", "fams": ["draft", "clock"], "draft": {"focus_events": [{"label": "人员进入", "regions": ["店门口"]}], "time_ranges": [{"start": "09:00", "end": "18:00"}], "regions": [{"name": "店门口", "bbox": [0.05, 0.2, 0.45, 0.8]}]}}
+{"id": "draft03", "text": "别把宠物算进来", "lang": "", "fams": ["draft", "mute"], "draft": {"focus_events": [{"label": "人员进入", "regions": []}], "time_ranges": [{"start": "22:00", "end": "08:00"}]}}
+{"id": "draft04", "text": "只在周末", "lang": "", "fams": ["draft", "days"], "draft": {"focus_events": [{"label": "人员出现", "regions": []}], "time_ranges": [{"start": "22:00", "end": "08:00"}]}}
+{"id": "para01", "text": "有人进店也说一声", "lang": "", "fams": ["paraphrase"], "draft": {"focus_events": ["人员进入"], "time_ranges": [{"start": "22:00", "end": "08:00"}]}}
+{"id": "para02", "text": "有客户进来提醒我", "lang": "", "fams": ["paraphrase"], "draft": {"focus_events": ["人员进入"], "time_ranges": [{"start": "22:00", "end": "08:00"}]}}
+{"id": "para03", "text": "门口有人也算上", "lang": "", "fams": ["paraphrase"], "draft": {"focus_events": [{"label": "人员出现", "regions": ["店门口"]}], "regions": [{"name": "店门口", "bbox": [0.05, 0.2, 0.45, 0.8]}]}}
+{"id": "para04", "text": "有车开进来提醒我", "lang": "", "fams": ["paraphrase"], "draft": {"focus_events": ["车辆出现"], "time_ranges": [{"start": "22:00", "end": "08:00"}]}}
+{"id": "para05", "text": "有狗跑进来也提醒", "lang": "", "fams": ["paraphrase"], "draft": {"focus_events": ["宠物出现"], "time_ranges": [{"start": "22:00", "end": "08:00"}]}}
+{"id": "para06", "text": "包裹被人拿走也提醒我", "lang": "", "fams": ["paraphrase"], "draft": {"focus_events": ["人员进入"], "time_ranges": [{"start": "22:00", "end": "08:00"}]}}
+{"id": "para07", "text": "人多的时候也报一下", "lang": "", "fams": ["paraphrase"], "draft": {"focus_events": ["人员出现"], "time_ranges": [{"start": "22:00", "end": "08:00"}]}}
+{"id": "para08", "text": "有人靠近车辆提醒我", "lang": "", "fams": ["paraphrase"], "draft": {"focus_events": ["车辆出现"], "time_ranges": [{"start": "22:00", "end": "08:00"}]}}

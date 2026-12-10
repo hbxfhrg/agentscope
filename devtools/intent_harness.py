@@ -357,13 +357,22 @@ def main() -> int:
     meta["wall_secs"] = round(time.time() - t0, 1)
     summary = summarize(cases, runs, args.repeat, args)
     report(summary, runs, args)
-    if args.compare:
-        compare(summary, args.compare)
 
+    # **先落盘再对拍**：上一版顺序反了，基线路径写错抛 FileNotFoundError，
+    # 288 次调用的逐句数据跟着一起没了 —— 重跑一次的钱本来可以省掉。
     out = args.out or os.path.join(
         ROOT, "logs", "intent_harness_%s.json" % time.strftime("%m%d_%H%M"))
     json.dump({"meta": meta, "summary": summary, "runs": runs},
               io.open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    print("[harness] 本轮逐句数据已写入 %s" % out, flush=True)
+
+    if args.compare:
+        if not os.path.exists(args.compare):
+            # 基线找不到只说一声，别把已经跑完的这轮判成失败
+            print("[harness] 没对拍：基线文件不存在 -> %s（本轮数据已在上面那个文件里）"
+                  % args.compare, flush=True)
+        else:
+            compare(summary, args.compare)
     print("\n[harness] 基线写到 %s" % out, flush=True)
     return 0
 

@@ -73,6 +73,46 @@ class SlotFlowScreensTest(_SlotBase):
                          f"每屏没换格或顺序不对：{asked}")
         self.assertEqual(d.get("status"), "pending_confirm", d)
 
+    @unittest.expectedFailure
+    async def test_the_spoken_days_and_mute_survive_to_the_end(self) -> None:
+        """客户说的「周末」「宠物不要提醒」必须一路带到末屏，不能被答案顶掉后丢掉。
+
+        **当前已知缺陷（标 expectedFailure 记账，不是通过）**：`said_text` 修好后
+        这条仍然红 —— 末屏 `days=None`。丢的不是原话，是**会话草稿里的 days**：
+        每一轮 `understand` 从 `ctx["draft"]` 起，而续跑那一轮的 seed 没把上一轮
+        展开出来的 `days=["周六","周日"]` 带回来（`周末` 只在第一句里，答案轮没有它，
+        展开这一动作就再没发生）。下一刀修草稿的跨轮携带，修好把这个装饰器摘掉。
+
+        12-11 真点实测：`understand` 每轮把 `said_text` 写成当轮 text，
+        答题那轮 text 是「人员进入」这种答案 → 下一轮数不出他提过 生效日/勿扰 →
+        末屏 `days=[]`、`mute=[]`，客户说的话整条丢了。
+        """
+        self._flow_on(True)
+        self.script_chat(
+            _intent_json(focus_events=["有人出现"], mute_events=["宠物出现"], time_range=None),
+            _intent_json(focus_events=["有人出现"], mute_events=["宠物出现"], time_range=None),
+            _intent_json(focus_events=["有人出现"], mute_events=["宠物出现"], time_range=None),
+            _intent_json(focus_events=["有人出现"], mute_events=["宠物出现"], time_range=None),
+        )
+        sid = "slotflow-keep"
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "周末有人出现，宠物不要提醒", "session_id": sid}))
+        self.assertEqual(d.get("slot_total"), 3,
+                         f"这句提过 事件/生效日/勿扰 三格，进度数错了：{d.get('slot_total')}")
+        for _ in range(4):
+            opts = ((d.get("clarify") or {}).get("options") or [])
+            pick = next((o for o in opts if o != core.NO_QUESTION), None)
+            if d.get("status") != "clarify" or not pick:
+                break
+            d = self.data(await self.client.post("/api/ai/intent", json={
+                "message": pick, "session_id": sid}))
+        self.assertEqual(d.get("status"), "pending_confirm", d)
+        cfg = d.get("config") or {}
+        self.assertEqual(cfg.get("days"), ["周六", "周日"],
+                         f"客户说的「周末」丢了：{cfg.get('days')}")
+        self.assertIn("宠物出现", core.rule_labels(cfg.get("mute_events") or []),
+                      f"客户说的「宠物不要提醒」丢了：{cfg.get('mute_events')}")
+
     async def test_switch_off_keeps_today_shape(self) -> None:
         """关着开关（默认）：第一问仍是时段那一问，且不额外占屏。"""
         self._flow_on(False)

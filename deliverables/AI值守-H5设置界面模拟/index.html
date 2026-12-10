@@ -561,7 +561,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R112";
+const BUILD = "2026-12-10 R113";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1858,11 +1858,19 @@ function renderChat() {
         chip('data-slot="' + i + ':ev:' + j + '"', e + (j === 0 ? "（推荐）" : ""),
              pk.ev === e, "这条按这个说法设")).join("")
         + chip('data-other="' + i + ':events"', "其他", false, "在这一格里直接说要盯什么");
-      const winTxt = pk.win ? (winsText([pk.win]) || "") : "";
-      const timeRow = (pk.win
-        ? chip('data-slot="' + i + ':win:0"', winTxt + "（推荐）", pk.time === "win", "按这句解析出来的时间段")
-          + chip('data-slot="' + i + ':all:0"', "全天", pk.time === "all", "一天到晚都算")
-        : chip('data-slot="' + i + ':all:0"', "全天（推荐）", pk.time === "all", "一天到晚都算"))
+      /* ② 监控时间改成**可逐段开关**（12-10 他点头：「②改多选一起做 收进这一笔」）。
+         后端 `time_ranges` 本来就支持最多 3 段（12-07 定的），这一格却一直只让选一段或全天 ——
+         客户想「再加上周末22点到24点」在界面上根本没有落点，只能靠打字；而打字那条当时还是坏的。
+         现在：这句解析出几段就摆几段（逐段可取消），「全天」清空所有段，「其他」加一段。 */
+      if (pk.wins === undefined) {
+        pk.wins = (cd.time_ranges || []).map(w => ({start: w.start, end: w.end}));
+      }
+      m.pk = pk;
+      const timeRow = pk.wins.map((w, j) =>
+          chip('data-slot="' + i + ':win:' + j + '"', trText(w), true, "这一段还要，点一下去掉"))
+            .join("")
+        + chip('data-slot="' + i + ':all:0"', pk.wins.length ? "全天" : "全天（推荐）",
+               pk.wins.length === 0, "不限时段，白天夜里都算")
         + chip('data-other="' + i + ':time"', "其他", false, "在这一格里直接说几点到几点");
       /* ③ 的初值读的是**这份配置里真挂上规则的块**（见上面 pick.areas 那行），不是画面上亮着的
          那几块：亮着的块是"客户圈过的范围"，跟这条规则按哪几块算不是一件事，混用会让屏上出现
@@ -2071,9 +2079,13 @@ function renderChat() {
       S.ev[want] = "focus";
       if (S.events.indexOf(want) < 0) S.events.push(want);
     } else if (kind === "all") {
-      pk.time = "all"; S.allDay = true; S.wins = [];
+      pk.wins = []; S.allDay = true; S.wins = [];
     } else if (kind === "win") {
-      pk.time = "win"; S.allDay = false; S.wins = pk.win ? [pk.win] : [];
+      /* 逐段开关：去掉一段不删别的段，也不写「全天」—— 客户说的是「再加一段」，
+         不是「换成这一段」（12-09 那条跨句追加同一意思）。 */
+      pk.wins.splice(idx, 1);
+      S.wins = pk.wins.slice();
+      S.allDay = S.wins.length === 0;
     } else if (kind === "mute") {
       if (idx === 0) {
         S.events.forEach(e => { if (S.ev[e] === "mute") S.ev[e] = "off"; });
@@ -2602,7 +2614,16 @@ $("btnClearChat").addEventListener("click", async () => {
   // 由服务端取消挂起、换一个新会话号，屏上留的是**接口回的那一句**（这页的原则是
   // 屏上每个字都来自接口，不在前端另写一句）。已保存的规则一份不动：那颗按钮结束的是
   // 这一次对话，不是设备上的生效配置。
-  S.chat = []; S.nlCfg = null; S.tabBase = null; renderChat();
+  S.chat = []; S.nlCfg = null; S.tabBase = null;
+  /* 「重新开始」要把**选区也清掉**（12-10 他这句）：原来只清了对话与会话，画面上那些块还亮着、
+     卡 1 那句模板还写着上一轮的事件与时段 —— 看着就没重开。
+     清的是**选中态**：一块都不亮、事件全回未选、时段/生效日/阈值/绑定清空，模板回到空槽。
+     客户自己画的框**不删**：那是画面内容，他很可能就是圈好了想重说需求；删框有单独入口。 */
+  S.regions.forEach(r => { r.on = false; });
+  S.ev = {}; S.events.forEach(e => { S.ev[e] = "off"; });
+  S.evScope = {}; S.evCount = {};
+  S.wins = []; S.allDay = false; S.days = [];
+  renderChat();
   lsDel(LS_SESSION);          // 本地这一格先清掉：新号由服务端那趟 reset 带回来
   await sendLive("重新开始", null, "reset");
 });

@@ -1128,6 +1128,16 @@ UI_TEXTS = {
               "for the other {extra}, just say it again, e.g. \"alert me when someone appears "
               "between 20:00 and 22:00\".)",
     },
+    # 这句说了钟点、但一段都没吃进去（12-10 他问「增加这的这种处理不了？」那一次）。
+    # 旧行为是无声消失：屏上还是原来那段，客户只会以为我方听不懂「增加」。
+    # 与 time_overflow 同一类：说了、没吃进去，就必须说出来，并给一句做得动的写法。
+    "time_dropped": {
+        "zh": "（这句里的 {what} 我方没能当成时间段，还是按原来那段算；"
+              "要加这一段就写成两位小时的钟点，比如「再加上 22:00 到 24:00 提醒我」。）",
+        "en": " ({what} in this sentence was not taken as a time range, so the previous window "
+              "still applies; to add it, write two-digit hours, e.g. \"also alert me from "
+              "22:00 to 24:00\".)",
+    },
     # 法定节假日与调休：不是星期几，我方不认，也不替客户决定哪天算工作日。
     "holiday_note": {
         # 原来那句写的是「请给一份日历，我方接这一格」——那是对宏视开发说的话，最终用户既没有
@@ -2332,6 +2342,8 @@ PLATE_LINE_EN = ("\nThis rule needs license plates: for every plate you can actu
 #: 转写留痕按「没有就不给」出），只有提示词那一头不给。
 _PANEL_INTERNAL_KEYS = ("time_said", "conflict_dropped",
                         "time_overflow", "image_size", "frame_layout",
+                        # 这句说了但没吃进去的钟点（确认屏要说破，不进对客 config、不存库）
+                        "time_dropped",
                         "panel_derived", "panel_bound", "panel_layout",
                         # 上一轮给过的出路 + 刚被换掉的那几条：只用来判"这是换说法不是加一条"
                         "offered", "replaced",
@@ -2401,17 +2413,28 @@ def norm_tr(tr) -> dict | None:
 
     分钟必须写满两位：``9:5`` 补成 ``09:05`` 是替用户猜了一个他没说的意思（5 分还是 50 分），
     这种连同 ``25:00``、``08:00x`` 一起判不合规。
+
+    ``24:00`` 只准当**终点**（12-10 他点的「增加周末22点到24点」）：客户说「22点到24点」
+    指的就是当天收尾，模型也照原话给了 ``end="24:00"``，而旧闸门只收 0~23 —— 整段被判非法、
+    ``wins`` 成空，合并那一步把它当「这句没提时间」，旧的段照留、新段无声消失。下游比的是
+    字符串，抓图时间最大 ``23:59``，所以 ``22:00~24:00`` 收下无损，也不会被 ``start > end``
+    误标成跨天。起点仍不许 ``24:00``（那是没有的一段）。
     """
     if not isinstance(tr, dict):
         return None
 
-    def one(v):
+    def one(v, as_end=False):
         m = re.fullmatch(r"(\d{1,2}):(\d{2})", str(v or ""))
-        if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        if not m or int(m.group(2)) > 59:
             return None
-        return f"{int(m.group(1)):02d}:{m.group(2)}"
+        hour = int(m.group(1))
+        if hour == 24:
+            return "24:00" if as_end else None
+        if hour > 23:
+            return None
+        return f"{hour:02d}:{m.group(2)}"
 
-    s, e = one(tr.get("start")), one(tr.get("end"))
+    s, e = one(tr.get("start")), one(tr.get("end"), as_end=True)
     return {"start": s, "end": e} if s and e else None
 
 
@@ -3491,6 +3514,16 @@ def merge_draft(draft: dict, ext: dict, text: str = "") -> dict:
     if not wins:
         one = norm_window(ext.get("time_range"))
         wins = [one] if one else []
+    # 说了、但一段都没吃进去的：记下来由确认屏说出来。旧行为是整段**无声消失** ——
+    # 12-10 台上那句「时间按增加周末22点到24点」就是这样：钟点被闸门判非法 → ``wins`` 空 →
+    # 合并走「这句没提时间」那一支 → 旧段照留，客户只看到「增加」没生效。
+    # 整窗（``00:00~23:59``）不算丢：那是「没限定」的另一种写法（:func:`norm_window` 的口径）。
+    dropped = ["{}-{}".format(t.get("start"), t.get("end"))
+               for t in (ext.get("time_ranges") or [])
+               if isinstance(t, dict) and not norm_window(t)
+               and (str(t.get("start")), str(t.get("end"))) not in FULL_DAY_TRS]
+    if dropped:
+        draft["time_dropped"] = dropped
     # 「周五8到20点**也需监控**」这种跨句追加：这句给的那段是**加在后面的**，不是把上一句那段替掉。
     # 12-09 实测的缺陷就在这儿 —— 追加那句把「周六周日 07:00~20:00」整段顶没，客户看到的是一条
     # 只剩周五的规则。追加还是替换由模型判（第 9 条新加的 ``time_append``，「也/还要/另外/再加」

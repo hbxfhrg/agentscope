@@ -297,5 +297,52 @@ class AllSevenDaysTest(unittest.TestCase):
                         core.in_window(stamp, tr, [], "Asia/Shanghai"))
 
 
+class AddWindowTest(unittest.TestCase):
+    """「再加上周末22点到24点」这一句（12-10 他问「增加这的这种处理不了？是不是②单选」）。
+
+    两处都不是：模型给对了，是**钟点闸门把 24:00 判非法**、整段无声消失，
+    合并于是当"这句没提时间"，旧段照留。所以钉两件事：终点收 24:00；吃不进去的要出声。
+    """
+
+    _BASE = {"focus_events": ["人员出现"], "mute_events": [],
+             "time_ranges": [{"start": "21:00", "end": "09:00"}], "days": []}
+
+    def test_24_is_accepted_as_an_end_only(self) -> None:
+        self.assertEqual({"start": "22:00", "end": "24:00"},
+                         core.norm_tr({"start": "22:00", "end": "24:00"}))
+        self.assertIsNone(core.norm_tr({"start": "24:00", "end": "06:00"}),
+                          "起点不许是 24:00：那是一段没有起点的窗")
+
+    def test_an_added_window_is_appended_not_swallowed(self) -> None:
+        ext = {"focus_events": ["人员出现"], "mute_events": [],
+               "time_ranges": [{"start": "22:00", "end": "24:00"}], "time_append": True}
+        got = core.merge_draft(dict(self._BASE), ext)["time_ranges"]
+        self.assertEqual([{"start": "21:00", "end": "09:00"},
+                          {"start": "22:00", "end": "24:00"}], got, got)
+
+    def test_a_rejected_window_is_recorded_instead_of_vanishing(self) -> None:
+        ext = {"focus_events": ["人员出现"], "mute_events": [],
+               "time_ranges": [{"start": "9:5", "end": "25:00"}], "time_append": True}
+        merged = core.merge_draft(dict(self._BASE), ext)
+        self.assertEqual([{"start": "21:00", "end": "09:00"}], merged["time_ranges"])
+        self.assertEqual(["9:5-25:00"], merged.get("time_dropped"), merged)
+
+    def test_a_full_day_is_not_reported_as_dropped(self) -> None:
+        """整窗是「没限定」的另一种写法（norm_window 的口径），不是我方没听懂。"""
+        ext = {"focus_events": ["人员出现"], "mute_events": [],
+               "time_ranges": [{"start": "00:00", "end": "23:59"}]}
+        self.assertIsNone(core.merge_draft(dict(self._BASE), ext).get("time_dropped"))
+
+    def test_the_dropped_window_is_said_out_loud(self) -> None:
+        from api.intent import _note
+        draft = dict(core.draft_default(), focus_events=["人员出现"],
+                     time_ranges=[{"start": "21:00", "end": "09:00"}],
+                     time_dropped=["9:5-25:00"])
+        got = _note({}, "cn", None, draft, "时间按增加9:5到25:00")
+        self.assertIn("没能当成时间段", str(got.get("note")), got)
+        self.assertIn("22:00 到 24:00", str(got.get("note")), got)
+        self.assertIn("time", got.get("note_slots") or {}, got)
+
+
 if __name__ == "__main__":
     unittest.main()

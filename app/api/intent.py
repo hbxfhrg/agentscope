@@ -267,6 +267,13 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         push("time", core.ui_text("time_overflow", "cn",
                                   max=core.TIME_RANGE_MAX, extra=extra),
              core.ui_text("time_overflow", lang, max=core.TIME_RANGE_MAX, extra=extra))
+    # 这句说了钟点却一段都没吃进去：与「说了四段只留三段」同一类，必须说出来并给一句做得动的写法。
+    # 不说就是屏上照旧念着上一段、客户以为「增加」没听懂（12-10 台上那句）。
+    dropped_wins = [str(x or "") for x in ((draft or {}).get("time_dropped") or []) if x]
+    if dropped_wins:
+        vals = {"what": "、".join(dropped_wins)}
+        push("time", core.ui_text("time_dropped", "cn", **vals),
+             core.ui_text("time_dropped", lang, **vals))
     # 那一格是我方按布局算的，不是客户圈的：不说清，他会以为屏上那个框是他画的
     bound = int((draft or {}).get("panel_bound") or 0)
     layout = list((draft or {}).get("panel_layout") or [])

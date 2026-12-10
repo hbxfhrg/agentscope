@@ -551,6 +551,17 @@ ASK_LABEL_EN = ("Your wording matches a few possibilities, so this rule is draft
                 "\"{label}\". Pick one below, or say what to watch in your own words; "
                 "once you confirm, we will set it the way you chose.")
 
+#: 生效日那一问（12-10 五格逐条确认第 3 步）。候选只有 每天/工作日/周末 三种，
+#: 值域是 alarm_core.DAY_ALIASES；节假日、每月某天那种**不在这排里**，也不认——
+#: 那些不是星期几，认了就等于我方替客户决定哪天算工作日（日历因地区而异）。
+ASK_DAYS = ("这条规则一周里哪几天算？不选就是每天都算。可以点下面一个，"
+            "也可以直接说一句，比如「只有周末」；要按节假日或每月某天那种，我们这边认不了，"
+            "换成星期几的说法就行，可以吗？")
+ASK_DAYS_EN = ("Which days of the week should this rule cover? Leave it unset and it applies "
+               "every day. Pick one below, or say it in one sentence, e.g. \"weekends only\". "
+               "Public holidays and dates like \"the 15th of each month\" aren't supported - "
+               "use weekday names instead. Is that okay?")
+
 # ---------------------------------------------------------------------------
 # 二、段清单：一个结点有哪些框、各自填什么槽位
 # ---------------------------------------------------------------------------
@@ -633,6 +644,14 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
             _part("ask_region_blocks.en", "追问：圈过块但对不上是哪一块（英文）", _TEMPLATE, "system",
                   ASK_REGION_BLOCKS_EN, max_chars=500, placeholders=("places",),
                   hint="同一句问话的英文版。{places} 仍是块名原词 —— 候选值同时是回传值。"),
+            _part("ask_days", "追问：一周里哪几天算", _TEMPLATE, "system",
+                  ASK_DAYS, max_chars=500,
+                  hint="生效日那一问（12-10 五格逐条确认第 3 步）。候选是 每天/工作日/周末，"
+                       "值域只有星期几 —— 节假日、每月某天那种不认也不猜（认了就等于我方替客户"
+                       "决定哪天算工作日，而日历因地区而异），客户要说那种就落回自由文本。"),
+            _part("ask_days.en", "追问：一周里哪几天算（英文）", _TEMPLATE, "system",
+                  ASK_DAYS_EN, max_chars=500,
+                  hint="同一句问话的英文版。"),
             _part("ask_region_whole", "追问：这台设备没圈过范围", _TEMPLATE, "system",
                   ASK_REGION_WHOLE, max_chars=500,
                   hint="客户说的位置落不成范围、而**这台设备一块都没圈**时问的那一句：不替他"

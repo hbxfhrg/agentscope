@@ -2226,3 +2226,35 @@ class SlotFlowCriteriaTest(unittest.TestCase):
         """`rule_regions` 回的是字典（恒真）—— 直接 `bool()` 会把每句的区域格都点亮。"""
         self.assertFalse(ac.slot_filled({"focus_events": ["人员出现"]}, "area"))
         self.assertTrue(ac.slot_filled({"focus_events": ["人员出现"], "region": "门口"}, "area"))
+
+
+class AskDaysSlotTest(unittest.TestCase):
+    """生效日那一问（五格逐条确认第 3 步）：候选只有星期几那三档，表外说法不猜。"""
+
+    def setUp(self):
+        self.draft = {"focus_events": ["人员出现"], "days": []}
+
+    def test_the_options_are_the_three_day_groups(self) -> None:
+        self.assertEqual([ac.DAY_ALL, "工作日", "周末"],
+                         ac.ask_options(ac.ASK_DAYS, self.draft, ""))
+
+    def test_clicking_a_group_expands_to_concrete_days(self) -> None:
+        got = ac.apply_choice(ac.ASK_DAYS, "工作日", self.draft)
+        self.assertEqual(["周一", "周二", "周三", "周四", "周五"], (got or {}).get("days"), got)
+        self.assertEqual(["周六", "周日"],
+                         (ac.apply_choice(ac.ASK_DAYS, "周末", self.draft) or {}).get("days"))
+
+    def test_every_day_clears_the_slot(self) -> None:
+        """「每天」= 空表：契约里空表就是不设限，不能存成七天全勾（12-08 定过归一）。"""
+        self.assertEqual([], (ac.apply_choice(ac.ASK_DAYS, ac.DAY_ALL, self.draft) or {}).get("days"))
+
+    def test_a_non_weekday_phrase_falls_back_to_free_text(self) -> None:
+        """「每逢十五」不是星期几：回 None 交回自由文本，不替客户决定哪天算工作日。"""
+        self.assertIsNone(ac.apply_choice(ac.ASK_DAYS, "每逢十五", self.draft))
+
+    def test_the_question_is_registered_in_both_languages(self) -> None:
+        zh = ac.ask_question(ac.ASK_DAYS, "", self.draft)
+        en = ac.ask_question(ac.ASK_DAYS, "en", self.draft)
+        self.assertIn("哪几天算", zh)
+        self.assertIn("Which days", en)
+        self.assertNotEqual(zh, en, "两版撞成同一句 = 英文那格没注册上")

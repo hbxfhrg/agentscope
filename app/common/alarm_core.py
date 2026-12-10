@@ -3984,6 +3984,10 @@ ASK_REGION_BLOCKS = "ask_region_blocks"
 #: 这台设备**一块都没圈**、而客户这句说的位置落不成范围时的那一问（12-08 他拍的）：
 #: 不替他自动认候选区域，改成问「按整张画面都算可以吗」。
 ASK_REGION_WHOLE = "ask_region_whole"
+#: 生效日那一问（12-10 第 3 步）：候选 每天/工作日/周末，值域复用 :data:`DAY_ALIASES`，
+#: 不在这一格另列一套星期几；表外说法（「每逢十五」）不在这排按钮里，交回自由文本。
+ASK_DAYS = "ask_days"
+DAY_ALL = "每天"
 #: 我方替客户起的写法（转写/按姿态推断来的那条）先要他点头，再问别的（12-09 他拍的）：
 #: 「有人在门口踩点」以前直接挂上「门口出现人员」就去问几点到几点，对象这一格从没让他确认过
 #: —— 说明只在 note 里念了一句，而他答完时段回来，那条猜测就已经是规则了。
@@ -5294,6 +5298,8 @@ def ask_options(kind: str, draft: dict, text: str = "") -> list[str]:
     if kind == ASK_REGION_WHOLE:
         # 没圈过块，候选里就没有「块名」可摆：能点的只有两件事 —— 按整张画面算，或先去圈一块
         return [NO_REGION, GO_DRAW]
+    if kind == ASK_DAYS:
+        return [DAY_ALL, "工作日", "周末"]
     if kind == ASK_COUNT:
         return count_options(text, draft)
     if kind == ASK_LABEL:
@@ -5319,6 +5325,13 @@ def apply_choice(kind: str, answer: str, draft: dict) -> dict | None:
     确认文案里看着完全合理。用户打的是自然语言，那本来就交给意图理解。
     """
     answer = (answer or "").strip()
+    if kind == ASK_DAYS:
+        # 「每天」= 空表（契约里空表就是不设限）；两组走现成展开。
+        # 表外说法回 None → 交回自由文本那条路（要打模型），不在这里硬猜。
+        if answer == DAY_ALL:
+            return dict(draft, days=[])
+        days = list(DAY_ALIASES.get(answer, ()))
+        return dict(draft, days=days) if days else None
     d = dict(draft, focus_events=list(draft.get("focus_events") or []),
              mute_events=list(draft.get("mute_events") or []))
     # 判重一律按写法（规则可能是对象写法），否则点一下「宠物出现」会把同一条存成两份

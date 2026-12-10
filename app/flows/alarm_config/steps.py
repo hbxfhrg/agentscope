@@ -96,6 +96,13 @@ def _finalize_draft(draft: dict, text: str) -> dict:
     if ways["values"]:
         draft = dict(draft, offered=list(dict.fromkeys(
             [*(draft.get("offered") or []), *ways["values"]])))
+    # 聚集那一类的记号要跨轮留着：写法会被洗成「门口人员出现」，第⑤格不能跟着消失
+    # （判据与记法同 time_said / misread_hits，见 core.count_slot）
+    draft = dict(draft, crowd_said=bool(draft.get("crowd_said")) or core.crowd_like_said(text))
+    # 聚集那一类：把闸门值真写进规则，别让第⑤格显示的数和判定用的数是两回事
+    # （判据与出处见 core.apply_crowd_count）
+    if draft.get("crowd_said"):
+        draft = core.apply_crowd_count(draft)
     # 「时段这一格客户说没说」的记账，放在摘窗**之后**：被摘掉的那种就是没说明白，
     # 连"说过"这一条一起撤销 —— 模型给过窗不等于客户定过窗，那种窗恰恰是要问清楚的那一段
     # （全量照出来的：不撤销就变成"多段否定不再追问时段"，直接进确认屏）。

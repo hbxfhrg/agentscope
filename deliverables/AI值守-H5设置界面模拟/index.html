@@ -561,7 +561,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R113";
+const BUILD = "2026-12-10 R114";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -684,6 +684,9 @@ const OTHER_KEYS = {
   time: {ph: "直接说几点到几点，比如「晚上9点到早上7点」", send: v => "时间按" + v},
   area: {ph: "直接说管哪一处，比如「车库」", send: v => "这条只管" + v},
   mute: {ph: "直接说哪些不要提醒，比如「猫出现」", send: v => v + "不要提醒"},
+  /* ⑤ 的「其他」发的是一句正常需求（不是答那一问）—— 答数量那条追问路径今天实测是坏的，
+     另开一笔修；这里绕开它，走抽取本来就能给出 count 的那条路。 */
+  num: {ph: "直接说按几个算，比如「超过 5 个」", send: v => v + "就提醒"},
 };
 function restate(d) {
   const t = winsText(d.time_ranges || (d.time_range ? [d.time_range] : []));
@@ -1924,6 +1927,26 @@ function renderChat() {
                            muteNow.length === 0, "不设置勿扰事件")        + muteCands.map((e, j) => chip('data-slot="' + i + ":mute:" + (j + 1) + '"', e,
                                        muteNow.indexOf(e) >= 0, "这一类不要提醒")).join("")
         + chip('data-other="' + i + ':mute"', "其他", false, "在这一格里直接说哪些不要提醒");
+      /* ⑤ 数量阈值（12-10 他定的交付方式：聚集这类走这一格，不走追问）。
+         后端只在涉及数量时给 `count_slot`（聚集 / 句里数字没准数 / 已有阈值），
+         默认那条就是 `ALARM_CROWD_MIN` —— 它本来就一直在决定聚集算不算命中，
+         摆出来是说破，不是替他新定一个。 */
+      const cs = m.count_slot;
+      let numRow = "";
+      if (cs) {
+        const seen = [];
+        const optChip = (label, n) => {
+          if (seen.indexOf(n) >= 0) return "";
+          seen.push(n);
+          return chip('data-slot="' + i + ':num:' + n + '"', label, n === cs.need,
+                      "按这个数算命中");
+        };
+        numRow = (cs.options || []).map(o => optChip(o, Number(String(o).split(" ")[1] || 0)))
+          .join("")
+          + (cs.need && seen.indexOf(cs.need) < 0
+              ? optChip("至少 " + cs.need + " " + (cs.unit || "个"), cs.need) : "")
+          + chip('data-other="' + i + ':num"', "其他", false, "在这一格里直接说按几个算");
+      }
       const slot1 = evCands.length
         ? slot("①", "重点关注事件：", evRow, "events") : "";
       const twoBlocks = !showSlots ? "" : (
@@ -1931,6 +1954,7 @@ function renderChat() {
         + slot("②", "监控时间：", timeRow, "time")
         + slot("③", "检测区域（可多选）：", areaRow, "area")
         + slot("④", "勿扰事件（可多选）：", muteRow, "mute")
+        + (cs ? slot("⑤", "数量阈值（几个算命中）：", numRow, "count") : "")
         + '<div class="optrow"><button class="btn sm" data-apply="' + i
         + '">确认</button></div>');
       let html = '<div class="who">AI 值守' + (m.src ? " · " + esc(m.src) : "") + "</div><div class=\"bubble\">"
@@ -2086,6 +2110,17 @@ function renderChat() {
       pk.wins.splice(idx, 1);
       S.wins = pk.wins.slice();
       S.allDay = S.wins.length === 0;
+    } else if (kind === "num") {
+      /* 阈值写进每一条关注/勿扰规则自己的 `count` 那一格（12-10 定的：数字不长在写法里）。
+         写进 S.evCount 而不是另存一份：卡 1 的模板、复述、保存预览读的都是这一处。 */
+      const n = Number(idx) | 0;
+      if (!n) return;
+      const cs2 = m.count_slot || {};
+      (cs2.labels || []).forEach(lb => {
+        S.evCount[lb] = {mode: "至少", need: n, base: cs2.base || "人"};
+        if (S.events.indexOf(lb) < 0) { S.events.push(lb); S.ev[lb] = "focus"; }
+      });
+      m.count_slot = Object.assign({}, cs2, {need: n});
     } else if (kind === "mute") {
       if (idx === 0) {
         S.events.forEach(e => { if (S.ev[e] === "mute") S.ev[e] = "off"; });

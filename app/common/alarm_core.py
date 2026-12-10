@@ -2344,6 +2344,8 @@ _PANEL_INTERNAL_KEYS = ("time_said", "conflict_dropped",
                         "time_overflow", "image_size", "frame_layout",
                         # 这句说了但没吃进去的钟点（确认屏要说破，不进对客 config、不存库）
                         "time_dropped",
+                        # 这句是「聚集/围观/扎堆」那一类：第⑤格跨轮认这一格（写法会被洗掉）
+                        "crowd_said",
                         "panel_derived", "panel_bound", "panel_layout",
                         # 上一轮给过的出路 + 刚被换掉的那几条：只用来判"这是换说法不是加一条"
                         "offered", "replaced",
@@ -7068,6 +7070,95 @@ _VAGUE_COUNT_RE = re.compile(
     r"|(?:人挤人|挤满|拥挤)")
 
 
+#: 聚集那一类说法（12-10 他定的交付方式：走第⑤格，不走追问）。
+#: **不进 `_VAGUE_COUNT_RE`** —— 那把尺子一命中就触发 ASK_COUNT 那一问，而答数量那条路
+#: 今天实测是坏的（`config` 回的是模型原始输出、`confirm_text=None`），把客户送进去
+#: 就是拿一批句子去趟坏路。这一族只决定**第⑤格出不出现、默认值是多少**。
+_CROWD_WORDS_RE = re.compile(r"聚集|扎堆|围观")
+
+
+def apply_crowd_count(draft: dict | None) -> dict:
+    """聚集那一类：把那个一直在生效的闸门值**真写进规则**。
+
+    为什么必须写进去（12-10）：第⑤格摆出「至少 3 个」而规则里没有 `count`，就是
+    屏上一个数、判定另一个数 —— 客户以为设了 3，实际是设置中心那格改到 5 他也不知道。
+    DEV 那句话术也是这个意思：「先按 3 个人聚集在门口进行设置提醒，可以吗？」
+    —— 先设好，再让他确认或改，不是让他从零填。
+
+    只补**没带阈值**的那几条；客户自己说了数（「超过 5 个人」）的照原样留着。
+    """
+    d = dict(draft or {})
+    for key in ("focus_events", "mute_events"):
+        rows = []
+        for item in d.get(key) or []:
+            lab = str((item or {}).get("label") if isinstance(item, dict) else item or "").strip()
+            if isinstance(item, dict) and (item.get("count") or {}):
+                rows.append(item)
+                continue
+            base = target_base_of("", lab)[0]
+            if not lab or base == "无":
+                rows.append(item)
+                continue
+            row = {"label": lab, "count": {"mode": "至少", "need": crowd_min(), "base": base}}
+            regs = (item or {}).get("regions") if isinstance(item, dict) else None
+            if regs:
+                row["regions"] = list(regs)
+            rows.append(row)
+        d[key] = rows
+    return d
+
+
+def count_slot(draft: dict | None, text: str = "") -> dict | None:
+    """第⑤格「数量阈值」该不该出、默认值与候选是什么（12-10 他定的交付方式）。
+
+    出现的条件三条任一：这句是聚集类、这句把数量说得没准数（区间/模糊词）、
+    这份配置里已经有带阈值的规则（改这一格要能看见现值）。
+    默认值优先取客户说过的数，其次取 `ALARM_CROWD_MIN` —— 那个数本来就一直在决定
+    聚集算不算命中，摆出来是**说破**，不是替他新定一个（[[silent-degradation-needs-a-counter]]）。
+
+    回 ``None`` 时这一格整格不给：不涉及数量的句子不该多出一格，否则客户每句都要
+    多看一格跟他说的话无关的东西。
+    """
+    d = draft or {}
+    rules = list(d.get("focus_events") or []) + list(d.get("mute_events") or [])
+    have = [r for r in rules if isinstance(r, dict) and (r.get("count") or {})]
+    labels = rule_labels(d.get("focus_events")) + rule_labels(d.get("mute_events"))
+    # 判据要同时看**这一句**和**草稿里的写法**：客户答完「这条按哪个说法设」那一问，
+    # 屏上发回来的就是选项文字（「门口人员出现」），聚集那两个字没了 —— 只看原话的话，
+    # 第⑤格会在客户答完下一问时凭空消失（12-10 台上实测）。
+    said_crowd = (crowd_like_said(text) or crowd_like_said(" ".join(labels))
+                  # 跨轮记账：客户第一句说「门口聚集围观」，抽取把写法洗成「门口人员出现」，
+                  # 聚集那两个字就没了 —— 第二问回来时若不认这一格，第⑤格会凭空消失
+                  # （12-10 台上实测；记法与 time_said / misread_hits 同一套路）。
+                  or bool(d.get("crowd_said")))
+    if not (said_crowd or is_vague_count(text) or have):
+        return None
+    # base 必须是契约里那八个类别之一（人/车/宠/包裹/车牌/火焰/烟雾/无），**不是量词**：
+    # 写成「个」存下去会被 `_clean_count` 判非法整格丢掉，客户看着设了、判定那侧等于没给。
+    # 量词（count_subject 的第二个返回值）只用来念给人听。
+    unit = count_subject(text, d)[1]
+    base = target_base_of("", labels[0] if labels else "")[0]
+    if base == "无" and said_crowd:
+        base = "人"          # 聚集/围观/扎堆说的就是人数
+    if base == "无":
+        return None         # 认不出数的是哪一类：这一格不摆，摆了也存不下
+    opts = count_options(text, d)
+    nums = [int(str(o).split()[1]) for o in opts if len(str(o).split()) > 1]
+    cur = (have[0] or {}).get("count") if have else None
+    if not cur and nums:
+        cur = {"mode": "至少", "need": nums[0], "base": base}
+    elif not cur:
+        cur = {"mode": "至少", "need": crowd_min(), "base": base}
+    return {"options": opts, "need": int(cur.get("need") or 0),
+            "mode": str(cur.get("mode") or "至少"), "base": base,
+            "unit": unit, "labels": [l for l in labels if l]}
+
+
+def crowd_like_said(text: str) -> bool:
+    """这句是不是「有若干人但没给数」的聚集类说法。"""
+    return bool(_CROWD_WORDS_RE.search(str(text or "")))
+
+
 def is_vague_count(text: str) -> bool:
     """这条规则写法里的数量是不是没给准数（区间或模糊词）。
 
@@ -7288,6 +7379,18 @@ def count_options(text: str = "", draft: dict | None = None) -> list[str]:
     else:
         nums = count_numbers(text)
     unit = count_subject(text, draft)[1]
+    # 客户说的是「聚集/围观/扎堆」而句里推不出数：给一个**默认阈值**当候选，
+    # 出处就是那条一直在按人数判的闸门 ``ALARM_CROWD_MIN``（DEV 对「门口聚集围观告诉我」
+    # 要的是「先按 3 个人聚集在门口设置提醒，可以吗？」）。
+    # 以前这里给不出候选，问句退成「直接回一句」那种，客户既没数可点、也没被告知我方
+    # 心里那个 3 —— 而那个数一直在决定响不响。
+    if not nums and (crowd_like_said(text)
+                     or crowd_like_said(" ".join(rule_labels((draft or {}).get("focus_events"))
+                                                  + rule_labels((draft or {}).get("mute_events"))))):
+        # 聚集类没给数：候选给**一条**，值就是那条一直在决定响不响的闸门 `ALARM_CROWD_MIN`。
+        # 不是现编的一排数字（12-07 他否掉的是 3/5/10 那种凭空名单），也不是把数藏起来 ——
+        # DEV 对「门口聚集围观告诉我」要的就是「先按 3 个人…可以吗」，那个数必须摆在客户眼前。
+        nums = [crowd_min()]
     out: list[str] = []
     for n in nums:
         if f"至少 {n} {unit}" not in out:

@@ -131,10 +131,12 @@ class CountQuestionUnitTest(unittest.TestCase):
         self.assertEqual(core.rule_labels(out3["focus_events"]), ["人员出现"], out3)
 
     def test_options_come_from_the_numbers_the_user_said(self) -> None:
-        """12-07 他拍：**没有默认的 3/5/10**，候选从这句里出现的数字推。
+        """12-07 他拍：**没有凭空的 3/5/10**，候选从这句里出现的数字推。
 
-        原话里一个数字都没有（「几个人聚集」）就没有候选 —— 那种句子问句要换成
-        「直接说一句就行」，不能问"点下面一个"而下面一排是空的。
+        12-10 加一条例外，也是他拍的：客户说的是「聚集/围观/扎堆」而句里没数字时，
+        候选给**一条**，值就是 `ALARM_CROWD_MIN` —— 那个数不是现编的候选，它本来就一直在
+        决定聚集算不算命中；DEV 对「门口聚集围观告诉我」要的是「先按 3 个人设置提醒，可以吗？」。
+        区别在这儿：不摆凭空的一排三个数，但把那个已经在生效的闸门摆给客户看，让他能改。
         """
         self.assertEqual(core.count_options("门口3到5个人就提醒我"), ["至少 3 个", "至少 5 个"])
         self.assertEqual(core.count_options("五六个人聚集"), ["至少 5 个", "至少 6 个"])
@@ -142,15 +144,25 @@ class CountQuestionUnitTest(unittest.TestCase):
         # （12-07 撞的那次同名表覆盖也是在这一族上照出来的：汉字钟点解析整个坏掉）
         self.assertEqual(core.count_options("十二到十五个人"), ["至少 12 个", "至少 15 个"])
         self.assertEqual(core.count_options("十个人"), [], "给了准数就不问，也不摆候选")
-        self.assertEqual(core.count_options("几个人聚集就提醒"), [])
+        # 聚集类没给数：一条候选，值就是那条闸门
+        self.assertEqual(core.count_options("几个人聚集就提醒"),
+                         ["至少 %d 个" % core.crowd_min()])
+        self.assertEqual(core.count_options("门口聚集围观告诉我"),
+                         ["至少 %d 个" % core.crowd_min()])
+        # 不是聚集类、句里又没数字：照旧不摆按钮（问句会换成「直接说一句就行」）
+        self.assertEqual(core.count_options("门口人多提醒我"), [])
         # 时段那种区间不是数量（判据两头都要紧贴量词，这里两处必须一致）
         self.assertEqual(core.count_options("晚上10点到早上8点有人进店"), [])
         self.assertEqual(core.count_options("有人进店提醒我，8-10不要提醒"), [])
         # 问句跟着候选换说法
         self.assertIn("点下面一个", core.ask_question(core.ASK_COUNT, "", None,
                                                  "门口3到5个人就提醒我"))
+        # 聚集类现在有候选（那条一直在生效的闸门），问句就该说「可以点下面一个」；
+        # 「没候选还让客户点下面一个」这一条改由**真没候选**的那句守着（12-10 换的例子）
+        self.assertIn("点下面一个", core.ask_question(core.ASK_COUNT, "", None,
+                                                  "几个人聚集就提醒"))
         self.assertNotIn("点下面一个", core.ask_question(core.ASK_COUNT, "", None,
-                                                     "几个人聚集就提醒"),
+                                                     "门口人多提醒我"),
                          "没有候选还让客户点下面一个，读起来就是坏了")
         self.assertEqual(core.apply_choice(core.ASK_COUNT, "至少 5 个",
                                            {"focus_events": ["3-5个人"], "mute_events": []}),
@@ -366,6 +378,56 @@ class CountQuestionOffApiTest(_AlarmBase):
         labels = [i.get("label") if isinstance(i, dict) else i
                   for i in (d2.get("config") or {}).get("focus_events") or []]
         self.assertIn("多人出现", labels, f"被顶掉那一问不该顺手把客户的规则删了：{labels}")
+
+
+class CrowdFifthSlotTest(unittest.TestCase):
+    """第⑤格「数量阈值」（12-10 他定的交付方式：聚集这类走这一格，不走追问）。
+
+    钉四件事：聚集不再触发那一问（答数量的路径今天实测是坏的，另开一笔修）；
+    默认值就是那条一直在生效的闸门；闸门值要**真写进规则**，不能屏上一个数、判定另一个数；
+    写法被洗掉之后，这一格还得跨轮留着。
+    """
+
+    def test_crowd_no_longer_triggers_the_broken_count_question(self) -> None:
+        d = {"focus_events": ["门口人员出现"], "mute_events": []}
+        self.assertEqual("", core.ambiguity_kind(d, "门口聚集围观告诉我"),
+                         "聚集走第⑤格，不走 ASK_COUNT —— 那条答数路径还是坏的")
+        self.assertTrue(core.crowd_like_said("门口聚集围观告诉我"))
+
+    def test_the_default_is_the_gate_that_already_decides_hits(self) -> None:
+        slot = core.count_slot({"focus_events": ["人员出现"], "mute_events": []},
+                               "门口聚集围观告诉我")
+        self.assertEqual(core.crowd_min(), slot["need"])
+        self.assertEqual("人", slot["base"], "base 必须是八个类别之一，不能是量词「个」")
+        self.assertEqual(["至少 %d 个" % core.crowd_min()], slot["options"])
+
+    def test_the_number_lands_in_the_rule_not_just_on_screen(self) -> None:
+        """DEV 要的是「先按 3 个人设置提醒，可以吗」：数得真进规则，复述才念得出。"""
+        got = core.apply_crowd_count({"focus_events": ["门口人员出现"], "mute_events": []})
+        self.assertEqual([{"label": "门口人员出现",
+                           "count": {"mode": "至少", "need": core.crowd_min(), "base": "人"}}],
+                         got["focus_events"], got)
+        self.assertIn("至少%d人" % core.crowd_min(), core.confirm_text(got, "cn"))
+
+    def test_a_number_the_user_gave_is_not_overwritten(self) -> None:
+        d = {"focus_events": [{"label": "人员出现",
+                               "count": {"mode": "超过", "need": 5, "base": "人"}}],
+             "mute_events": []}
+        self.assertEqual(d["focus_events"], core.apply_crowd_count(d)["focus_events"],
+                         "客户说了「超过 5 个」就不该被闸门值盖掉")
+
+    def test_a_region_bound_rule_keeps_its_blocks(self) -> None:
+        d = {"focus_events": [{"label": "人员出现", "regions": ["店门口"]}], "mute_events": []}
+        got = core.apply_crowd_count(d)["focus_events"][0]
+        self.assertEqual(["店门口"], got.get("regions"), got)
+
+    def test_the_slot_survives_the_wording_being_rewritten(self) -> None:
+        """第二问发回来的是选项文字，聚集那两个字没了 —— 靠 ``crowd_said`` 那一格留着。"""
+        d = {"focus_events": ["门口人员出现"], "mute_events": [], "crowd_said": True}
+        self.assertIsNotNone(core.count_slot(d, "门口人员出现"))
+        self.assertIsNone(core.count_slot({"focus_events": ["人员出现"], "mute_events": []},
+                                          "有人出现就提醒我"),
+                          "不涉及数量的句子不该多出一格")
 
 
 if __name__ == "__main__":

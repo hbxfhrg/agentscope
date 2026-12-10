@@ -618,6 +618,8 @@ async def _apply_screen(sid: str, cur: dict | None, text: str, start: float,
         "config": core.outward_config(draft),
         "clarify": None,
         "confirm_text": core.confirm_text(draft, "cn"),
+        # 三格选完一起交之后这一屏也要能看见那个数（第⑤格），否则客户改过一次就再也找不到它
+        "count_slot": core.count_slot(draft, text),
         "lang": lang or "cn",
     }
     opts = core.turn_options(draft, text)
@@ -936,6 +938,9 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                             "options_display": _options_display(
                                 result.get("_suspend_options") or [], lang)},
                 "confirm_text": None,
+                # 三格每一屏都出，第⑤格也就得每一屏都带上（否则客户在追问那一屏看不到那个数，
+                # 答完话它才冒出来）
+                "count_slot": core.count_slot(draft, req.message),
                 "lang": lang or "cn",
                 **({"display": _display(draft, lang)} if _display(draft, lang) else {}),
                 # 这一屏那一排选项属于当前这个问题，降级写法另走顶层 alternatives
@@ -973,6 +978,9 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                              "options_display": _options_display(way_opts, lang)}
                             if way_opts else None),
                 "confirm_text": core.confirm_text(cfg, "cn"),
+                # 第⑤格「数量阈值」（12-10 他定的交付方式：聚集这类走这一格，不走追问）。
+                # 只在涉及数量时给：不涉及就整格不给，客户不该每句多看一格与他说的话无关的东西。
+                "count_slot": core.count_slot(cfg, req.message),
                 "lang": lang or "cn",
                 **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
                 **({"alternatives": ga} if (ga := _guided_alternatives(result, lang, req.message)) else {}),
@@ -1002,6 +1010,9 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         **({"mapping": final["mapping"]} if final.get("mapping") else {}),
         # 步骤正文存的就是中文底稿（12-03 起），这一格原样回
         "confirm_text": final.get("confirm_text"),
+        # 存完这一屏同样带上第⑤格：客户要改的是「刚才那个数」，不该重新打一句
+        "count_slot": core.count_slot(final.get("config") or core.draft_default(),
+                                      req.message),
         "lang": lang or "cn",
         **({"display": _display(final.get("config"), lang)}
            if _display(final.get("config"), lang) else {}),

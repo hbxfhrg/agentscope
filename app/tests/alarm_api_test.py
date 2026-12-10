@@ -6185,17 +6185,28 @@ class IdentifyAskTest(_AlarmBase):
         self.assertEqual((data.get("clarify") or {}).get("options"), [core.NO_QUESTION],
                          "没有依据就不给按钮，只留「先不设，我就问问」那一条")
 
-    async def test_a_capability_question_still_answers_without_a_model(self) -> None:
-        """反面钉住：真的在问能力（能不能看到）那一路**照旧零调用**当场答。
+    async def test_a_capability_question_leads_to_a_settable_wording(self) -> None:
+        """问能力那一路也引导：候选从**他话里那些词**取，不再回那句带无关例子的默认话术。
 
-        新拆的 identify 那一档只把「是什么/是A还是B」这一形状摘出去打模型；
-        语料里这一形状 1/96 句，其余问句不许因此多花钱。
+        他这句：「能不能看到门口／货架下面有人能看到吗，那这种不能引导吗？…
+        我要引导按可以设置的方向去讲…就是不要回那个默认的话术」。
+        代价一并钉住：这一路从 0 次调用变成 1 次（候选得模型给），
+        但**存不存仍由中文尺子判** —— 模型就算抽出了事件也不许存。
         """
-        chat = self.script_chat(_intent_json())
+        chat = self.script_chat(_intent_json(understood=True, supported=True,
+                                             focus_events=["门口有人出现"], mute_events=[],
+                                             intent_kind="ask",
+                                             nearest=["门口有人出现"], gap=""))
         data = self.data(await self.client.post(
-            "/api/ai/intent", json={"message": "货架下面有人能看到吗", "session_id": "idn-3"}))
-        self.assertEqual(chat.n, 0, f"问能力那一路该零调用：{chat.n}")
-        self.assertIn("看不看得到", str(data.get("reply") or ""), data)
+            "/api/ai/intent", json={"message": "能不能看到门口", "session_id": "idn-3"}))
+        opts = (data.get("clarify") or {}).get("options") or []
+        self.assertEqual(chat.n, 1, "候选是模型给的，这一路现在要一次调用")
+        self.assertIn("门口有人出现", opts, f"引导那一排没带上他自己说的那个：{opts}")
+        self.assertIn("点下面一个", str((data.get("clarify") or {}).get("question") or ""), data)
+        self.assertNotIn("有人进院子", str(data.get("reply") or ""),
+                         "末尾那个与他无关的例子已经摘掉")
+        self.assertEqual((data.get("config") or {}).get("focus_events") or [], [],
+                         "问句照旧只答不存：模型抽出了事件也不能存")
 
 
 if __name__ == "__main__":

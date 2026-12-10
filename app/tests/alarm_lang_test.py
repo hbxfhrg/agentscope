@@ -188,7 +188,7 @@ class LangRulesTest(unittest.TestCase):
         #   的显示映射、不是取值域
         # 12-10 深夜「孩子学习」那一族补了第 6 条那段（行为也要原样留在写法里）→ 同一枚新号
         # 12-10 同日又拆了 ``identify`` 那一档（「是货车还是叉车」给可点写法）→ 同一枚新号
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "44b522046dcd")
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "3a10516b0d66")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")

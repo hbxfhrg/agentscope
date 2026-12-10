@@ -1038,16 +1038,23 @@ UI_TEXTS = {
     # 能力、不存配置，并把「先不设」这一条候选一起给出去。
     "ask_capability": {
         # 12-09 UAT N-007：屏上不许出现「疑似」这种我方记号 —— 要说的是「这条是推测出来的」。
+        # 12-10 末尾那句与他无关的例子（「比如「有人进院子就提醒我」」）摘掉了：
+        # 引导要落在他自己说的那些词上，而那一排现在是**能点的按钮**（见 capability_guide）。
         "zh": "这句是在问我们看不看得到，不是在设规则，所以这次没有存任何配置。"
               "画面里的人或车没被完全挡住就能认出来；夜里红外、隔得远、目标很小这些情况"
-              "可能看不清 —— 那种时候标签照样给，但会注明这条是推测出来的。要设规则就再说一句"
-              "要盯什么，比如「有人进院子就提醒我」。",
+              "可能看不清 —— 那种时候标签照样给，但会注明这条是推测出来的。",
         "en": "That reads as a question about what we can see, not a rule to save, so I did "
               "not store anything. A target is recognized when it is in frame and not fully "
               "occluded; at night under IR, from a distance, or for very small objects we "
-              "may not see it clearly — in that case the label is still returned but marked "
-              "as uncertain. To set a rule, say what to watch for, e.g. 'alert me when "
-              "someone enters the yard'.",
+              "may not see it clearly - in that case the label is still returned but marked "
+              "as uncertain.",
+    },
+    # 答完能力那句之后接的一句：把话头引到"现在就能设"那一排上
+    "capability_guide": {
+        "zh": "要设规则的话，点下面一个就行，我们按那一条给您设上；"
+              "想换个说法，直接说一句要盯什么也可以。",
+        "en": "To set a rule, just pick one below and we will set it that way; "
+              "or say what to watch in your own words.",
     },
     # 语料 #14「数一下有多少辆车」期望是「部分可做·降级设+说明」。这句仍按问句答
     # （「问句只答不存」是 11-24 定的口径，不动），但光解释做不到、不给下一步，
@@ -4062,38 +4069,16 @@ def capability_other(ext: dict | None, text: str = "") -> bool:
 def capability_ask(ext: dict | None, text: str) -> bool:
     """这句是在问能力、还是在设规则。
 
-    顺序是有讲究的：中文尺子**有说法**时以它为准（命中问句 = 零调用当场答；带「提醒/通知」
+    顺序是有讲究的：中文尺子**有说法**时以它为准（命中问句 = 只答不存；带「提醒/通知」
     的祈使句 = 明确不是问句），它一个字都没命中时才吃模型那一格 —— 外语句子正是这一类。
-    「是什么 / 是A还是B」那一形状由 :func:`identify_shape_said` 先摘出去走模型，
-    所以这里收到的 clue=True 就是真的在问能力。
+    12-10 起这一判**不再决定屏上回哪句**：问句也要走抽取那一趟，好让模型把
+    「现在就能设」的说法从他话里的对象与地点取出来当候选（引导那句的出处见
+    ``UI_TEXTS.capability_guide``），存不存仍由这一判说了算。
     """
     clue = _zh_capability_clue(text)
     if clue is not None:
         return clue
-    return _word_signal(ext, "intent_kind") in ("ask", "other")
-
-
-#: 「是货车还是叉车」「那辆是什么车」「那里停的是车还是人」——问的是**画面里那个是什么**。
-#: 这张表只决定一件事：**要不要花一次调用让模型判**，不决定答案。答案（能不能给出可设的
-#: 写法、给哪几条）全在模型那一格（``intent_kind=identify`` + ``nearest``），
-#: 判据与"代码不拿字表定语义"那条同一处道理（见 [[word-list-rulers-backscan-adjacency]]）。
-_IDENTIFY_SHAPE_RE = re.compile(
-    r"是[^，。？?]{1,8}还是[^，。？?]{1,8}"      # 是货车还是叉车
-    r"|(?:什么|哪种|哪款)[^，。？?]{0,4}(?:车|人|东西|物件)?[？?]?$"
-    r"|(?:哪个|啥|什么东西)[^，。？?]{0,4}[？?]?$")
-
-
-def identify_shape_said(text: str) -> bool:
-    """这句是「是什么 / 是A还是B」那一形状：别用零调用的能力说明兜它，交给模型判。
-
-    12-10 台上量的：96 句真语料里被中文尺子判成问能力的只有 8 句（8%），其中这一形状 1 句；
-    所以只为这一形状多打一次模型，其余问句照旧零调用当场答。
-    """
-    body = str(text or "").strip()
-    if not body:
-        return False
-    # 「能不能看到门口」那种是问能力，不是问"是什么"：带观察动词的邻近绑定已经管住了
-    return bool(_IDENTIFY_SHAPE_RE.search(body))
+    return _word_signal(ext, "intent_kind") in ("ask", "identify", "other")
 
 
 def identify_ask(ext: dict | None) -> bool:

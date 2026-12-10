@@ -194,12 +194,39 @@ def _capability_answer(ctx: dict, lang: str, text: str, ext: dict | None = None)
                           options=[core.NO_QUESTION],
                           display=(ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "ask_other.en")
                                    if core.wants_display(lang) else ""))
+    cands = _capability_candidates(ext)
+    if cands:
+        # 答一句 + 把引导做成能点的候选（候选就是这句里那些词，不是清单里那八个）
+        raise FlowSuspend(core.ui_text("ask_capability", "cn") + tail
+                          + core.ui_text("capability_guide", "cn"),
+                          options=cands + [core.NO_QUESTION],
+                          display=(core.ui_text("ask_capability", lang)
+                                   + core.ui_text("capability_guide", lang)
+                                   + (core.ui_text("capability_count_tail", lang)
+                                      if asks_count else ""))
+                          if core.wants_display(lang) else "")
     raise FlowSuspend(core.ui_text("ask_capability", "cn") + tail,
                       options=[core.NO_QUESTION],
                       display=(core.ui_text("ask_capability", lang)
                                + (core.ui_text("capability_count_tail", lang)
                                   if asks_count else ""))
                       if core.wants_display(lang) else "")
+
+
+def _capability_candidates(ext: dict | None) -> list[str]:
+    """问能力那一句里"现在就能设"的说法：模型从他话里的对象与地点取，取不出就没有这一排。
+
+    12-10 他这句：「能不能看到门口／货架下面有人能看到吗，那这种不能引导吗？…
+    我要引导按可以设置的方向去讲…就是不要回那个默认的话术」。
+    以前那句默认话术末尾带的是**与他无关的例子**（「比如「有人进院子就提醒我」」），
+    现在换成能点的候选（「门口有人出现」），点下去就按那条设。
+    """
+    out: list[str] = []
+    for x in (ext or {}).get("nearest") or []:
+        word = str(x or "").strip()
+        if word and word not in out:
+            out.append(word)
+    return out[:3]
 
 
 @step(desc="意图理解：问句先答不存 + 能力边界判断 + 结构化抽取")
@@ -250,12 +277,14 @@ async def understand(ctx: dict) -> StepResult:
         return StepResult.fail(
             f"{ec.NEED_MORE_INFO}: {core.ui_text('operation_upload_draw', lang)}",
             valuetype="json", data=billed({}))
-    if core.is_capability_question(text) and not core.identify_shape_said(text):
-        # 「货架下面有人能看到吗」这类句子问的是能力，不是在设规则。以前它会被抽成
-        # focus_events=[] 然后一路走到「未识别到事件」那句兜底，或者更糟：被复述成
-        # 「已设置：货架下面有人能看到时提醒您」。这里当场把答案回出去、一步模型都不打。
-        # 「是货车还是叉车」那一形状**不放进来当场答**（12-10 他这句：「像这个情况还是可找到
-        # 主体的…不要一并打死」）：对象客户说得出来，答案该是一排能点的写法，而那要模型给。
+    # 问句那一路以前在这里**零调用当场答**，代价是只能回那句通用话术，末尾的例子还与客户那句无关。
+    # 12-10 他要的是引导（「这种不能引导吗…我要引导按可以设置的方向去讲」），引导的候选得由模型
+    # 从他话里的对象与地点取 → 这里不再拦，让抽取那一趟跑完，在出口处按 `capability_ask` 那一档答，
+    # 并把候选带上。**判据没换地方**：仍是那把中文尺子先判（外语句子才吃模型那一格），
+    # 所以模型就算把这句抽成事件也不会被存下来（只答不存这条不动）。
+    # 代价说清：问能力那一路从 0 次变 1 次调用（语料 96 句里 8 句 = 8%，摊到全部约 +0.24%）。
+    if core.is_capability_question(text) and core.non_config_said(text):
+        # 「今天天气怎么样」这种问别的业务：没有可设的方向可引导，照旧当场答、一次都不打
         out = _capability_answer(ctx, lang, text)
         if out is not None:
             return out

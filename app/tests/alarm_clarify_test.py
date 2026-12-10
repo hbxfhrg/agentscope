@@ -2036,31 +2036,41 @@ class ConfirmScreenSaysOneAreaThing(_Clean):
 
 
 class IdentifyShapeTest(unittest.TestCase):
-    """「是货车还是叉车」那一形状：字表只决定**要不要花一次调用让模型判**，不决定答案。
+    """问句这一族分三档，且**存不存只由那把中文尺子判**（模型只负责给可设的说法）。
 
-    判据与「语义让模型判、代码校验依据」那条同一处道理（12-10 他这句：「当所有都找不到的时候
-    可以用大模型从这些语句找一下是真得找不到对象还是找不到动作等等，根据不同的情况去分类处理，
-    不要一并打死」）。
+    12-10 他这两句连着定的：「根据不同的情况去分类处理，不要一并打死」
+    （→ `identify` 那一档给可点候选）与「我要引导按可以设置的方向去讲…就是不要回那个默认的话术」
+    （→ 问能力那一路也带候选，候选从他话里的对象与地点取）。
     """
-
-    def test_the_shape_is_taken_to_the_model(self) -> None:
-        for t in ("是货车还是叉车", "那里停的是车还是人", "门口那个是啥", "那辆是什么车",
-                  "停在门口的是电动车还是摩托车？"):
-            with self.subTest(text=t):
-                self.assertTrue(ac.identify_shape_said(t), t)
-
-    def test_capability_and_rule_sentences_are_not(self) -> None:
-        """问能力、设规则、问别的业务三样都不许被这一形状摘走（否则每句问话都要多打一次模型）。"""
-        for t in ("能不能看到门口", "货架下面有人能看到吗", "帮我判断这个人是不是小偷",
-                  "有人出现就提醒我", "今天天气怎么样", "数一下有多少辆车"):
-            with self.subTest(text=t):
-                self.assertFalse(ac.identify_shape_said(t), t)
 
     def test_the_signal_value_domain_carries_the_new_tier(self) -> None:
         """`identify` 必须在值域里：不在的话 `_word_signal` 把它当"没给"，那一档整条失效。"""
         self.assertIn("identify", ac._SIGNAL_WORDS["intent_kind"])
         self.assertTrue(ac.identify_ask({"intent_kind": "identify"}))
         self.assertFalse(ac.identify_ask({"intent_kind": "ask"}))
+
+    def test_a_question_is_still_a_question_whatever_the_model_extracts(self) -> None:
+        """尺子认得出的问句：模型就算抽出了事件，也**不许**存下来（判据不挂在模型那一格上）。"""
+        ext = {"intent_kind": "set", "focus_events": ["门口有人出现"]}
+        for t in ("能不能看到门口", "货架下面有人能看到吗"):
+            with self.subTest(text=t):
+                self.assertTrue(ac.capability_ask(ext, t), t)
+
+    def test_the_what_is_it_questions_are_decided_by_the_model(self) -> None:
+        """「是货车还是叉车」「门口那个是啥」中文尺子**不判**：这两句归模型那一档。
+
+        钉这一条是因为它决定成本与失效面：尺子不认 → 每句都要打一次模型才拿得到候选；
+        而模型要是回 `set`，这句就会被抽成一条规则存下来（不是"只答不存"）。
+        """
+        for t in ("是货车还是叉车", "门口那个是啥"):
+            with self.subTest(text=t):
+                self.assertFalse(ac.capability_ask({"intent_kind": "set"}, t), t)
+                self.assertTrue(ac.capability_ask({"intent_kind": "identify"}, t), t)
+
+    def test_an_imperative_rule_sentence_is_not_a_question(self) -> None:
+        for t in ("门口有人出现就提醒我", "有人进院子提醒我"):
+            with self.subTest(text=t):
+                self.assertFalse(ac.capability_ask({"intent_kind": "set"}, t), t)
 
 
 if __name__ == "__main__":

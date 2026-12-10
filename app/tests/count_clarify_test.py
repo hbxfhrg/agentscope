@@ -92,19 +92,23 @@ class CountQuestionUnitTest(unittest.TestCase):
     def test_the_question_names_what_the_user_counts(self) -> None:
         """问句里那个名词跟着客户说的对象走（12-07 宏视 DEV 复验：车那句被说成了人）。
 
-        中文那一支要**逐字**保住「人数 / 按几个算」那一份：整屏文案基线与上面那条测线
-        钉的就是它，只有车/动物/物件那几支才换新说法。
+        钉的是**「人数 / 车辆数 / 几只」这三格各归各的**，不是那串字面 —— 12-10 第⑤格
+        那一批把问句换成了一份带解释的骨架（「…这类画面里能看出个大概，不过这句的
+        人数还没说准数…」），对象与量词这两格没动，所以这里也只跟着换那两格。
         """
         people = core.ask_question(core.ASK_COUNT, "", None, "会议室里人多的时候通知我")
-        self.assertIn("这句的人数还没给准数。按几个算？", people, people)
+        self.assertIn("这句的人数还没说准数", people, people)
+        self.assertIn("按几个算", people, people)
         car = core.ask_question(core.ASK_COUNT, "", None, "路上车多的时候通知我")
-        self.assertIn("这句的车辆数还没给准数。按几辆算？", car, car)
+        self.assertIn("这句的车辆数还没说准数", car, car)
+        self.assertIn("按几辆算", car, car)
         self.assertNotIn("人数", car, "客户说的是车，问句不能说他的人数")
         pets = core.ask_question(core.ASK_COUNT, "", None, "院子里的猫狗太多了通知我")
         self.assertIn("按几只算", pets, pets)
         # 一句里同时数两样：退回中性那份，不挑一个猜
         both = core.ask_question(core.ASK_COUNT, "", None, "门口人多再看看有没有车")
-        self.assertIn("这句的数量还没给准数。按几个算？", both, both)
+        self.assertIn("这句的数量还没说准数", both, both)
+        self.assertIn("按几个算", both, both)
         # 候选那句的量词与问句同源（点下去回传的就是这句整话）
         self.assertEqual(core.count_options("门口3到5辆车"), ["至少 3 辆", "至少 5 辆"])
         self.assertEqual(core.count_options("门口3到5个人"), ["至少 3 个", "至少 5 个"])

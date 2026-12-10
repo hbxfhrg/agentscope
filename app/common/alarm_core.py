@@ -1085,6 +1085,16 @@ UI_TEXTS = {
               "box on it to mark the area you mean, and say what to watch - for example "
               "\"alert me when someone appears in this area\".",
     },
+    # 客户要我方把画面发给他（发我看看、截个图给我）：这一侧只收图不发图，说做不到 + 两条出路
+    "operation_send_image": {
+        "zh": "图是摄像头推过来的，这一边只能收图、发不出去。要回看那一张，在录像回放里找就行；"
+              "要按那一张画面设规则，把图传到这屏上方（图旁边的「上传」），再说一句要盯什么，"
+              "比如「这张图里有人出现就提醒我」。",
+        "en": "The pictures come from the camera, so this chat can receive an image but cannot "
+              "send one. To look at that frame again, open the recording playback; to set a rule "
+              "on it, use \"Upload\" next to the picture at the top of this screen, then say what "
+              "to watch - for example \"alert me when someone appears in this picture\".",
+    },
     # 客户在「按整张画面都算吗」那一问里选了「我先去圈一块」：这一轮什么都不存
     "region_draw_first": {
         "zh": "好，先在画面上圈一块范围，圈好再说一句就行（这一条我没存，也没按整张画面算）。",
@@ -3817,9 +3827,18 @@ NO_QUESTION = "先不设，我就问问"
 #: 宏视 11-23 提的那类句子：「货架下面有人能看到吗」「全景里能看清脸吗」。它们在问能力，
 #: 不是在设规则 —— 照今天的路子走会被抽成一条规则存下来（复述句会长成「已设置：货架下面
 #: 有人能看到时提醒您」这种没人要的配置）。
-_QUESTION_HINT = ("能不能", "能否", "可不可以", "可以看到", "看得到", "看得见", "看不清",
+_QUESTION_HINT = ("可以看到", "看得到", "看得见", "看不清",
                   "认得出", "认不出", "是不是", "有没有", "有多少", "几个", "怎么算",
                   "是什么", "什么意思")
+# 「能不能 / 能否 / 可不可以」从上面那张表里摘出来（12-10 他这句「先把这类的问题处理掉」）。
+# 裸挂着它，谁沾上都被判成问能力 —— 台上扫了 14 句，最伤的两条是
+# 「能不能换成晚上九点以后」（在**设规则**）和「能不能不要夜里提醒」（在**设勿扰**），
+# 客户拿到的却是一整段「画面里的人或车没被完全挡住就能认出来」。
+# 判据改成邻近绑定：那句「能不能」后面紧跟着**画面观察动词**才算问能力
+# （「能不能看到门口」是问，「能不能换成九点」不是）。同一条道理见 `_OPERATION_ASK_RE`。
+_OBSERVE_VERBS = ("看到", "看清", "看得见", "看得到", "认出", "分清", "识别", "拍到", "显示")
+_CAN_OBSERVE_RE = re.compile(
+    r"(?:能不能|能否|可不可以|能不能|可否)[^，。；？?]{0,6}(?:" + "|".join(_OBSERVE_VERBS) + r")")
 _QUESTION_TAIL = ("吗", "呢", "？", "?")
 # 12-10：这几族**明显不是在设值守规则**（问天气、要笑话、查别的东西、要统计、改界面显示方式）。
 # 以前中文尺子对它们一个字都不认 → 每一句都要先花一次模型调用才知道"这不是设规则"，
@@ -3864,14 +3883,38 @@ def non_config_said(text: str) -> str:
 #: 「能不能看到门口」管的是画面；「能不能发张图 / 帮我圈一块」管的是我方做一个操作，
 #: 而那两个操作界面上真能做得（上传抓图 + 按住拉框），所以答案是「能，这么做」，不是能力科普。
 _OPERATION_ASK_RE = re.compile(
-    r"(?:能不能|能否|可不可以|可以帮我|帮忙|能不能帮忙)[^，。？?]{0,6}"
+    # 「能不能」那一族只是客气话，直接说「怎么把这块圈出来」「如何重新圈一个区域」问的是
+    # 同一件事（12-10 他这句「先把这类的问题处理掉」：这类句子还剩 怎么/如何 那一族没接住，
+    # 屏上回的是「这句不是在这台设备上设规则」——既没答做法，也没告诉他下一步）。
+    # 动词与名词仍要**挨着**：光有「怎么」加「画面」不算，「怎么画面里没人提醒我」是设规则。
+    r"(?:能不能|能否|可不可以|可以帮我|能不能帮忙|帮忙|怎样|怎么|如何|咋)[^，。？?]{0,6}"
     r"(?:发|给|传|上传|圈|画|标|框|截|存|导出|提供)[^，。？?]{0,8}"
-    r"(?:图|图片|张|画面|块|区域|框|范围)")
+    r"(?:图|图片|张|画面|块|区域|框|范围)"
+    # 「怎么把这块圈出来」这种**宾语在前**的语序：动词后面什么都不剩，上面那半条接不住
+    r"|(?:怎样|怎么|如何|咋|能不能|能否|可不可以)[^，。？?]{0,6}"
+    r"(?:这块|那块|这张图|那张图|那个区域|这块区域)[^，。？?]{0,4}(?:圈|画|框|标|截)")
+# 方向朝客户那一侧的「把图发我看看」：图是他们的摄像头推过来的，我方只收不发。
+# 与上面那条分开钉，因为答案不一样 —— 上面那条界面上真做得动（能，这么做），
+# 这一条做不到，只能给出「在哪看」和「按哪张设」两条出路。
+# 「发我」不能裸认：「有人出现就发我」是设规则那句里的「提醒我」，不是要图。
+_SEND_TO_ME_RE = re.compile(
+    r"(?:把)?那?张?(?:图|图片|画面|截图)[^，。？?]{0,4}(?:发|给|传)[^，。？?]{0,3}(?:我|看看)"
+    r"|(?:发|截|给)[^，。？?]{0,2}(?:张图|个图|截图)[^，。？?]{0,3}(?:给我|我看看|看看)")
 
 
 def operation_ask_said(text: str) -> bool:
     """这句是在要我方做一个操作（发图、圈一块），不是在问画面能力、也不是在设值守规则。"""
-    return bool(_OPERATION_ASK_RE.search(str(text or "")))
+    body = str(text or "")
+    return bool(_OPERATION_ASK_RE.search(body)) and not send_to_me_said(body)
+
+
+def send_to_me_said(text: str) -> bool:
+    """这句是要我方**把画面发给他**（发我看看、截个图给我）。
+
+    和 :func:`operation_ask_said` 相反的一条：那条问的操作界面上做得动，这一条做不到 ——
+    画面是他们的摄像头推过来的，这一侧只进不出。判据见 :data:`_SEND_TO_ME_RE`。
+    """
+    return bool(_SEND_TO_ME_RE.search(str(text or "")))
 
 
 def _zh_capability_clue(text: str) -> bool | None:
@@ -3891,7 +3934,8 @@ def _zh_capability_clue(text: str) -> bool | None:
     # 要我方做操作的（发张图、圈一块）先摘出去：它不是问能力，回能力说明就是答非所问
     if operation_ask_said(s):
         return None
-    if s.endswith(_QUESTION_TAIL) or any(w in s for w in _QUESTION_HINT):
+    if s.endswith(_QUESTION_TAIL) or any(w in s for w in _QUESTION_HINT) \
+            or _CAN_OBSERVE_RE.search(s):
         return True
     return None
 
@@ -4338,7 +4382,8 @@ def retract_slot(text: str) -> tuple[str, str] | None:
                 # 「把门口的勿扰去掉」这种语序：限定词在格名**前面**，取那一段再剥掉
                 # 「把/将/对/给」和尾巴上的「的/那块/里」，剩下才是客户点的那个地方
                 qual = body[:j]
-            qual = re.sub(r"^(?:把|将|对|给|请|帮我|麻烦)+", "", qual.strip())
+            qual = re.sub(r"^(?:能不能|能否|可不可以|要不要|用不用|需不需要|请问|麻烦|"
+                          r"帮我|帮忙|我想|我要|我需要|请|能|把|将|对|给)+", "", qual.strip())
             qual = re.sub(r"(?:的|那|块|里|面|这一|那个|个)+$", "", qual.strip())
             qual = qual.strip("，,。 、和与再都也")
             return slot, qual[:16]

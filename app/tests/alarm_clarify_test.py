@@ -1889,6 +1889,41 @@ class OperationAskTest(unittest.TestCase):
         self.assertFalse(ac.operation_ask_said("门口有人出现就提醒我"))
         self.assertFalse(ac.is_capability_question("门口有人出现就提醒我"))
 
+    def test_how_do_i_draw_it_is_the_same_operation_ask(self) -> None:
+        """不带「能不能」的直接问法（怎么 / 如何 / 怎样）是同一件事，12-10 补的这一段。
+
+        宾语在前那种语序（「怎么把这块圈出来」）也要接住：动词后面什么都不剩，
+        只按"动词+名词"那半条量会漏，屏上回的是「这句不是在这台设备上设规则」。
+        """
+        for s in ("怎么把这块圈出来", "如何重新圈一个区域", "怎样框出门口那块",
+                  "能不能把这块画个框"):
+            with self.subTest(s=s):
+                self.assertTrue(ac.operation_ask_said(s), s)
+
+    def test_asking_for_a_picture_to_look_at_is_the_other_one(self) -> None:
+        """「把那张图发我看看 / 截个图给我」方向朝客户：我方只收图不发图，答案不是"能这么做"。"""
+        for s in ("能不能把那张图发我看看", "能不能截个图给我", "把画面发给我看看",
+                  "截图给我看一下"):
+            with self.subTest(s=s):
+                self.assertTrue(ac.send_to_me_said(s), s)
+                self.assertFalse(ac.operation_ask_said(s), s)
+
+    def test_send_to_me_does_not_swallow_remind_me(self) -> None:
+        """「发我」不裸认：「有人出现就发我看看」里的"发我"就是"提醒我"，那是设规则那句。"""
+        for s in ("有人出现就发我看看", "有快递到了发我", "门口有人出现就提醒我"):
+            with self.subTest(s=s):
+                self.assertFalse(ac.send_to_me_said(s), s)
+
+    def test_polite_can_still_reaches_the_rule_path(self) -> None:
+        """裸「能不能」从问能力那张表里摘掉了：在设规则的句子不能被一段能力说明盖住。
+
+        这两句是 12-10 台上扫出来的最伤的两条 —— 「换成晚上九点」是改时段、
+        「不要夜里提醒」是设勿扰，客户拿到的却是一整段「画面里的人或车没被完全挡住就能认出来」。
+        """
+        for s in ("能不能换成晚上九点以后", "能不能不要夜里提醒", "能不能把时间改成早上七点"):
+            with self.subTest(s=s):
+                self.assertFalse(ac.is_capability_question(s), s)
+
 
 class KeepTheUsersOwnNounTest(_Clean):
     """客户说的对象原样留在写法里，不往上归（甲方定的「保留客户原意」，12-09 他又强调过）。

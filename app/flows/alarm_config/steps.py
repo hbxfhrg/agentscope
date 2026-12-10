@@ -236,6 +236,13 @@ async def understand(ctx: dict) -> StepResult:
     if core.said_nothing(text):
         return StepResult.fail(f"{ec.NEED_MORE_INFO}: {core.no_event_text(text)}",
                                valuetype="json", data=billed({}))
+    if core.send_to_me_said(text):
+        # 方向朝客户那一侧的操作（把那张图发我看看、截个图给我）：界面上做得动的只有"上传"，
+        # 我方发不出图 → 说做不到 + 给两条做得动的出路，一次模型都不打。
+        # 判据与出处见 core.send_to_me_said / UI_TEXTS.operation_send_image。
+        return StepResult.fail(
+            f"{ec.NEED_MORE_INFO}: {core.ui_text('operation_send_image', lang)}",
+            valuetype="json", data=billed({}))
     if core.operation_ask_said(text):
         # 客户在要一个操作（发张图、圈一块），不是在问画面能力，也不是在设规则。
         # 回那句「能，这么做」并什么都不存：一次模型都不打，也不拿能力说明答非所问

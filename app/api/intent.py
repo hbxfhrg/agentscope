@@ -930,23 +930,32 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                      or (result.get("understand") or {}).get("draft")
                      or core.draft_default())
             cond = _conditional_options(result, draft, lang)
+            asked = result.get("_suspend_options") or []
+            # 「换成哪种说法」那一问（ASK_LABEL）的候选**就是**这排出路（12-10 他定的：
+            # 我方起的取值要先让他点头）。上面那段注释说"降级写法另走顶层 alternatives"
+            # 讲的是时段/区域那一问 —— 那一排摆的是「全天」「门口」，把「人员出现」混进去
+            # 才会出现两个意思并排。事件那一问里两者本来就是同一份字，顶层再挂一遍
+            # 就是同一事实两个出处，早晚对不上。
+            if cond:
+                rest = [x for x in (cond.get("options") or []) if x not in asked]
+                cond = ({**cond, "options": rest} if rest else None)
+            elif (ga := _guided_alternatives(result, lang, req.message)):
+                rest = [x for x in (ga.get("options") or []) if x not in asked]
+                cond = ({**ga, "options": rest} if rest else None)
             payload = {
                 "status": "clarify", "reply": reason,
                 "config": core.outward_config(draft),
                 "clarify": {"question": reason,
-                            "options": result.get("_suspend_options") or [],
-                            "options_display": _options_display(
-                                result.get("_suspend_options") or [], lang)},
+                            "options": asked,
+                            "options_display": _options_display(asked, lang)},
                 "confirm_text": None,
                 # 三格每一屏都出，第⑤格也就得每一屏都带上（否则客户在追问那一屏看不到那个数，
                 # 答完话它才冒出来）
                 "count_slot": core.count_slot(draft, req.message),
                 "lang": lang or "cn",
                 **({"display": _display(draft, lang)} if _display(draft, lang) else {}),
-                # 这一屏那一排选项属于当前这个问题，降级写法另走顶层 alternatives
-                # （转写那一路的出路也在这一格，两条路不会同时给：转写成功就不会挂 cond）
-                **({"alternatives": cond} if cond and cond.get("options")
-                   else ({"alternatives": ga} if (ga := _guided_alternatives(result, lang, req.message)) else {})),
+                # 这一屏那一排选项属于当前这个问题；只有**没并进那一排**的出路才另走顶层 alternatives
+                **({"alternatives": cond} if cond and cond.get("options") else {}),
                 **_note(result, lang, dups, draft, req.message),
             }
             # 问话的两版由挂起那一步一起带下来（同一张表算的两版，不是回炉翻的）

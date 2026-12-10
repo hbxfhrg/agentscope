@@ -850,7 +850,10 @@ class IntentContractTest(_AlarmBase):
         data = self.data(await self.client.post(
             "/api/ai/intent", json={"message": "就是看着点", "session_id": "sess-still"}))
         self.assertEqual(data["status"], "unsupported")
-        self.assertIn("未识别到", data["reply"])
+        # 「未识别到」那三个字太短，客户读完不知道该干什么（12-09 客户第 1 条）。
+        # 钉的是两件事：说清这句还没落到一条能盯的事上，并且给得出下一步怎么说。
+        self.assertIn("还没落到一个可监控的事件", data["reply"], data["reply"])
+        self.assertIn("说一下要盯什么", data["reply"], "拒绝那句要给一条说得出口的下一步")
 
     async def test_bad_json_retries_three_times_then_parse_failed(self) -> None:
         """输出三次不合 Schema：码进 ``code``、``reply`` 只剩可读原因，且真跑满三遍。"""
@@ -2114,6 +2117,11 @@ class StandInRecognizeTest(_AlarmBase):
         for name in AlarmConfig.model_fields:
             if name == "time_range":
                 self.assertIn("time_ranges:", body, "老键只读不发，发的是 time_ranges")
+                continue
+            if name == "mapping":
+                # 那一列映射是我方在**保存那一屏**附出去的（12-09 定的标准：清单不参与识别，
+                # 只在最后给一份对照），不是调用方带进来的配置 —— 模拟页不该发它。
+                self.assertNotIn("mapping:", body, "mapping 是出参，别让页面把它当配置发回去")
                 continue
             self.assertIn(f"{name}:", body, f"模拟页推送没带 {name}")
 
@@ -4036,28 +4044,35 @@ class CurrentConfigTest(_AlarmBase):
         cfg = data["config"]
         self.assertEqual([r["name"] for r in cfg["regions"]], ["门口", "店前"])
         self.assertEqual(cfg["focus_events"], ["人员出现"])
-        self.assertIn("检测区域：门口、店前", data["confirm_text"])
+        # 12-09 UAT 定的那句：**这条规则没绑块时，块名一个都不列**（列了就等于把它念成
+        # 「只在这几块」，与下面那句「按整张画面都算」互相打脸）。配置里那两块照旧留着。
+        self.assertNotIn("检测区域：", str(data["confirm_text"]),
+                         f"圈过 ≠ 限定：{data['confirm_text']}")
 
     async def test_drawn_blocks_are_not_read_as_a_limit(self) -> None:
-        """12-03 客户在 H5 上照出来的冲突：确认屏念「检测区域：A、B」，下面提示「整张图都算」。
+        """12-03 客户在 H5 上照出来的冲突：画面上圈过两块，规则却没绑 —— 屏上不能两套说法。
 
         钉的是改过之后的形状：**判定读规则里绑没绑**（``rule_regions``），文案不许把
-        「画面上圈过」念成「这条规则只在这几块」。绑了的那条一个字都不许多说。
+        「画面上圈过」念成「这条规则只在这几块」。12-09 UAT 把那一半补上：没绑块时
+        块名一个都不列，只留「按整张画面都算」那一句 —— 绑了的那条一个字都不许多说。
         """
         self.script_chat(_intent_json(focus_events=["人员出现"]))
         drawn = self.data(await self.client.post("/api/ai/intent", json={
             "message": "有人出现就提醒我", "session_id": "cur-limit-1",
             "current": {"scene": "商铺/门店", "regions": self.BOXES}}))
-        self.assertIn("检测区域：门口、店前", drawn["confirm_text"])
-        self.assertIn("整张图都算", drawn["confirm_text"],
+        self.assertIn("整张画面都算", str(drawn["confirm_text"]),
                       "没绑块时要把这层说破，否则与下面那句提示互相打脸")
+        self.assertNotIn("检测区域：", str(drawn["confirm_text"]),
+                         f"没绑块却列了块名：{drawn['confirm_text']}")
+        self.assertEqual([r["name"] for r in drawn["config"]["regions"]], ["门口", "店前"],
+                         "文案不列不等于把客户圈的块丢了")
 
         self.script_chat(_intent_json(
             focus_events=[{"label": "人员出现", "regions": ["门口"]}]))
         bound = self.data(await self.client.post("/api/ai/intent", json={
             "message": "只在门口那块有人出现就提醒我", "session_id": "cur-limit-2",
             "current": {"scene": "商铺/门店", "regions": self.BOXES}}))
-        self.assertNotIn("整张图都算", bound["confirm_text"],
+        self.assertNotIn("整张画面都算", bound["confirm_text"],
                          "真绑了块，那句限定就是错的")
         self.assertEqual(bound["config"]["focus_events"],
                          [{"label": "人员出现", "regions": ["门口"]}],
@@ -4205,7 +4220,11 @@ class LocalizeGateTest(_AlarmBase):
                      "confirm_text": "ตั้งค่า: 22:00 ถึง 08:00 ของวันถัดไป เน้น: คนเข้าร้าน",
                      "reply": "ตั้งค่า: 22:00 ถึง 08:00 ของวันถัดไป",
                      # display 里出现过的规范值按先后去重：scene → focus → mute，三格都要有
-                     "names_display": ["ร้านค้า", "คนเข้าร้าน", "สัตว์เลี้ยง"]}, ensure_ascii=False)
+                     "names_display": ["ร้านค้า", "คนเข้าร้าน", "สัตว์เลี้ยง"],
+                     # 那一排「改哪儿」每轮都出（12-10），所以它也跟着这一屏翻一遍：
+                     # 替身不带上这格，本地化就判「条数不是 3」→ 白回灌一次调用
+                     "options_display": ["เปลี่ยนช่วงเวลา", "เปลี่ยนพื้นที่ตรวจจับ",
+                                          "เปลี่ยนวิธีเรียกเหตุการณ์"]}, ensure_ascii=False)
 
     async def test_thai_screen_comes_back_in_thai(self) -> None:
         chat = self.script_chat(_intent_json(), self.TH)
@@ -4791,14 +4810,28 @@ class RegionAccumulationTest(_AlarmBase):
 
         留着旧块名就是两份事实：规则里没有 regions，屏上和发往模型的提示词却写着
         「检测区域：路边停车区」，下一问还会拿它去挑块。
+        12-10 补的那半句：清块要看**这句真说了整张图**（第三个入参），光凭模型标了
+        ``region_scope=replace`` 不许清 —— 客户点完两块回头说一句「确认保存」，模型把写法
+        原样重述一遍并标 replace，那一版就把刚点好的两块顶成了"不限定"（丢配置）。
         """
         first = core.merge_draft(core.draft_default(), {
             "regions": self._REGIONS,
             "focus_events": [{"label": "车辆出现", "regions": ["路边停车区"]}]})
         back = core.merge_draft(first, {"focus_events": ["车辆出现"],
-                                        "region_scope": "replace"})
+                                        "region_scope": "replace"}, "就按整张画面都算")
         self.assertEqual(back["focus_events"], ["车辆出现"])
         self.assertIsNone(back["region"], "规则已经不绑块，提示语还写着旧块")
+
+    def test_a_restatement_with_replace_keeps_the_blocks(self) -> None:
+        """反面钉住：这句没提区域，哪怕模型标了 replace，已绑的块也一个字不能动。"""
+        first = core.merge_draft(core.draft_default(), {
+            "regions": self._REGIONS,
+            "focus_events": [{"label": "车辆出现", "regions": ["路边停车区"]}]})
+        again = core.merge_draft(first, {"focus_events": [{"label": "车辆出现", "regions": []}],
+                                         "region_scope": "replace"}, "确认保存")
+        self.assertEqual(again["focus_events"],
+                         [{"label": "车辆出现", "regions": ["路边停车区"]}])
+        self.assertEqual(again["region"], "路边停车区")
 
     def test_a_sentence_about_time_does_not_touch_the_blocks(self) -> None:
         """「改成晚上10点后」这句没提区域：块与绑定原样留着（覆盖只该覆盖它说到的）。"""
@@ -4954,8 +4987,9 @@ class AlternativesOutwardTest(_AlarmBase):
     """「做不到」那 1~3 个近似说法现在是**可点的一份**（宏视 11-30 确认的接口变更）。
 
     以前这句只活在 ``reply`` 里：``…可改为有人进入商铺/门店时提醒。最接近、而且能设上的
-    有这几个：「人员出现」「车辆出现」（差在连续行为要跟踪这一层）。`` —— APP 要渲染成按钮
-    就得去切一句中文。现在 ``data.alternatives = {note, options, options_display}``。
+    有这几个：「人员出现」「车辆出现」（差在连续行为要跟踪这一层）。``  —— APP 要渲染成按钮
+    就得去切一句中文。现在出路是一份**能点的东西**：走转写那一屏时它就是 ``clarify.options``
+    那一排（12-10：我方起的取值先让他点头），当场拒那一屏才另附 ``data.alternatives``。
 
     盯四件事：**选项与句子里出现的逐字相同**（同一份事实只有一处造，点下去回传的就是它）；
     **没有出路就不给这一格**（不给一份空选项让对方渲染出一排没内容的按钮）；
@@ -4975,25 +5009,26 @@ class AlternativesOutwardTest(_AlarmBase):
     async def test_the_options_are_the_same_words_as_the_sentence(self) -> None:
         """可点出路那几条，必须和句子里出现的写法逐字同一份（12-07 起这一句走转写）。
 
-        口径变化：这句以前回 ``NOT_SUPPORTED`` + 替代；现在对象认得出、只是判断方式做不到，
-        所以**替客户起好草稿进确认屏**，其余近似说法仍留在 ``alternatives.options`` 里可点。
+        口径变化两次：这句以前回 ``NOT_SUPPORTED`` + 替代；12-07 起对象认得出、只是判断方式
+        做不到 → **替客户起好草稿**；12-10 再补一条 → 我方起的那条要他先点头，所以这一屏是
+        ``clarify``，出路本身就是那一排的候选。
         逐字同一份这条不能松 —— 界面点下去回传的是 options 那个值，屏幕上念的是另一串字，
         客户就会以为点错了行。
         """
         body = await self._ask("有人在店门口徘徊超过5分钟提醒我", "sess-alt-1")
         self.assertEqual(body["code"], ec.SUCCESS, body["code"])
-        self.assertEqual(body["data"]["status"], "pending_confirm", body["data"])
-        alt = body["data"]["alternatives"]
-        self.assertEqual(alt["options"], ["人员出现", "车辆出现"])
+        self.assertEqual(body["data"]["status"], "clarify", body["data"])
+        alt = ((body["data"].get("clarify") or {}).get("options")) or []
+        self.assertEqual(alt, ["人员出现", "车辆出现"])
+        self.assertNotIn("alternatives", body["data"],
+                         "同一份出路不该在候选之外再挂一处")
         chosen = ((body["data"].get("config") or {}).get("focus_events") or [None])[0]
         self.assertEqual(chosen, "人员出现", "起草稿用的是第一条出路，且要能在 config 里看到")
         self.assertEqual((body["data"].get("config") or {}).get("approximate"), ["人员出现"],
                          "转写必须留痕：这一条不是客户原话")
         note = str(body["data"].get("note") or "")
         self.assertIn(f"「{chosen}」", note, "留痕那句念的就是存进 config 的那条")
-        self.assertIn("（因为连续行为要跟踪）", alt["note"])
-        self.assertIn(alt["note"], note,
-                      "note 与句子里那半句不是同一份 —— 界面读哪一处都会对不上")
+        self.assertIn("（因为连续行为要跟踪）", note)
 
     async def test_no_way_out_gives_no_field(self) -> None:
         """nearest 写成整句话 = 形状闸挡下：这一格整个不给，而不是给一份空选项。"""
@@ -5037,14 +5072,16 @@ class AlternativesOutwardTest(_AlarmBase):
         body = self.body_of(await self.client.post("/api/ai/intent", json={
             "message": "someone loitering at the door for five minutes",
             "session_id": "sess-alt-en", "lang": "en"}))
-        alt = body["data"]["alternatives"]
-        self.assertEqual(alt["options"], ["人员出现", "车辆出现"], "选项是取值，不许翻")
+        chosen = body["data"].get("clarify") or {}
+        alt = chosen.get("options") or []
+        self.assertEqual(alt, ["人员出现", "车辆出现"], "选项是取值，不许翻")
+        note_disp = str(body["data"].get("note_display") or "")
         # 12-09 第 1 条：转写那一屏已存的那条不再列回出路那句，英文式跟着换成
         # 「You can also set …」—— 仍是校对过的常量，不为此多打一次模型。
-        self.assertIn("You can also set", alt["note_display"])
-        self.assertIn('"车辆出现"', alt["note_display"], "这一版英文句里念的还是那两个候选的写法，客户点的就是它")
-        self.assertNotIn("最接近", alt["note_display"], "这一屏那一版里不该夹中文骨架")
-        self.assertIn("还能改成", alt["note"], "主格恒中文底稿")
+        self.assertIn("You can also set", note_disp)
+        self.assertIn('"车辆出现"', note_disp, "这一版英文句里念的还是那两个候选的写法，客户点的就是它")
+        self.assertNotIn("最接近", note_disp, "这一屏那一版里不该夹中文骨架")
+        self.assertIn("还能改成", str(body["data"].get("note") or ""), "主格恒中文底稿")
         self.assertEqual(chat.n, 1, "英文这一句不该多打一次本地化调用")
 
 
@@ -6010,6 +6047,37 @@ class OpenStateWayOutApiTest(_AlarmBase):
         note = str(data.get("note") or "")
         self.assertNotIn("。。", note, note)
         self.assertNotIn("..", note, note)
+
+
+class OperationAskApiTest(_AlarmBase):
+    """要我方做操作的句子（圈一块 / 把图发我）：当场答、一个模型都不打、什么都不存。
+
+    12-10 他这句「先把这类的问题处理掉」：裸「能不能」从问能力那张表里摘掉之后，
+    这类句子落到了抽取那一路，屏上回的是「这句不是在这台设备上设规则」——
+    既没答做法，也没告诉他下一步。两族答案不同，各自钉一条。
+    """
+
+    async def test_drawing_an_area_answers_with_the_steps(self) -> None:
+        for said in ("怎么把这块圈出来", "如何重新圈一个区域", "能不能发张图片圈出来这块"):
+            chat = self.script_chat(_intent_json())
+            data = self.data(await self.client.post("/api/ai/intent", json={
+                "message": said, "session_id": "op-draw-" + said[:4]}))
+            with self.subTest(said=said):
+                self.assertEqual(chat.n, 0, f"这一屏该零调用：{said}")
+                self.assertIn("上传", str(data.get("reply") or ""), data)
+                self.assertEqual((data.get("config") or {}).get("focus_events") or [], [],
+                                 "答做法那一屏不该顺手存下一条规则")
+
+    async def test_asking_for_a_picture_says_what_cannot_be_done(self) -> None:
+        for said in ("能不能把那张图发我看看", "能不能截个图给我"):
+            chat = self.script_chat(_intent_json())
+            data = self.data(await self.client.post("/api/ai/intent", json={
+                "message": said, "session_id": "op-send-" + said[:4]}))
+            with self.subTest(said=said):
+                self.assertEqual(chat.n, 0, f"这一屏该零调用：{said}")
+                reply = str(data.get("reply") or "")
+                self.assertIn("发不出去", reply, reply)
+                self.assertIn("上传", reply, "做不到那句要给一条当下做得动的出路")
 
 
 if __name__ == "__main__":

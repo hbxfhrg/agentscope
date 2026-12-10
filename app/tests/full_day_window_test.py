@@ -180,7 +180,7 @@ class PendingScreenTest(_AlarmBase):
         self.assertIn(d.get("status"), ("clarify", "pending_confirm"), d)
         row = await self._intent_task(d["task_id"])
         p = row.get("pending") or {}
-        self.assertIn("这条规则我先按", str(p.get("note") or ""),
+        self.assertIn("这条规则我们先按", str(p.get("note") or ""),
                       f"接回那一屏没有留痕那句：{list(p)}")
         self.assertEqual((p.get("alternatives") or {}).get("options"), ["羊只出现"], p)
         # 同源：出路那几条必须逐字出现在那句 note 里（两处各写一份就红）

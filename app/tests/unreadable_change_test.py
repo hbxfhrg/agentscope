@@ -24,7 +24,7 @@ from common import alarm_core as core  # noqa: E402
 # 该拦下来的（DEV 记录里的原句）
 CHANGE = ["货架上的物品被动了告诉我", "东西被人拿走提醒我", "目标消失了告诉我",
           "购物袋被移动通知我", "车被剐蹭了通知我", "羊躺着不动", "吊车动着就报",
-          "增氧机停了告诉我", "钱箱被打开提醒我"]
+          "增氧机停了告诉我"]
 SUBJECTIVE = ["员工在偷懒", "有人在摸鱼", "电梯困人了提醒我", "老人在家没人陪",
               "有人偷摘果实通知我", "有人在偷东西", "这个人看起来很可疑",
               "帮我判断这个人是不是小偷",
@@ -53,7 +53,13 @@ PASS = ["车辆离开告诉我", "人员离开提醒我", "有人离开画面告
         "门口有人出现提醒我",
         # 姿态与外观推断：单帧看得见，宏视 v3.1 改判成「能识别，受精度/条件影响」——
         # 这些是能实现的，照旧入库，只是要挂那句精度提示
-        "有人摔倒在走道", "有人在吸烟", "钱箱开着提醒我", "有人拿着包裹出门"]
+        "有人摔倒在走道", "有人在吸烟", "钱箱开着提醒我", "有人拿着包裹出门",
+        # 12-10 对着 DEV 那页复查后从上面两族**挪进来**的，不是新认的规则：
+        # 「被打开」和「经过/通过/路过」当时一起收进了变化那一刀，可甲方那几行期望判定都是**能**
+        #（S-087「门被打开就通知我」、TC-CORP-S-040「有车辆经过/有车通行通知我」、
+        #  S-041「路过的人/行人/有人通过都提醒我」）。「开着」与「被打开」是同一个事实的两种写法，
+        #  拦一个放一个 = 同一把尺子自相矛盾。
+        "钱箱被打开提醒我", "有人经过通知我", "门口有人经过", "车辆通过停车场"]
 
 
 class ChangeRulerTest(unittest.TestCase):
@@ -193,15 +199,29 @@ class ChangeExitTest(unittest.TestCase):
         self.assertEqual(core.unreadable_change("有人摔倒在地"), ("", ""))
         self.assertTrue(core.unreadable_change("那个东西动了告诉我")[0])
 
-    def test_transit_and_put_down_need_two_frames_too(self) -> None:
-        """12-08 审计补的两族：经过/通过 与 放下/拿起/放置 —— 单帧给不出依据。
+    def test_put_down_and_pick_up_need_two_frames_too(self) -> None:
+        """12-08 审计补的那一族：**主动把东西挪走**（放/拿/取/扔/丢/搬 + 走/下/上）。
 
         库里 14 天真落库过 95 条这类标签、盖住 771 轮，之前只有带「被」字那几种被管到：
         写「物品被拿走」拦、写「拿走包裹」原样存进配置 —— 同一个意思两条路，那才是偏。
         """
-        for t in ("有人经过通知我", "门口有人经过", "车辆通过停车场",
-                  "有人把包裹放下了", "快递员把包裹放置门口", "有人拿起箱子",
+        for t in ("有人把包裹放下了", "快递员把包裹放置门口", "有人拿起箱子",
                   "有人往门口扔下垃圾"):
+            with self.subTest(text=t):
+                self.assertTrue(core.unreadable_change(t)[0], t)
+
+    def test_pass_by_is_not_a_change(self) -> None:
+        """同批补进来的「经过 / 通过 / 路过」12-10 撤了：那是**有没有这个主体**，单帧给得出依据。
+
+        清单里「人员进入 / 车辆离开」同族，DEV 三行期望判定都是**能**（TC-CORP-S-040/041、
+        S-059「白天路过的车和人都别推」）。留着「走过 / 跑过 / 穿过」——
+        那两个说法本身在问"有没有人经过这里"，要的是一段轨迹。
+        """
+        for t in ("有人经过通知我", "门口有人经过", "车辆通过停车场", "路过的人提醒我",
+                  "白天路过的车和人都别推"):
+            with self.subTest(text=t):
+                self.assertEqual(core.unreadable_change(t), ("", ""), t)
+        for t in ("有人从门口走过", "车从摄像头前穿过"):
             with self.subTest(text=t):
                 self.assertTrue(core.unreadable_change(t)[0], t)
 
@@ -400,11 +420,31 @@ class GuidedDaysTest(_AlarmBase):
 class ChangeApiTest(_AlarmBase):
     """两个接口上的实际出口：转写、留痕、给不出路时才拒。"""
 
-    async def test_displacement_is_guided_into_a_confirmable_rule(self) -> None:
-        """12-07 口径：做不到但能给出路的那句，转写成草稿进确认屏，并留下「这是近似」的痕。
+    @staticmethod
+    def _clickable(d: dict) -> list[str]:
+        """这一屏真能点出去的写法：候选那一排，加顶层那格没并进去的出路。
 
-        这一条以前钉的是「零调用当场拒」；他拍的终态是「正常的输入都该引导客户把规则录完」，
-        出路必须由模型给（不建映射表），代价是这类句子多打一次调用。
+        12-10 起出路优先并进**当前这一问的候选**（「换成哪种说法」那一问，客户点哪条
+        就按哪条设），顶层 ``alternatives`` 只装没并进去的剩下的 —— 同一份字不许两处都有，
+        所以这几条测线读的是"点得到"，不读它落在哪个格子。
+        """
+        asked = ((d.get("clarify") or {}).get("options") or [])
+        alt = (d.get("alternatives") or {}).get("options") or []
+        out: list[str] = []
+        for x in [*asked, *alt]:
+            if x not in out:
+                out.append(x)
+        self_overlap = [x for x in asked if x in alt]
+        assert not self_overlap, f"同一份出路挂了两处：{self_overlap}"
+        return out
+
+    async def test_displacement_is_guided_into_a_confirmable_rule(self) -> None:
+        """做不到但能给出路的那句：先问一句「按哪条」，点定了才进确认屏。
+
+        这一条钉过两次：先是「零调用当场拒」（12-07 前），改成「转写好直接进确认屏」
+        （12-07 他拍的「正常输入都该引导客户把规则录完」），12-10 又补了一条 ——
+        **我方替他起的取值要他先点头**，所以那一屏是 clarify，出路本身就是候选；
+        点一条之后才落到确认屏，留痕（``approximate``）和「这不是你的原话」那句都在。
         """
         chat = self.script_chat(_intent_json(supported=False, focus_events=["货架物品被移动"],
                                              mute_events=[], nearest=["人员出现", "物品出现"],
@@ -412,20 +452,29 @@ class ChangeApiTest(_AlarmBase):
         d = self.data(await self.client.post("/api/ai/intent", json={
             "message": "货架上的物品被动了告诉我", "wait_secs": 60,
             "session_id": "sess-chg-1"}))
-        cfg = d.get("config") or {}
-        self.assertEqual(d.get("status"), "pending_confirm", d)
-        self.assertEqual(cfg.get("focus_events"), ["人员出现"], f"没转写成能设的那条：{cfg}")
-        self.assertNotIn("货架物品被移动", str(cfg),
+        self.assertEqual(d.get("status"), "clarify", d)
+        asked = ((d.get("clarify") or {}).get("options") or [])
+        self.assertEqual(asked, ["人员出现", "物品出现"], "出路没并进这一问的候选：客户点不到")
+        self.assertNotIn("alternatives", d,
+                         f"同一份出路挂了两处（候选里有了顶层又来一遍）：{d.get('alternatives')}")
+        self.assertEqual(chat.n, 1, "出路是模型给的，这一族到这里只花一次调用")
+        self.assertNotIn("货架物品被移动", str(d.get("config") or {}),
                          "旧的判不了标签要摘掉，不能和新那条并存成两条规则")
-        self.assertEqual(cfg.get("approximate"), ["人员出现"],
-                         "转写要留痕：宏视规则列表要能标出这条不是客户原话")
-        note = str(d.get("note") or "")
-        self.assertIn("这条规则我先按「人员出现」设置", note)
+        self.assertIn("前后两帧", str(d.get("note") or ""), "没说清这句为什么设不了")
+
+        d2 = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "物品出现", "wait_secs": 60, "session_id": "sess-chg-1"}))
+        cfg2 = d2.get("config") or {}
+        self.assertEqual(d2.get("status"), "pending_confirm", d2)
+        self.assertEqual((cfg2.get("focus_events") or [])[:1], ["物品出现"],
+                         f"点的那条没落进草稿：{cfg2}")
+        self.assertNotIn("货架物品被移动", str(cfg2), "点选之后仍不能留那条判不了的")
+        self.assertEqual(chat.n, 1, "点选走代码那条，不该再打一次模型")
+        note = str(d2.get("note") or "")
         # 钉的是那两件事，不是那串字：① 说得出「这条不是你的原话」② 给得出改回的说法
         #（12-09 文案那一族把「不是你要的就直接说」写成整句，见 N-007 那条骨架）
-        self.assertIn("不是你要的", note)
+        self.assertIn("不是您想要的", note)
         self.assertIn("直接说一句要改哪里", note, "留痕那句要给一条改回的说法")
-        self.assertEqual(chat.n, 1, "出路是模型给的，这一族现在是一次调用后转写")
 
     async def test_the_guided_screen_says_why_that_sentence_cannot_be_set(self) -> None:
         """12-09 客户第 1、2 条落在这条屏上：先说为什么他那句设不了，再说不重复的那条出路。
@@ -445,16 +494,16 @@ class ChangeApiTest(_AlarmBase):
         self.assertEqual([i.get("label") if isinstance(i, dict) else i for i in cfg],
                          ["门口出现人员"], "起草稿要用最贴的那条，不是清单里最泛的那条")
         self.assertIn("要判断的是意图或状态", note, "没说清这句为什么设不了")
-        self.assertIn("这条规则我先按「门口出现人员」设置", note)
+        self.assertIn("这条规则我们先按「门口出现人员」为您设置了", note)
         self.assertEqual(note.count("门口出现人员"), 1,
                          f"已存的那条又在出路里列了一遍：{note}")
         self.assertNotIn("差在", note, "差在哪一层已经由前一句说过，不该再挂一遍")
         self.assertNotIn("/", note, f"并列写法要折成顿号：{note}")
-        alt = d.get("alternatives") or {}
-        self.assertEqual(alt.get("options"), ["门口出现人员", "人员出现"],
+        alt = self._clickable(d)
+        self.assertEqual(alt, ["门口出现人员", "人员出现"],
                          "按钮仍带上已存那条：客户点它也是一次正常换说法")
-        self.assertIn(str(alt.get("note") or ""), note,
-                      "出路那句与气泡那句不是同一份字 —— 界面读哪一处都会对不上")
+        for word in alt:
+            self.assertIn(word, note, f"选项与气泡那句不是同一份字（{word}）：{note}")
 
     async def test_transit_without_a_model_way_out_stores_no_unjudgeable_label(self) -> None:
         """这一改真正的保证不是"一定起草成人员出现"，而是**绝不把「人员经过」原样存下来**。
@@ -478,10 +527,11 @@ class ChangeApiTest(_AlarmBase):
                          "模型没给出路时不该凭空冒出一排按钮")
 
     async def test_transit_sentence_lands_as_appearance_with_a_note(self) -> None:
-        """「有人经过」这一族走转写，不走当场拒：落成「人员出现」并说破区分不了经过/停留。
+        """模型说「这句单帧判不了」但给得出路那一族：先问按哪条，点定才落进确认屏。
 
         这是库里最高频的一类（14 天 116 轮写的是「人员经过」）。按 B 口径（清单是写法示例、
-        另出实测能力表）它不该被回成"不支持"，也不该原样存成一条识别侧给不出依据的规则。
+        另出实测能力表）它不该被回成"不支持"，也不该原样存成一条识别侧给不出依据的规则；
+        12-10 又加了一条：我方起的那条要他先点头，所以第一屏是候选而不是既成事实。
         """
         chat = self.script_chat(_intent_json(supported=False, focus_events=["人员经过"],
                                              mute_events=[], nearest=["人员出现", "人员进入"],
@@ -489,13 +539,22 @@ class ChangeApiTest(_AlarmBase):
         d = self.data(await self.client.post("/api/ai/intent", json={
             "message": "门口有人经过就提醒我", "wait_secs": 60,
             "session_id": "sess-chg-pass"}))
-        cfg = d.get("config") or {}
-        self.assertEqual(d.get("status"), "pending_confirm", d)
-        self.assertEqual(cfg.get("focus_events"), ["人员出现"], cfg)
-        self.assertNotIn("人员经过", str(cfg), "判不了那条要摘掉，不能并存两条")
-        self.assertEqual(cfg.get("approximate"), ["人员出现"], cfg)
-        self.assertIn("这条规则我先按「人员出现」设置", str(d.get("note") or ""))
+        self.assertEqual(d.get("status"), "clarify", d)
+        self.assertEqual(((d.get("clarify") or {}).get("options") or []),
+                         ["人员出现", "人员进入"], "出路没并进这一问的候选：客户点不到")
+        self.assertNotIn("人员经过", str(d.get("config") or {}),
+                         "判不了那条要摘掉，不能并存两条")
+        self.assertIn("这条规则我们先按「人员出现」为您设置了", str(d.get("note") or ""))
         self.assertEqual(chat.n, 1, "出路是模型给的，这一族一次调用")
+
+        d2 = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "人员进入", "wait_secs": 60, "session_id": "sess-chg-pass"}))
+        cfg = d2.get("config") or {}
+        self.assertEqual(d2.get("status"), "pending_confirm", d2)
+        self.assertEqual(cfg.get("focus_events"), ["人员进入"], f"点的那条没落进草稿：{cfg}")
+        self.assertEqual(cfg.get("approximate") or [], [],
+                         "他已经点定了这条写法，就不该再标成我方替他起的近似说法")
+        self.assertEqual(chat.n, 1, "点选走代码那条，不该再打一次模型")
 
     async def test_clicking_another_way_out_replaces_it(self) -> None:
         """点出路那排里的另一条 = 换说法，不是再加一条。
@@ -566,8 +625,7 @@ class ChangeApiTest(_AlarmBase):
         first = self.data(await self.client.post("/api/ai/intent", json={
             "message": "羊躺着不动提醒我", "wait_secs": 60, "session_id": sid}))
         self.assertIn(first.get("status"), ("pending_confirm", "clarify"), first)
-        self.assertEqual((first.get("alternatives") or {}).get("options"),
-                         ["人员出现", "物品出现"],
+        self.assertEqual(self._clickable(first), ["人员出现", "物品出现"],
                          "这一排的出处只能是模型那格（程序那份固定名单已经删了）")
         picked = [i.get("label") if isinstance(i, dict) else i
                   for i in (first.get("config") or {}).get("focus_events") or []]
@@ -601,11 +659,11 @@ class ChangeApiTest(_AlarmBase):
                                       gap="姿态需按画面推断，单帧可能误判"))
         d = self.data(await self.client.post("/api/ai/intent", json={
             "message": "羊躺着不动提醒我", "wait_secs": 60, "session_id": "sess-chg-alt"}))
-        al = d.get("alternatives") or {}
-        self.assertEqual(al.get("options"), ["羊出现", "羊躺卧", "羊倒地"],
+        al = self._clickable(d)
+        self.assertEqual(al, ["羊出现", "羊躺卧", "羊倒地"],
                          f"出路只在说明里出现、点不到：{d.get('alternatives')}")
         note = str(d.get("note") or "")
-        for word in al.get("options") or []:
+        for word in al:
             self.assertIn(word, note, f"选项与 note 不是同一份（{word}）：{note}")
 
     async def test_no_way_out_still_refuses_with_the_reason(self) -> None:

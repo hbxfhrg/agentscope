@@ -78,7 +78,12 @@ class ConditionalOptionsApiTest(_AlarmBase):
                          "没有异议时这一排给的就是那三个入口（每轮必出）")
 
     async def test_ask_screen_keeps_its_own_options_and_parks_the_way_out(self) -> None:
-        """追问屏那一排仍是当前这个问题的答案；降级写法另走顶层 alternatives，不并排混。"""
+        """追问屏那一排是当前这个问题的答案；只有**没并进那一排**的出路才另走顶层。
+
+        「换成哪种说法」那一问（12-10：我方起的取值要先让他点头）里，出路本身就是候选 ——
+        顶层再挂一遍就是同一事实两个出处。时段/区域那一问的候选是「全天」「门口」这类，
+        出路并进那排才会出现两个意思并排，所以那一支仍走顶层 ``alternatives``。
+        """
         self.script_chat(_intent_json(focus_events=["人员结账"], mute_events=[],
                                       time_range=None,
                                       inferred_events=["人员结账"],
@@ -86,10 +91,9 @@ class ConditionalOptionsApiTest(_AlarmBase):
         d = await self._one("有人在结账", "sess-cond-4")
         self.assertEqual(d.get("status"), "clarify", d)
         asked = (d.get("clarify") or {}).get("options") or []
-        self.assertTrue(asked and "人员出现" not in asked,
-                        f"追问屏的选项被降级写法混进去了：{asked}")
-        alt = (d.get("alternatives") or {}).get("options") or []
-        self.assertIn("人员出现", alt, f"降级写法该在顶层 alternatives：{d}")
+        self.assertTrue(asked, "追问屏一排是空的：出路既没进候选也没进顶层")
+        self.assertNotIn("alternatives", d,
+                         f"出路在候选里已经点得到，顶层不该再挂一遍：{d.get('alternatives')}")
 
 
 if __name__ == "__main__":

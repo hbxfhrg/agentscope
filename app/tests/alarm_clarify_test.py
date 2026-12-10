@@ -2077,6 +2077,40 @@ if __name__ == "__main__":
     unittest.main(verbosity=2)
 
 
+class IsOrNotQuestionTest(unittest.TestCase):
+    """「是不是 / 有没有」裸挂着谁沾上都算问视野（12-10 他对着「是不是小偷」照出来的）。
+
+    他那句：「这种提示压根和『帮我判断这个人是不是小偷』没有半点关联」——
+    客户问的是**身份/意图**，屏上回的是一整段「画面里的人或车没被完全挡住就能认出来」。
+    与「能不能」同一道理改成邻近绑定：那两个词后面要紧跟**画面里看得见的状态**才算问能力。
+    """
+
+    def test_visible_states_are_still_capability_questions(self) -> None:
+        for t in ("门是不是开着", "货架下面是不是有人", "卷帘门是不是关着",
+                  "能不能看到门口"):
+            with self.subTest(text=t):
+                self.assertTrue(ac.is_capability_question(t), t)
+
+    def test_a_looser_word_order_falls_to_the_model_tier(self) -> None:
+        """「有没有人在门口」中文尺子不认（词序是「人在」不是「有人」），由模型那一档接住。
+
+        台上实测这一句走的是能力屏 + 候选（门口有人出现 / 人员进入门口），不算漏。
+        """
+        self.assertFalse(ac.is_capability_question("有没有人在门口"))
+        self.assertTrue(ac.capability_ask({"intent_kind": "ask"}, "有没有人在门口"))
+
+    def test_identity_and_intent_questions_are_not(self) -> None:
+        """问身份、问意图、问真假不是问视野：落回抽取，由"意图判不了"那一族给联想替代。"""
+        for t in ("帮我判断这个人是不是小偷", "这个人是不是小偷", "他是不是在偷懒",
+                  "这个人是不是保安", "是不是着火了"):
+            with self.subTest(text=t):
+                self.assertFalse(ac.is_capability_question(t), t)
+        # 其中两句话里说的事画面确实给不出依据 —— 尺子认得出来，走的是降级+联想那一屏
+        self.assertEqual("subjective", ac.unreadable_change("帮我判断这个人是不是小偷")[1])
+        self.assertEqual("subjective", ac.unreadable_change("他是不是在偷懒")[1])
+
+
+
 class StudyDowngradeTest(unittest.TestCase):
     """「学习/写作业」这一族：默认那条给判得了的，其余连着原话摆成可点的（12-10 他定的）。
 

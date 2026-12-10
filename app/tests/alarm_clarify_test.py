@@ -2362,3 +2362,34 @@ class SlotCursorWhitelistTest(unittest.TestCase):
         self.assertEqual("time" if ac.slot_filled(d, "time") else "days",
                          ac.next_slot(d, self.text)[:4] if not ac.slot_filled(d, "time") else "time",
                          "不给白名单时应按完整顺序，不该被 days/mute 限住")
+
+
+class SlotCandidatePipelineTest(unittest.TestCase):
+    """逐条确认那一屏的候选来源：模型按客户那句联想的那几条，**不是常见清单**。
+
+    12-10 他定的「都占屏，候选改模型联想」。上一版 `nearest` 只活在模型那一份输出里，
+    追问那一步拿不到 → 事件格回落成清单 7 条，等于在客户已经说清的时候问他
+    「你要盯的是不是人员进入/车辆出现/…」——正是「候选不来自清单」那条要挡的。
+    """
+
+    def test_the_model_associations_reach_the_question(self) -> None:
+        d = ac.merge_draft(ac.draft_default(), {
+            "focus_events": ["人员出现"], "slot_choices": ["门口有人出现", "人员进入门口"]})
+        self.assertEqual(["门口有人出现", "人员进入门口"],
+                         ac.ask_options(ac.ASK_EVENTS, d, "门口有人出现提醒我"))
+
+    def test_the_candidates_survive_a_merge(self) -> None:
+        """跨轮要带得回：`merge_draft` 的携带名单和「不外发」名单是**两张表**，只加一张就静默丢。"""
+        d = ac.merge_draft({"focus_events": [], "slot_choices": ["门口有人出现"]},
+                           {"focus_events": ["人员出现"]})
+        self.assertEqual(["门口有人出现"], d.get("slot_choices"), d)
+
+    def test_no_associations_fall_back_to_the_existing_question(self) -> None:
+        d = ac.merge_draft(ac.draft_default(), {"focus_events": ["人员出现"]})
+        self.assertGreaterEqual(len(ac.ask_options(ac.ASK_EVENTS, d, "")), 5,
+                                "没有联想时仍走原来那一问（歧义场景不能变成没候选）")
+
+    def test_the_pipeline_key_never_leaves_the_box(self) -> None:
+        d = ac.merge_draft(ac.draft_default(), {"focus_events": ["人员出现"],
+                                               "slot_choices": ["门口有人出现"]})
+        self.assertNotIn("slot_choices", ac.outward_config(d))

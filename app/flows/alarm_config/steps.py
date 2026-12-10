@@ -542,6 +542,11 @@ async def understand(ctx: dict) -> StepResult:
         guided_from = (draft.get("approximate") or [""])[0]
     # 「第N格」这一层：这句点了格号且布局推得出来时，把那一格算成一块临时检测区域，
     # 只绑**这句带来的**那几条规则（三条护栏与撤块时机见 core.bind_panel）
+    # 逐条确认那一屏的候选来源（12-10 定的「候选改模型联想」）：`nearest` 只活在模型这一份
+    # 输出里，追问那一步拿不到 —— 存进草稿（内部键，对客报文里不出现）才能被 `ask_options` 读到。
+    _sc = [str(x or "").strip() for x in (ext.get("nearest") or []) if str(x or "").strip()]
+    if _sc:
+        draft = dict(draft, slot_choices=_sc)
     draft = core.bind_panel(draft, text, core.labels_added(base_labels, draft))
     return StepResult.success({"draft": draft, "summary": ext.get("summary", ""),
                                # 这一句新带进来的那几个写法：回答数量那一问时要摘的就是它们

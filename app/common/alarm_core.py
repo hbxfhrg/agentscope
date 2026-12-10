@@ -2536,7 +2536,7 @@ PLATE_LINE_EN = ("\nThis rule needs license plates: for every plate you can actu
 #: （同一份名单在这一模块里被剥三次，早晚会漏一处 —— 漏一次就是宏视看见我方内部键名）。
 #: ``regions`` 与 ``approximate`` **不在这里**：它们是对客字段（客户圈的框要原样带回去、
 #: 转写留痕按「没有就不给」出），只有提示词那一头不给。
-_PANEL_INTERNAL_KEYS = ("time_said", "slot_ok", "slot_choices", "conflict_dropped",
+_PANEL_INTERNAL_KEYS = ("time_said", "slot_ok", "slot_choices", "said_text", "conflict_dropped",
                         "time_overflow", "image_size", "frame_layout",
                         # 这句说了但没吃进去的钟点（确认屏要说破，不进对客 config、不存库）
                         "time_dropped",
@@ -3678,7 +3678,7 @@ def merge_draft(draft: dict, ext: dict, text: str = "") -> dict:
     # 这些键不抄过来就出现「上一轮转写过、这一轮不认了」——出路那排的换说法、
     # 摘掉的那几条、超出的时间段，全都会静默失效
     for key in ("approximate", "conflict_dropped", "time_overflow", "time_said",
-                "slot_choices", "slot_ok",
+                "slot_choices", "slot_ok", "said_text",
                 "offered", "replaced", "image_size", "frame_layout", "panel_derived",
                 "region_whole_ok", "label_ok", "misread_hits"):
         if ext.get(key):

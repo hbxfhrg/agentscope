@@ -547,6 +547,10 @@ async def understand(ctx: dict) -> StepResult:
     _sc = [str(x or "").strip() for x in (ext.get("nearest") or []) if str(x or "").strip()]
     if _sc:
         draft = dict(draft, slot_choices=_sc)
+    # 原话存进草稿：游标和「这句提过哪几格」的判据必须看**客户那句**，不能看当轮 text
+    # —— 答题那一轮 text 已是「全天」这种答案，数不出他提过事件和区域
+    # （12-10 端到端实测：开关开着时第一问仍是 time，events/area 两格根本没问）
+    draft = dict(draft, said_text=text)
     draft = core.bind_panel(draft, text, core.labels_added(base_labels, draft))
     return StepResult.success({"draft": draft, "summary": ext.get("summary", ""),
                                # 这一句新带进来的那几个写法：回答数量那一问时要摘的就是它们
@@ -594,7 +598,9 @@ async def clarify_scope(ctx: dict) -> StepResult:
     if _resumed and ctx.get("__decision__") is not None:
         kind = _resumed
     elif core.slot_flow_on(ctx.get("tenant_id")) and ctx.get("__decision__") is None:
-        kind = kind or SLOT_KIND.get(core.next_slot(draft, str(ctx.get("text") or ""),
+        kind = kind or SLOT_KIND.get(core.next_slot(draft,
+                                                   str(draft.get("said_text")
+                                                       or ctx.get("text") or ""),
                                                    tuple(SLOT_KIND)), "")
     decision = ctx.get("__decision__")
     if decision is None:

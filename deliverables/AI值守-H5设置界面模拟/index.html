@@ -556,7 +556,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R107";
+const BUILD = "2026-12-10 R108";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1877,12 +1877,27 @@ function renderChat() {
       const eaten = showSlots && !!slotKind;
       /* ① 没有可点的说法就整格不给：光挂一个「其他」不给新信息，等于让客户再打一遍字，
          还占掉一格看着像"有得选"（同 [[ui-text-says-only-what-a-click-does]]）。 */
+      /* ④ 勿扰：三格屏上线上看不见这一格了（它只在卡 1 那排标签里），12-10 他这句
+         「勿扰现在界面看不到了，默认无吧」→ 补上这一格，**默认就是「无（都提醒）」**。
+         候选只摆这份配置里已有的勿扰项，加上清单里既没被关注也没被勿扰的那几条；
+         「其他」落回输入框 —— 不凭空造勿扰对象。 */
+      const muteNow = S.events.filter(e => S.ev[e] === "mute");
+      const focusNow = S.events.filter(e => S.ev[e] === "focus");
+      /* 顺序按清单原序，不按"已选先排"：每点一下那颗就跑到最前，客户会以为点错了另一条。 */
+      const muteCands = S.events.filter(e =>
+        muteNow.indexOf(e) >= 0 || focusNow.indexOf(e) < 0).slice(0, 3);
+      m.muteCands = muteCands;    // 点选那边按同一份名单取第几格
+      const muteRow = chip('data-slot="' + i + ':mute:0"', "无（都提醒）",
+                           muteNow.length === 0, "一条都不勿扰，命中就提醒")        + muteCands.map((e, j) => chip('data-slot="' + i + ":mute:" + (j + 1) + '"', e,
+                                       muteNow.indexOf(e) >= 0, "这一类不要提醒")).join("")
+        + chip('data-other="' + i + '"', "其他", false, "直接在下面说哪些不要提醒");
       const slot1 = evCands.length
         ? slot("①", "重点关注事件：", evRow, "events") : "";
       const twoBlocks = !showSlots ? "" : (
         slot1
         + slot("②", "监控时间：", timeRow, "time")
         + slot("③", "检测区域（可多选）：", areaRow, "area")
+        + slot("④", "勿扰事件（可多选）：", muteRow, "mute")
         + '<div class="optrow"><button class="btn sm" data-apply="' + i
         + '">确认</button></div>');
       let html = '<div class="who">AI 值守' + (m.src ? " · " + esc(m.src) : "") + "</div><div class=\"bubble\">"
@@ -2034,6 +2049,21 @@ function renderChat() {
       pk.time = "all"; S.allDay = true; S.wins = [];
     } else if (kind === "win") {
       pk.time = "win"; S.allDay = false; S.wins = pk.win ? [pk.win] : [];
+    } else if (kind === "mute") {
+      if (idx === 0) {
+        S.events.forEach(e => { if (S.ev[e] === "mute") S.ev[e] = "off"; });
+      } else {
+        const want = (m.muteCands || [])[idx - 1];
+        if (!want) return;
+        if (S.ev[want] === "mute") { S.ev[want] = "off"; }
+        else {
+          /* 同一条不能既关注又勿扰：勾勿扰就把关注摘掉 —— 与后端
+             `drop_conflicting_focus` 同一口径，屏上不留两份互相打架的选择。 */
+          if (S.ev[want] === "focus") delete S.ev[want];
+          S.ev[want] = "mute";
+          if (S.events.indexOf(want) < 0) S.events.push(want);
+        }
+      }
     } else if (kind === "area") {
       const names = [""].concat(S.regions.map(r => r.name));
       if (idx === 0) pk.areas = [];

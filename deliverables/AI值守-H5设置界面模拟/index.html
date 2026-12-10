@@ -561,7 +561,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R111";
+const BUILD = "2026-12-10 R112";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -2292,9 +2292,15 @@ function syncFromCfg(cfg, hold) {
   S.tabBase = null;      // 界面这一份被接口那一份顶掉了，下一句要覆盖的「改动」得重算
   refreshAll();
 }
-/* 「其他」那一格输入完发出去的一句：按这一格的名义拼成一句人话（占位与发送同一份表），
-   气泡上显示的就是拼出来的这句 —— 送了什么客户看得见，不藏着。
-   空输入不发：那等于替客户发一句没内容的话，后端只会回一句「请再说一遍」。 */
+/* 「其他」那一格输入完发出去的一句。
+   **② ③ ④ 发句子**（时间/区域/勿扰这三样，实测模型能吃对：21:00~07:00 跨天、
+   规则绑上那块、勿扰加上而关注不动）。
+   **① 事件不发句子**：12-10 实测「要盯的是有人靠近电瓶车」回来的是
+   `["人员出现","人员靠近电瓶车","有人靠近电瓶车"]` 三条并排 —— 模型把客户原话存了一条、
+   又现编一条，原来那条还留着。这一格改成**本地替换当前那条写法**，0 次模型，
+   结果照样要点「确认」才落，所以客户看到的还是下一屏的复述。
+   写法长度吃后端那道形状闸门（EVENT_LABEL_MAX_CHARS=12 字），超了当场说，不发出去挨 400。 */
+const EVENT_LABEL_MAX = 12;
 function sendOther(key) {
   const p = String(key).split(":");
   const m = S.chat[+p[0]];
@@ -2302,6 +2308,23 @@ function sendOther(key) {
   const box = document.querySelector('[data-otherin="' + p[0] + ":" + p[1] + '"]');
   const v = ((box && box.value) || "").trim();
   if (!v) { if (box) box.focus(); return; }
+  if (p[1] === "events") {
+    if (v.length > EVENT_LABEL_MAX) {
+      box.value = "";
+      box.placeholder = "这有「" + v.length + "」个字，说不成一个事件说法（最多 "
+        + EVENT_LABEL_MAX + " 字）—— 再短一点，比如「有人靠近电瓶车」";
+      box.focus();
+      return;
+    }
+    const cur = S.events.filter(e => S.ev[e] === "focus");
+    cur.forEach(e => { S.ev[e] = "off"; });
+    if (S.events.indexOf(v) < 0) S.events.push(v);
+    S.ev[v] = "focus";
+    m.otherOpen = null;
+    pushMsg({role: "me", text: "这条改成盯：" + v});
+    refreshAll();
+    return;
+  }
   const said = (OTHER_KEYS[p[1]] || {send: x => x}).send(v);
   m.otherOpen = null;
   pushMsg({role: "me", text: said});

@@ -5872,5 +5872,47 @@ class RiskWayOutOnConfirmTest(_AlarmBase):
         self.assertIn(core.NO_REGION, asked, asked)
 
 
+class ApplyActionTest(_AlarmBase):
+    """需补充那一屏三格选完一起交：照那份选择进待确认，一次模型都不打（12-10 他定的形状）。"""
+
+    async def test_apply_uses_the_picked_config_as_is(self) -> None:
+        chat = self.script_chat(_intent_json())
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "就按这三条设", "action": "apply",
+            "current": {"focus_events": [{"label": "火焰出现",
+                                         "regions": ["电动车停放区"]}],
+                        "mute_events": [], "time_ranges": [],
+                        "regions": [{"name": "电动车停放区", "bbox": [0.1, 0.1, 0.5, 0.5]},
+                                    {"name": "广场步行通道", "bbox": [0.1, 0.6, 0.5, 0.9]}]}}))
+        self.assertEqual(chat.n, 0, "客户刚确认过的抽取不该再让模型抽一遍")
+        self.assertEqual(data["status"], "pending_confirm", data)
+        self.assertEqual(data["config"]["focus_events"],
+                         [{"label": "火焰出现", "regions": ["电动车停放区"]}], data)
+        self.assertIn("检测区域：电动车停放区", data["confirm_text"], data)
+        self.assertIn("火焰出现", data["config"]["focus_events"][0]["label"], data)
+
+    async def test_apply_without_an_event_falls_back(self) -> None:
+        """一格事件都没选：不存一条永远不会响的规则，落回正常那一轮（会打模型）。"""
+        chat = self.script_chat(_intent_json())
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "就按这三条设", "action": "apply",
+            "current": {"focus_events": [], "regions": []}}))
+        self.assertEqual(chat.n, 1, "没带事件时才走正常那一轮")
+        self.assertNotEqual(data["status"], "saved", data)
+
+    async def test_apply_marks_time_and_label_as_answered(self) -> None:
+        """三格都是客户亲手选的：时段那一问与「按哪个说法设」那一问不该再问第二次。"""
+        self.script_chat(_intent_json())
+        first = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "就按这三条设", "action": "apply",
+            "current": {"focus_events": ["火焰出现"], "time_ranges": []}}))
+        sid = first["session_id"]
+        self.script_chat(_intent_json())
+        again = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "再加一个宠物不要提醒", "session_id": sid,
+                                    "current": first["config"]}))
+        self.assertNotEqual(again["status"], "running", again)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

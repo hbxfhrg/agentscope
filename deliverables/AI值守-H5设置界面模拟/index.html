@@ -293,6 +293,13 @@
      原来是 .mnote 那一档（11px、最弱一级灰、排在确认句之后），客户读完复述句只剩一个
      「保存设置」可点，等于提示没生效。这一档跟正文同字号，排在复述句**前面**。 */
   .mrisk{font-size:13.5px; color:var(--ink2); margin:2px 0 6px; line-height:1.6;}
+  /* 需补充那一屏的两块：一块一件事、一块自己的两颗（12-10 他标注的拆法） */
+  .cblk{margin:4px 0 8px;padding:6px 0 0;border-top:1px solid var(--line);}
+  .cblk:first-of-type{border-top:none;padding-top:0;}
+  .cblk .cq{font-size:13.5px; color:var(--ink); line-height:1.6;}
+  /* 每格选项前面那句提醒（12-10 他这句：「提醒注意的东西，放在每格的选项之前」）：
+     比选项小一档、但比收尾那行强，客户先看到风险再挑说法。 */
+  .cnote{font-size:12.5px; color:var(--ink2); margin:2px 0 4px; line-height:1.6;}
   .spin{display:inline-block; width:12px; height:12px; border:2px solid var(--teal-soft); border-top-color:var(--teal); border-radius:50%; animation:sp .8s linear infinite; vertical-align:-2px; margin-right:6px;}
   @keyframes sp{to{transform:rotate(360deg)}}
 </style>
@@ -549,7 +556,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R92";
+const BUILD = "2026-12-10 R99";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -671,6 +678,10 @@ function restate(d) {
   const dpart = (d.days && d.days.length) ? "，生效日：" + d.days.join("、") : "";
   return "你希望设置为：" + t + dpart + "，" + parts.join("；") + region + qual + "。";
 }
+
+/* 需补充那一屏的三格清单（12-10 他给的内容与形状）：三格各写各的，选完点「确认」整体交一次
+   （action=apply，不发模型）。三格写的都是界面那套状态（S.ev / S.wins+S.allDay /
+   S.regions[].on），这里不存第二份选择。 */
 
 /* ---------- 弹层：只允许显式关闭 ---------- */
 function openLayer(id) { $(id).classList.add("open"); const b = $(id).querySelector("[data-close]"); if (b) b.focus(); }
@@ -1776,6 +1787,64 @@ function renderChat() {
       const fixArea = s => String(s || "")
         .replace("（这条规则按整张画面都算）", "")
         .replace(" (this rule covers the whole frame)", "");
+      const chip = (attr, label, on, tip) => '<button class="chip small' + (on ? " on" : "") + '"'
+        + ' aria-pressed="' + (on ? "true" : "false") + '"'
+        + (tip ? ' title="' + esc(tip) + '"' : "") + " " + attr + ">" + esc(label) + "</button>";
+      /* 需补充那一屏拆两块（12-10 他标注的那张图）。时间那一问被第二块接管后，
+         通用那排候选不再画第二遍「全天」—— 同一答案两个出处，客户不知道点哪个。 */
+      const cd = m.config || {};
+      /* 需补充那一屏 = 三格清单（12-10 他给的内容）：① 重点关注事件（单选，带推荐）
+         ② 监控时间（单选）③ 检测区域（可多选，「全部」与具体块互斥），底下那颗「确认」
+         把三格一起交（action=apply，不发模型 —— 判据见 app/api/intent._apply_screen）。
+         三格写的是卡 1 那套状态（S.ev / S.wins+S.allDay / S.regions[].on），
+         不在这里再存一份选择：同一件事两个出处，迟早对不上。 */
+      const pk = m.pick || (m.pick = {
+        ev: ((cd.focus_events || [])[0] || {}).label
+            || String((cd.focus_events || [])[0] || ""),
+        time: (cd.time_ranges || []).length ? "win" : "all",
+        win: (cd.time_ranges || [])[0] || null,
+        areas: null                      // null = 照界面当前那份，没改过
+      });
+      const evCands = [];
+      (cd.focus_events || []).forEach(x => {
+        const lb = (x && x.label) || String(x || "");
+        if (lb && evCands.indexOf(lb) < 0) evCands.push(lb);
+      });
+      (((m.alternatives || {}).options) || []).forEach(x => {
+        if (x && evCands.indexOf(x) < 0) evCands.push(x);
+      });
+      m.evCands = evCands.slice(0, 3);   // 点选那边要按同一份名单取第几格
+      const evRow = evCands.slice(0, 3).map((e, j) =>
+        chip('data-slot="' + i + ':ev:' + j + '"', e + (j === 0 ? "（推荐）" : ""),
+             pk.ev === e, "这条按这个说法设")).join("")
+        + chip('data-other="' + i + '"', "其他", false, "直接在下面说一句您要盯什么");
+      const winTxt = pk.win ? (winsText([pk.win]) || "") : "";
+      const timeRow = (pk.win
+        ? chip('data-slot="' + i + ':win:0"', winTxt + "（推荐）", pk.time === "win", "按这句解析出来的时间段")
+          + chip('data-slot="' + i + ':all:0"', "全天", pk.time === "all", "一天到晚都算")
+        : chip('data-slot="' + i + ':all:0"', "全天（推荐）", pk.time === "all", "一天到晚都算"))
+        + chip('data-other="' + i + '"', "其他", false, "直接在下面说几点到几点");
+      /* ③ 的初值读的是**这份配置里真挂上规则的块**（usedBlocks），不是画面上亮着的那几块：
+         亮着的块是"客户圈过的范围"，跟这条规则按哪几块算不是一件事，混用会让屏上出现
+         「一条都没绑，三块却都选中」。 */
+      const onNow = usedBlocks(cd);
+      const areas = pk.areas === null ? onNow : pk.areas;
+      const areaRow = chip('data-slot="' + i + ":area:0\"", "全部", areas.length === 0,
+                           "整张画面都算，不按块筛")
+        + S.regions.map((r, j) => chip('data-slot="' + i + ":area:" + (j + 1) + '"', r.name,
+                                       areas.indexOf(r.name) >= 0, "只在这块算")).join("");
+      const slot = (n, q, row, key) => '<div class="cblk"><div class="cq">' + n + " " + q + "</div>"
+        + (shown((m.note_slots_display || {})[key], (m.note_slots || {})[key] || "")
+            ? '<div class="cnote">' + esc(shown((m.note_slots_display || {})[key],
+                                                (m.note_slots || {})[key] || "")) + "</div>" : "")
+        + '<div class="optrow">' + row + "</div></div>";
+      const showSlots = st === "clarify" || !!m.slotsFirst;
+      const twoBlocks = !showSlots ? "" : (
+        slot("①", "重点关注事件：", evRow, "events")
+        + slot("②", "监控时间：", timeRow, "time")
+        + slot("③", "检测区域（可多选）：", areaRow, "area")
+        + '<div class="optrow"><button class="btn sm" data-apply="' + i
+        + '">确认</button></div>');
       let html = '<div class="who">AI 值守' + (m.src ? " · " + esc(m.src) : "") + "</div><div class=\"bubble\">"
         + '<span class="st ' + esc(st) + '">' + esc(stName) + "</span>"
         /* 这一行只用接口那句（区域剥掉）：第二拍现在是**另一条消息**，那边按本地这份现算。
@@ -1784,7 +1853,10 @@ function renderChat() {
            同一份 note 在别的屏仍按原来的弱一档收尾，追问屏照旧不画（12-09 那条）。 */
         + (st === "pending_confirm" && (m.note || m.note_display)
             ? '<div class="mrisk">' + esc(shown(m.note_display, m.note || "")) + "</div>" : "")
-        + "<div>" + esc(fixArea(shown(m.reply_display, m.reply || ""))) + "</div>"
+        + (st === "clarify" ? twoBlocks
+           : "<div>" + esc(fixArea(shown(m.reply_display, m.reply || ""))) + "</div>")
+        /* 后端直接回待确认的那一轮：复述句照念，三格跟在后面（那颗「确认」才发 apply）。 */
+        + (m.slotsFirst ? twoBlocks : "")
         /* 存完之后屏上要留「存的到底是哪一条」：后端那句只说「已保存」，
            整条结果由本地这份现算（12-09 他这句：「把整个结果显示给人最终确认」）。 */
         + (st === "saved" ? '<div class="cfgline"><span class="tg f">'
@@ -1806,7 +1878,7 @@ function renderChat() {
          原先只画追问屏与确认屏两态，已保存与不支持那两屏后端也给了候选，却被这一行条件丢掉。
          追问屏给的是「这个问题的答案」，确认屏给的是「改成能直接认的说法 + 改哪儿」，
          点下去走的是同一条 answerOpt：回传规范值、续同一轮会话。 */
-      if (m.clarify && m.clarify.options && m.clarify.options.length) {
+      if (st !== "clarify" && !m.slotsFirst && m.clarify && m.clarify.options && m.clarify.options.length) {
         const shown = m.clarify.options_display || [];
         html += '<div class="optrow">' + m.clarify.options.map((o, j) =>
           '<button class="chip small" data-opt="' + i + ":" + j + '">' + esc(shown[j] || o) + "</button>").join("") + "</div>";
@@ -1869,11 +1941,13 @@ function renderChat() {
             : "")
             /* 定过区域之后每一屏都要有这一颗：改完时间那一屏以前只有复述、没有动作，
                客户只能去底下找那颗（12-09 他问「那下面的保存设置是干啥用的」就是这一处绕）。 */
-            + '<div class="optrow"><button class="btn sm" data-save="' + i + '"'
-            + ' title="把这一条存下来（本页只展示将写入的契约字段，不写库）">保存设置</button></div>';
+            /* 三格那一屏不收「保存设置」：那颗是 apply 之后才出现的动作，同屏摆两颗
+               （确认 + 保存）客户要先猜哪颗是往下走。 */
+            + (m.slotsFirst ? "" : '<div class="optrow"><button class="btn sm" data-save="' + i + '"'
+            + ' title="把这一条存下来（本页只展示将写入的契约字段，不写库）">保存设置</button></div>');
         }
       }
-      if (m.finalPage) {
+      if (m.finalPage && !m.slotsFirst) {
         /* 完整的一页：一行复述（按本地这份现算，含刚点的检测区域）+ 一颗「保存设置」。
            保存由客户手工点，我方不替他按。 */
         html += '<div class="optrow"><button class="btn sm" data-save="' + i + '"'
@@ -1891,6 +1965,47 @@ function renderChat() {
     wrap.appendChild(div);
   });
   wrap.querySelectorAll("[data-opt]").forEach(b => b.addEventListener("click", () => answerOpt(b.dataset.opt)));
+  /* 三格的选择只写界面那套状态（S.ev / S.wins+S.allDay / S.regions[].on），本地点、不发接口；
+     底下那颗「确认」才把这一份整体交出去（action=apply）。
+     「其他」不是答案，是把光标落到下面那句输入框 —— 客户要说的是一句完整的话，不是再点一个词。 */
+  wrap.querySelectorAll("[data-slot]").forEach(b => b.addEventListener("click", () => {
+    const p = String(b.dataset.slot).split(":");
+    const m = S.chat[+p[0]], kind = p[1], idx = +p[2];
+    if (!m || !m.pick) return;
+    const pk = m.pick;
+    if (kind === "ev") {
+      const want = (m.evCands || [])[idx];
+      if (!want) return;
+      if (S.ev[pk.ev] === "focus") delete S.ev[pk.ev];
+      pk.ev = want;
+      S.ev[want] = "focus";
+      if (S.events.indexOf(want) < 0) S.events.push(want);
+    } else if (kind === "all") {
+      pk.time = "all"; S.allDay = true; S.wins = [];
+    } else if (kind === "win") {
+      pk.time = "win"; S.allDay = false; S.wins = pk.win ? [pk.win] : [];
+    } else if (kind === "area") {
+      const names = [""].concat(S.regions.map(r => r.name));
+      if (idx === 0) pk.areas = [];
+      else {
+        const nm = names[idx], at = pk.areas.indexOf(nm);
+        pk.areas = at >= 0 ? pk.areas.filter(x => x !== nm) : pk.areas.concat([nm]);
+      }
+      S.regions.forEach(r => { r.on = pk.areas.indexOf(r.name) >= 0; });
+    }
+    refreshAll();
+    renderChat();
+  }));
+  wrap.querySelectorAll("[data-other]").forEach(b => b.addEventListener("click", () => {
+    const box = $("nlInput");
+    if (box) { box.focus(); box.select && box.select(); }
+  }));
+  wrap.querySelectorAll("[data-apply]").forEach(b => b.addEventListener("click", () => {
+    const m = S.chat[+b.dataset.apply];
+    if (!m || S.busy) return;
+    pushMsg({role: "me", text: "就按这三条设"});
+    sendLive("就按这三条设", null, "apply");
+  }));
   wrap.querySelectorAll("[data-ask]").forEach(b => b.addEventListener("click", () => {
     const p = b.dataset.ask.split(":").map(Number);
     onAskPick(p[0], p[1]);
@@ -2190,6 +2305,10 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
       body: JSON.stringify(body)});
     const d = pickData(res);
     if (myGen !== S.gen) return;      // 这一趟已经被「重新开始」作废
+    /* 每句都先出三格（12-10 他选的）：后端这一轮直接回了待确认（没歧义要问），页面也先当
+       三格屏画 —— 客户刚说完一句，第一眼看到的必须是「我方抽成了什么、时间按什么、哪几块」。
+       只有那颗「确认」发出去的 apply 那一轮，才画真正的待确认（底下是「保存设置」）。 */
+    if (d.status === "pending_confirm" && action !== "apply") d.slotsFirst = true;
     S.session = d.session_id || S.session;
     lsPut(LS_SESSION, S.session || "");   // 新会话号一落地就记住，重载才接得上
     if (d.config) S.nlCfg = JSON.parse(JSON.stringify(d.config));
@@ -2212,7 +2331,11 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
       alternatives: d.alternatives || null,
       // 这一屏读的那一版一起带上（接口文档 §2.8：有 _display 用它，没有用主格）
       reply_display: d.reply_display, note: d.note || null, note_display: d.note_display,
+      // 同一份提醒按格归位的那一份（三格屏每格选项前面那句就读它；没有就整格不给）
+      note_slots: d.note_slots || null, note_slots_display: d.note_slots_display || null,
       confirm_text: d.confirm_text, confirm_text_display: d.confirm_text_display,
+      // 这一份是不是"刚抽完、还没让客户核对三格"那一份（渲染那边按它决定画三格还是画待确认）
+      slotsFirst: !!d.slotsFirst,
       task_id: d.task_id,
       lang: d.lang, display: d.display || null,
       // 返回码在顶层信封那一格（原来在 data.code）；成功码不标出来，界面只在非 SUCCESS 上多一行

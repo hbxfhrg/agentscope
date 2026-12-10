@@ -117,7 +117,8 @@ class IntentRequest(BaseModel):
     action: Optional[str] = Field(
         default=None,
         description="confirm=确认保存；reset=重新开始这一次对话（取消当前挂起、换一个新会话，"
-                    "已保存的规则不受影响）")
+                    "已保存的规则不受影响）；apply=把界面上刚选好的那份配置直接当这一轮的答案"
+                    "（要带 current；一次模型都不打，回 pending_confirm）")
     wait_secs: float = Field(default=60, ge=1, le=120,
                              description="同步等待秒数，超时返回 running + task_id")
     lang: Optional[str] = Field(
@@ -207,11 +208,26 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
     """
     parts: list[str] = []          # 中文底稿（对外那格 ``note``）
     parts_disp: list[str] = []     # 这一屏读的那一版（对外那格 ``note_display``）
+    # 同一句还归一格（12-10 他这句：「提醒注意的东西放在每格的选项之前」）。
+    # 归格只是**多给一份结构**，``note`` 那格一个字都不变 —— 老调用方读到的还是整段。
+    slot_cn: dict[str, list[str]] = {}
+    slot_disp: dict[str, list[str]] = {}
+
+    def push(slot: str, cn: str, disp: str = "") -> None:
+        if not str(cn or "").strip():
+            return
+        parts.append(cn)
+        parts_disp.append(disp)
+        slot_cn.setdefault(slot, []).append(cn)
+        slot_disp.setdefault(slot, []).append(disp)
+
     for step in ("clarify_time", "clarify_scope"):
         note = str(((result.get(step) or {}).get("note")) or "").strip()
         if note:
-            parts.append(note)
-            parts_disp.append(str(((result.get(step) or {}).get("note_display")) or "").strip())
+            # 这一句只有时段那一问会给（`clarify_scope` 今天恒空），所以归 ② 那一格；
+            # 「这句的时间我们没听出…先按全天」正是客户要在挑时间之前看到的那一句。
+            push("time", note,
+                 str(((result.get(step) or {}).get("note_display")) or "").strip())
             break
     signals = (result.get("understand") or {}).get("signals") or {}
     # 转写留痕那句（12-07）：这句做不到、我方按近似的那条起了草稿 —— 必须在确认屏说清
@@ -223,9 +239,9 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         # 12-09 客户第 1、2 条：先说为什么他那句设不了，出路那句不再重复已存的那条与
         # 「（差在…）」。这一句与 ``alternatives.note`` 走同一处算（core.guided_parts），
         # 各拼一遍就会出现气泡念一套、界面读另一套。
-        for sink, code in ((parts, "cn"), (parts_disp, lang)):
-            sentence, _blk = core.guided_parts(near, guided, text, code)
-            sink.append(sentence)
+        _cn_sent, _cn_blk = core.guided_parts(near, guided, text, "cn")
+        _dp_sent, _dp_blk = core.guided_parts(near, guided, text, lang)
+        push("events", _cn_sent, _dp_sent)
     frame_said = core.frame_phrase(signals, text)
     # 客户对同一个对象说了"不要监控"，那条已从关注里摘掉 —— 摘了哪几条要当场说出来，
     # 否则客户读到的是"我说的话没生效"（判据见 core.drop_conflicting_focus）
@@ -238,32 +254,32 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         keep = [l for l in core.rule_labels((draft or {}).get("focus_events"))
                 if l and l not in replaced]
         vals = {"names": names, "keep": "、".join(keep) or "这条"}
-        parts.append(core.ui_text("way_out_replaced", "cn", **vals))
-        parts_disp.append(core.ui_text("way_out_replaced", lang, **vals))
+        push("events", core.ui_text("way_out_replaced", "cn", **vals),
+             core.ui_text("way_out_replaced", lang, **vals))
     clash = list((draft or {}).get("conflict_dropped") or [])
     if clash:
         names = "、".join(clash)
-        parts.append(core.ui_text("conflict_dropped", "cn", names=names))
-        parts_disp.append(core.ui_text("conflict_dropped", lang, names=names))
+        push("events", core.ui_text("conflict_dropped", "cn", names=names),
+             core.ui_text("conflict_dropped", lang, names=names))
     # 一句里说了四段以上时间：前三段存了、剩下的没存 —— 不说就是替客户丢了需求
     extra = int((draft or {}).get("time_overflow") or 0)
     if extra:
-        for sink, code in ((parts, "cn"), (parts_disp, lang)):
-            sink.append(core.ui_text("time_overflow", code,
-                                     max=core.TIME_RANGE_MAX, extra=extra))
+        push("time", core.ui_text("time_overflow", "cn",
+                                  max=core.TIME_RANGE_MAX, extra=extra),
+             core.ui_text("time_overflow", lang, max=core.TIME_RANGE_MAX, extra=extra))
     # 那一格是我方按布局算的，不是客户圈的：不说清，他会以为屏上那个框是他画的
     bound = int((draft or {}).get("panel_bound") or 0)
     layout = list((draft or {}).get("panel_layout") or [])
     if bound and len(layout) == 2:
-        for sink, code in ((parts, "cn"), (parts_disp, lang)):
-            sink.append(core.ui_text("panel_bound_note", code, index=bound,
-                                     rows=layout[0], cols=layout[1]))
+        push("area", core.ui_text("panel_bound_note", "cn", index=bound,
+                                  rows=layout[0], cols=layout[1]),
+             core.ui_text("panel_bound_note", lang, index=bound,
+                          rows=layout[0], cols=layout[1]))
     if dups:
-        parts.append(core.dup_block_note(dups, "cn"))
-        parts_disp.append(core.dup_block_note(dups, lang))
+        push("area", core.dup_block_note(dups, "cn"), core.dup_block_note(dups, lang))
     if frame_said:
-        parts.append(core.ui_text("frame_order_note", "cn", said=frame_said))
-        parts_disp.append(core.ui_text("frame_order_note", lang, said=frame_said))
+        push("area", core.ui_text("frame_order_note", "cn", said=frame_said),
+             core.ui_text("frame_order_note", lang, said=frame_said))
     # 「哪几天」这一层：12-06 起规则里有 ``days`` 一格，工作日/周末/周X 都能落成具体几天，
     # 所以正常情况下**不挂提示**（确认句里由 days_part 念出「生效日：周六」那一截）。
     # 只剩两种要说破的情形：
@@ -272,16 +288,16 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
     landed_days = core.norm_days((draft or {}).get("days")) if draft is not None else []
     cycle_said = core.cycle_phrase(signals, text) or core.days_from_text(text)
     if cycle_said and draft is not None and not landed_days:
-        parts.append(core.ui_text("cycle_note", "cn", said=cycle_said,
-                                  window=core.windows_text(core.windows_of(draft), "cn")))
-        parts_disp.append(core.ui_text("cycle_note", lang, said=cycle_said,
-                                       window=core.windows_text(core.windows_of(draft), lang)))
+        push("time", core.ui_text("cycle_note", "cn", said=cycle_said,
+                                  window=core.windows_text(core.windows_of(draft), "cn")),
+             core.ui_text("cycle_note", lang, said=cycle_said,
+                          window=core.windows_text(core.windows_of(draft), lang)))
     holiday_said = core.holiday_said(text)
     if holiday_said and draft is not None:
-        parts.append(core.ui_text("holiday_note", "cn", said=holiday_said,
-                                  window=core.windows_text(core.windows_of(draft), "cn")))
-        parts_disp.append(core.ui_text("holiday_note", lang, said=holiday_said,
-                                       window=core.windows_text(core.windows_of(draft), lang)))
+        push("time", core.ui_text("holiday_note", "cn", said=holiday_said,
+                                  window=core.windows_text(core.windows_of(draft), "cn")),
+             core.ui_text("holiday_note", lang, said=holiday_said,
+                          window=core.windows_text(core.windows_of(draft), lang)))
     if draft is not None:
         labels = core.rule_labels(draft.get("focus_events") or []) + \
             core.rule_labels(draft.get("mute_events") or [])
@@ -312,15 +328,29 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
             body, body_disp = cav, cav_disp
         parts.append(body)
         parts_disp.append(body_disp)
+        if body.strip():
+            slot_cn.setdefault("events", []).append(body)
+            slot_disp.setdefault("events", []).append(body_disp)
         # 全景/画面远那一族的出路不是换个写法，是**只挂一块**：屏上那排块名就是动作，
         # 所以这句跟在风险句后面（一块都没圈时 `risk_ways` 回 point=False，不指空处）。
         if core.risk_ways(draft, text)["point"]:
-            parts.append(core.ui_text("risk_way_area", "cn"))
-            parts_disp.append(core.ui_text("risk_way_area", lang))
+            push("area", core.ui_text("risk_way_area", "cn"),
+                 core.ui_text("risk_way_area", lang))
     out = {"note": " ".join(p for p in parts if p).strip()} if any(
         p.strip() for p in parts) else {}
     if out and core.wants_display(lang):
         out["note_display"] = " ".join(p for p in parts_disp if p).strip()
+    # 归格的那一份（12-10 他要的「提醒放在每格选项之前」）：只给真有话的格，空的整格不给，
+    # 与「没有就不给」这一路一贯的口径相同。「other」不发出去 —— 屏上没有那一格可放。
+    if out:
+        slots = {k: " ".join(v).strip() for k, v in slot_cn.items()
+                 if k != "other" and " ".join(v).strip()}
+        if slots:
+            out["note_slots"] = slots
+            disp = {k: " ".join(slot_disp.get(k, [])).strip() for k in slots}
+            disp = {k: v for k, v in disp.items() if v}
+            if disp and core.wants_display(lang):
+                out["note_slots_display"] = disp
     return out
 
 
@@ -544,6 +574,52 @@ async def _retract_screen(sid: str, base: dict, slot: str, qual: str,
     return await _ok(payload, lang)
 
 
+async def _apply_screen(sid: str, cur: dict | None, text: str, start: float,
+                        lang: str) -> dict | None:
+    """需补充那一屏三格选完一起交：照那份选择直接进待确认，一次模型都不打。
+
+    为什么不走「拼一句话再发」：拼出来的句子还要再抽一遍，而**抽取正是客户刚确认过的那一环** ——
+    客户点了「火焰出现」，再给模型一次机会改成「明火出现」，那一屏就白确认了（同
+    [[judge-on-the-sentence-not-the-model-cell]] 那条道理：判据别挂在模型那一格上）。
+    没带 `current` 时回 ``None`` 落回正常那一轮：不给一份空配置盖上「已按你选的设」的章。
+    """
+    if not isinstance(cur, dict):
+        return None
+    draft = core.merge_draft(core.draft_default(), {
+        "scene": cur.get("scene"),
+        "focus_events": cur.get("focus_events") or [],
+        "mute_events": cur.get("mute_events") or [],
+        "mute_abstract": bool(cur.get("mute_abstract")),
+        "time_range": cur.get("time_range"),
+        "time_ranges": cur.get("time_ranges") or [],
+        "image_size": cur.get("image_size") or [],
+        "region": cur.get("region"),
+        "regions": cur.get("regions") or [],
+    })
+    # 三格都是客户亲手选的：时段那一问与「按哪个说法设」那一问不再追问第二次
+    draft = dict(draft, time_said=True, label_ok=True)
+    if not core.rule_labels(draft.get("focus_events")):
+        return None          # 事件一格都没选，落回去问那一问，不存一条永远不会响的规则
+    payload = {
+        "session_id": sid, "task_id": None,
+        "elapsed_ms": int((time.time() - start) * 1000),
+        "status": "pending_confirm",
+        "reply": core.confirm_text(draft, "cn"),
+        "config": core.outward_config(draft),
+        "clarify": None,
+        "confirm_text": core.confirm_text(draft, "cn"),
+        "lang": lang or "cn",
+    }
+    opts = core.turn_options(draft, text)
+    if opts:
+        payload["clarify"] = {"question": _turn_question(draft, text),
+                              "options": opts,
+                              "options_display": _options_display(opts, lang)}
+    _disps(payload, lang, reply=core.confirm_text(draft, lang),
+           confirm_text=core.confirm_text(draft, lang))
+    return await _ok(payload, lang)
+
+
 async def _edit_ask_screen(sid: str, base: dict, entry: str, start: float,
                            lang: str) -> dict | None:
     """点了「改哪儿」那一排里的一条：换成现成的那一问，一次模型都不打。
@@ -677,6 +753,13 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 else core.draft_default())
         return await _retract_screen(sid, base, slot, qual, start, lang)
 
+    if req.action == "apply":
+        # 需补充那一屏「选完三格再一次提交」那颗「确认」：答案就是带过来的那份配置，
+        # 不再给模型重抽的机会（判据见 :func:`_apply_screen`）。
+        applied = await _apply_screen(sid, req.current.model_dump() if req.current is not None
+                                      else None, req.message, start, lang)
+        if applied is not None:
+            return applied
     is_confirm = req.action == "confirm" or core.is_confirm_word(req.message)
     if str(req.message or "").strip() == core.RISK_COUNT_OFF:
         # ⚠️ 数量那一族那颗出路按钮：摘阈值是**改这一份**，不是重说一条需求，

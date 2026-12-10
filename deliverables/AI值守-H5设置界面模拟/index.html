@@ -556,7 +556,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R99";
+const BUILD = "2026-12-10 R101";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1803,7 +1803,9 @@ function renderChat() {
             || String((cd.focus_events || [])[0] || ""),
         time: (cd.time_ranges || []).length ? "win" : "all",
         win: (cd.time_ranges || [])[0] || null,
-        areas: null                      // null = 照界面当前那份，没改过
+        // 初值必须是数组：以前留 null，点第一块时 `pk.areas.indexOf(...)` 当场抛，
+        // 屏上看着就是「这排按钮点了没反应、也选不中多个」（12-10 他实测的那两条）。
+        areas: usedBlocks(cd).slice()
       });
       const evCands = [];
       (cd.focus_events || []).forEach(x => {
@@ -1824,11 +1826,10 @@ function renderChat() {
           + chip('data-slot="' + i + ':all:0"', "全天", pk.time === "all", "一天到晚都算")
         : chip('data-slot="' + i + ':all:0"', "全天（推荐）", pk.time === "all", "一天到晚都算"))
         + chip('data-other="' + i + '"', "其他", false, "直接在下面说几点到几点");
-      /* ③ 的初值读的是**这份配置里真挂上规则的块**（usedBlocks），不是画面上亮着的那几块：
-         亮着的块是"客户圈过的范围"，跟这条规则按哪几块算不是一件事，混用会让屏上出现
+      /* ③ 的初值读的是**这份配置里真挂上规则的块**（见上面 pick.areas 那行），不是画面上亮着的
+         那几块：亮着的块是"客户圈过的范围"，跟这条规则按哪几块算不是一件事，混用会让屏上出现
          「一条都没绑，三块却都选中」。 */
-      const onNow = usedBlocks(cd);
-      const areas = pk.areas === null ? onNow : pk.areas;
+      const areas = pk.areas;
       const areaRow = chip('data-slot="' + i + ":area:0\"", "全部", areas.length === 0,
                            "整张画面都算，不按块筛")
         + S.regions.map((r, j) => chip('data-slot="' + i + ":area:" + (j + 1) + '"', r.name,
@@ -1992,9 +1993,12 @@ function renderChat() {
         pk.areas = at >= 0 ? pk.areas.filter(x => x !== nm) : pk.areas.concat([nm]);
       }
       S.regions.forEach(r => { r.on = pk.areas.indexOf(r.name) >= 0; });
+      /* 绑定必须走现成那条提交路（``ASKS.region.commit``）：`draft()` 算 regions 时读的是
+         `S.evScope[写法]` 再按亮块过滤，只改 `r.on` 的话屏上亮了、发出去的还是老绑定
+         （12-10 他这句「区域现在选了没效果呀，存不了」量的就是这一处）。 */
+      ASKS.region.commit(pk.areas.slice(), null);
     }
-    refreshAll();
-    renderChat();
+    refreshAll();          // 里面已经 renderChat，别再画第二遍
   }));
   wrap.querySelectorAll("[data-other]").forEach(b => b.addEventListener("click", () => {
     const box = $("nlInput");

@@ -369,8 +369,10 @@ class RecognizeLangTest(unittest.TestCase):
         # （11-30 加一格 event_layers（每个事件标「规范」/「自拟」）→ 392d0ce977f4 换
         #  53d355707df2；11-27 那版是给每个目标加基础类别 base；再往前 4a1168779dfe 是
         #  「不许输出我方内部记法」那一条；12-02 数量那格先加「按可见个数判」、同日改成
-        #  「个数归代码数、模型只标 base 与给 count」→ 12921072136f）
-        self.assertEqual(hashlib.sha1(got.encode("utf-8")).hexdigest()[:12], "12921072136f")
+        #  「个数归代码数、模型只标 base 与给 count」→ 12921072136f；12-10 夜细节层加
+        #  「物件可见状态」那一类（门开着/卷帘门开启/遮阳伞收起），并写明两帧才知道的
+        #  变化不许报也不许猜 → aea0e9f97419）
+        self.assertEqual(hashlib.sha1(got.encode("utf-8")).hexdigest()[:12], "aea0e9f97419")
         self.assertNotIn("补充：summary", got)
 
     def test_perceive_suffix_keeps_labels_chinese(self) -> None:

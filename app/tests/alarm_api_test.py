@@ -5928,6 +5928,30 @@ class ApplyActionTest(_AlarmBase):
         self.assertIn("检测区域：电动车停放区", data["confirm_text"], data)
         self.assertIn("火焰出现", data["config"]["focus_events"][0]["label"], data)
 
+    async def test_apply_keeps_the_picked_days(self) -> None:
+        """③ 生效日那一格点出来的日子必须跟着进去（12-10 他这句：「别人不是不清楚你到底选了个啥」）。
+
+        后端一直抽得出「只在周末」→ ``days=['周六','周日']``，确认屏那句也一直在念「生效日：…」；
+        缺的是**这一格在「需补充」屏上没有落点**，而补上落点之后 ``_apply_screen`` 又没接
+        ``current.days`` —— 客户在屏上点了「工作日」，存下来的还是上一轮那份。
+        """
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "就按这三条设", "action": "apply",
+            "current": {"focus_events": ["人员出现"], "mute_events": [], "time_ranges": [],
+                        "days": ["周一", "周二", "周三", "周四", "周五"]}}))
+        cfg = data.get("config") or {}
+        self.assertEqual(cfg.get("days"), ["周一", "周二", "周三", "周四", "周五"], cfg)
+        self.assertIn("生效日：周一、周二、周三、周四、周五", data["confirm_text"], data)
+
+    async def test_apply_with_no_days_clears_them(self) -> None:
+        """反面：这一格点「每天」= 空表，不能把上一轮那份周末留在里面。"""
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "就按这三条设", "action": "apply",
+            "current": {"focus_events": ["人员出现"], "time_ranges": [], "days": []}}))
+        cfg = data.get("config") or {}
+        self.assertEqual(cfg.get("days") or [], [], cfg)
+        self.assertNotIn("生效日", str(data.get("confirm_text")), data)
+
     async def test_apply_without_an_event_falls_back(self) -> None:
         """一格事件都没选：不存一条永远不会响的规则，落回正常那一轮（会打模型）。"""
         chat = self.script_chat(_intent_json())

@@ -561,7 +561,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R115";
+const BUILD = "2026-12-10 R117";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -683,6 +683,9 @@ const OTHER_KEYS = {
   events: {ph: "直接说要盯什么，比如「有人靠近电瓶车」", send: v => "要盯的是" + v},
   time: {ph: "直接说几点到几点，比如「晚上9点到早上7点」", send: v => "时间按" + v},
   area: {ph: "直接说管哪一处，比如「车库」", send: v => "这条只管" + v},
+  /* ③ 生效日的「其他」：客户说的可能不是那两组（「每逢十五」「月初那几天」），
+     给一句打得出来的话，走抽取本来那条路。 */
+  days: {ph: "直接说哪几天算，比如「周六周日」「每月1号」", send: v => "这条只在" + v + "算"},
   mute: {ph: "直接说哪些不要提醒，比如「猫出现」", send: v => v + "不要提醒"},
   /* ⑤ 的「其他」发的是一句正常需求（不是答那一问）—— 答数量那条追问路径今天实测是坏的，
      另开一笔修；这里绕开它，走抽取本来就能给出 count 的那条路。 */
@@ -1312,6 +1315,11 @@ const TIME_MAX = 3;   // alarm_core.TIME_RANGE_MAX
 const WEEK = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];   // alarm_core.WEEK_DAYS
 const DAY_GROUPS = {"工作日": ["周一", "周二", "周三", "周四", "周五"],
                     "周末": ["周六", "周日"]};
+/* 某一组是不是**正好**是当前生效日（不多不少）：面板、对话屏那一格、点选那边都读这一处。 */
+function dayGroupOn(days, g) {
+  const want = DAY_GROUPS[g] || [];
+  return want.length > 0 && want.every(x => days.indexOf(x) >= 0) && days.length === want.length;
+}
 
 /* ---------- 一句话规则：这几格拼成一句人话，那句原样发给接口 ---------- */
 /* 拼句只用接口认得下来的写法：事件用清单里的规范词（客户点出来的本来就是它），
@@ -1497,7 +1505,7 @@ const ASKS = {
     skip: "没选日子：每天都算",
     multi: true,
     opts: () => Object.keys(DAY_GROUPS).map(g => ({v: g,
-      on: DAY_GROUPS[g].every(x => S.days.indexOf(x) >= 0) && S.days.length === DAY_GROUPS[g].length,
+      on: dayGroupOn(S.days, g),
       label: g, desc: "只在这 " + DAY_GROUPS[g].length + " 天生效"})),
     commit: picked => {
       const want = [];
@@ -1952,14 +1960,27 @@ function renderChat() {
               ? optChip("至少 " + cs.need + " " + (cs.unit || "个"), cs.need) : "")
           + chip('data-other="' + i + ':num"', "其他", false, "在这一格里直接说按几个算");
       }
+      /* ③ 生效日（12-10 他这句：「这种周末，后台的周六、周日没显示出来，
+         要不别人不是不清楚你到底选了个啥？」）。后端一直抽得出来，确认屏那句也一直在念
+         「全天，生效日：周六、周日，重点关注：人员出现」——缺的是**这一格在「需补充」屏上
+         根本没有落点**：客户说了「只在周末」，屏上只看到「全天（推荐）」，读起来就是那句
+         被吞了。值域用现成那份 `DAY_GROUPS`（工作日/周末），不在页面另列一套写法。 */
+      const dayOn = g => dayGroupOn(S.days, g);
+      m.dayCands = Object.keys(DAY_GROUPS);
+      const dayRow = chip('data-slot="' + i + ':day:0"', "每天", S.days.length === 0,
+                          "不限日子，哪天都算")
+        + m.dayCands.map((g, j) => chip('data-slot="' + i + ":day:" + (j + 1) + '"', g,
+                                        dayOn(g), "只在这几天生效")).join("")
+        + chip('data-other="' + i + ':days"', "其他", false, "在这一格里直接说哪几天算");
       const slot1 = evCands.length
         ? slot("①", "重点关注事件：", evRow, "events") : "";
       const twoBlocks = !showSlots ? "" : (
         slot1
         + slot("②", "监控时间：", timeRow, "time")
-        + slot("③", "检测区域（可多选）：", areaRow, "area")
-        + slot("④", "勿扰事件（可多选）：", muteRow, "mute")
-        + (cs ? slot("⑤", "数量阈值（几个算命中）：", numRow, "count") : "")
+        + slot("③", "生效日：", dayRow, "days")
+        + slot("④", "检测区域（可多选）：", areaRow, "area")
+        + slot("⑤", "勿扰事件（可多选）：", muteRow, "mute")
+        + (cs ? slot("⑥", "数量阈值（几个算命中）：", numRow, "count") : "")
         + '<div class="optrow"><button class="btn sm" data-apply="' + i
         + '">确认</button></div>');
       let html = '<div class="who">AI 值守' + (m.src ? " · " + esc(m.src) : "") + "</div><div class=\"bubble\">"
@@ -2141,6 +2162,20 @@ function renderChat() {
           if (S.events.indexOf(want) < 0) S.events.push(want);
         }
       }
+    } else if (kind === "day") {
+      /* 生效日那一格（12-10 他问「周末在后台是周六周日，屏上没显示，别人不清楚你选了个啥」）。
+         **三选一**：每天 / 工作日 / 周末 —— 再点一次已亮的那组就回「每天」。
+         不做两组并选：工作日+周末 = 七天全在里面，那和「不限日子」是同一件事，
+         而按组"正好覆盖"的判据会让三颗按钮全灭，客户又看不出选了啥（台上实测过这一步）。
+         两组之外的说法（「每月1号」「每逢十五」）走这一格的「其他」，交抽取那条路。 */
+      if (idx === 0) {
+        pk.dayGroups = [];
+      } else {
+        const g = (m.dayCands || [])[idx - 1];
+        if (!g) return;
+        pk.dayGroups = dayGroupOn(S.days, g) ? [] : [g];
+      }
+      ASKS.days.commit(pk.dayGroups.slice());
     } else if (kind === "area") {
       const names = [""].concat(S.regions.map(r => r.name));
       if (idx === 0) pk.areas = [];

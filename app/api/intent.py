@@ -607,6 +607,10 @@ async def _apply_screen(sid: str, cur: dict | None, text: str, start: float,
         "mute_abstract": bool(cur.get("mute_abstract")),
         "time_range": cur.get("time_range"),
         "time_ranges": cur.get("time_ranges") or [],
+        # 生效日也要照那份选择落：12-10 台上实测——客户在 ③ 那格点了「工作日」，
+        # 点确认发出去的 current.days 是对的，这一格没接，回包的复述句里就没有「生效日」，
+        # 存下来的还是上一轮那份（他这句「别人不是不清楚你到底选了个啥」的另一半）。
+        "days": cur.get("days") or [],
         "image_size": cur.get("image_size") or [],
         "region": cur.get("region"),
         "regions": cur.get("regions") or [],

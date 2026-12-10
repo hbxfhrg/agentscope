@@ -1442,6 +1442,55 @@ class RiskWayOutTest(unittest.TestCase):
                          intent._options_display([ac.RISK_COUNT_OFF], "en"))
 
 
+class ModelSayGuardTest(unittest.TestCase):
+    """模型写解释句的那道闸（12-10 他定：所有解释句交给模型，模板只作回落）。
+
+    闸钉的是性质，不是字面：不许承诺、不许凭空造说法、结尾要有做得动的动作、
+    外语屏不许混汉字、不许带内部记号。
+    """
+
+    _CAND = ("塘边人员出现", "鱼塘边有人")
+
+    def test_a_plain_sentence_with_a_candidate_and_an_action_passes(self) -> None:
+        got = ac.model_say_ok("这句我们听出几种可能，您选一个：塘边人员出现，或直接说要盯什么。",
+                              candidates=self._CAND, lang="cn")
+        self.assertIn("塘边人员出现", got, got)
+
+    def test_promise_words_are_refused(self) -> None:
+        for bad in ("我们保证不会漏报，您选一个：塘边人员出现",
+                    "这句已经保存好了，您确认一下：塘边人员出现"):
+            self.assertEqual("", ac.model_say_ok(bad, candidates=self._CAND, lang="cn"), bad)
+
+    def test_invented_wording_is_refused(self) -> None:
+        """候选里没有一个出现在句中 = 模型造了个说法给客户点，不能放出去。"""
+        self.assertEqual("", ac.model_say_ok("这句听成有人在门口出现，您选一个或直接说。",
+                                             candidates=self._CAND, lang="cn"))
+
+    def test_no_action_no_pass(self) -> None:
+        self.assertEqual("", ac.model_say_ok("这句我们听出几种可能：塘边人员出现。",
+                                             candidates=self._CAND, lang="cn"),
+                         "没有可点的动作、也没让客户说 —— 就是那句「请再看一遍说明」")
+
+    def test_overlong_is_refused(self) -> None:
+        self.assertEqual("", ac.model_say_ok("塘边人员出现" + "很长" * 60,
+                                             candidates=self._CAND, lang="cn"))
+
+    def test_foreign_screen_must_not_mix_chinese(self) -> None:
+        self.assertEqual("", ac.model_say_ok("Pick one: 塘边人员出现, or say what to watch.",
+                                             candidates=self._CAND, lang="en"))
+        ok = ac.model_say_ok("Pick one: fish pond person, or say what to watch.",
+                             candidates=("fish pond person",), lang="en")
+        self.assertIn("fish pond person", ok, ok)
+
+    def test_internal_tokens_never_reach_the_screen(self) -> None:
+        self.assertEqual("", ac.model_say_ok("按 [[住址#1]] 设，您确认或改一下。",
+                                             candidates=(), lang="cn"))
+
+    def test_fallback_when_the_model_says_nothing_usable(self) -> None:
+        self.assertEqual("模板句", ac.say_or_fall("", "模板句", lang="cn"))
+        self.assertEqual("模板句", ac.say_or_fall("保证没问题，您选一个", "模板句", lang="cn"))
+
+
 class DoableLabelInSameSentenceTest(_Clean):
     """模型说「能设」却把判不了的那层写进标签时，用**同一句里那条能设的**降级并留痕。
 

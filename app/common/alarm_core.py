@@ -1310,6 +1310,57 @@ UI_TEXTS = {
 }
 
 
+#: 模型写的解释句要过的红线（12-10 他定：所有解释句交给模型，模板只作回落）。
+#: 红线不是"写得像不像人话"，是那三条一直归代码管的性质：**不许替我方承诺、
+#: 不许凭空造说法、结尾必须有客户当下做得动的动作**（12-08 定过第三条，
+#: 12-09 定过「没有出处的风险话不能替我方承诺」—— 现在出处由模型写，所以这三条只能靠闸）。
+SAY_PROMISE_WORDS = ("保证", "一定能", "绝不会", "不会有误", "准确无误", "百分之百", "100%",
+                     "已保存", "已经保存", "已下发", "已写入", "已经设置好", "没有问题")
+#: 结尾要有的动作词（中英各一族）：没有这些就是"请再看一遍说明"那种死句。
+SAY_ACTION_WORDS = ("选", "点", "说", "确认", "改", "补", "pick", "tap", "say", "confirm", "choose")
+SAY_MAX_CHARS_CJK = 90
+SAY_MAX_CHARS_LATIN = 240
+
+
+def model_say_ok(say: str, *, candidates=(), lang: str = "") -> str:
+    """模型写的那句解释能用就回它，不能用回空串（调用方落到固定模板）。
+
+    六道校验，全部是**性质**，不比字面：
+      1. 非空、不超长（汉字屏 90 字、其他 240 字符）—— 超长的句子在手机上会盖掉那一问；
+      2. ``candidates`` 非空时，句子里必须出现候选之一：不许凭空造一个说法给客户点；
+      3. 不许出现承诺词（``SAY_PROMISE_WORDS``）：能力边界由宏视定义，模型无权替我方承诺；
+      4. 必须含一个当下做得动的动作词（``SAY_ACTION_WORDS``）；
+      5. 外语屏不许混进汉字（``lang`` 非中非英时）—— 客户读到一串汉字就是屏串了；
+      6. 不许把内部记号带出去（``[[ ]]``、``PIA``、``unknown`` 这类）。
+    """
+    s = str(say or "").strip()
+    if not s:
+        return ""
+    code = lang_of(lang)
+    cjk = base_lang(code) == "zh"      # 中文系（简繁）用 zh 版；其余 23 门一律按非汉字屏判
+    limit = SAY_MAX_CHARS_CJK if cjk else SAY_MAX_CHARS_LATIN
+    if len(s) > limit:
+        return ""
+    want = [str(x or "").strip() for x in (candidates or ()) if str(x or "").strip()]
+    if want and not any(x in s for x in want):
+        return ""
+    low = s.lower()
+    if any(w.lower() in low for w in SAY_PROMISE_WORDS):
+        return ""
+    if not any(w in low for w in SAY_ACTION_WORDS):
+        return ""
+    if not cjk and re.search(r"[一-鿿]", s):
+        return ""
+    if "[[" in s or "]]" in s or "PIA" in s or "unknown" in low:
+        return ""
+    return s
+
+
+def say_or_fall(say: str, fallback: str, *, candidates=(), lang: str = "") -> str:
+    """模型那句能用就用它，否则用固定模板 —— 两条都不给时不空屏（回模板）。"""
+    return model_say_ok(say, candidates=candidates, lang=lang) or str(fallback or "")
+
+
 def ui_text(key: str, lang: str = "", **fmt) -> str:
     """程序写死的那句展示文案，按 lang 取。
 

@@ -320,8 +320,11 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         # 免得接口二那种只有文字的归因里冒出一句「点下面一条」）。
         # 动作句只在这里加一次：先前加在 cav 上、又加在 body 上，mis 为空时同一句念两遍。
         if body and _guided_alternatives(result, lang, text):
-            body += core.ui_text("caveat_action", "cn")
-            body_disp = (body_disp + core.ui_text("caveat_action", lang)) if body_disp else ""
+            # `caveat_action` 自带一个领起的句号（12-09 为「…再定」那句没有句号才这么写的）；
+            # 族话术里有些是带句号收尾的（「…请留意。」），再吃一遍就是双句号（12-10 读数照出来的）。
+            body = body.rstrip("。") + core.ui_text("caveat_action", "cn")
+            body_disp = ((body_disp.rstrip("。") + core.ui_text("caveat_action", lang))
+                         if body_disp else "")
         if mis and draft.get("approximate") and not draft.get("label_ok"):
             # 「按哪个说法设」那一问还挂着：命中表那半句已经在选项前面说过，这里不再念第二遍；
             # 泛化那句从没在这一屏出现过，留着

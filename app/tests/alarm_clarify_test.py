@@ -1517,6 +1517,38 @@ class WayOutMissingTriggerTest(unittest.TestCase):
         self.assertFalse(ac._way_out_missing("车离门太近就提醒我", cand))
 
 
+class OpenStateWayOutTest(unittest.TestCase):
+    """可开合物件那一族（12-10 他定的：降级给状态写法 + 挂精度说明，不拒）。
+
+    DEV S-085/086/087 三行期望判定都是**能**，所以这一族不能走"拒+替代"；
+    给的是**同一件事的状态写法**作可点替代，加一句我方量的精度说明。
+    """
+
+    def test_the_object_is_matched_by_longest_name_first(self) -> None:
+        """「卷帘门」不能被「门」抢走：抢错就是把客户的卷帘门念成门。"""
+        self.assertEqual(("卷帘门", "卷帘门开启"), ac.open_state_wording("卷帘门开启报警"))
+        self.assertEqual(("柜门", "柜门开着"), ac.open_state_wording("柜门开了提醒"))
+        self.assertEqual(("门", "门开着"), ac.open_state_wording("门被打开就通知我"))
+        self.assertEqual(("后备箱", "后备箱开着"), ac.open_state_wording("车后备箱被打开提醒我"))
+
+    def test_no_object_no_state_wording(self) -> None:
+        """认不出物件就不给按钮：宁可不给，也不现编一个「人员出现」上去。"""
+        self.assertEqual(("", ""), ac.open_state_wording("有人出现就提醒我"))
+        self.assertEqual(("", ""), ac.open_state_wording("灯亮着提醒我"))
+
+    def test_the_family_fires_on_both_the_label_and_the_sentence(self) -> None:
+        self.assertIn("misread_open_state", ac.misread_keys(["门开着"], ""))
+        self.assertIn("misread_open_state", ac.misread_keys(["门被打开"], "门被打开就通知我"))
+        self.assertNotIn("misread_open_state", ac.misread_keys(["人员出现"], "有人出现提醒我"))
+
+    def test_the_caveat_says_state_not_the_moment(self) -> None:
+        got = ac.misread_note(["门被打开"], "门被打开就通知我", "cn")
+        self.assertIn("这一帧里的状态", got, got)
+        self.assertIn("玻璃反光", got, got)
+        # 出处是我方量的，不是宏视写的：这句不许变成承诺
+        self.assertNotIn("保证", got, got)
+
+
 class DoableLabelInSameSentenceTest(_Clean):
     """模型说「能设」却把判不了的那层写进标签时，用**同一句里那条能设的**降级并留痕。
 

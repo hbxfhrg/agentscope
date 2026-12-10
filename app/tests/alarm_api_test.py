@@ -5991,5 +5991,26 @@ class CrossScreenDedupeTest(_AlarmBase):
         self.assertIn("misread_count_vehicle", core.misread_keys([], "数一下有多少辆车"))
 
 
+class OpenStateWayOutApiTest(_AlarmBase):
+    """开合状态那一族的两个观感缺陷（12-10 台上读数照出来的）。"""
+
+    async def test_the_alternative_is_not_the_label_already_set(self) -> None:
+        """「卷帘门开启报警」抽出来就是「卷帘门开启」——再摆一颗同样的按钮等于没按钮。"""
+        self.script_chat(_intent_json(focus_events=["卷帘门开启"], mute_events=[]))
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "卷帘门开启报警"}))
+        opts = ((data.get("alternatives") or {}).get("options")) or []
+        self.assertNotIn("卷帘门开启", opts, data)
+
+    async def test_the_caveat_does_not_end_up_with_two_periods(self) -> None:
+        """族话术自带句号收尾，动作句又以一个句号领起 —— 拼起来就是「请留意。。」那种。"""
+        self.script_chat(_intent_json(focus_events=["门被打开"], mute_events=[]))
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "门被打开就通知我"}))
+        note = str(data.get("note") or "")
+        self.assertNotIn("。。", note, note)
+        self.assertNotIn("..", note, note)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

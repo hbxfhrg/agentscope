@@ -265,6 +265,19 @@ async def understand(ctx: dict) -> StepResult:
         # 按 §5.4.4.5 归一类出去，宏视才分得清「这句需求不支持」和「这次调用挂了」。
         return StepResult.fail(ec.classify_exc(e).as_text(),
                                valuetype="json", data=billed(usage))
+    # 可开合物件那一族（12-10 他这两句定的：「降级替写法，也说有精度识别说明」）。
+    # 客户说的是「门被打开」——那是**要两帧才知道的变化**，而这一帧能判的是状态「门开着」。
+    # DEV S-085/086/087 三行期望判定都是**能**，所以不拒；改给一条同一件事的状态写法当可点替代。
+    # 并进 ``nearest`` 走的是现成那条通道（note 那句「还能改成…」、① 那格的候选、
+    # 点下去=换说法而不是加一条），不另接一套；模型自己给了 ``nearest`` 时不覆盖它。
+    _open_obj, _open_state = core.open_state_wording(text)
+    if _open_state and not (ext.get("nearest") or []):
+        # 已经就是状态写法时不给（「卷帘门开启报警」抽出来就是「卷帘门开启」——
+        # 再摆一颗同样的按钮，客户点了等于没点，同 [[ui-text-says-only-what-a-click-does]]）。
+        _set = {core.norm_label(str((one or {}).get("label") if isinstance(one, dict) else one))
+                for one in (ext.get("focus_events") or []) + (ext.get("mute_events") or [])}
+        if core.norm_label(_open_state) not in _set:
+            ext = dict(ext, nearest=[_open_state])
     if core.reset_requested(ext, text):
         # 外语句子（"let's start over"）中文尺子量不出来，由模型这一格认。
         # 这里只留一个记号，不自己拼那一屏：会话号换新的、旧挂起当场取消，这些事

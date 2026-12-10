@@ -340,6 +340,51 @@ _MISREAD_NIGHT_RE = re.compile(
     r"(?:晚上|夜里|夜间|夜晚|深夜|半夜)[^，。；]{0,8}(?:模糊|看不清|看不见|漆黑|很黑|光线差)")
 
 
+#: 可开合物件 → 这一帧里看得见的**状态写法**（12-10 他定的：「门被打开」这类不拒，
+#: 但给一条同一件事的状态写法作降级替代，并挂精度说明）。
+#: 这不是同义词表 —— 它是一个**封闭的物件集**配上"这个物件的状态怎么念"，
+#: 每一条都必须能落库：`门开着` 是量过的（有门的画面命中、没门的画面不响），
+#: 其余几条还没按像素量，所以只当写法给出，不承诺准确度。
+OPEN_STATE_WORDS = {
+    "卷帘门": "卷帘门开启",
+    "车库门": "车库门开着",
+    "柜门": "柜门开着",
+    "箱门": "箱门开着",
+    "窗户": "窗户开着",
+    "窗": "窗户开着",
+    "冰箱": "冰箱开着",
+    "后备箱": "后备箱开着",
+    "抽屉": "抽屉开着",
+    "箱子": "箱子开着",
+    "门": "门开着",
+}
+#: 说"开合"的几种形态：变化（被打开/开了/打开）与状态（开着/未关）都算这一族。
+_OPEN_STATE_RE = re.compile(
+    r"(?:被|已)?(?:打开|开启|开了|开开)|开着|未关|没关")
+
+
+def open_state_wording(text: str) -> tuple[str, str]:
+    """这句在说哪个可开合物件、它的状态写法是什么 → ``(物件, 状态写法)``。
+
+    物件按**长名先配**（「卷帘门」不能被「门」抢走 —— 与 :func:`misread_keys` 那条占位
+    同一个道理，抢错就是把客户的卷帘门念成门）。认不出物件回 ``("","")``：
+    没有物件就没有状态写法，宁可不给按钮，也不现编一个「人员出现」上去。
+    """
+    body = str(text or "")
+    if not _OPEN_STATE_RE.search(body):
+        return "", ""
+    for obj in sorted(OPEN_STATE_WORDS, key=len, reverse=True):
+        if obj in body:
+            return obj, OPEN_STATE_WORDS[obj]
+    return "", ""
+
+
+def is_open_state_label(label: str) -> bool:
+    """这条写法是不是"可开合物件的状态"：决定要不要挂那句精度说明。"""
+    obj, state = open_state_wording(str(label or ""))
+    return bool(obj and state)
+
+
 def misread_keys(labels, text: str = "") -> list[str]:
     """这批写法（+客户那句原话）落在哪几族「易漏/易错」上 → 那几格的名字；没沾 → 空表。
 
@@ -370,6 +415,12 @@ def misread_keys(labels, text: str = "") -> list[str]:
                 keys.append(key)
         if _MISREAD_NIGHT_RE.search(probe) and "misread_night" not in keys:
             keys.append("misread_night")
+    # 可开合物件那一族：判据是「这句/这条写法里有没有那个物件 + 有没有开合那个词」，
+    # 物件集封闭（见 OPEN_STATE_WORDS），不是同义词表 —— 所以它不受"别靠词表"那条约束。
+    if any(is_open_state_label(one) for one in (labels or ())) \
+            or open_state_wording(str(text or ""))[0]:
+        if "misread_open_state" not in keys:
+            keys.append("misread_open_state")
     return keys
 
 
@@ -1218,6 +1269,17 @@ UI_TEXTS = {
     "misread_pano": {
         "zh": "全景画面远、边缘有拉伸，这一块可能看不准。",
         "en": "a panoramic view is far away and stretched at the edges, so this area can be "
+              "misread.",
+    },
+    # 可开合物件那一族（12-10 他定的：降级给状态写法 + 挂精度说明）。
+    # **这句没有宏视出处** —— S-085/086/087 那三行的话术要点只有「✅ 已设置：…」，
+    # 没写精度说明。这一句是我方按这两轮实测定的（同图同写法一次报「门开着」一次不报；
+    # 模型自报的原因是距离太远、玻璃反光掩盖门缝），已进《待确认清单》要宏视认。
+    "misread_open_state": {
+        "zh": "门、卷帘门这类看的是这一帧里的状态（开着还是关着），不是开合那一下；"
+              "画面远或有玻璃反光时可能看不准，请留意。",
+        "en": "doors and roller shutters are read as a state within this frame (open or closed), "
+              "not the moment they move; from far away or through glass glare they can be "
               "misread.",
     },
     # 那句 ⚠️ 之后的「还能改一下」那一排（12-10 他勾的前三条）。领起那句和指向区域那一排

@@ -550,7 +550,9 @@ async def understand(ctx: dict) -> StepResult:
     # 原话存进草稿：游标和「这句提过哪几格」的判据必须看**客户那句**，不能看当轮 text
     # —— 答题那一轮 text 已是「全天」这种答案，数不出他提过事件和区域
     # （12-10 端到端实测：开关开着时第一问仍是 time，events/area 两格根本没问）
-    draft = dict(draft, said_text=text)
+    # 原话只在**开新规则**那一句写；答题那一轮 `text` 是「人员进入」「全天」这种答案，
+    # 覆盖上去会让游标在第二轮数不出他原话提过哪些格（12-10 端到端照出来的）
+    draft = dict(draft, said_text=(str(base.get("said_text") or "").strip() or text))
     draft = core.bind_panel(draft, text, core.labels_added(base_labels, draft))
     return StepResult.success({"draft": draft, "summary": ext.get("summary", ""),
                                # 这一句新带进来的那几个写法：回答数量那一问时要摘的就是它们

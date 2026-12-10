@@ -556,7 +556,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R103";
+const BUILD = "2026-12-10 R105";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1865,8 +1865,15 @@ function renderChat() {
            同一份 note 在别的屏仍按原来的弱一档收尾，追问屏照旧不画（12-09 那条）。 */
         + (st === "pending_confirm" && (m.note || m.note_display)
             ? '<div class="mrisk">' + esc(shown(m.note_display, m.note || "")) + "</div>" : "")
-        + (st === "clarify" ? twoBlocks
-           : "<div>" + esc(fixArea(shown(m.reply_display, m.reply || ""))) + "</div>")
+        /* 复述/问话那一行**每一屏都要画**（12-10 他照出来的空白卡：上一版这里写的是
+           「clarify 就画三格」，而三格又改成只跟 slotsFirst，两条一撞，追问那一屏画成了
+           一张只有角标的白卡）。三格只在待确认第一轮叠在后面，不替换这一行。
+           兜底链：reply 空就用 confirm_text，再空就用 note —— 只要回包里有字，屏上就不该出现空卡。 */
+        + (() => {
+            const said = shown(m.reply_display, m.reply || "") || m.confirm_text
+              || shown(m.note_display, m.note || "");
+            return said ? "<div>" + esc(fixArea(said)) + "</div>" : "";
+          })()
         /* 后端直接回待确认的那一轮：复述句照念，三格跟在后面（那颗「确认」才发 apply）。 */
         + (m.slotsFirst ? twoBlocks : "")
         /* 存完之后屏上要留「存的到底是哪一条」：后端那句只说「已保存」，
@@ -1890,7 +1897,9 @@ function renderChat() {
          原先只画追问屏与确认屏两态，已保存与不支持那两屏后端也给了候选，却被这一行条件丢掉。
          追问屏给的是「这个问题的答案」，确认屏给的是「改成能直接认的说法 + 改哪儿」，
          点下去走的是同一条 answerOpt：回传规范值、续同一轮会话。 */
-      if (st !== "clarify" && !m.slotsFirst && m.clarify && m.clarify.options && m.clarify.options.length) {
+      /* 追问屏画「这一问的候选」，确认屏画「出路 + 改哪儿」；只有三格接管那一轮不画这排
+         （否则「全天」和「换个时间段」并排，同一屏两套往下走的东西）。 */
+      if (!m.slotsFirst && m.clarify && m.clarify.options && m.clarify.options.length) {
         const shown = m.clarify.options_display || [];
         html += '<div class="optrow">' + m.clarify.options.map((o, j) =>
           '<button class="chip small" data-opt="' + i + ":" + j + '">' + esc(shown[j] || o) + "</button>").join("") + "</div>";
@@ -1907,7 +1916,7 @@ function renderChat() {
       const co = (st === "clarify" && m.clarify && m.clarify.options) || [];
       const sameRow = co.length && al.options && al.options.length === co.length
         && al.options.every(o => co.indexOf(o) >= 0);
-      if (st === "pending_confirm" && !sameRow
+      if (st === "pending_confirm" && !m.slotsFirst && !sameRow
           && al.options && al.options.length) {
         const ashown = al.options_display || [];
         html += '<div class="cfgline"><span class="tg m">换成这些说法试试</span></div>'
@@ -1916,7 +1925,7 @@ function renderChat() {
             + ' title="点这一条会替换上一轮那条（不是多加一条）；想几条都要，直接在下面输入「X和Y都要」">'
             + esc(ashown[j] || o) + "</button>").join("") + "</div>";
       }
-      if (st === "pending_confirm" && !m.finalPage) {
+      if (st === "pending_confirm" && !m.slotsFirst && !m.finalPage) {
         /* 区域这一拍（12-09 他这两句定的顺序）：
            「在区域都还没选择之前这里应该是需补充」→ 这一屏状态是**需补充**，给多选列表 + 一颗「确认」；
            「点了确认之后，再出现一个完整的页面才是待确认」→ 确认之后**新出一条 AI 消息**标「待确认」，

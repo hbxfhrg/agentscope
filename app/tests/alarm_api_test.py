@@ -6174,6 +6174,39 @@ class StudyDowngradeApiTest(_AlarmBase):
         self.assertIsNone(data.get("alternatives"), "没有降级就不该摆那一排")
 
 
+class InferredWayOutChoicesTest(_AlarmBase):
+    """判得出、但只能按姿态推断那一族：默认留客户原话，旁边要有联想出来的几条可选。
+
+    他对着「没戴安全帽要提醒」问的：「这种不是直接认出来的，也还是没有能被识别的，
+    就给了一个推荐，没有多余的选择吗？」—— 这一族和「学习」那一族差别只在**不换默认**：
+    原话那条本来就设得上，客户要的是旁边有得挑。
+    """
+
+    async def test_the_inferred_label_stays_but_choices_are_offered(self) -> None:
+        self.script_chat(_intent_json(focus_events=["人员未戴安全帽"], mute_events=[],
+                                      time_range=None,
+                                      nearest=["戴安全帽的人员出现", "人员出现"]))
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "没戴安全帽要提醒", "session_id": "inferred-1"}))
+        cfg = data.get("config") or {}
+        self.assertEqual(cfg.get("focus_events"), ["人员未戴安全帽"],
+                         f"这一族不该换默认：{cfg}")
+        opts = ((data.get("alternatives") or {}).get("options")) or []
+        self.assertEqual(opts, ["戴安全帽的人员出现", "人员出现"],
+                         f"联想出来的几条没摆出来（只给了一个推荐）：{opts}")
+
+    async def test_the_label_already_set_is_not_offered_again(self) -> None:
+        """已经设上的那条不许当"另一个选择"摆第二遍：点它等于没点。"""
+        self.script_chat(_intent_json(focus_events=["人员未戴安全帽"], mute_events=[],
+                                      time_range=None,
+                                      nearest=["人员未戴安全帽", "戴安全帽的人员出现", "人员出现"]))
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "有人没戴安全帽通知我", "session_id": "inferred-2"}))
+        opts = ((data.get("alternatives") or {}).get("options")) or []
+        self.assertNotIn("人员未戴安全帽", opts, f"默认那颗又在备选里：{opts}")
+        self.assertEqual(opts, ["戴安全帽的人员出现", "人员出现"], opts)
+
+
 class OperationAskApiTest(_AlarmBase):
     """要我方做操作的句子（圈一块 / 把图发我）：当场答、一个模型都不打、什么都不存。
 

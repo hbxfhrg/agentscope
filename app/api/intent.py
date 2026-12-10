@@ -392,6 +392,26 @@ def _conditional_options(result: dict, draft: dict | None, lang: str) -> dict | 
                                    "gap": u.get("gap") or ""}, "cn")
 
 
+def _drop_settled(block: dict | None, draft: dict | None) -> dict | None:
+    """把**已经设上的那条**从"另一个选择"里摘掉（12-10 他对着安全帽那屏照出来的）。
+
+    台上实测：「有人没戴安全帽通知我」默认那颗是「人员未戴安全帽」，备选里又出现同一条 ——
+    点它等于没点（多余点击那条老规矩）。
+    转写/降级那一族不走这里：那一族默认是我方换过去的写法，**原话那条必须留着可点回**。
+    """
+    if not block or not block.get("options"):
+        return block
+    labels = core.rule_labels((draft or {}).get("focus_events") or []) +         core.rule_labels((draft or {}).get("mute_events") or [])
+    settled = {core.norm_label(x) for x in labels}
+    ours = {core.norm_label(str(x)) for x in ((draft or {}).get("approximate") or [])}
+    if ours & settled:                      # 默认那条是我方换的 → 原话可点回，不滤
+        return block
+    kept = [x for x in block["options"] if core.norm_label(str(x)) not in settled]
+    if not kept:
+        return None
+    return {**block, "options": kept}
+
+
 def _guided_alternatives(result: dict, lang: str, text: str = "") -> dict | None:
     """转写那一路的可点出路（12-07）。
 
@@ -951,6 +971,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             elif (ga := _guided_alternatives(result, lang, req.message)):
                 rest = [x for x in (ga.get("options") or []) if x not in asked]
                 cond = ({**ga, "options": rest} if rest else None)
+            cond = _drop_settled(cond, draft)
             payload = {
                 "status": "clarify", "reply": reason,
                 "config": core.outward_config(draft),
@@ -981,6 +1002,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             cond = _conditional_options(result, cfg, lang)
             # ⚠️ 那几族的出路并进**同一格** ``clarify.options``（前端与宏视 App 都只认这一处）：
             # 值就是那条写法本身，点下去由 ``offered`` 认成换说法而不是加一条。
+            cond = _drop_settled(cond, cfg)
             cond_opts = list((cond or {}).get("options") or [])
             # 这一屏那一排**每轮都要有**（12-10 他定的模型）：出路排最前，后面用「改哪儿」三条补齐，
             # 最多三条。以前没有异议就是空的一排，客户看着是"这次没得选"，其实是没做。

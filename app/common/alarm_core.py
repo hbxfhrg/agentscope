@@ -435,6 +435,8 @@ _STUDY_BEHAVIORS = ("写作业", "做作业", "温习功课", "学习", "功课"
 
 
 #: 剥掉行为后**还得剩下个方位**才允许降级（判据见 :func:`study_downgrade`）。
+#: 一条写法要能当默认，得带个**动作或状态**（不是光对象名）。判据见 :func:`study_swap` 里那条。
+_STUDY_EVENT_RE = re.compile(r"(出现|进入|离开|玩手机|看书|读书|开着|打开|动|在|作业|学习)")
 _STUDY_PLACE_RE = re.compile(r"(在|前|后|里|外|下|上|旁|边|门口|桌|屋|房间|院子|走廊|楼梯)")
 
 
@@ -494,14 +496,24 @@ def study_swap(ext: dict | None, text: str = "") -> tuple[dict, str, list[str]]:
     def _grounded(cand: str) -> bool:
         """候选里出现的**方位词必须是这句原话说过的**（不带方位的候选不受这一闸约束）。
 
-        台上照出来的：「小孩在写作业提醒我」一个字没提书桌，模型给的第一条替代却是
-        「儿童在书桌前」——拿它当默认等于我方凭空给客户加了个地点。代码只校验这一件
-        事实（语义归模型，依据归代码，12-10 定的那条分工）。
+        12-10 他最后那句定的通则：「让大模型根据客户的输入去联想，错了也无所谓，
+        客户看着不对，不选就完事了。」所以联想出来的写法**照样摆给他点**，这一闸只挡
+        "当默认" —— 台上照出来的正是这一条：「小孩在写作业提醒我」一个字没提书桌，
+        模型给的第一条替代却是「儿童在书桌前」，摆着可以，当默认不行（默认不是"选"，
+        是我方替他设上了）。
         """
         return all(p in body for p in _STUDY_PLACE_RE.findall(cand))
 
-    alt = [x for x in (str(v or "").strip() for v in (e.get("nearest") or []))
-           if x and _grounded(x)]
+    def _as_default(cand: str) -> bool:
+        """能不能当默认那条：既要有依据，也要**是一个事件说法**。
+
+        台上照出来的第二种跑偏：模型给的替代里有一条就是「儿童」——光一个对象名，
+        设上去等于"画面里有小孩就报"，比原话还宽。摆着让他不选可以，当默认不行。
+        """
+        return _grounded(cand) and bool(_STUDY_EVENT_RE.search(cand))
+
+    alt_all = [x for x in (str(v or "").strip() for v in (e.get("nearest") or [])) if x]
+    alt = [x for x in alt_all if _as_default(x)]
     for key in ("focus_events", "mute_events"):
         rows: list = []
         for item in e.get(key) or []:
@@ -522,9 +534,10 @@ def study_swap(ext: dict | None, text: str = "") -> tuple[dict, str, list[str]]:
         e[key] = rows
     if not swapped:
         return e, "", []
-    # 摆给客户选的其余几条：模型给的剩下那些 + 他自己那句原话（去重、不含已设的那条）
+    # 摆给客户选的其余几条：**模型给的每一条都摆**（含被依据闸挡下"当默认"的那条，
+    # 他说不选就完事了）+ 他自己那句原话；只排除真被设上的那条，去重。
     rest: list[str] = []
-    for x in alt[1:] + [swapped]:
+    for x in alt_all + [swapped]:
         if x and norm_label(x) not in {norm_label(k) for k in kept} and x not in rest:
             rest.append(x)
     return e, swapped, rest

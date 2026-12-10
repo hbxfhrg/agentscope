@@ -2110,7 +2110,18 @@ class StudyDowngradeTest(unittest.TestCase):
             {"focus_events": ["儿童写作业"], "nearest": ["儿童在书桌前", "儿童玩手机"]},
             "小孩在写作业提醒我")
         self.assertEqual(e["focus_events"], ["儿童玩手机"], f"凭空加的地点被当默认设上了：{e}")
-        self.assertNotIn("儿童在书桌前", rest, rest)
+        # 但它**照样摆出来给他点**（12-10 他定的通则：联想错了无所谓，看着不对不选就完事了）
+        self.assertIn("儿童在书桌前", rest, rest)
+
+    def test_a_bare_object_is_never_the_default(self) -> None:
+        """模型给的替代是光对象名（「儿童」）时不许当默认——设上去比原话还宽。
+
+        摆着让他不选可以；替他设上不行。这一条是台上跑出来第二种跑偏。
+        """
+        e, old, rest = ac.study_swap(
+            {"focus_events": ["儿童写作业"], "nearest": ["儿童在书桌前", "儿童"]},
+            "小孩在写作业提醒我")
+        self.assertEqual(e["focus_events"], ["儿童写作业"], f"没有够格的默认就不换：{e}")
 
     def test_no_alternative_falls_back_to_the_strip(self) -> None:
         e, old, rest = ac.study_swap({"focus_events": ["儿童在书桌前学习"], "nearest": []},

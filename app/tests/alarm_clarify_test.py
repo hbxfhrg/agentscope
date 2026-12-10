@@ -2393,3 +2393,24 @@ class SlotCandidatePipelineTest(unittest.TestCase):
         d = ac.merge_draft(ac.draft_default(), {"focus_events": ["人员出现"],
                                                "slot_choices": ["门口有人出现"]})
         self.assertNotIn("slot_choices", ac.outward_config(d))
+
+
+class SlotProgressFieldsTest(unittest.TestCase):
+    """对客 `clarify.slot` / `slot_total`：按候选形状认那一问属于哪一格。"""
+
+    def test_the_slot_is_read_from_the_candidates_not_the_wording(self) -> None:
+        d = ac.merge_draft(ac.draft_default(), {"focus_events": ["人员出现"],
+                                                "days": ["周六", "周日"]})
+        self.assertEqual("days", ac.slot_of_question([ac.DAY_ALL, "工作日", "周末"], d, ""))
+        self.assertEqual("mute", ac.slot_of_question([ac.MUTE_NONE], d, ""))
+        self.assertEqual("time", ac.slot_of_question([ac.TIME_ASK_ALL_DAY], d, ""))
+        self.assertEqual("area", ac.slot_of_question([ac.NO_REGION], d, ""))
+
+    def test_the_total_follows_the_b_criteria(self) -> None:
+        """`slot_total` 是这句**实际要占的屏数**，不是恒 5（B 口径）。"""
+        d = ac.merge_draft(ac.draft_default(), {"focus_events": ["人员出现"]})
+        self.assertEqual(["events"], ac.slots_to_confirm(d, "有人出现就提醒我"))
+        self.assertEqual(3, len(ac.slots_to_confirm(
+            ac.merge_draft(ac.draft_default(), {"focus_events": ["人员出现"],
+                                                "days": ["周六"], "mute_events": ["宠物出现"]}),
+            "周末有人出现，宠物不要提醒")))

@@ -4405,6 +4405,26 @@ def slot_answered(draft: dict | None, slot: str) -> dict:
     return d
 
 
+def slot_of_question(options: list, draft: dict | None, text: str) -> str:
+    """这一问属于哪一格（对客 `clarify.slot`）：按候选的形状认，不按问句文字认。
+
+    问句会被话术改，候选才是落草稿的那把键（同 H5 那一格 `slotKind` 的判据）。
+    认不出来回空串 —— 那一屏就不标进度，不硬猜。
+    """
+    opts = [str(x or "").strip() for x in (options or [])]
+    if DAY_ALL in opts or "工作日" in opts or "周末" in opts:
+        return "days"
+    if MUTE_NONE in opts or set(opts) <= set(rule_labels((draft or {}).get("mute_events") or [])):
+        return "mute"
+    if TIME_ASK_ALL_DAY in opts:
+        return "time"
+    if NO_REGION in opts or GO_DRAW in opts:
+        return "area"
+    if set(opts) & set(rule_labels((draft or {}).get("focus_events") or [])) or opts:
+        return "events"
+    return ""
+
+
 def slots_to_confirm(draft: dict | None, text: str) -> list[str]:
     """B 口径下这一句需要占屏的格子，按 ①→⑤ 顺序回。
 

@@ -1722,6 +1722,17 @@ class EmptyInputTest(_Clean):
     def test_punctuation_alone_is_the_same(self) -> None:
         self.assertTrue(ac.said_nothing("？？？/。。。"))
 
+    def test_other_scripts_are_not_empty_input(self) -> None:
+        """判据是「有没有任何文字的字母」，不是「有没有汉字或英文字母」。
+
+        俄语/泰语/阿拉伯语整句以前都被这把尺子当成空输入，当场挡在抽取之前（外语屏永远
+        进不了那一问的正题）；数字、标点、表情仍算没说。
+        """
+        for said in ("нет людей", "никого нет", "ไม่มีคน", "أحد ظهر", "выключи камера"):
+            self.assertFalse(ac.said_nothing(said), said)
+        for empty in ("？？？", "1234567890", "12:00-14:00", "🔥🔥"):
+            self.assertTrue(ac.said_nothing(empty), empty)
+
     def test_an_answer_to_a_question_is_not_empty_input(self) -> None:
         for said in ["4个", "全天", "门口出现人员"]:
             self.assertFalse(ac.said_nothing(said), said)

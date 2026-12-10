@@ -4055,9 +4055,12 @@ def said_nothing(text: str) -> bool:
     这种句子没什么可抽取的，当场问一句就行 —— 以前要送进模型，等它回「这不是一个事件」，
     白花一次调用（DEV N-043/N-045 两行期望的就是这一问）。
     """
-    # 只认「连一个字母或汉字都没有」的那几种：「4个」是有内容的回答（数量那一问的答案），
+    # 判据是「这句有没有**任何文字的字母**」，不是「有没有汉字或英文字母」：
+    # 「нет людей」「никого」这种整句西里尔文的句子以前被当成空输入当场挡下（俄语屏永远
+    # 进不了抽取那一步）。数字/标点仍算没说 —— 「4个」是有内容的回答（数量那一问的答案），
     # 不能当空输入拦掉
-    return bool(str(text or "").strip()) and not re.search(r"[一-龥A-Za-z]", str(text))
+    body = str(text or "").strip()
+    return bool(body) and not any(ch.isalpha() for ch in body)
 
 
 def non_config_said(text: str) -> str:

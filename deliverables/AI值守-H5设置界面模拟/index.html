@@ -561,7 +561,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R119";
+const BUILD = "2026-12-10 R120";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -672,6 +672,9 @@ const AREA_UNBOUND_SUFFIX = "（这条规则按整张画面都算）";
 /* 这三条是后端 alarm_core 里同名的那三个常量（TIME_ASK_ALL_DAY / NO_REGION / GO_DRAW）。
    页面按它们判「这一问属于哪一格」，所以必须逐字相同 —— 后端改字面时这里要跟着，
    否则那一问会被当成"归不进去"而单独列出来，三格就又变成两屏事。 */
+/* 后端 `clarify.slot` 的五个取值 → 屏上那一格的标题（一屏一问时念进度用） */
+const SLOT_KEYS = {events: "重点关注事件", time: "监控时间", days: "生效日",
+                   area: "检测区域", mute: "勿扰事件"};
 const TIME_ALL = "全天（每天24小时）";
 const NO_REGION = "不区分区域（整个画面都管）";
 const GO_DRAW = "我先在画面上圈一块";
@@ -1993,13 +1996,29 @@ function renderChat() {
         + chip('data-other="' + i + ':days"', "其他", false, "在这一格里直接说哪几天算");
       const slot1 = evCands.length
         ? slot("①", "重点关注事件：", evRow, "events") : "";
-      const twoBlocks = !showSlots ? "" : (
+      /* 一屏一问（12-10 后端游标）：回包带了 `slot` 就只画那一格 + 进度，
+         不再把五格一次铺满。没带（开关关着）就照今天这样一次画完 —— 两种模式共用一套格子渲染。 */
+      const onlySlot = m.slot && SLOT_KEYS[m.slot] ? m.slot : "";
+      const slotTotal = Number(m.slot_total || 0) || 0;
+      const head = onlySlot
+        ? '<div class="cnote">第 ' + (Object.keys(SLOT_KEYS).indexOf(onlySlot) + 1)
+            + " / " + (slotTotal || Object.keys(SLOT_KEYS).length) + " 项 · "
+            + esc(SLOT_KEYS[onlySlot]) + "</div>"
+        : "";
+      const twoBlocks = !showSlots ? "" : (head + (onlySlot ? (
+        onlySlot === "events" ? slot1
+        : onlySlot === "time" ? slot("②", "监控时间：", timeRow, "time")
+        : onlySlot === "days" ? slot("③", "生效日：", dayRow, "days")
+        : onlySlot === "area" ? slot("④", "检测区域（可多选）：", areaRow, "area")
+        : slot("⑤", "勿扰事件（可多选）：", muteRow, "mute")
+      ) : (
         slot1
         + slot("②", "监控时间：", timeRow, "time")
         + slot("③", "生效日：", dayRow, "days")
         + slot("④", "检测区域（可多选）：", areaRow, "area")
         + slot("⑤", "勿扰事件（可多选）：", muteRow, "mute")
         + (cs ? slot("⑥", "数量阈值（几个算命中）：", numRow, "count") : "")
+      ))
         + '<div class="optrow"><button class="btn sm" data-apply="' + i
         + '">确认</button></div>');
       let html = '<div class="who">AI 值守' + (m.src ? " · " + esc(m.src) : "") + "</div><div class=\"bubble\">"
@@ -2610,6 +2629,8 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
       confirm_text: d.confirm_text, confirm_text_display: d.confirm_text_display,
       // 这一份是不是"刚抽完、还没让客户核对三格"那一份（渲染那边按它决定画三格还是画待确认）
       slotsFirst: !!d.slotsFirst,
+      // 一屏一问：后端说这一问属于哪一格、这句一共几格（没带就是今天的一次画完）
+      slot: d.slot || "", slot_total: d.slot_total || 0,
       task_id: d.task_id,
       lang: d.lang, display: d.display || null,
       // 返回码在顶层信封那一格（原来在 data.code）；成功码不标出来，界面只在非 SUCCESS 上多一行

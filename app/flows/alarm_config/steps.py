@@ -729,6 +729,23 @@ async def clarify_time(ctx: dict) -> StepResult:
         # （12-09 实测：两块亮着点确认，回包 regions 空）。只并规则绑定这两格，
         # 其余照旧由抽取那一步说（判据见 :func:`common.alarm_core.merge_interface`）。
         draft = core.merge_interface(draft, iface)
+    # 逐条确认（`ALARM_SLOT_FLOW`，默认关）：这一问该不该由时间发，**听游标的**。
+    # 上一版只让 `clarify_scope` 听游标，时间这一步照旧无条件问 —— 于是游标算出的第二格
+    # 「检测区域」被时段抢掉（屏上第 2/2 项显示成监控时间，区域那一格根本没出现），
+    # 还把事件那格的话带到这一屏（12-10 他照出来的两处）。
+    if core.slot_flow_on(ctx.get("tenant_id")):
+        _said = str(draft.get("said_text") or ctx.get("text") or "")
+        _all = core.slots_to_confirm(draft, _said)
+        _pending = [x for x in _all if x not in {str(y) for y in (draft.get(core.SLOT_CONFIRMED) or [])}]
+        if _pending and _pending[0] != "time":
+            return StepResult.success({"draft": draft, "clarified": False, "note": "",
+                                       "usage": {"calls": 0}}, valuetype="json")
+        if "time" not in _all:
+            # 这句没提时间、我方也没填过窗 → 逐条模式下不单独问时段：默认全天，
+            # 确认屏那句念得出「全天」，要限时间说一句就行（不占一格废话屏）
+            return StepResult.success({"draft": dict(draft, time_said=True),
+                                       "clarified": False, "note": "",
+                                       "usage": {"calls": 0}}, valuetype="json")
     # 只说了代称（打烊后、凌晨、上班时间…）时不再追问：按宏视 11-23 给的那张默认值表先填上，
     # 把「按 X 默认取 Y，要改直接说」写进 note，让下一屏一定念得出来。
     # 这一步排在「模型给了时间就用」之前。上线当天本机就撞出这一条：同一句

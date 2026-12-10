@@ -430,5 +430,45 @@ class CrowdFifthSlotTest(unittest.TestCase):
                           "不涉及数量的句子不该多出一格")
 
 
+class CountAnswerShapeTest(_AlarmBase):
+    """答数量那一问回来的**形状**（12-10 他问「这个要追问数量的」时量出来的坏路）。
+
+    旧症状：客户答「超过 5 个」，回包 `config` 里带着 `understood/supported/nearest/gap`
+    —— 那是模型的原始输出被当成草稿用了（`merge_draft` 两个参数写反），
+    `confirm_text` 同时成 None。屏上看着像"答了但没接住"。
+    """
+
+    async def test_the_answer_returns_a_config_not_the_raw_model_output(self) -> None:
+        self.script_chat(_intent_json(focus_events=["多人出现"], mute_events=[],
+                                      time_range=None))
+        first = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "门口人多提醒我"}))
+        sid = first["session_id"]
+        self.script_chat(_intent_json(focus_events=["人员出现"], mute_events=[],
+                                      time_range=None))
+        got = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "超过 5 个", "session_id": sid}))
+        cfg = got.get("config") or {}
+        for internal in ("understood", "supported", "nearest", "gap", "intent_kind"):
+            self.assertNotIn(internal, cfg, f"内部键漏进对客 config：{sorted(cfg)}")
+
+    async def test_the_number_lands_on_the_rule(self) -> None:
+        self.script_chat(_intent_json(focus_events=["多人出现"], mute_events=[],
+                                      time_range=None))
+        first = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "门口人多提醒我"}))
+        self.script_chat(_intent_json(focus_events=["人员出现"], mute_events=[],
+                                      time_range=None))
+        got = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "超过 5 个",
+                                    "session_id": first["session_id"]}))
+        rows = [r for r in (got.get("config") or {}).get("focus_events") or []
+                if isinstance(r, dict)]
+        self.assertTrue(rows and all((r.get("count") or {}).get("need") == 5 for r in rows),
+                        got.get("config"))
+        # 下一问该正常推进，而不是停在「答了没接住」那一屏
+        self.assertEqual("clarify", got.get("status"), got)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

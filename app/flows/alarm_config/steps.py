@@ -546,7 +546,10 @@ async def clarify_scope(ctx: dict) -> StepResult:
     # 这一句里出现的写法（合并之前看，合并之后新旧两份已经并成一串分不出了）
     merged_fresh = (core.rule_labels(merged_src.get("focus_events"))
                     + core.rule_labels(merged_src.get("mute_events")))
-    merged = core.merge_draft(merged_src, draft, answer)
+    # 参数顺序是 (基准草稿, 这一句给的增量)：本行原来写反了 —— 把模型的原始输出当基准，
+    # 于是 `understood/supported/nearest/gap` 这些内部键一路活到回包里当 `config`，
+    # `confirm_text` 也因为草稿形状不对而成 None（12-10 他点「答数量那条是坏的」量的就是这里）。
+    merged = core.merge_draft(draft, merged_src, answer)
     # 并完之后还有一道：模型自己同时回了「超过五人出现」和「多人出现」，草稿摘干净了
     # 也会在合并这一环重新留双（12-07 真链路）。不限 kinds：那句被**区域/时段**那一问
     # 顶掉时同样会留双（:8017 实测第 2 轮就是这种），而客户刚给的准数在哪一问里都优先。

@@ -736,6 +736,18 @@ async def clarify_time(ctx: dict) -> StepResult:
              **_pair("note", core.negated_note(_neg_word, _neg_tr, "cn"),
                      core.negated_note(_neg_word, _neg_tr, _lang), _lang),
              "answer": "", "usage": {"calls": 0}}, valuetype="json")
+    # 这句自己提了代称（且没写钟点）：**段数与钟点一律从表出**，不用 `alias_tr` 的单段覆盖
+    # 已有窗，也不留模型自己编的钟点（12-10 探针照出来的两处，判据见 core.alias_windows_from_text）
+    _from_text = core.alias_windows_from_text(str(ctx.get("text") or ""))
+    if _from_text:
+        _lang = core.lang_of(ctx.get("lang"))
+        _trs = [t for _w, t in _from_text]
+        _note_words = "、".join(w for w, _t in _from_text)
+        return StepResult.success(
+            {"draft": dict(draft, time_ranges=_trs), "clarified": True, "alias": _note_words,
+             **_pair("note", core.alias_note(_note_words, _trs[0], "", "cn"),
+                     core.alias_note(_note_words, _trs[0], "", _lang), _lang),
+             "answer": "", "usage": {"calls": 0}}, valuetype="json")
     if tr:
         return StepResult.success(
             {"draft": dict(draft, time_ranges=[tr]), "clarified": True, "alias": word,

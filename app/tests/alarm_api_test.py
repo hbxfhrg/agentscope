@@ -6211,6 +6211,23 @@ class InferredWayOutChoicesTest(_AlarmBase):
         self.assertEqual(opts, ["戴安全帽的人员出现", "人员出现"], opts)
 
 
+class MultiAliasApiTest(_AlarmBase):
+    """「白天所有事件…晚上只…」这一句：两段时段都要在，且钟点从表出（12-10 第三刀）。"""
+
+    async def test_both_windows_survive_to_the_reply(self) -> None:
+        self.script_chat(_intent_json(focus_events=["人员出现", "人员靠近收银台"],
+                                      mute_events=[],
+                                      time_range={"start": "06:00", "end": "18:00"}))
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "白天所有事件都通知，晚上只通知有人靠近收银台",
+                                    "session_id": "multi-alias-1"}))
+        trs = [(w.get("start"), w.get("end"))
+               for w in ((data.get("config") or {}).get("time_ranges") or [])]
+        self.assertIn(("08:00", "18:00"), trs, f"白天那段没了：{trs}")
+        self.assertIn(("18:00", "22:00"), trs, f"晚上那段没从表出：{trs}")
+        self.assertNotIn(("06:00", "18:00"), trs, f"模型自己编的钟点留下了：{trs}")
+
+
 class OperationAskApiTest(_AlarmBase):
     """要我方做操作的句子（圈一块 / 把图发我）：当场答、一个模型都不打、什么都不存。
 

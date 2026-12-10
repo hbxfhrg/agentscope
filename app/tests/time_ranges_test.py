@@ -379,3 +379,35 @@ class NegatedAliasWindowTest(unittest.TestCase):
         """纯外语句子没有汉字可核，这一判不接管（那条路 12-09 已交给 time_scope）。"""
         self.assertEqual((None, ""), core.negated_alias_fill({"time_alias": "白天"},
                                                              "no alerts during the day"))
+
+
+class MultiAliasWindowsTest(unittest.TestCase):
+    """同句提了两段时间（「白天…晚上…」）：两段都要留，钟点一律从表出。
+
+    12-10 探针（`devtools/alias_probe.py`）照出来的是两件叠在一起：
+    ① `understand` 那一步模型自己编了钟点（表里白天 08:00~18:00，它给成 06:00~18:00）；
+    ② `clarify_time` 的 `alias_tr` 只认第一个代称，回**一段**覆盖掉已有两段
+       → 客户要的"白天全部 + 晚上只某条"变成"晚上报全部"。
+    """
+
+    def test_both_windows_come_from_the_table(self) -> None:
+        got = core.alias_windows_from_text("白天所有事件都通知，晚上只通知有人靠近收银台")
+        words = [w for w, _t in got]
+        self.assertEqual({"白天", "晚上"}, set(words), got)
+        trs = {(t["start"], t["end"]) for _w, t in got}
+        self.assertIn(("08:00", "18:00"), trs, f"白天天没从表出：{got}")
+        self.assertIn(("18:00", "22:00"), trs, f"晚上没从表出：{got}")
+
+    def test_a_written_clock_wins_over_the_table(self) -> None:
+        """句子里写了钟点就不套表 —— 客户的说法优先（12-08 定过）。"""
+        self.assertEqual([], core.alias_windows_from_text("晚上10点到早上8点有人出现提醒我"))
+
+    def test_a_negated_alias_is_not_filled_as_a_window(self) -> None:
+        """「白天不用管」里白天是被排除那段：这里不许填它（补集走 negated_alias_fill）。"""
+        words = [w for w, _t in core.alias_windows_from_text("白天不用管，其他时间都要报")]
+        self.assertNotIn("白天", words, words)
+
+    def test_overlapping_words_count_once(self) -> None:
+        """「晚上」「夜里」互相包含时只算一段，别把同一段时间摆两遍。"""
+        got = core.alias_windows_from_text("晚上有人出现提醒我，夜里也别漏")
+        self.assertEqual(1, len(got), got)

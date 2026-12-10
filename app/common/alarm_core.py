@@ -4352,6 +4352,42 @@ def alias_evidenced(word: str, text: str) -> bool:
     return marks is None or any(m in s for m in marks)
 
 
+def clock_said(text: str) -> bool:
+    """这句自己写了钟点（8点、19:30、22:00）——有钟点时以客户说的为准，代称那套全部让路。"""
+    return bool(_CLOCK_RE.search(str(text or "")))
+
+
+def alias_windows_from_text(text: str, room: int = 3) -> list[tuple[str, dict]]:
+    """这句里**所有**range 类代称 → ``[(代称, 表里的默认窗)]``；一个都没有回空表。
+
+    12-10 探针（`devtools/alias_probe.py`）照出来的两处叠在一起：
+    1. 「白天…晚上…」这句 `understand` 已经给了两段窗（还是模型自己编的钟点：
+       表里白天是 08:00~18:00，它给成 06:00~18:00）—— 违反「钟点只能从表出」；
+    2. `clarify_time` 里 `alias_tr` 只认**第一个**命中的代称，回一段 18:00~22:00，
+       把已有的两段**覆盖**成一段 → 客户要的"白天全部 + 晚上只某条"变成"晚上报全部"。
+    这个函数一次把两件事都解决：段数从表出、每段都留。
+
+    让路规则三条：句中有钟点（客户说的优先）、那个代称在句中被否定（走
+    :func:`negated_alias_fill` 的补集那条路）、表里不是 range 类（周末/工作日归生效日）。
+    """
+    body = str(text or "")
+    if clock_said(body):
+        return []
+    out: list[tuple[str, dict]] = []
+    for item in TIME_ALIASES:
+        if len(out) >= max(0, int(room)):
+            break
+        word = item["word"]
+        if item.get("kind") != "range" or word not in body:
+            continue
+        if any(word in w or w in word for w, _t in out):   # 「晚上」「夜里」互相包含只算一段
+            continue
+        if _alias_is_negated(body, word) or _excluded_before(body, body.find(word)):
+            continue
+        out.append((word, {"start": item["start"], "end": item["end"]}))
+    return out
+
+
 def alias_from_model(sig: dict | None, text: str = "") -> tuple[dict | None, str, str]:
     """模型归出的代称 → 表里那条默认窗，返回形状与 :func:`alias_tr` 一致。
 

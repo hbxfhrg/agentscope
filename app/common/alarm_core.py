@@ -3220,13 +3220,16 @@ def _way_out_missing(message: str, cand: dict) -> bool:
         return False
     if distance_said(message):
         return False
-    if not unreadable_change(message)[0]:
-        return False
     # 12-08 补的第二种形状：模型把这条判成「能设」，但自己标了「这是推断出来的」
     # （``inferred_events``），而正文第 3b 条要求这时必须同时给 ``nearest``。
     # 它没给，客户看到的就是光一句「当作线索用、配合人工复核」——方向话，没有出路。
+    # **这一条要排在变化族那道闸前面**（12-10 他照出来的「门被打开就通知我」）：
+    # 那条闸管的是"这句会被我摘干净"，而这里模型已经自己承认是推断出来的，
+    # 跟它属不属于变化族没关系 —— 放在闸后面，这一族永远走不到回灌。
     if cand.get("inferred_events"):
         return True
+    if not unreadable_change(message)[0]:
+        return False
     labels = rule_labels(cand.get("focus_events")) + rule_labels(cand.get("mute_events"))
     if not labels:
         return True

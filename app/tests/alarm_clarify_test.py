@@ -1491,6 +1491,32 @@ class ModelSayGuardTest(unittest.TestCase):
         self.assertEqual("模板句", ac.say_or_fall("保证没问题，您选一个", "模板句", lang="cn"))
 
 
+class WayOutMissingTriggerTest(unittest.TestCase):
+    """回灌判据的落点（12-10 他照出来的「门被打开就通知我」：屏上只有方向话，没有备选）。
+
+    模型自己标了「这是推断出来的」却没给「改成什么就能设」，跟这句属不属于变化族无关 ——
+    这一条从前排在变化族那道闸后面，所以「门被打开」这种永远走不到回灌。
+    """
+
+    def test_inferred_without_alternative_refills_even_outside_the_change_family(self) -> None:
+        cand = {"focus_events": ["门被打开"], "mute_events": [], "nearest": [], "gap": "",
+                "inferred_events": ["门被打开"]}
+        self.assertTrue(ac._way_out_missing("门被打开就通知我", cand),
+                        "推断类没给替代 = 屏上只剩「当线索用」，必须回灌一次要它补")
+
+    def test_inferred_with_alternative_is_not_refilled(self) -> None:
+        cand = {"focus_events": ["门被打开"], "mute_events": [], "nearest": ["人员进入"],
+                "gap": "", "inferred_events": ["门被打开"]}
+        self.assertFalse(ac._way_out_missing("门被打开就通知我", cand),
+                         "替代已经给了就别白烧一次调用")
+
+    def test_distance_family_still_has_no_event_alternative(self) -> None:
+        """绝对距离那一族的出路是「先框一块」，硬要模型填事件就是现编一个「人员出现」。"""
+        cand = {"focus_events": ["车辆出现"], "mute_events": [], "nearest": [], "gap": "",
+                "inferred_events": []}
+        self.assertFalse(ac._way_out_missing("车离门太近就提醒我", cand))
+
+
 class DoableLabelInSameSentenceTest(_Clean):
     """模型说「能设」却把判不了的那层写进标签时，用**同一句里那条能设的**降级并留痕。
 

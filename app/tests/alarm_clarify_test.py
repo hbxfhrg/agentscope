@@ -2414,3 +2414,27 @@ class SlotProgressFieldsTest(unittest.TestCase):
             ac.merge_draft(ac.draft_default(), {"focus_events": ["人员出现"],
                                                 "days": ["周六"], "mute_events": ["宠物出现"]}),
             "周末有人出现，宠物不要提醒")))
+
+
+class CandidateClickableTest(unittest.TestCase):
+    """摆出来的每条候选都必须点得动：读取端与比对端要吃同一份名单。
+
+    12-10 那轮只改了 `ask_options`（读 `slot_choices`），没改 `apply_choice`（比对
+    `supported_events()`）—— 结果按钮点下去落不了草稿，探针里表现为"游标不前进"，
+    实际是"点了没生效"。这条测线就是把那一半漏接钉住。
+    """
+
+    def test_every_displayed_candidate_lands_a_draft(self) -> None:
+        d = ac.merge_draft(ac.draft_default(), {"focus_events": ["人员出现"],
+                                                "slot_choices": ["门口有人出现", "人员进入门口"]})
+        for opt in ac.ask_options(ac.ASK_EVENTS, d, "门口有人出现提醒我"):
+            with self.subTest(option=opt):
+                got = ac.apply_choice(ac.ASK_EVENTS, opt, d)
+                self.assertIsNotNone(got, f"这颗按钮点下去落不了草稿：{opt}")
+                self.assertIn(opt, ac.rule_labels(got.get("focus_events") or []))
+
+    def test_the_common_list_path_still_works(self) -> None:
+        """没联想时仍走原来那套（清单词点得动、歧义那一问不受影响）。"""
+        d = ac.merge_draft(ac.draft_default(), {})
+        got = ac.apply_choice(ac.ASK_EVENTS, "车辆出现", d)
+        self.assertIn("车辆出现", ac.rule_labels((got or {}).get("focus_events") or []))

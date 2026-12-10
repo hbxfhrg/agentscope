@@ -5441,6 +5441,14 @@ def apply_choice(kind: str, answer: str, draft: dict) -> dict | None:
     have_focus = set(rule_labels(d["focus_events"]))
     have_mute = set(rule_labels(d["mute_events"]))
     if kind == ASK_EVENTS:
+        # 逐条确认那一屏摆的是**模型按客户那句联想的那几条**（`ask_options` 读 `slot_choices`），
+        # 比对端必须吃同一份候选 —— 上一版只改了读取端，那颗按钮点下去落不了草稿，
+        # 看着像"游标不前进"，实际是"点了没生效"（同一事实两个出处那条老规矩）。
+        _assoc = [str(x or "").strip() for x in ((draft or {}).get("slot_choices") or [])
+                  if str(x or "").strip()]
+        if answer in _assoc:
+            d["focus_events"] = [answer]
+            return d
         if answer in supported_events():
             if answer not in have_focus:
                 d["focus_events"].append(answer)

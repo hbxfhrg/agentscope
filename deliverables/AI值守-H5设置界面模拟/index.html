@@ -300,6 +300,11 @@
   /* 每格选项前面那句提醒（12-10 他这句：「提醒注意的东西，放在每格的选项之前」）：
      比选项小一档、但比收尾那行强，客户先看到风险再挑说法。 */
   .cnote{font-size:12.5px; color:var(--ink2); margin:2px 0 4px; line-height:1.6;}
+  /* 「其他」点开的那个就地输入框：跟那一排的按钮同高同字号，看着就是这一格的东西 */
+  .otherin{font:inherit; font-size:12.5px; height:26px; padding:0 9px; flex:1 1 130px;
+    min-width:120px; border:1px solid var(--line2, var(--line)); border-radius:13px;
+    background:var(--card); color:var(--ink);}
+  .otherin:focus{outline:2px solid var(--teal); outline-offset:1px;}
   .spin{display:inline-block; width:12px; height:12px; border:2px solid var(--teal-soft); border-top-color:var(--teal); border-radius:50%; animation:sp .8s linear infinite; vertical-align:-2px; margin-right:6px;}
   @keyframes sp{to{transform:rotate(360deg)}}
 </style>
@@ -556,7 +561,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R110";
+const BUILD = "2026-12-10 R111";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -670,6 +675,16 @@ const AREA_UNBOUND_SUFFIX = "（这条规则按整张画面都算）";
 const TIME_ALL = "全天（每天24小时）";
 const NO_REGION = "不区分区域（整个画面都管）";
 const GO_DRAW = "我先在画面上圈一块";
+/* 「其他」点下去在**那一格里**开一个输入框（12-10 他这句：「所有有其他项，输入可以在对应的格吗？
+   点了其他旁边显示一个框允许客户输入」）—— 原来那句「直接在下面说」是把客户支回底部那个大输入框。
+   发出去的句子按那一格的名义拼（占位与发送两处同一份），拼出来的这句会以客户气泡显示出来，
+   送了什么他看得见；结果仍是下一屏的复述/待确认，不是我替他定了。 */
+const OTHER_KEYS = {
+  events: {ph: "直接说要盯什么，比如「有人靠近电瓶车」", send: v => "要盯的是" + v},
+  time: {ph: "直接说几点到几点，比如「晚上9点到早上7点」", send: v => "时间按" + v},
+  area: {ph: "直接说管哪一处，比如「车库」", send: v => "这条只管" + v},
+  mute: {ph: "直接说哪些不要提醒，比如「猫出现」", send: v => v + "不要提醒"},
+};
 function restate(d) {
   const t = winsText(d.time_ranges || (d.time_range ? [d.time_range] : []));
   const parts = [];
@@ -1842,13 +1857,13 @@ function renderChat() {
       const evRow = evCands.slice(0, 3).map((e, j) =>
         chip('data-slot="' + i + ':ev:' + j + '"', e + (j === 0 ? "（推荐）" : ""),
              pk.ev === e, "这条按这个说法设")).join("")
-        + chip('data-other="' + i + '"', "其他", false, "直接在下面说一句您要盯什么");
+        + chip('data-other="' + i + ':events"', "其他", false, "在这一格里直接说要盯什么");
       const winTxt = pk.win ? (winsText([pk.win]) || "") : "";
       const timeRow = (pk.win
         ? chip('data-slot="' + i + ':win:0"', winTxt + "（推荐）", pk.time === "win", "按这句解析出来的时间段")
           + chip('data-slot="' + i + ':all:0"', "全天", pk.time === "all", "一天到晚都算")
         : chip('data-slot="' + i + ':all:0"', "全天（推荐）", pk.time === "all", "一天到晚都算"))
-        + chip('data-other="' + i + '"', "其他", false, "直接在下面说几点到几点");
+        + chip('data-other="' + i + ':time"', "其他", false, "在这一格里直接说几点到几点");
       /* ③ 的初值读的是**这份配置里真挂上规则的块**（见上面 pick.areas 那行），不是画面上亮着的
          那几块：亮着的块是"客户圈过的范围"，跟这条规则按哪几块算不是一件事，混用会让屏上出现
          「一条都没绑，三块却都选中」。 */
@@ -1860,12 +1875,20 @@ function renderChat() {
         /* 那一问里给了「我先在画面上圈一块」就照旧摆上：它不是选一块，是去画面上拉一个新框。 */
         + (cOpts.indexOf(GO_DRAW) >= 0
             ? chip('data-draw="' + i + '"', "图中框选", false,
-                   "在画面上按住拉一个框，拉好就并进这一条") : "");
+                   "在画面上按住拉一个框，拉好就并进这一条") : "")
+        /* 区域这一格原来只有「全部 + 圈过的块」：一块都没圈过的客户只能去拉框，
+           但他可能就是想打一个字（「车库」「后院」）—— 与其他三格同一套路子。 */
+        + chip('data-other="' + i + ':area"', "其他", false, "在这一格里直接说管哪一处");
       const slot = (n, q, row, key) => '<div class="cblk"><div class="cq">' + n + " " + q + "</div>"
         + (shown((m.note_slots_display || {})[key], (m.note_slots || {})[key] || "")
             ? '<div class="cnote">' + esc(shown((m.note_slots_display || {})[key],
                                                 (m.note_slots || {})[key] || "")) + "</div>" : "")
-        + '<div class="optrow">' + row + "</div></div>";
+        + (m.otherOpen === key
+            ? '<div class="optrow"><input class="otherin" type="text" data-otherin="' + i + ':' + key
+              + '" placeholder="' + esc((OTHER_KEYS[key] || {}).ph || "") + '">'
+              + '<button class="chip small" data-otherset="' + i + ':' + key + '">确定</button>'
+              + '<button class="chip small ghost" data-othercancel="' + i + '">取消</button></div>'
+            : '<div class="optrow">' + row + "</div>") + "</div>";
       /* 三格每一轮都出（12-10 他最后定的模型：「三格吃掉追问屏」）。
          补全类那一问（时段/区域/说法）不再单独占一屏 —— 它的候选就是对应那一格；
          归不进去的（数量那一问、做不到那一问）仍单独列在三格下面。
@@ -1892,7 +1915,7 @@ function renderChat() {
       const muteRow = chip('data-slot="' + i + ':mute:0"', "无",
                            muteNow.length === 0, "不设置勿扰事件")        + muteCands.map((e, j) => chip('data-slot="' + i + ":mute:" + (j + 1) + '"', e,
                                        muteNow.indexOf(e) >= 0, "这一类不要提醒")).join("")
-        + chip('data-other="' + i + '"', "其他", false, "直接在下面说哪些不要提醒");
+        + chip('data-other="' + i + ':mute"', "其他", false, "在这一格里直接说哪些不要提醒");
       const slot1 = evCands.length
         ? slot("①", "重点关注事件：", evRow, "events") : "";
       const twoBlocks = !showSlots ? "" : (
@@ -2081,9 +2104,27 @@ function renderChat() {
     }
     refreshAll();          // 里面已经 renderChat，别再画第二遍
   }));
+  /* 「其他」在**那一格里**开输入框（一次只开一格，光标直接落进去）。
+     原来这颗是把光标丢到底部那个大输入框，客户得自己想起来那句要怎么说才归到这一格。 */
   wrap.querySelectorAll("[data-other]").forEach(b => b.addEventListener("click", () => {
-    const box = $("nlInput");
-    if (box) { box.focus(); box.select && box.select(); }
+    const p = String(b.dataset.other).split(":");
+    const m = S.chat[+p[0]];
+    if (!m || !OTHER_KEYS[p[1]]) return;
+    S.chat.forEach(x => { x.otherOpen = null; });
+    m.otherOpen = p[1];
+    renderChat();
+    const box = document.querySelector('[data-otherin="' + p[0] + ":" + p[1] + '"]');
+    if (box) box.focus();
+  }));
+  wrap.querySelectorAll("[data-othercancel]").forEach(b => b.addEventListener("click", () => {
+    const m = S.chat[+b.dataset.othercancel];
+    if (!m) return;
+    m.otherOpen = null;
+    renderChat();
+  }));
+  wrap.querySelectorAll("[data-otherset]").forEach(b => b.addEventListener("click", () => sendOther(b.dataset.otherset)));
+  wrap.querySelectorAll("[data-otherin]").forEach(el => el.addEventListener("keydown", e => {
+    if (e.key === "Enter") { e.preventDefault(); sendOther(el.dataset.otherin); }
   }));
   wrap.querySelectorAll("[data-apply]").forEach(b => b.addEventListener("click", () => {
     const m = S.chat[+b.dataset.apply];
@@ -2250,6 +2291,21 @@ function syncFromCfg(cfg, hold) {
   S.days = WEEK.filter(d => (cfg.days || []).indexOf(d) >= 0);
   S.tabBase = null;      // 界面这一份被接口那一份顶掉了，下一句要覆盖的「改动」得重算
   refreshAll();
+}
+/* 「其他」那一格输入完发出去的一句：按这一格的名义拼成一句人话（占位与发送同一份表），
+   气泡上显示的就是拼出来的这句 —— 送了什么客户看得见，不藏着。
+   空输入不发：那等于替客户发一句没内容的话，后端只会回一句「请再说一遍」。 */
+function sendOther(key) {
+  const p = String(key).split(":");
+  const m = S.chat[+p[0]];
+  if (!m || S.busy) return;
+  const box = document.querySelector('[data-otherin="' + p[0] + ":" + p[1] + '"]');
+  const v = ((box && box.value) || "").trim();
+  if (!v) { if (box) box.focus(); return; }
+  const said = (OTHER_KEYS[p[1]] || {send: x => x}).send(v);
+  m.otherOpen = null;
+  pushMsg({role: "me", text: said});
+  sendLive(said);
 }
 async function answerOpt(key) {
   const [i, j] = key.split(":").map(Number);

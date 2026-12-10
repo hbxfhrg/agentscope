@@ -556,7 +556,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R109";
+const BUILD = "2026-12-10 R110";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1880,13 +1880,14 @@ function renderChat() {
       /* ④ 勿扰：三格屏上线上看不见这一格了（它只在卡 1 那排标签里），12-10 他这句
          「勿扰现在界面看不到了，默认无吧」→ 补上这一格，**默认就是「无」**。
          「无」不写「都提醒」——那是我们对空清单的推论，不是客户说的词，他这句是
-         「无就是勿扰事件为空，写个都提醒看不懂」。候选只摆这份配置里已有的勿扰项，
-         加上清单里没被关注的那几条；「其他」落回输入框 —— 不凭空造勿扰对象。 */
+         「无就是勿扰事件为空，写个都提醒看不懂」。候选只摆这份配置里真有的勿扰项；
+         「其他」落回输入框 —— 不凭空造勿扰对象。 */
       const muteNow = S.events.filter(e => S.ev[e] === "mute");
-      const focusNow = S.events.filter(e => S.ev[e] === "focus");
-      /* 顺序按清单原序，不按"已选先排"：每点一下那颗就跑到最前，客户会以为点错了另一条。 */
-      const muteCands = S.events.filter(e =>
-        muteNow.indexOf(e) >= 0 || focusNow.indexOf(e) < 0).slice(0, 3);
+      /* 候选**只放这份配置里真有的勿扰项**（上一轮客户自己设过的）。
+         上一版这里写的是「清单里没被关注的前 3 条」，于是客户只说了「有人出现就提醒我」，
+         屏上却摆出「车辆出现」让他选勿扰 —— 他这句是「跟语境有任何关系吗？没关系你为啥加上去，
+         客户也没提到空着就好」。清单是给人看的写法示例，不是候选来源（同 11-23 那条口径）。 */
+      const muteCands = muteNow.slice(0, 3);
       m.muteCands = muteCands;    // 点选那边按同一份名单取第几格
       const muteRow = chip('data-slot="' + i + ':mute:0"', "无",
                            muteNow.length === 0, "不设置勿扰事件")        + muteCands.map((e, j) => chip('data-slot="' + i + ":mute:" + (j + 1) + '"', e,

@@ -4368,18 +4368,29 @@ def slot_flow_on(tenant_id: str | None = None) -> bool:
         return False
 
 
-def next_slot(draft: dict | None, text: str) -> str:
+def next_slot(draft: dict | None, text: str,
+              can_ask: tuple[str, ...] | None = None) -> str:
     """B 口径下**下一个要确认的格子**；都确认完了回空串（→ 进确认屏）。
 
     顺序固定 事件→时间→生效日→区域→勿扰，只在这句提过、或我方填了非默认值时占屏
     （判据见 :func:`slots_to_confirm`）。已确认的格子记在 ``draft["slot_ok"]`` 里，
     那是内部键 —— 对客报文里不该出现我方自己的进度记号。
+
+    ``can_ask`` 是**这一步能问的格子**：`clarify_scope` 只接了 生效日/勿扰 两格时传
+    ``("days", "mute")``，就会跳过 events/area/time 继续往下走，不会卡死。
+    不给（None）= 不筛，按完整顺序回。
     """
     d = draft or {}
     done = {str(x) for x in (d.get(SLOT_CONFIRMED) or [])}
     for slot in slots_to_confirm(d, text):
-        if slot not in done:
-            return slot
+        if slot in done:
+            continue
+        # 白名单：这一步问不了的格子**跳过去问后面的**，不能停在那儿。
+        # 上一版只接了 days/mute，游标卡在 events 上 → 后面所有格永远轮不到
+        # （实测两句都只出 1 屏，且 slot_ok 一直是空）。
+        if can_ask is not None and slot not in can_ask:
+            continue
+        return slot
     return ""
 
 

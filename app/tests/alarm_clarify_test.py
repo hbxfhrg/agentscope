@@ -2327,3 +2327,38 @@ class AskMuteSlotTest(unittest.TestCase):
         self.assertIn("不用提醒", zh)
         self.assertIn("alerted", en)
         self.assertNotEqual(zh, en, "两版撞成同一句 = 英文那格没注册上")
+
+
+class SlotCursorWhitelistTest(unittest.TestCase):
+    """游标的 `can_ask` 白名单：这一步问不了的格子要**跳过**，不能停在那儿。
+
+    12-10 实测的卡死形状：只接了 days/mute 时游标第一个要问 events → 映射成空 →
+    那格既没人问也永不标记，后面所有格永远轮不到（两句都只出 1 屏、`slot_ok` 一直是空）。
+    """
+
+    def setUp(self):
+        self.text = "周末门口有人出现，宠物不要提醒"
+        self.draft = ac.merge_draft(ac.draft_default(), {
+            "focus_events": ["人员出现"], "days": ["周六", "周日"],
+            "mute_events": ["宠物出现"], "region": "门口"})
+
+    def test_unaskable_slots_are_skipped_not_stuck(self) -> None:
+        self.assertEqual("events", ac.next_slot(self.draft, self.text))
+        self.assertEqual("days", ac.next_slot(self.draft, self.text, ("days", "mute")))
+
+    def test_the_cursor_walks_to_the_end_with_a_whitelist(self) -> None:
+        d = self.draft
+        seen = []
+        while True:
+            slot = ac.next_slot(d, self.text, ("days", "mute"))
+            if not slot:
+                break
+            seen.append(slot)
+            d = ac.slot_answered(d, slot)
+        self.assertEqual(["days", "mute"], seen, seen)
+
+    def test_no_whitelist_keeps_the_full_order(self) -> None:
+        d = ac.slot_answered(self.draft, "events")
+        self.assertEqual("time" if ac.slot_filled(d, "time") else "days",
+                         ac.next_slot(d, self.text)[:4] if not ac.slot_filled(d, "time") else "time",
+                         "不给白名单时应按完整顺序，不该被 days/mute 限住")

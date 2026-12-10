@@ -304,6 +304,15 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
    ``"reset"`` —— 那种句子不是在说画面事件：别把它抽成一条规则，也别判不支持
    （客户想清场，我们却回一句「重新配置不是一个事件」，12-04 客户照出来的正是这条）。
    同句里既说「重新配置」又说了一条新规则（「重新配置一下，晚上有人提醒我」）时给 ``"set"``。
+   12-10 再拆一档（他这句「像这个情况还是可找到主体的，搞两个主体，货车出现、叉车出现让客户选吗」）：
+   问的是**画面里那个是什么 / 是 A 还是 B**（「是货车还是叉车」「那辆是什么车」「那里停的是车还是人」）给
+   ``"identify"`` —— 这种句子客户在问识别结果，但**对象他说得出**，所以不要回一段"我们看不看得到"，
+   而是把他说的那些对象写成可直接设的事件说法放进 `nearest`：「是货车还是叉车」→
+   nearest=["货车出现","叉车出现"]（2~3 个、按他话里出现的先后排），客户点哪个就按哪条设上。
+   **只有他话里点得出具体的东西才给**：「门口那个是啥」「那里边是什么」这种一个对象都没说出来，
+   nearest 就给空数组、gap 写「这句没说出是什么东西」——程序会照着引导他说对象，
+   而不是拿清单里那八个词摆三个按钮让他挑（没有依据的按钮比没有按钮更糟）。
+   这一档 `nearest` 给得出就走候选那一屏，给不出（话里确实没有认得出的对象）才回能力说明。
    拿不准一律 ``"set"`` —— 宁可照常抽取，也不要把客户真说的需求吞掉。
    `asks_count`：这句要的是一个**数**或累计统计（「今天一共来了几辆车」「how many cars came today」）
    给 true；那需要历史帧，属于上面「跨帧累计」那类做不到。
@@ -357,7 +366,7 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
   "focus_events": ["事件写法；这一条只在某几块检测区域里算时写成 {{\"label\": \"事件写法\", \"regions\": [\"检测区域名\"]}}；要几个算命中时再带一格 count，写成 {{\"label\": \"人员出现\", \"count\": {{\"mode\": \"超过\", \"need\": 5, \"base\": \"人\"}}}}"],
   "mute_events": [同上两种写法都行],
   "mute_abstract": false, "time_range": null, "time_ranges": [], "region": null, "region_scope": "add|replace",
-  "intent_kind": "set|ask|other|reset", "asks_count": false, "time_scope": "include|exclude", "time_append": false,
+  "intent_kind": "set|ask|identify|other|reset", "asks_count": false, "time_scope": "include|exclude", "time_append": false,
   "time_alias": "", "days": [], "inferred_events": [], "frame_said": "",{region_pick} "summary": ""}}
 time_range 结构：{{"start": "HH:MM", "end": "HH:MM"}} 或 null。
 time_ranges：一句里说了**几段**要提醒的时间就给几段（最多 3 段），每段同上结构，按客户说的顺序排。

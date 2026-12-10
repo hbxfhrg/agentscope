@@ -2035,5 +2035,33 @@ class ConfirmScreenSaysOneAreaThing(_Clean):
         self.assertNotIn("整张画面都算", zh, "既然挂了区域，就不该再说整张画面")
 
 
+class IdentifyShapeTest(unittest.TestCase):
+    """「是货车还是叉车」那一形状：字表只决定**要不要花一次调用让模型判**，不决定答案。
+
+    判据与「语义让模型判、代码校验依据」那条同一处道理（12-10 他这句：「当所有都找不到的时候
+    可以用大模型从这些语句找一下是真得找不到对象还是找不到动作等等，根据不同的情况去分类处理，
+    不要一并打死」）。
+    """
+
+    def test_the_shape_is_taken_to_the_model(self) -> None:
+        for t in ("是货车还是叉车", "那里停的是车还是人", "门口那个是啥", "那辆是什么车",
+                  "停在门口的是电动车还是摩托车？"):
+            with self.subTest(text=t):
+                self.assertTrue(ac.identify_shape_said(t), t)
+
+    def test_capability_and_rule_sentences_are_not(self) -> None:
+        """问能力、设规则、问别的业务三样都不许被这一形状摘走（否则每句问话都要多打一次模型）。"""
+        for t in ("能不能看到门口", "货架下面有人能看到吗", "帮我判断这个人是不是小偷",
+                  "有人出现就提醒我", "今天天气怎么样", "数一下有多少辆车"):
+            with self.subTest(text=t):
+                self.assertFalse(ac.identify_shape_said(t), t)
+
+    def test_the_signal_value_domain_carries_the_new_tier(self) -> None:
+        """`identify` 必须在值域里：不在的话 `_word_signal` 把它当"没给"，那一档整条失效。"""
+        self.assertIn("identify", ac._SIGNAL_WORDS["intent_kind"])
+        self.assertTrue(ac.identify_ask({"intent_kind": "identify"}))
+        self.assertFalse(ac.identify_ask({"intent_kind": "ask"}))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

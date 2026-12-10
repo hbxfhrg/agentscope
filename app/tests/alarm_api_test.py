@@ -6150,5 +6150,53 @@ class OperationAskApiTest(_AlarmBase):
                 self.assertIn("上传", reply, "做不到那句要给一条当下做得动的出路")
 
 
+class IdentifyAskTest(_AlarmBase):
+    """「是货车还是叉车」这一档：对象说得出就给可点的写法，说不出就说出缺的是哪一块。
+
+    12-10 他这句：「你现在问句或者找不到主体，退到默认的回复了吧，导致了别人认为你文不对题…
+    搞两个主体，货车出现，叉车出现让客户选吗…真的实在没法修改，那就婉转一点拒绝」。
+    """
+
+    async def test_nameable_objects_become_clickable_choices(self) -> None:
+        chat = self.script_chat(_intent_json(understood=True, supported=True,
+                                             focus_events=[], mute_events=[],
+                                             intent_kind="identify",
+                                             nearest=["货车出现", "叉车出现"], gap=""))
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "是货车还是叉车", "session_id": "idn-1"}))
+        self.assertEqual(data["status"], "clarify", data)
+        self.assertEqual((data.get("clarify") or {}).get("options"), ["货车出现", "叉车出现"], data)
+        self.assertIn("画面里那一个是什么", str((data.get("clarify") or {}).get("question")), data)
+        self.assertEqual((data.get("config") or {}).get("focus_events") or [], [],
+                         "只答不存：这一屏不该顺手存下一条规则")
+        self.assertNotIn("看不看得到", str(data.get("reply") or ""), data)
+        self.assertEqual(chat.n, 1, "判这一档要花一次模型，不该再打第二遍")
+
+    async def test_no_object_names_the_missing_part_instead(self) -> None:
+        """「门口那个是啥」：一个对象都没说出来 → 不摆清单词兜底，说出缺的是哪一块。"""
+        self.script_chat(_intent_json(understood=True, supported=True, focus_events=[],
+                                      mute_events=[], intent_kind="identify", nearest=[],
+                                      gap="这句没说出是什么东西"))
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "门口那个是啥", "session_id": "idn-2"}))
+        said = str((data.get("clarify") or {}).get("question") or data.get("reply") or "")
+        self.assertIn("没认出您说的是哪一个东西", said, data)
+        self.assertIn("那辆货车", said, "引导那句要含当下做得动的说法")
+        self.assertEqual((data.get("clarify") or {}).get("options"), [core.NO_QUESTION],
+                         "没有依据就不给按钮，只留「先不设，我就问问」那一条")
+
+    async def test_a_capability_question_still_answers_without_a_model(self) -> None:
+        """反面钉住：真的在问能力（能不能看到）那一路**照旧零调用**当场答。
+
+        新拆的 identify 那一档只把「是什么/是A还是B」这一形状摘出去打模型；
+        语料里这一形状 1/96 句，其余问句不许因此多花钱。
+        """
+        chat = self.script_chat(_intent_json())
+        data = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "货架下面有人能看到吗", "session_id": "idn-3"}))
+        self.assertEqual(chat.n, 0, f"问能力那一路该零调用：{chat.n}")
+        self.assertIn("看不看得到", str(data.get("reply") or ""), data)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

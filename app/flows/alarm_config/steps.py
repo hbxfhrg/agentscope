@@ -250,10 +250,12 @@ async def understand(ctx: dict) -> StepResult:
         return StepResult.fail(
             f"{ec.NEED_MORE_INFO}: {core.ui_text('operation_upload_draw', lang)}",
             valuetype="json", data=billed({}))
-    if core.is_capability_question(text):
+    if core.is_capability_question(text) and not core.identify_shape_said(text):
         # 「货架下面有人能看到吗」这类句子问的是能力，不是在设规则。以前它会被抽成
         # focus_events=[] 然后一路走到「未识别到事件」那句兜底，或者更糟：被复述成
         # 「已设置：货架下面有人能看到时提醒您」。这里当场把答案回出去、一步模型都不打。
+        # 「是货车还是叉车」那一形状**不放进来当场答**（12-10 他这句：「像这个情况还是可找到
+        # 主体的…不要一并打死」）：对象客户说得出来，答案该是一排能点的写法，而那要模型给。
         out = _capability_answer(ctx, lang, text)
         if out is not None:
             return out
@@ -321,6 +323,25 @@ async def understand(ctx: dict) -> StepResult:
         return StepResult.success({"draft": core.draft_default(), "reset": True,
                                    "summary": "", "signals": core.signals(ext),
                                    "usage": usage}, valuetype="json")
+    if core.identify_ask(ext):
+        # 「是货车还是叉车」这一档（12-10 他拆的）：客户在问识别结果，但**对象他自己说得出**，
+        # 所以不回那段「看不看得到」，而是把他说的那几个对象写成能直接设的说法让他点。
+        # 写法由模型给（``nearest``，第 9 条 identify 那一档），程序只核形状；
+        # 模型给不出（话里确实没有认得出的对象）才落回能力说明那句。
+        cands = [str(x or "").strip() for x in (ext.get("nearest") or []) if str(x or "").strip()]
+        cands = list(dict.fromkeys(cands))[:3]
+        if cands:
+            raise FlowSuspend(core.ui_text("identify_pick", "cn", names="、".join(cands)),
+                              options=cands,
+                              display=(core.ui_text("identify_pick", lang, names="、".join(cands))
+                                       if core.wants_display(lang) else ""))
+        # 一个对象都没点出来：说出**缺的是哪一块**并引导他补，而不是回那段能力说明，
+        # 也不是拿清单里那八个词摆一排按钮（「门口那个是啥」→「人员出现/车辆出现/宠物出现」
+        # 那种就是没依据的按钮，12-09 他定过「没依据就不给按钮」）。
+        raise FlowSuspend(core.ui_text("identify_need_object", "cn"),
+                          options=[core.NO_QUESTION],
+                          display=(core.ui_text("identify_need_object", lang)
+                                   if core.wants_display(lang) else ""))
     if core.capability_ask(ext, text):
         # 外语句子（"can you see behind the shelf?"）中文尺子量不出来，由模型那一格认。
         # 认成问句就按「只答不存」那一屏走 —— 比把它抽成一条规则存下去便宜得多：

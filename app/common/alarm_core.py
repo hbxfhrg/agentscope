@@ -1137,6 +1137,20 @@ UI_TEXTS = {
               "on it, use \"Upload\" next to the picture at the top of this screen, then say what "
               "to watch - for example \"alert me when someone appears in this picture\".",
     },
+    # 「是货车还是叉车」这一档：对象客户自己说得出，所以给的是能点的选择，不是能力说明
+    "identify_pick": {
+        "zh": "这句问的是画面里那一个是什么。您点下面一个，我们就按那一条给您设上；"
+              "都要的话，直接说一句「{names}都要」就行。",
+        "en": "You are asking what that is in the picture. Pick one below and we will set "
+              "the rule on it; if you want all of them, just say so in one sentence.",
+    },
+    # 同一档，但客户话里点不出具体东西（「门口那个是啥」）：不摆清单词兜底，说出缺的是哪一块
+    "identify_need_object": {
+        "zh": "这句里我没认出您说的是哪一个东西 —— 说一下它是什么就行，比如「那辆货车」"
+              "「门口那个人」，我们照着给您设上。",
+        "en": "I cannot tell which thing you mean here - just say what it is, for example "
+              "\"that truck\" or \"the person at the door\", and we will set it from that.",
+    },
     # 客户在「按整张画面都算吗」那一问里选了「我先去圈一块」：这一轮什么都不存
     "region_draw_first": {
         "zh": "好，先在画面上圈一块范围，圈好再说一句就行（这一条我没存，也没按整张画面算）。",
@@ -4015,7 +4029,9 @@ def is_capability_question(text: str) -> bool:
 #: 六格的值域与形状（提示词第 9 条那一组）。核形状的函数与测线都从这一处读。
 # ``other`` 是 12-10 从 ``ask`` 里分出来的一档（UAT 第 23 行②）：问能力（看不看得到）
 # 与问别的业务（天气、这个月报了几次）是两类，答的话不一样 —— 合成一档就只能一句通用话
-_SIGNAL_WORDS = {"intent_kind": ("set", "ask", "other", "reset"),
+# ``identify`` 也是 12-10 从 ``ask`` 里分出来的：「是货车还是叉车」这种在问**画面里那个是什么**。
+# 它和问能力不一样 —— 对象客户说得出来，所以不该回一段"我们看不看得到"，该给可点的写法。
+_SIGNAL_WORDS = {"intent_kind": ("set", "ask", "identify", "other", "reset"),
                  "time_scope": ("include", "exclude")}
 
 
@@ -4048,11 +4064,41 @@ def capability_ask(ext: dict | None, text: str) -> bool:
 
     顺序是有讲究的：中文尺子**有说法**时以它为准（命中问句 = 零调用当场答；带「提醒/通知」
     的祈使句 = 明确不是问句），它一个字都没命中时才吃模型那一格 —— 外语句子正是这一类。
+    「是什么 / 是A还是B」那一形状由 :func:`identify_shape_said` 先摘出去走模型，
+    所以这里收到的 clue=True 就是真的在问能力。
     """
     clue = _zh_capability_clue(text)
     if clue is not None:
         return clue
     return _word_signal(ext, "intent_kind") in ("ask", "other")
+
+
+#: 「是货车还是叉车」「那辆是什么车」「那里停的是车还是人」——问的是**画面里那个是什么**。
+#: 这张表只决定一件事：**要不要花一次调用让模型判**，不决定答案。答案（能不能给出可设的
+#: 写法、给哪几条）全在模型那一格（``intent_kind=identify`` + ``nearest``），
+#: 判据与"代码不拿字表定语义"那条同一处道理（见 [[word-list-rulers-backscan-adjacency]]）。
+_IDENTIFY_SHAPE_RE = re.compile(
+    r"是[^，。？?]{1,8}还是[^，。？?]{1,8}"      # 是货车还是叉车
+    r"|(?:什么|哪种|哪款)[^，。？?]{0,4}(?:车|人|东西|物件)?[？?]?$"
+    r"|(?:哪个|啥|什么东西)[^，。？?]{0,4}[？?]?$")
+
+
+def identify_shape_said(text: str) -> bool:
+    """这句是「是什么 / 是A还是B」那一形状：别用零调用的能力说明兜它，交给模型判。
+
+    12-10 台上量的：96 句真语料里被中文尺子判成问能力的只有 8 句（8%），其中这一形状 1 句；
+    所以只为这一形状多打一次模型，其余问句照旧零调用当场答。
+    """
+    body = str(text or "").strip()
+    if not body:
+        return False
+    # 「能不能看到门口」那种是问能力，不是问"是什么"：带观察动词的邻近绑定已经管住了
+    return bool(_IDENTIFY_SHAPE_RE.search(body))
+
+
+def identify_ask(ext: dict | None) -> bool:
+    """模型判出这句在问「画面里那个是什么」（对象说得出，行为没说）。"""
+    return _word_signal(ext, "intent_kind") == "identify"
 
 
 #: 「放弃这一次对话」的说法。这一类以前会被送去抽取，回来是「'重新配置'不是具体画面事件」

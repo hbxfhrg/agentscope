@@ -155,6 +155,39 @@ def _stop_asking(ctx: dict, kind: str = ""):
         valuetype="json", data={"usage": {"calls": 0}})
 
 
+#: 五格逐条确认里「那一格 → 哪一类追问」（12-10 他定的形状）。收在一处：
+#: 游标要问谁、答完要记谁，两头都读这份，不然会出现「问的是区域、记的是时段」。
+SLOT_KIND = {"events": core.ASK_EVENTS, "days": core.ASK_DAYS,
+             "area": core.ASK_REGION, "mute": core.ASK_MUTE}
+SLOT_OF = {v: k for k, v in SLOT_KIND.items()}
+
+
+def _slot_said_text(ctx: dict, draft: dict) -> str:
+    """游标数格子该看的那句**原话**：答题那一轮 ctx["text"] 已是「全天」这种答案。"""
+    return str((draft or {}).get("said_text") or ctx.get("text") or "")
+
+
+def _ask_screen(ctx: dict, kind: str, draft: dict, said: str) -> StepResult:
+    """挂「这一问」等客户回答（点选零调用）。两个调用点：第一句之后问第一格、
+    答完一格之后接着问下一格 —— 同一件事只有一处写法，否则两屏的话术迟早漂。
+
+    业务把这一格清空白（合法写法）时不给空按钮屏：回 success 放过，按用户原话往下走。
+    """
+    lang = core.lang_of(ctx.get("lang"))
+    question = core.ask_question(kind, lang, draft, said)
+    if not question:
+        return StepResult.success({"draft": draft, "asked": kind, "via": "",
+                                   "note": "", "usage": {"calls": 0}}, valuetype="json")
+    stopped = _stop_asking(ctx, kind)
+    if stopped is not None:
+        return stopped
+    raise FlowSuspend(core.ask_question(kind, "cn", draft, said),
+                      options=core.ask_options(kind, draft, said),
+                      asked=kind,
+                      state=draft,
+                      display=question if core.wants_display(lang) else "")
+
+
 def _keep_spoken_region(ext: dict, text: str, draft: dict) -> dict:
     """一个说法撞上好几块时，把 ``region`` 这一格退回客户自己的原话。
 
@@ -589,21 +622,22 @@ async def clarify_scope(ctx: dict) -> StepResult:
     ``{pending}``，模型才知道这句是在回答什么）。
     """
     draft = ctx["understand"]["draft"]
+    # 续跑时上一次挂起那一刻的草稿比缓存的 ``understand`` 那份**更新**：逐条确认在一轮里
+    # 连着问几格，前一格点的那条写法和游标记账只在那一刻成形（12-11 端到端实测：不带回来
+    # 就是「点了人员进入、回包还是人员出现」，且下一句又退回问第一格）
+    _carried = ctx.get("_suspend_state")
+    if isinstance(_carried, dict) and _carried:
+        draft = {**draft, **_carried}
     # 原话一起传：模型会把「几个人聚集」洗成「人员聚集出现」，只看标签就永远不触发数量那一问
     kind = core.ambiguity_kind(draft, str(ctx.get("text") or ""))
     # 逐条确认（`ALARM_SLOT_FLOW`，默认关）。答题那一轮的 kind **不能重算**：
     # 那时 text 已是答案，重算会得到另一个值 —— 用挂起时带回的那一格。
-    SLOT_KIND = {"events": core.ASK_EVENTS, "days": core.ASK_DAYS,
-                 "area": core.ASK_REGION, "mute": core.ASK_MUTE}
-    SLOT_OF = {v: k for k, v in SLOT_KIND.items()}
     _resumed = ctx.get("_suspend_asked") or ""
     if _resumed and ctx.get("__decision__") is not None:
         kind = _resumed
     elif core.slot_flow_on(ctx.get("tenant_id")) and ctx.get("__decision__") is None:
-        kind = kind or SLOT_KIND.get(core.next_slot(draft,
-                                                   str(draft.get("said_text")
-                                                       or ctx.get("text") or ""),
-                                                   tuple(SLOT_KIND)), "")
+        kind = kind or SLOT_KIND.get(
+            core.next_slot(draft, _slot_said_text(ctx, draft), tuple(SLOT_KIND)), "")
     decision = ctx.get("__decision__")
     if decision is None:
         if not kind:
@@ -611,21 +645,7 @@ async def clarify_scope(ctx: dict) -> StepResult:
             return StepResult.success({"draft": draft, "asked": "", "via": "",
                                         "note": "", "usage": {"calls": 0}},
                                        valuetype="json")
-        said = str(ctx.get("text") or "")
-        question = core.ask_question(kind, core.lang_of(ctx.get("lang")), draft, said)
-        if not question:
-            # 业务把这一格清空白（合法写法）：不追问，按用户原话往下走
-            return StepResult.success({"draft": draft, "asked": kind, "via": "",
-                                       "note": "", "usage": {"calls": 0}},
-                                      valuetype="json")
-        stopped = _stop_asking(ctx, kind)
-        if stopped is not None:
-            return stopped
-        raise FlowSuspend(core.ask_question(kind, "cn", draft, said),
-                          options=core.ask_options(kind, draft, said),
-                          asked=kind,
-                          display=question if core.wants_display(
-                              core.lang_of(ctx.get("lang"))) else "")
+        return _ask_screen(ctx, kind, draft, str(ctx.get("text") or ""))
     ctx.pop("__decision__", None)  # 已消费，防同次续跑里后面的步骤误读为已确认
     answer = str(decision)
     # 出路那排在追问屏上也画，客户点它就走这一条回答路径 —— 同样得是换说法
@@ -650,6 +670,14 @@ async def clarify_scope(ctx: dict) -> StepResult:
     if picked is not None and kind in SLOT_OF:
         # 记账落在**返回的草稿**上（挂起那步没有草稿可留）
         picked = core.slot_answered(picked, SLOT_OF[kind])
+    if (picked is not None and kind in SLOT_OF
+            and core.slot_flow_on(ctx.get("tenant_id"))):
+        # 一屏一问：这一格刚点完，还有没确认的格子就**接着挂下一问**。少了这一刀，
+        # 客户答完第一格直接掉到确认屏（12-11 端到端照出来的：该问三格只问了一格）
+        _said = _slot_said_text(ctx, picked)
+        nxt = core.next_slot(picked, _said, tuple(SLOT_KIND))
+        if nxt:
+            return _ask_screen(ctx, SLOT_KIND[nxt], picked, _said)
     if picked is not None:
         return StepResult.success({"draft": picked, "asked": kind, "via": "choice",
                                    "answer": answer, "note": "",
@@ -715,6 +743,9 @@ async def clarify_scope(ctx: dict) -> StepResult:
         # 前者该把问题问回用户、等他补一句，后者只能显示「这句我们做不到」。
         return StepResult.fail(f"{ec.NEED_MORE_INFO}: {core.no_event_text(ctx.get('text') or '')}",
                                valuetype="json", data=billed(usage))
+    if core.slot_flow_on(ctx.get("tenant_id")) and kind in SLOT_OF:
+        # 打字回答也算把那一格表过态了：不记这一格，下一句又把同一格问一遍（点选那条同款）
+        merged = core.slot_answered(merged, SLOT_OF[kind])
     return StepResult.success({"draft": merged, "asked": kind, "via": "model",
                                "answer": answer, "note": "", "usage": usage},
                               valuetype="json")
@@ -736,10 +767,57 @@ async def clarify_time(ctx: dict) -> StepResult:
     # 「检测区域」被时段抢掉（屏上第 2/2 项显示成监控时间，区域那一格根本没出现），
     # 还把事件那格的话带到这一屏（12-10 他照出来的两处）。
     if core.slot_flow_on(ctx.get("tenant_id")):
+        # 挂起那一刻的草稿随断点带回来并进来：不并的话续跑又从缓存的 understand 草稿起，
+        # 前一格答的「已确认」和取值一起丢 → 答完又回头问同一格（12-11 测线照出来的）
+        _carried2 = ctx.get("_suspend_state")
+        if isinstance(_carried2, dict) and _carried2:
+            draft = core.merge_draft(draft, _carried2, str(ctx.get("text") or ""))
         _said = str(draft.get("said_text") or ctx.get("text") or "")
         _all = core.slots_to_confirm(draft, _said)
         _pending = [x for x in _all if x not in {str(y) for y in (draft.get(core.SLOT_CONFIRMED) or [])}]
+        _asked2 = str(ctx.get("_suspend_asked") or "")
+        _dec2 = ctx.get("__decision__")
+        # 游标点的下一格不是时间 → 由这一步接着问那一格（12-11 测线照出来的：
+        # 上一版这里直接返回 success，于是答完事件那一格就一路走到确认屏，
+        # 生效日/区域/勿扰 三格根本没机会问 —— 「一问一屏」变成「一问就完」）
+        _SLOT_Q = {"events": core.ASK_EVENTS, "days": core.ASK_DAYS,
+                   "area": core.ASK_REGION, "mute": core.ASK_MUTE}
+        _SLOT_BACK = {v: k for k, v in _SLOT_Q.items()}
+        if _dec2 is not None and _asked2 in _SLOT_BACK:
+            # 这一问是上一轮由游标发出来的：落草稿 + 记「这一格已确认」，
+            # 然后**回到游标接着问下一格**（12-11 测线照出来的：上一版这里直接返回 success，
+            # 于是只问到第二格就进确认屏 —— 一问一屏变成一问就完）
+            ctx.pop("__decision__", None)
+            _applied = core.apply_choice(_asked2, str(_dec2), draft) or draft
+            draft = core.slot_answered(_applied, _SLOT_BACK[_asked2])
+            _all = core.slots_to_confirm(draft, _said)
+            _done = {str(y) for y in (draft.get(core.SLOT_CONFIRMED) or [])}
+            _pending = [x for x in _all if x not in _done]
+            if _pending and _pending[0] != "time":
+                _nxt0 = _SLOT_Q.get(_pending[0])
+                if _nxt0:
+                    _lg = core.lang_of(ctx.get("lang"))
+                    raise FlowSuspend(core.ask_question(_nxt0, "cn", draft, _said),
+                                      options=core.ask_options(_nxt0, draft, _said),
+                                      asked=_nxt0, state=dict(draft),
+                                      display=(core.ask_question(_nxt0, _lg, draft, _said)
+                                               if core.wants_display(_lg) else ""))
+            elif not _pending and "time" not in _all:
+                return StepResult.success({"draft": dict(draft, time_said=True),
+                                           "clarified": False, "note": "",
+                                           "usage": {"calls": 0}}, valuetype="json")
+            else:
+                return StepResult.success({"draft": draft, "clarified": False, "note": "",
+                                          "usage": {"calls": 0}}, valuetype="json")
         if _pending and _pending[0] != "time":
+            _nxt = _SLOT_Q.get(_pending[0])
+            if _nxt:
+                _lang2 = core.lang_of(ctx.get("lang"))
+                _q2 = core.ask_question(_nxt, _lang2, draft, _said)
+                raise FlowSuspend(core.ask_question(_nxt, "cn", draft, _said),
+                                  options=core.ask_options(_nxt, draft, _said),
+                                  asked=_nxt, state=dict(draft),
+                                  display=_q2 if core.wants_display(_lang2) else "")
             return StepResult.success({"draft": draft, "clarified": False, "note": "",
                                        "usage": {"calls": 0}}, valuetype="json")
         if "time" not in _all:

@@ -230,5 +230,60 @@ class SerialRerunTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r2["a"], {"n": 2})
 
 
+class SuspendCarriesBreakpointTest(unittest.IsolatedAsyncioTestCase):
+    """挂起那两格（问的是哪一格 + 那一刻的草稿）要随断点落库，另一条执行也读得回来。
+
+    12-11 端到端照出来的：resume 是 worker 从任务行 input 重建 ctx 的**另一次执行**，
+    上一版只把这两格写进挂起那次的内存 —— 于是答题那轮 kind 算成空（客户点的那条被当
+    新需求放过），草稿退回挂起之前（逐条确认在第 1、2 问之间来回跳）。
+    """
+
+    async def test_a_rebuilt_ctx_reads_both_back(self) -> None:
+        seen: dict = {}
+
+        @step(desc="问一格")
+        async def a(ctx: dict) -> StepResult:
+            if ctx.get("__decision__") is None:
+                raise FlowSuspend("这一格按哪个？", asked="ask_days",
+                                  state={"slot_ok": ["events"]})
+            seen["asked"] = ctx.get("_suspend_asked")
+            seen["state"] = ctx.get("_suspend_state")
+            return StepResult.success({"n": 1}, valuetype="json")
+
+        flow, store = Flow("带断点").add(a), MockStore()
+        self.assertTrue((await flow.run({}, store, "t9"))["_suspended"])
+        await flow.run({"__decision__": "周末"}, store, "t9", start=0)
+        self.assertEqual("ask_days", seen["asked"])
+        self.assertEqual({"slot_ok": ["events"]}, seen["state"])
+
+    async def test_a_later_suspend_does_not_reuse_the_older_draft(self) -> None:
+        """第二个挂起点不带草稿时不许捡回上一问那份：客户会被塞回已经答过的格子。"""
+        seen: dict = {}
+
+        @step(desc="先问")
+        async def a(ctx: dict) -> StepResult:
+            if ctx.get("__decision__") is None:
+                raise FlowSuspend("第一问", asked="k1", state={"n": 1})
+            ctx.pop("__decision__", None)   # 和真实步骤一样：这点答案归我用完了
+            return StepResult.success({"n": 1}, valuetype="json")
+
+        @step(desc="再问")
+        async def b(ctx: dict) -> StepResult:
+            if ctx.get("__decision__") is None:
+                raise FlowSuspend("第二问")
+            seen["state"] = ctx.get("_suspend_state")
+            return StepResult.success({"n": 2}, valuetype="json")
+
+        flow, store = Flow("两问").add(a).add(b), MockStore()
+        self.assertTrue((await flow.run({}, store, "t8"))["_suspended"])
+        # 答第一问（断点在 a）→ 跑到 b 挂起，b 不带草稿
+        self.assertTrue((await flow.run({"__decision__": "答一"}, store, "t8",
+                                        start=0))["_suspended"])
+        self.assertEqual("", (await store.get("t8", "__suspend_asked__")))
+        # 答第二问（断点在 b）：a 那份草稿不能再回来
+        await flow.run({"__decision__": "答二"}, store, "t8", start=1)
+        self.assertIsNone(seen.get("state"), "第二问答完捡回了第一问那份草稿")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

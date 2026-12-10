@@ -33,13 +33,17 @@ class FlowSuspend(Exception):
     """
 
     def __init__(self, reason: str = "", options: list | None = None,
-                 display: str = "", asked: str = ""):
+                 display: str = "", asked: str = "", state: dict | None = None):
         super().__init__(reason)
         self.reason = reason
         # 这一问属于哪一格（12-10 五格逐条确认）。**必须随断点带下去**：
         # resume 会从头重跑挂起那一步，而那时 `ctx["text"]` 已经是客户的**答案**，
         # 再拿它重算 kind 会得到另一个值 → 记账永远不触发（三版接线都不前进的真因）。
         self.asked = asked
+        # 挂起那一刻的草稿（同一格问完接着问下一格时，前一格的答案只活在那一刻）：
+        # 续跑若还从缓存的 ``understand`` 草稿起，客户点过的那几条会整个丢掉（12-11 实测
+        # 「点了人员进入，回包还是人员出现」，且游标退回第一问）。和 ``asked`` 同一节奏落库。
+        self.state = state
         # 可选的候选回答（如澄清问题的快捷选项），随 suspended 事件下发给前端
         self.options = list(options) if options else None
         # 这一屏读到的那一版（12-03：``reason`` 恒中文底稿，外语版随这一格带下去）。
@@ -450,6 +454,22 @@ class Flow:
             if on_progress is not None:
                 on_progress(step, status, trace)
 
+        # 续跑：挂起那一步「问的是哪一格」+「那一刻的草稿」要跟着断点回来。上一版只把
+        # 它们写进当次运行的内存 ctx，而 resume 是另一条任务执行（worker 从任务行 input
+        # 重建 ctx）—— 两格都是空，于是答题那轮 kind 重算成空（客户的点被当新需求放过）、
+        # 草稿退回第一问之前（12-11 端到端照出来的两处）。
+        # 不看 ``start`` 单独判：挂在第 0 步的续跑 start 也是 0，靠 `__decision__` 补上；
+        # 而不对模型说话的常态跑法（没有断点）一次库都不多查 —— 每次挂起都会覆盖这两个键，
+        # 所以留在 store 里的一定是**这一次**要续的那个断点。
+        if start > 0 or ctx.get("__decision__") is not None:
+            if await store.has(fid, "__suspend_asked__"):
+                ctx.setdefault("_suspend_asked",
+                               str(await store.get(fid, "__suspend_asked__") or ""))
+            if await store.has(fid, "__suspend_state__"):
+                _st = await store.get(fid, "__suspend_state__")
+                if isinstance(_st, dict):
+                    ctx.setdefault("_suspend_state", _st)
+
         for i, spec in enumerate(self._steps):
             if i < start:                      # 断点续跑：恢复前序步骤结果到 ctx 与 trace
                 if spec["kind"] == "serial":
@@ -502,6 +522,12 @@ class Flow:
                         dur = int((time.monotonic() - ts) * 1000)
                         await store.put(fid, "__suspend_index__", i)
                         await store.put(fid, "__suspend_step__", name)
+                        # 这一格要和上面两个断点标记一起落库：``__`` 前缀在读取侧被
+                        # ``flow_store.is_engine_internal`` 滤掉，不会当成业务输出发出去
+                        await store.put(fid, "__suspend_asked__",
+                                        getattr(susp, "asked", "") or "")
+                        await store.put(fid, "__suspend_state__",
+                                        getattr(susp, "state", None))
                         trace.append({"step": name, "status": "awaiting",
                                       "reason": susp.reason,
                                       "options": getattr(susp, "options", None),

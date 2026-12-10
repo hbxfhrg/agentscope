@@ -2456,3 +2456,51 @@ class SuspendCarriesAskedTest(unittest.TestCase):
         """老调用点不传 asked 也不能坏（识别流程共用这个异常）。"""
         from flows.engine import FlowSuspend
         self.assertEqual("", FlowSuspend("问句").asked)
+
+
+class CursorScreenChainTest(unittest.TestCase):
+    """开关开着：答完一格**接着挂下一格**，且那一点真落进草稿（12-11 端到端照的两处）。
+
+    续跑那一轮引擎给这一步的只有 `__decision__` 加断点带回的两格（问的是哪一格、挂起那一刻
+    的草稿）。少带草稿 → 客户点的「人员进入」被缓存那份 `understand` 顶掉；少重挂 → 五格只
+    问得出第一格，第二句就掉确认屏。两条都只在开着那一侧成立，所以钉在开着的这一版。
+    """
+
+    def setUp(self) -> None:
+        self._on = mock.patch.object(ac, "slot_flow_on", return_value=True)
+        self._on.start()
+        self.addCleanup(self._on.stop)
+
+    def _draft(self, text: str, **over) -> dict:
+        d = ac.merge_draft(ac.draft_default(), {"focus_events": ["人员出现"]}, text)
+        return dict(d, said_text=text, **over)
+
+    def test_the_answer_lands_and_the_next_slot_gets_asked(self) -> None:
+        from flows.engine import FlowSuspend
+        text = "门口有人出现提醒我"
+        base = self._draft(text)
+        with self.assertRaises(FlowSuspend) as one:
+            asyncio.run(st.clarify_scope({"text": text, "turn": 1,
+                                          "understand": {"draft": base}}))
+        self.assertEqual(EVENTS, one.exception.asked)
+        # 第二问：只给这一句答案 + 断点带回的那两格（understand 仍是缓存那份，没有刚点的这条）
+        with self.assertRaises(FlowSuspend) as two:
+            asyncio.run(st.clarify_scope({
+                "text": "人员进入", "turn": 2, "understand": {"draft": base},
+                "__decision__": "人员进入",
+                "_suspend_asked": one.exception.asked,
+                "_suspend_state": one.exception.state}))
+        self.assertEqual(REGION, two.exception.asked, "答完第一格没接着问第二格")
+        carried = two.exception.state or {}
+        self.assertIn("人员进入", ac.rule_labels(carried.get("focus_events") or []),
+                      "客户点的那条没落进带下去的草稿")
+        self.assertEqual(["events"], carried.get(ac.SLOT_CONFIRMED))
+
+    def test_confirmed_slots_do_not_open_a_screen_again(self) -> None:
+        """五格都确认完了：这一步不再挂起，把这句放过给后面的步骤。"""
+        text = "门口有人出现提醒我"
+        done = self._draft(text, **{ac.SLOT_CONFIRMED: ["events", "area"]})
+        got = asyncio.run(st.clarify_scope({"text": "门口", "turn": 3,
+                                            "understand": {"draft": done}}))
+        self.assertTrue(got.ok, got.error)
+        self.assertEqual("", got.data["asked"])

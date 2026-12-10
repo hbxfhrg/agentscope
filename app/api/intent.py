@@ -978,8 +978,11 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 # 逐条确认的进度（12-10 他定的「都占屏」）：`slot` 是这一问属于哪一格，
                 # `slot_total` 是**这句实际要占的屏数**（B 口径：只数这句提过、或我方填了
                 # 非默认值的格子，不是恒 5）—— 宏视 App 拿它画「2/3」那种进度。
+                # 数格子看**客户那句原话**，不看这一轮发的字：答题那一轮发的是「人员进入」
+                # 这种答案，照它数会把 3 屏数成 1 屏，进度条当场对不上（12-11 端到端读数）
                 "slot": core.slot_of_question(asked, draft, req.message),
-                "slot_total": len(core.slots_to_confirm(draft, req.message)),
+                "slot_total": len(core.slots_to_confirm(
+                    draft, str(draft.get("said_text") or req.message))),
                 "clarify": {"question": reason,
                             "options": asked,
                             "options_display": _options_display(asked, lang)},

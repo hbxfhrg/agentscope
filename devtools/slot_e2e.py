@@ -71,8 +71,8 @@ def main():
         return settings.get_bool("ALARM_SLOT_FLOW")
 
     on = asyncio.run(turn("1"))
-    print("[e2e] 开关写入 =", on, "（等 15 秒过 5 秒缓存）")
-    time.sleep(15)
+    print("[e2e] 开关写入 =", on, "（等 20 秒过 5 秒缓存）")
+    time.sleep(20)
 
     cases = [
         ("门口有人出现提醒我", "e2e-11-a"),

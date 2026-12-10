@@ -556,7 +556,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-10 R105";
+const BUILD = "2026-12-10 R106";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1863,13 +1863,14 @@ function renderChat() {
            上一版就地改状态时这一行要跟着改，现在两处各说各的，再说一遍就是同一件事两个出处。 */
         /* 待确认那一屏：风险提示排在复述句**前面**（12-10 他选的接法）。
            同一份 note 在别的屏仍按原来的弱一档收尾，追问屏照旧不画（12-09 那条）。 */
-        + (st === "pending_confirm" && (m.note || m.note_display)
+        + (st === "pending_confirm" && !m.slotsFirst && (m.note || m.note_display)
             ? '<div class="mrisk">' + esc(shown(m.note_display, m.note || "")) + "</div>" : "")
         /* 复述/问话那一行**每一屏都要画**（12-10 他照出来的空白卡：上一版这里写的是
            「clarify 就画三格」，而三格又改成只跟 slotsFirst，两条一撞，追问那一屏画成了
            一张只有角标的白卡）。三格只在待确认第一轮叠在后面，不替换这一行。
            兜底链：reply 空就用 confirm_text，再空就用 note —— 只要回包里有字，屏上就不该出现空卡。 */
         + (() => {
+            if (m.slotsFirst) return "";   // 分次已经说过的，这一屏不再汇总一遍（12-10 他这句）
             const said = shown(m.reply_display, m.reply || "") || m.confirm_text
               || shown(m.note_display, m.note || "");
             return said ? "<div>" + esc(fixArea(said)) + "</div>" : "";

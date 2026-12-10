@@ -2175,3 +2175,22 @@ class StudyDowngradeTest(unittest.TestCase):
         self.assertTrue(ac.study_said("小孩在写作业"))
         self.assertFalse(ac.study_said("孩子在玩手机"))
         self.assertFalse(ac.study_said("孩子在看书"))
+
+
+class AllEventsWordingTest(unittest.TestCase):
+    """「所有事件都通知 / 其他时间都要报」不许被读成"没指定事件"（12-10 harness 对拍照出来的）。
+
+    那轮对拍里这条是真丢需求：「白天所有事件都通知，晚上只通知有人靠近收银台」
+    新读数只剩「人员靠近收银台」，前半句整条没了。
+    """
+
+    def test_the_prompt_carries_the_all_events_rule(self) -> None:
+        body = ac._intent_system(ac.merge_draft(ac.draft_default(), {}), None)
+        self.assertIn("别把它读成", body)
+        self.assertIn("客户**明确要全部**", body)
+
+    def test_the_all_events_list_is_the_supported_events(self) -> None:
+        """落的是清单那批（客户说了"所有"，这不是往上归）。"""
+        words = ac.supported_events()
+        self.assertGreaterEqual(len(words), 5, words)
+        self.assertIn("人员出现", words)

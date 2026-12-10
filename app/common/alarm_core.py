@@ -4377,6 +4377,29 @@ def alias_from_model(sig: dict | None, text: str = "") -> tuple[dict | None, str
     return {"start": item["start"], "end": item["end"]}, word, item.get("note", "")
 
 
+def negated_alias_fill(sig: dict | None, text: str) -> tuple[dict | None, str]:
+    """模型归出的代称在这句里是**被排除的那一段**时，回（补集窗, 那个代称）；否则 (None, "")。
+
+    12-10 台上照出来的语义反转：「白天不用管，其他时间都要报」——`alias_tr` 对被否定的代称
+    已经正确返回 None，但模型那一格（``signals.time_alias``）换成窗的那条路径没查否定，
+    于是填成 08:00~18:00，正是客户要排除的那一段；note 还念「你说的白天，我们按此设置」，
+    整句意思反了。
+
+    补集走 :func:`complement_tr`（跨天、24 点这类减法不让模型做），说破走 :func:`negated_note`
+    —— 两处都是现成的，缺的只是这一判。
+    """
+    word = alias_word(sig)
+    if not word or not _HAN_RE.search(str(text or "")):
+        return None, ""
+    if not _alias_is_negated(str(text or ""), word):
+        return None, ""
+    item = next((i for i in TIME_ALIASES if i["word"] == word), None)
+    if item is None or item.get("kind") != "range":
+        return None, ""
+    comp = complement_tr({"start": item["start"], "end": item["end"]})
+    return (comp, word) if comp else (None, "")
+
+
 def excluded_window(sig: dict | None, given: dict | None) -> tuple[dict | None, str]:
     """模型说「用户给的那段是**不要提醒**的时间」时，补集由代码算。
 

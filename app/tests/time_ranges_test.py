@@ -346,3 +346,36 @@ class AddWindowTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NegatedAliasWindowTest(unittest.TestCase):
+    """「白天不用管，其他时间都要报」：代称被否定时，填的必须是**补集**。
+
+    12-10 台上照出来的语义反转：模型把「白天」归进 `signals.time_alias`，
+    `alias_from_model` 就填成 08:00~18:00 —— 那正是客户要排除的那一段，
+    note 还念「你说的白天，我们按此设置」。`alias_tr`（中文尺子那条）早就跳过了被否定的代称，
+    模型这一格漏了同一道检查。
+    """
+
+    def test_negated_alias_returns_the_complement(self) -> None:
+        for text, word in (("白天不用管，其他时间都要报", "白天"),
+                           ("除了晚上，其他时间有人就提醒", "晚上")):
+            with self.subTest(text=text):
+                tr, got = core.negated_alias_fill({"time_alias": word}, text)
+                self.assertTrue(tr, text)
+                self.assertEqual(got, word)
+                item = next(i for i in core.TIME_ALIASES if i["word"] == word)
+                # 填的必须**不是**表里那一段（那正是客户排除掉的），而是它的补集
+                self.assertNotEqual((tr.get("start"), tr.get("end")),
+                                    (item["start"], item["end"]),
+                                    f"填的还是被排除那一段：{tr}")
+
+    def test_a_plain_alias_is_not_flipped(self) -> None:
+        """没否定的代称不许翻：「打烊后有人进店」该是 22:00~08:00，不是它的补集。"""
+        self.assertEqual((None, ""), core.negated_alias_fill({"time_alias": "打烊后"},
+                                                             "打烊后有人进店提醒我"))
+
+    def test_foreign_sentences_are_left_to_the_model_tier(self) -> None:
+        """纯外语句子没有汉字可核，这一判不接管（那条路 12-09 已交给 time_scope）。"""
+        self.assertEqual((None, ""), core.negated_alias_fill({"time_alias": "白天"},
+                                                             "no alerts during the day"))

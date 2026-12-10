@@ -721,6 +721,21 @@ async def clarify_time(ctx: dict) -> StepResult:
             # 带汉字的句子还要拿原话核一道：模型只被允许从七个词根里挑，「营业时间」这种
             # 没指方向的说法它会挑最近的（实测挑「开门前」→ 半夜那段），核不上就当没给。
             tr, word, inote = core.alias_from_model(sig, str(ctx.get("text") or ""))
+    # 代称被否定那一族（「白天不用管，其他时间都要报」）：填窗必须填**补集**，
+    # 且走说破那句 —— 判据与根因见 core.negated_alias_fill。
+    _neg_tr, _neg_word = core.negated_alias_fill(sig, str(ctx.get("text") or ""))
+    if _neg_tr:
+        # 上面那条 `alias_from_model` 已经把「白天」填成 08:00~18:00 了 —— 这里**覆盖**它：
+        # 客户说的是那一段不要报，存的就该是补集。判据与根因见 core.negated_alias_fill。
+        tr = None
+    if _neg_tr:
+        _lang = core.lang_of(ctx.get("lang"))
+        return StepResult.success(
+            {"draft": dict(draft, time_ranges=[_neg_tr]), "clarified": True,
+             "alias": _neg_word, "negated": True,
+             **_pair("note", core.negated_note(_neg_word, _neg_tr, "cn"),
+                     core.negated_note(_neg_word, _neg_tr, _lang), _lang),
+             "answer": "", "usage": {"calls": 0}}, valuetype="json")
     if tr:
         return StepResult.success(
             {"draft": dict(draft, time_ranges=[tr]), "clarified": True, "alias": word,

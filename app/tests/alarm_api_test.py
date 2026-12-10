@@ -534,7 +534,8 @@ class IntentContractTest(_AlarmBase):
             "message": "数一下有多少辆车", "session_id": "cnt-ask"}))
         self.assertEqual(data["status"], "clarify")
         self.assertIn("有车辆出现就提醒我", data["reply"])
-        self.assertEqual(chat.n, 0, "问句那一条不该花钱")
+        # 同 1dd6dcb3：问句这一路现在要一次调用换"从客户话里取的候选"，判与存仍由尺子定
+        self.assertEqual(chat.n, 1, "问句那一条现在要花一次调用拿候选")
 
     async def test_a_panel_number_that_is_not_wired_up_is_said_in_the_note(self) -> None:
         """「第2个画面」这半句还没接上：规则照落，但要当场说出来，不能静默丢掉。
@@ -756,7 +757,10 @@ class IntentContractTest(_AlarmBase):
         self.assertEqual(data["status"], "clarify", data)
         self.assertIn("没有存任何配置", data["clarify"]["question"])
         self.assertEqual(data["clarify"]["options"], ["先不设，我就问问"])
-        self.assertEqual(chat.n, 0, "问句靠规则就能判出来，不该先烧一次调用")
+        # 12-10 起这一路要**一次**调用：引导那一排的候选得模型从客户话里取
+        # （「货架下面」→「货架下面有人出现」）。判"是不是问句"仍靠尺子，存不存也仍由它定，
+        # 但屏上不再只回一段通用话 —— 代价与口径见 commit 1dd6dcb3。
+        self.assertEqual(chat.n, 1, "候选是模型给的，这一路现在要一次调用")
 
         # 接着说一句真需求：那句话是新需求，不是上一问的回答，正常走完抽取
         self.script_chat(_intent_json())

@@ -23,6 +23,24 @@ W1 = {"start": "09:00", "end": "11:00"}
 W2 = {"start": "22:00", "end": "08:00"}
 
 
+class ClockInboundTest(unittest.TestCase):
+    """入口那道钟点校验必须和 `norm_tr` 同一把尺子：**终点收 24:00，起点不收**。
+
+    12-11 台上照出来的：出口回 `end="24:00"`，界面把回包原样带回来却 400，
+    屏上写成「不支持 / CALL_FAILED」—— 自己回出去的东西自己不收，客户什么都没做错。
+    """
+
+    def test_end_2400_round_trips(self) -> None:
+        from api.recognize import TimeRange
+        from pydantic import ValidationError
+        self.assertEqual("24:00", TimeRange(start="20:00", end="24:00").end)
+        self.assertEqual("08:00", TimeRange(start="22:00", end="08:00").end)
+        with self.assertRaises(ValidationError):
+            TimeRange(start="24:00", end="20:00")
+        with self.assertRaises(ValidationError):
+            TimeRange(start="9:5", end="20:00")
+
+
 class WindowsRulerTest(unittest.TestCase):
     def test_windows_of_prefers_the_list_and_folds_the_old_field(self) -> None:
         self.assertEqual(core.windows_of({"time_ranges": [W1, W2]}), [W1, W2])

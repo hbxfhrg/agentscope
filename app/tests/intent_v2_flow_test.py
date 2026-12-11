@@ -71,6 +71,10 @@ class DirectionFromTableTest(_FlowBase):
         self.assertIn("不是你要的那件事", said, said)
         self.assertIn("被拿走", said, "那句念的必须是客户自己那几个字，不是字表命中")
         self.assertIn("快递出现", said, "方向没落进写法时要按判点表的形状说（光念「快递」客户不知道报什么）")
+        # 句子里点名了那条，出路这一排就必须真有那颗按钮（说得出动作却不给点，等于让客户自己打字）
+        opts = [str(o.get("label") if isinstance(o, dict) else o)
+                for o in (((on.data or {}).get("alternatives") or {}).get("options") or [])]
+        self.assertIn("快递出现", opts, opts)
         self.assertEqual("adjacent", self.ctx.get("intent_decision"))
 
     def test_a_model_supplied_marker_does_not_disable_the_guard(self) -> None:

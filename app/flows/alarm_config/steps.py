@@ -474,8 +474,11 @@ async def understand(ctx: dict) -> StepResult:
                                  or {}).get("shape") or "{subject}出现").format(
                                      subject=str(intent_v2.get("subject") or ""))])[0]
             # 出路那排按钮照旧给（模型联想得出才有，12-09 口径「没依据就不给按钮」）；
-            # `gap` 这一格改从判点表取 —— 表里写的是"这个方向缺哪个判点"，不是字表命中的族名
-            block = core.alternatives_block({"nearest": ext.get("nearest") or [],
+            # `gap` 这一格改从判点表取 —— 表里写的是"这个方向缺哪个判点"，不是字表命中的族名。
+            # **句子里点名了「快递出现」，这一排就必须真有这一颗**：说得出动作却不给按钮，
+            # 客户读完不知道点哪儿（12-11 台上那处「这一句是不是硬套模板的」同族的反面教材）
+            options = [near] + [x for x in (ext.get("nearest") or []) if str(x).strip() != near]
+            block = core.alternatives_block({"nearest": options,
                                              "gap": cap.get("need") or ""}, "cn") or {}
             return StepResult.fail(
                 f"{ec.NOT_SUPPORTED}: " + core.ui_text("change_adjacent", lang, word=word, near=near),

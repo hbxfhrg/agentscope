@@ -1242,6 +1242,14 @@ UI_TEXTS = {
               "tap one to switch, or keep it as is.",
     },
     # 现值在画面里认不出来时的两句（**不靠重写**：识别性是第一位，回退句也得说清这件事）
+    # 变化类降级那句（12-11 他这句：「不该是这样一下被拒了吧」）：
+    # 先说这句要靠两帧，再说我们按哪条设、那一帧能看到什么
+    "change_downgrade": {
+        "zh": "「{word}」是个过程，一张画面看不出来；我们按画面里能看到的那条"
+              "「{keep}」给您设上——也就是这一格里出现{subject}就提醒您。",
+        "en": "{word} is a process a single frame can't show; I'll set it as {keep} - "
+              "you get alerted when {subject} is in that area.",
+    },
     "slot_unwatchable": {
         "zh": "「{value}」这种说法，画面里认不出来；能认出来的是「{alt}」。"
               "先按「{alt}」给您设上，要改说一句就行。",
@@ -4594,6 +4602,24 @@ CLASS_OF_QUESTION = {v: k for k, v in SLOT_QUESTION.items()}
 #: 类别 → 判「这一格里有没有非默认值」用的那一格（`slot_filled` 的键）
 SLOT_FILLED_KEYS = {"object": ("events",), "when": ("time", "days"),
                     "area": ("area",), "mute": ("mute",)}
+
+
+def change_downgrade_note(draft: dict | None, lang: str = "cn") -> str:
+    """变化类被降级成"看得见的那条"时要说破的那一句。
+
+    判据只有一条：草稿里记着这句命中过变化词（``change_said``），且确实存下了一条写法。
+    没降级（或被拒）时回空串 —— 那种情况由原来那两句管，不重复说。
+    """
+    d = draft or {}
+    word = str(d.get("change_said") or "")
+    if not word:
+        return ""
+    kept = rule_labels(d.get("focus_events") or [])
+    if not kept:
+        return ""
+    subject = next((w for w in kept if w != word), kept[0])
+    return ui_text("change_downgrade", lang, word=word, keep=subject,
+                   subject=subject.replace("出现", "").replace("进入", "进来") or subject)
 
 
 def slot_value_text(draft: dict | None, kind: str, lang: str = "cn") -> str:

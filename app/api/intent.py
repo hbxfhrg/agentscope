@@ -474,6 +474,11 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         # 表里那句讲的是这一类为什么看不准（烟头小、车多会数不准、车牌受角度影响）——
         # 各说各的族。12-10 我先做成"命中表就替换泛化那句"，测线当场照出「独自」「正好」
         # 「姿态和位置」三处被顶没，而那是客户原话里说清了的一层，没人替他说。
+        # 变化类降级那句（12-11 他这句：「不该是这样一下被拒了吧」）：先说清差在哪一层
+        chg = core.change_downgrade_note(draft, "cn")
+        chg_disp = core.change_downgrade_note(draft, lang)
+        if chg:
+            push("events", chg, chg_disp)
         focus_words = core.rule_labels(draft.get("focus_events") or [])
         hits = (draft or {}).get("misread_hits") or []
         # 泛化那句本身就是提醒 → 族话术不再挂那句领起（12-11 他这句：「这一句是不是硬套

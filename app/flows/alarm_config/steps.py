@@ -579,9 +579,14 @@ async def understand(ctx: dict) -> StepResult:
             # 它给 ["增氧机停止","水面漂浮物出现"]）：这句里**自己就有能设的那条**。
             # 摘掉踩尺子的那条，剩下的按转写留痕走 —— 出路仍全部来自模型这份输出，
             # 我方不建映射表、不凭空起写法（DEV A-035 期望的就是「水面出现漂浮物」+说明）
+            # 12-11 他把这条口径改回来了：「后面不是说用大模型来判定吗？你咋还拿正则来拦？」
+            # 「拿走了」确实是个过程，但正常语义理解可以降级成「包裹移出这块区域」——
+            # 那是单帧判得出的。所以**不再用变化词把模型的候选摘掉**：给什么就按它降级，
+            # 能不能落地由"画面里有没有那个主体"判（见 common/alarm_say 的 watch），
+            # 而"这要靠前后两帧"这件事由下面那句说破，不靠拒。
             keep = [w for w in (core.rule_labels(ext.get("focus_events"))
                                 + core.rule_labels(ext.get("mute_events")))
-                    if core.way_out_candidate(w) and not core.unreadable_change(w)[0]]
+                    if core.way_out_candidate(w)]
             if keep:
                 guided = core.guided_downgrade(dict(ext, nearest=keep, gap=""), draft,
                                                drop=core.suspicious_labels(draft), lang=lang)
@@ -597,6 +602,10 @@ async def understand(ctx: dict) -> StepResult:
                                    data={**billed(usage), "alternatives": block})
         draft = guided
         guided_from = (draft.get("approximate") or [""])[0]
+        if core.unreadable_change(text)[0]:
+            # 变化类降级成功：把"这句要靠前后两帧"记进草稿，出口那句说破读它
+            # （判据见 :func:`common.alarm_core.change_said_note`）
+            draft = dict(draft, change_said=core.unreadable_change(text)[0])
     # 「第N格」这一层：这句点了格号且布局推得出来时，把那一格算成一块临时检测区域，
     # 只绑**这句带来的**那几条规则（三条护栏与撤块时机见 core.bind_panel）
     # 逐条确认那一屏的候选来源（12-10 定的「候选改模型联想」）：`nearest` 只活在模型这一份

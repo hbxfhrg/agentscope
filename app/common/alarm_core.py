@@ -1475,6 +1475,18 @@ UI_TEXTS = {
               "on holidays, check with support; to change the days, just name them (e.g. "
               "\"only Saturday and Sunday\").",
     },
+    # 按周期的调度（DEV N-075「隔周一次」那一族，12-11 重跑用例照出来的）：生效日只有"每天/每周几"
+    # 两种存法，隔周轮落不进去。话术按宏视自己那句写（"这种隔周调度实现不了，只按每天/每周几设提醒"），
+    # 再补一条做得动的动作 —— 光说做不到，客户这一屏就断了。
+    "freq_days_note": {
+        "zh": "「{said}」是按周期轮着来，不是星期几：这边只能按每天、或者每周的哪几天设，"
+              "隔周这种做不到。这次按{landed}给您设上了；想固定在某几天，直接说日子就行"
+              "（比如「只按周六、周日」）。",
+        "en": "\"{said}\" means a repeating cycle, not specific weekdays: we can alert every day "
+              "or on chosen weekdays only, so an every-other-week schedule isn't possible. This "
+              "one is set to {landed}; to pin particular days, just name them (e.g. \"only "
+              "Saturday and Sunday\").",
+    },
     # 绝对距离（12-07 DEV 测试记录里那 4 条「绝对距离/深度标定」全失败）：
     # 画面没有标定，像素到米的换算每台设备都不一样 —— 这一句以前被当成能设的规则存下来，
     # 客户看到的是「配好了」，实际每一帧都在按整块画面判。测试同学的期望就是「应拒绝并说明原因」，
@@ -2924,6 +2936,13 @@ _DAY_CHARS = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "七":
               "6": 5, "7": 6}
 _DAY_RE = re.compile(r"(?:周|星期|礼拜|星期)([一二三四五六日天七1-7])")
 
+#: 「按周期的调度」那一族：一周三次、隔周一次、两周一次、每隔一周……
+#: 这一族**不是星期几、也不是时段**，我方存不下（生效日只有"每天/每周几"两种）。
+#: 认出来只为说破那一句 —— 不让路的话，`隔周一次` 会被上面那把尺子读成"每周一"。
+_FREQ_DAYS_RE = re.compile(
+    r"(?:隔|双|每|单|一|两|几|[0-9])?\s*(?:周|星期|礼拜)\s*(?:[一二两三四五六七八九十]|半|[0-9]+)?\s*(?:次|回|遍)"
+    r"|(?:隔|双|单)\s*(?:一|两|[0-9])?\s*(?:周|星期|礼拜)")
+
 #: 绝对距离的说法：数字 + 米/厘米/公尺，或「离/距…多远」。刻意不含「分钟/小时」——
 #: 那些是时段说法，走 ``TIME_ALIASES`` 那一把尺子，混进来会把「等三分钟提醒我」判成做不到。
 _DISTANCE_RE = re.compile(
@@ -3049,6 +3068,11 @@ def _day_hits(body: str) -> tuple[set[int], set[int]]:
                 or _excluded_after(body, end))
 
     for m in _DAY_RE.finditer(body):
+        # 「隔周一次」「一周三次」里那截「周一」「周三」是**次数**，不是星期几：
+        # 紧跟着「次/回/遍」就让路。DEV N-075 照出来的（`隔周一次` 被落成"每周一"），
+        # 同一处还连着错三条（每周一次→周一、两周一次→周一、一周三次→周三）
+        if body[m.end():m.end() + 1] in ("次", "回", "遍"):
+            continue
         (gone if negated(m.start(), m.end()) else affirm).add(_DAY_CHARS[m.group(1)])
     for word, days in DAY_ALIASES.items():
         at = body.find(word)
@@ -3057,6 +3081,17 @@ def _day_hits(body: str) -> tuple[set[int], set[int]]:
             target.update(WEEK_DAYS.index(d) for d in days)
             at = body.find(word, at + len(word))
     return affirm, gone
+
+
+def cycle_freq_said(text: str) -> str:
+    """这句里"按周期调度"那几个字（「隔周一次」「一周三次」），没给回空串。
+
+    判点只有一个：**这话落不落成"哪几天"**。落不成 —— 我方生效日只有每天与每周几两种，
+    隔周轮那种调度做不到，得说破；说破要给当下做得动的动作（改说日子或按每天）。
+    与 :func:`holiday_said` 同一族（那一条说的是节假日/调休）。
+    """
+    m = _FREQ_DAYS_RE.search(str(text or ""))
+    return (m.group(0) or "").strip() if m else ""
 
 
 def day_words_excluded(text: str) -> list[str]:

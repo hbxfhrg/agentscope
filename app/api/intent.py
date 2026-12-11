@@ -463,6 +463,14 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
                                   window=core.windows_text(core.windows_of(draft), "cn")),
              core.ui_text("holiday_note", lang, said=holiday_said,
                           window=core.windows_text(core.windows_of(draft), lang)))
+    # 「隔周一次」那一族（DEV N-075）：这一句落不成「哪几天」，但必须当场说一句 ——
+    # 尺子让路之后要是不说破，就等于悄悄按每天配上，客户要等到没收到提醒才发现
+    freq_said = core.cycle_freq_said(text)
+    if freq_said and draft is not None:
+        push("time", core.ui_text("freq_days_note", "cn", said=freq_said,
+                                  landed=core.days_text(landed_days, "cn")),
+             core.ui_text("freq_days_note", lang, said=freq_said,
+                          landed=core.days_text(landed_days, lang)))
     if draft is not None:
         labels = core.rule_labels(draft.get("focus_events") or []) + \
             core.rule_labels(draft.get("mute_events") or [])

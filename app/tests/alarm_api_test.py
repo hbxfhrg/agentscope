@@ -5662,10 +5662,42 @@ class DaysContractTest(_AlarmBase):
             ("周末别人进店提醒我", ["周六", "周日"]),
             # 七天全排除 = 这句自相矛盾，不替客户猜（回空 = 每天，由确认屏念出来）
             ("周末不算，工作日也别", []),
+            # 12-11 DEV N-075：「隔周一次」是**次数**不是星期几。这把尺子从前按子串认，
+            # 「隔周一 次」里那个「周一」被认成生效日 —— 同一处还连着错三条
+            ("隔周一次", []),
+            ("每周一次有人进店提醒", []),
+            ("一周三次", []),
+            ("两周一次盘点", []),
+            # 让路只让"次/回/遍"紧跟的那一种：真说了星期几的两句必须照旧认
+            ("周三那次报警也提醒我", ["周三"]),
+            ("每周一早上有人进店提醒", ["周一"]),
         ]
         for text, want in cases:
             with self.subTest(text=text):
                 self.assertEqual(core.days_from_text(text), want)
+
+    def test_the_cycle_schedule_is_named_not_invented(self) -> None:
+        """「隔周/一周三次」那一族要认得出来（说破用），也别把「每周一」当周期。
+
+        判点写在 :func:`common.alarm_core.cycle_freq_said`：这一句落不成「哪几天」，
+        尺子让路之后必须当场说一句 —— 不说破就等于悄悄按每天配上，客户要等没收到提醒才发现。
+        """
+        for text in ("隔周一次", "每周一次有人进店提醒", "一周三次", "每隔一周盘一次", "双周一次"):
+            with self.subTest(text=text):
+                self.assertTrue(core.cycle_freq_said(text), text)
+        for text in ("每周一早上有人进店提醒", "周三下午盘点", "周末一次", "有人进店提醒我"):
+            with self.subTest(text=text):
+                self.assertEqual("", core.cycle_freq_said(text), text)
+
+    async def test_the_cycle_schedule_says_so_on_the_screen(self) -> None:
+        """整屏读数：这句不再记成"每周一"，且屏上必须出现那句「按周期轮着来…做不到」。"""
+        self.script_chat(_intent_json(focus_events=["人员进店"], days=[]))
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "隔周一次有人进店就提醒我", "session_id": "days-freq"}))
+        self.assertNotIn("周一", (data.get("config") or {}).get("days") or [],
+                         "频次说法不许被落成某一天")
+        self.assertIn("按周期轮着来", str(data.get("note") or ""),
+                      "让路之后不挂那句，就是静默按每天配上")
 
     def test_reconcile_days_undoes_an_inverted_model_value(self) -> None:
         """模型给的 days 和原话里的排除撞了：以否定为准摘掉并取补，不是留着反的那份。

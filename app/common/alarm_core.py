@@ -4714,8 +4714,14 @@ def recheck_confirmed_vals(marks: list | None, vals: dict | None, draft: dict | 
     if not got:
         return d
     before = vals or {}
-    d[CONFIRMED] = [k for k in got if k in CONFIRM_KINDS
-                    and str(before.get(k) or "") == slot_value_text(d, k, "cn")]
+    keep = [k for k in got if k in CONFIRM_KINDS
+            and str(before.get(k) or "") == slot_value_text(d, k, "cn")]
+    # **主体（事件那一格）换了 = 这是另一条规则**：其余几格"值没变"不算数，
+    # 那些确认是替旧规则做的（12-11 他这句：「confirmed 只由客户动作置位这条别搞反」）。
+    # 主体没换才按值留 —— 在②打一句改时间时，①不必再点一遍
+    if "object" in got and "object" not in keep:
+        keep = []
+    d[CONFIRMED] = keep
     return d
 
 

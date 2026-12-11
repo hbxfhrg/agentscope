@@ -357,7 +357,7 @@ async def understand(ctx: dict) -> StepResult:
     # 作废确认要用的那两份，必须在**合并之前**抄：`merge_draft` 就地改 base，
     # 事后再读就是同一份草稿，比出来永远"没变"（12-11 探针照出来的）
     _marks0 = [str(x) for x in (base.get(core.CONFIRMED) or [])]
-    _vals0 = {k: core.slot_value_text(base, k, "cn") for k in core.CONFIRMED_KINDS}
+    _vals0 = {k: core.slot_value_text(base, k, "cn") for k in core.CONFIRM_KINDS}
     # 合并前先抄一份名单：``merge_draft`` 就地改 ``base``，事后再看就是同一份草稿（added 会算空）
     base_labels = core.rule_labels(base.get("focus_events")) \
         + core.rule_labels(base.get("mute_events"))

@@ -124,11 +124,20 @@ def main():
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--out", default=os.path.join(ROOT, "logs", "devcase_rerun.csv"))
+    ap.add_argument("--only-cases", default="",
+                    help="只跑这些用例号（逗号分隔或一个文件，一行一个）—— 补跑用，不重跑全表")
+    ap.add_argument("--merge-into", default="",
+                    help="把本次读数合并进这张已有 csv（按用例号替换对应行，其余行不动）")
     args = ap.parse_args()
     if not os.path.exists(XLSX):
         print("找不到用例表：%s" % XLSX)
         return 1
     items = load_items(args.limit)
+    if args.only_cases:
+        raw = (io.open(args.only_cases, encoding="utf-8").read() if os.path.exists(args.only_cases)
+               else args.only_cases)
+        want = {x.strip() for x in re.split(r"[,\s]+", raw) if x.strip()}
+        items = [x for x in items if x["case"] in want]
     print("[重跑] 待测 %d 句 · 接口 %s · 并发 %d" % (len(items), args.base, args.workers), flush=True)
     url = args.base.rstrip("/") + "/api/ai/intent"
 
@@ -149,8 +158,12 @@ def main():
                                         ["（勿扰）" + x for x in labels_of(cfg, "mute_events")]),
                "推荐标签": "、".join(options_of(d, "alternatives")),
                "屏上候选": "、".join(options_of(d, "clarify")),
+               # 屏上的文字分三格，上一版只存了 note —— 结果「做不到」那类整句在 reply 里没被抓到，
+               # 拿空串去比甲方话术，103 句被错算成"我们没说"。三格都存下来。
+               "屏上原句": str(d.get("reply") or ""),
+               "确认句": str(d.get("confirm_text") or ""),
                "note": str(d.get("note") or ""),
-               "期望结果": item["expect"][:300], "期望判定": item["verdict"],
+               "期望结果": item["expect"][:700], "期望判定": item["verdict"],
                "业务状态": str(d.get("status") or ""),
                "是否一样": same, "判定依据": why}
         print("  %-10s %s → %s（%s）" % (item["case"], item["said"][:16], same, why), flush=True)
@@ -162,13 +175,22 @@ def main():
         for row in pool.map(one, items):
             out.append(row)
 
+    # 上一版只截 300 字，宏视那格的「话术要点」常常在后面，量话术就抓不到
+    fields = ["用例", "输入文本", "输出标签", "推荐标签", "屏上候选", "屏上原句", "确认句",
+              "note", "期望结果", "期望判定", "业务状态", "是否一样", "判定依据"]
+    merged = {r["用例"]: r for r in out}
+    if args.merge_into and os.path.exists(args.merge_into):
+        keep = list(csv.DictReader(io.open(args.merge_into, encoding="utf-8-sig")))
+        # 老行缺的新列留空，但按用例号替换成这次重跑的读数
+        for old in keep:
+            if old["用例"] not in merged:
+                merged[old["用例"]] = {k: old.get(k, "") for k in fields}
+        print("[合并] 已有 %d 行 · 本次更新 %d 行" % (len(keep), len(out)))
     with io.open(args.out, "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=["用例", "输入文本", "输出标签", "推荐标签", "屏上候选",
-                                          "note", "期望结果", "期望判定", "业务状态",
-                                          "是否一样", "判定依据"])
+        w = csv.DictWriter(f, fieldnames=fields)
         w.writeheader()
-        for row in out:
-            w.writerow(row)
+        for row in merged.values():
+            w.writerow({k: row.get(k, "") for k in fields})
     same = sum(1 for r in out if r["是否一样"] == "一样")
     redo = [r["用例"] for r in out if r["是否一样"] == "待复跑"]
     print("\n[重跑] 共 %d 句 ｜ 一样 %d ｜ 不一样 %d ｜ 待复跑 %d %s ｜ %.0f 秒" % (

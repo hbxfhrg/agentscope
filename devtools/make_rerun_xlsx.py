@@ -9,6 +9,9 @@ import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from talk_gap import extras, measure   # noqa: E402  话术量尺与这张表同一个出处
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "logs", "devcase_rerun_1211.csv")
 OUT = os.path.join(ROOT, "deliverables", "AI值守-DEV用例重跑-开新链路-1211.xlsx")
@@ -16,22 +19,26 @@ OUT = os.path.join(ROOT, "deliverables", "AI值守-DEV用例重跑-开新链路-
 HEAD_FILL = PatternFill("solid", fgColor="1F3864")
 HEAD_FONT = Font(color="FFFFFF", bold=True, size=11)
 BAD_FILL = PatternFill("solid", fgColor="FCE4D6")
-WIDTHS = {"用例": 15, "输入文本": 30, "输出标签": 26, "推荐标签": 24, "屏上候选": 22,
-          "note": 46, "期望结果": 52, "期望判定": 10, "业务状态": 14, "是否一样": 10, "判定依据": 26}
+WIDTHS = {"用例": 15, "输入文本": 30, "输出标签": 26, "推荐标签": 22, "屏上候选": 20,
+          "屏上原句": 40, "确认句": 34, "note": 40, "期望结果": 56, "期望判定": 10,
+          "业务状态": 13, "是否一样": 10, "判定依据": 24,
+          "话术档位": 9, "话术相似度": 11, "话术判据": 30}
 
 # 两条是「把表格里的说明文字当成句子」抓出来的假行（输入文本根本不是客户会打的那句）
 PSEUDO = {"TC-CORP-S-053", "TC-CORP-S-081"}
 
 
 def main():
-    rows = list(csv.DictReader(io.open(SRC, encoding="utf-8-sig")))
-    if not rows:
+    raw = list(csv.DictReader(io.open(SRC, encoding="utf-8-sig")))
+    if not raw:
         print("没读到行：", SRC)
         return 1
+    rows, agg = measure(raw)          # 话术档位三列并进每一行
+    ex = extras(raw)
+    cols = list(rows[0].keys())
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "重跑对照"
-    cols = list(rows[0].keys())
     ws.append(cols)
     for idx, name in enumerate(cols, 1):
         cell = ws.cell(row=1, column=idx)
@@ -39,7 +46,6 @@ def main():
         cell.alignment = Alignment(vertical="center", horizontal="center")
         ws.column_dimensions[get_column_letter(idx)].width = WIDTHS.get(name, 18)
     for r in rows:
-        note = r["note"]
         ws.append([r[c] for c in cols])
         line = ws.max_row
         for idx in range(1, len(cols) + 1):
@@ -47,6 +53,8 @@ def main():
         if r["是否一样"] == "不一样":
             for idx in range(1, len(cols) + 1):
                 ws.cell(row=line, column=idx).fill = BAD_FILL
+        if r.get("话术档位") == "C":
+            ws.cell(row=line, column=cols.index("话术档位") + 1).fill = BAD_FILL
         # 假行标出来：输入文本是宏视表里的说明文字，不是客户会打的句子
         if r["用例"] in PSEUDO:
             c = cols.index("判定依据") + 1
@@ -62,18 +70,35 @@ def main():
     sm.column_dimensions["B"].width = 16
     sm.column_dimensions["C"].width = 60
     sm.append(["这一版是什么", "", ""])
-    sm.append(["代码口径", "7cc14f62b4ab", "本机 / 磁盘 / 进程三处同一枚（发布脚本 5/6 逐样回读）"])
+    sm.append(["代码口径", "7cc14f62b4ab → b25214252e8c", "那 121 行跑在前一枚（发布回读到，本机=磁盘=进程），"
+                "补跑的 103 行跑在后一枚（N-075 频次让路之后，本机现算 110 个文件）"])
     sm.append(["开关", "ALARM_INTENT_V2=1", "方向判定走判点表（S3 那一刀）；话术层与逐格确认仍默认关"])
-    sm.append(["跑的环境", "本机隔离实例 :8013", "不打共享库：那边同一句会被另一台旧代码领走（12-11 实测）"])
+    sm.append(["跑的环境", "本机隔离实例 :8013 / :8016", "不打共享库：那边同一句会被另一台旧代码领走（12-11 实测）"])
     sm.append(["用例来源", "《AI值守-测试用例.xlsx · DEV测试记录》", "取「期望判定：能 / 不能 / 有条件能」那 224 行"])
-    sm.append(["这张表的时效", "本表跑于 N-075 修复之前", "扫过这 224 行的输入：带「周…次/隔周/双周」这种"
-                "频次形状的**只有 N-075 一行**，其余行不受该修复影响。224 句跑批约 8 分钟，"
-                "不为单条缺陷重跑；下次发布前的整体验证再出一版新表"])
+    sm.append(["两批读数的出处", "121 行修复前 + 103 行修复后", "「屏上文字只存了 note 一列」这个缺陷修好后，"
+                "只补跑了 note 空的那 103 句（这 103 句同时是 N-075 频次让路之后的读数）；其余 121 行"
+                "仍是修复前那批。**同一张表里两批读数，来源就写在这一行**，别当成一次跑的"])
     sm.append([])
     sm.append(["结果", "句数", "说明"])
     sm.append(["合计", total, "并发 2、wait_secs=120，全部跑完，无「未跑完」"])
-    sm.append(["与期望一致", same, "%.1f%%" % (100.0 * same / total)])
-    sm.append(["与期望不一致", total - same, "其中 2 条是抓到的说明文字（假行），真不一致 %d 条" % len(real_bad)])
+    sm.append(["业务档位一致", same, "%.1f%% —— 这只说明「该拒的拒了、该设的设了」，"
+               "**不代表屏上那句话的说法对**" % (100.0 * same / total)])
+    sm.append(["业务档位不一致", total - same, "其中 2 条是抓到的说明文字（假行），真不一致 %d 条" % len(real_bad)])
+    sm.append([])
+    sm.append(["话术达标（比的是宏视人工定稿的「话术要点」）", "句数", "判法在 devtools/talk_gap.py，阈值 A≥0.45"])
+    sm.append(["A 近似复现", agg["各档"].get("A", 0),
+               "措辞接近，或结论短语同族 —— 只有 %.1f%%" % agg["A档比例"]])
+    sm.append(["B 方向对、说法不同", agg["各档"].get("B", 0),
+               "我们拒了、也给了出路，但不是他们那句（多数是没接上「建议设置为…可以吗？」那个句式）"])
+    sm.append(["C 差得远", agg["各档"].get("C", 0), "连方向都没接上，见对照页标橙那几行"])
+    for k, note in (("甲方要征询", "宏视那格写了「可以吗？」/「如果您回复可以…」的句子数"),
+                    ("我方有征询", "我们屏上三格文字里出现「可以吗/要不要」的句子数"),
+                    ("两边都有", "确实是我们在问的"),
+                    ("甲方要问而我们没问", "**最大的一个结构差**：他们要征询、我们直接复述配置"),
+                    ("排期上屏", "屏上写「得等我们加上…判点」——对最终用户报我们的排期，是我这两轮加进去的"),
+                    ("整屏超200字", "三格文字加起来过长的"),
+                    ("那句挂到不含人的句子", "「这类是按人的姿态和位置看出来的」挂到牛/狗/钱箱上的句数")):
+        sm.append([k, ex.get(k, ""), note])
     sm.append([])
     sm.append(["按期望档位", "一致 / 总数", "这一档里剩下的分歧是什么"])
     for verd, why in (("能", "6 条被拒：其中 2 条是抓到的说明文字（假行）；真句子 4 条 = 货物倒塌、婴儿捂到、"

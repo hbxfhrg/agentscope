@@ -1025,6 +1025,8 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 # 第⑤格「数量阈值」（12-10 他定的交付方式：聚集这类走这一格，不走追问）。
                 # 只在涉及数量时给：不涉及就整格不给，客户不该每句多看一格与他说的话无关的东西。
                 "count_slot": core.count_slot(cfg, req.message),
+                # 确认屏也带缺项：空表 = 四类都定了，页面就只画最终确认那一屏
+                "missing": core.missing_slots(cfg, req.message),
                 "lang": lang or "cn",
                 **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
                 **({"alternatives": ga} if (ga := _guided_alternatives(result, lang, req.message)) else {}),

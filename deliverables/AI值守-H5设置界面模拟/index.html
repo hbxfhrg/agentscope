@@ -561,7 +561,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-11 R121";
+const BUILD = "2026-12-11 R123";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -2006,20 +2006,25 @@ function renderChat() {
         ? '<div class="cnote">第 ' + slotNo + " / " + (slotTotal || "?") + " 项 · "
             + esc(SLOT_KEYS[onlySlot]) + "</div>"
         : "";
-      const twoBlocks = !showSlots ? "" : (head + (onlySlot ? (
-        onlySlot === "events" ? slot1
-        : onlySlot === "time" ? slot("②", "监控时间：", timeRow, "time")
-        : onlySlot === "days" ? slot("③", "生效日：", dayRow, "days")
-        : onlySlot === "area" ? slot("④", "检测区域（可多选）：", areaRow, "area")
-        : slot("⑤", "勿扰事件（可多选）：", muteRow, "mute")
-      ) : (
-        slot1
-        + slot("②", "监控时间：", timeRow, "time")
-        + slot("③", "生效日：", dayRow, "days")
-        + slot("④", "检测区域（可多选）：", areaRow, "area")
-        + slot("⑤", "勿扰事件（可多选）：", muteRow, "mute")
-        + (cs ? slot("⑥", "数量阈值（几个算命中）：", numRow, "count") : "")
-      ))
+      /* 按缺项渲染组件（12-11 他定的模型：解析后看缺哪个，缺哪个给哪一屏；齐了就是确认屏）。
+         每类一个组件，组内可以有多组元素：
+           object → 事件写法 + 数量阈值（提到数量才出）
+           when   → 几点到几点 + 哪几天
+           area   → 块多选（含「整张图」）
+           mute   → 勿扰多选（含「无」）
+         后台只回实际的值和 `missing`，不再有第几问/共几问这套状态。 */
+      const miss = Array.isArray(m.missing) ? m.missing : null;
+      const want = (k) => !miss || miss.indexOf(k) >= 0;
+      const objBlock = (evCands.length && want("object"))
+        ? slot1 + (cs ? slot("①b", "数量阈值（几个算命中）：", numRow, "count") : "")
+        : "";
+      const whenBlock = want("when")
+        ? (slot("②", "监控时间：", timeRow, "time") + slot("③", "生效日：", dayRow, "days"))
+        : "";
+      const areaBlock = want("area") ? slot("④", "检测区域（可多选）：", areaRow, "area") : "";
+      const muteBlock = want("mute") ? slot("⑤", "勿扰事件（可多选）：", muteRow, "mute") : "";
+      const twoBlocks = !showSlots ? "" : (head
+        + objBlock + whenBlock + areaBlock + muteBlock
         + '<div class="optrow"><button class="btn sm" data-apply="' + i
         + '">' + (onlySlot && !isLastSlot ? "下一项" : "确认") + "</button></div>");
       let html = '<div class="who">AI 值守' + (m.src ? " · " + esc(m.src) : "") + "</div><div class=\"bubble\">"

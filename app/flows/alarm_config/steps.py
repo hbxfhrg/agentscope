@@ -174,15 +174,25 @@ def _ask_screen(ctx: dict, kind: str, draft: dict, said: str) -> StepResult:
     业务把这一格清空白（合法写法）时不给空按钮屏：回 success 放过，按用户原话往下走。
     """
     lang = core.lang_of(ctx.get("lang"))
-    question = core.ask_question(kind, lang, draft, said)
+    cls = core.CLASS_OF_QUESTION.get(kind, "")
+    if cls and core.slot_flow_on(ctx.get("tenant_id")):
+        # 逐格确认那一屏：这一格里**已经有非默认值**就说「这条按 X 设」，不再用
+        # 「还没听出您想盯的是哪一类」那一问，也不把通用清单塞进候选
+        # （12-11 他这两句；判据见 core.slot_prompt）
+        question_cn, options = core.slot_prompt(cls, "cn", draft, said)
+        question = question_cn if lang == "cn" else core.slot_prompt(cls, lang, draft, said)[0]
+    else:
+        question = core.ask_question(kind, lang, draft, said)
+        question_cn = core.ask_question(kind, "cn", draft, said)
+        options = core.ask_options(kind, draft, said)
     if not question:
         return StepResult.success({"draft": draft, "asked": kind, "via": "",
                                    "note": "", "usage": {"calls": 0}}, valuetype="json")
     stopped = _stop_asking(ctx, kind)
     if stopped is not None:
         return stopped
-    raise FlowSuspend(core.ask_question(kind, "cn", draft, said),
-                      options=core.ask_options(kind, draft, said),
+    raise FlowSuspend(question_cn,
+                      options=options,
                       asked=kind,
                       state=draft,
                       display=question if core.wants_display(lang) else "")
@@ -594,6 +604,11 @@ async def understand(ctx: dict) -> StepResult:
     _answering = bool(ctx.get("_suspend_asked") or ctx.get("__decision__"))
     _kept = str(base.get("said_text") or "").strip()
     draft = dict(draft, said_text=(_kept or ("" if _answering else text) or text))
+    if not _answering and core.slot_flow_on(ctx.get("tenant_id")):
+        # 客户**重说一句新需求** = 这一份取值整个换了，上一轮点的「我确认过」不能留着
+        # （12-11 走查实测：同一会话再说一句，四类不用再点，直接落到最终屏）。
+        # 置位只认他在这几屏上的动作，这一刀是它的另一半：不是把标记打上，是把它作废。
+        draft = {k: v for k, v in draft.items() if k != core.CONFIRMED}
     draft = core.bind_panel(draft, text, core.labels_added(base_labels, draft))
     return StepResult.success({"draft": draft, "summary": ext.get("summary", ""),
                                # 这一句新带进来的那几个写法：回答数量那一问时要摘的就是它们
@@ -804,12 +819,9 @@ async def clarify_time(ctx: dict) -> StepResult:
             if _pending and _pending[0] != "time":
                 _nxt0 = _SLOT_Q.get(_pending[0])
                 if _nxt0:
-                    _lg = core.lang_of(ctx.get("lang"))
-                    raise FlowSuspend(core.ask_question(_nxt0, "cn", draft, _said),
-                                      options=core.ask_options(_nxt0, draft, _said),
-                                      asked=_nxt0, state=dict(draft),
-                                      display=(core.ask_question(_nxt0, _lg, draft, _said)
-                                               if core.wants_display(_lg) else ""))
+                    # 与 `_ask_screen` 同一处选句：这两处以前各拼一遍问句，
+                    # 于是「已有值 → 说确认句」那条判据只在其中一处生效（12-11 实测）
+                    return _ask_screen(ctx, _nxt0, draft, _said)
             elif not _pending and "time" not in _all:
                 return StepResult.success({"draft": dict(draft, time_said=True),
                                            "clarified": False, "note": "",
@@ -820,12 +832,7 @@ async def clarify_time(ctx: dict) -> StepResult:
         if _pending and _pending[0] != "time":
             _nxt = _SLOT_Q.get(_pending[0])
             if _nxt:
-                _lang2 = core.lang_of(ctx.get("lang"))
-                _q2 = core.ask_question(_nxt, _lang2, draft, _said)
-                raise FlowSuspend(core.ask_question(_nxt, "cn", draft, _said),
-                                  options=core.ask_options(_nxt, draft, _said),
-                                  asked=_nxt, state=dict(draft),
-                                  display=_q2 if core.wants_display(_lang2) else "")
+                return _ask_screen(ctx, _nxt, draft, _said)
             return StepResult.success({"draft": draft, "clarified": False, "note": "",
                                        "usage": {"calls": 0}}, valuetype="json")
         if "time" not in _all:

@@ -1156,6 +1156,11 @@ UI_TEXTS = {
               "may not see it clearly - in that case the label is still returned but marked "
               "as uncertain.",
     },
+    # 逐格确认那一屏：这一格**已经有值**时念的确认句（不是「还没听出」那一问）
+    "slot_confirm": {
+        "zh": "这条按「{value}」设。要换就点旁边那条，不改就点「就这个」。",
+        "en": "This rule is set as {value}. Pick another one below, or tap Keep this.",
+    },
     # 答完能力那句之后接的一句：把话头引到"现在就能设"那一排上
     # 这一类没有现成的那一问时兜底的一句（不该出现，出现了也要有字可念）
     "slot_next": {
@@ -4461,6 +4466,74 @@ def mark_confirmed(draft: dict | None, kind: str) -> dict:
 #: 每一类对应现成的哪一问（复用追问那套文案与候选，不另造一份）
 SLOT_QUESTION = {"object": ASK_EVENTS, "when": "ask_time",
                  "area": ASK_REGION, "mute": ASK_MUTE}
+#: 反着一张：游标那一问（`ask_*`）属于哪一类。问句会被话术改，类别只能由这一张表认
+CLASS_OF_QUESTION = {v: k for k, v in SLOT_QUESTION.items()}
+
+
+#: 类别 → 判「这一格里有没有非默认值」用的那一格（`slot_filled` 的键）
+SLOT_FILLED_KEYS = {"object": ("events",), "when": ("time", "days"),
+                    "area": ("area",), "mute": ("mute",)}
+
+
+def slot_value_text(draft: dict | None, kind: str, lang: str = "cn") -> str:
+    """这一格里现在是什么（确认式那句要念的那两个字）。空 → 回空串，调用方退回问句。"""
+    d = draft or {}
+    if kind == "object":
+        return "、".join(rule_labels(d.get("focus_events") or []))
+    if kind == "when":
+        win = windows_text(windows_of(d), lang)
+        days = days_part(d.get("days"), lang)
+        return "，".join(x for x in (win, days) if x)
+    if kind == "area":
+        regs = rule_regions(d) or {}
+        blocks = list(dict.fromkeys(
+            b for key in ("focus_events", "mute_events") for b in (regs.get(key) or [])))
+        return "、".join(blocks or [str(x or "").strip() for x in (d.get("region"),) if x])
+    if kind == "mute":
+        labels = "、".join(rule_labels(d.get("mute_events") or []))
+        return labels or (ui_text("mute_abstract", lang) if d.get("mute_abstract") else "")
+    return ""
+
+
+def slot_prompt(kind: str, lang: str = "", draft: dict | None = None,
+                text: str = "") -> tuple[str, list]:
+    """逐格确认那一屏的「那一句 + 候选」。
+
+    分两种（12-11 他这两句：「烟雾出现你不是可以正常出现吗，为啥还有这一句？」
+    「和人员离开、人员进入有半毛钱关系吗？」）：
+    - 这一格里**已经有非默认值** → 不再问「还没听出您想盯的是哪一类」，改成把现值念给他确认；
+      候选只给这句原话联想出的那几条（`slot_choices`），通用清单不塞 —— 客户已经说清了，
+      再把「人员进入」摆到他面前等于替他换了需求。
+    - 只有默认值/没值 → 照旧走那一问（「全天」是默认值，那一屏该问还得问）。
+    """
+    q_kind = SLOT_QUESTION.get(kind, "")
+    if not q_kind:
+        return "", []
+    if kind == "when":
+        # 「什么时候算」那一问的正文在 UI_TEXTS（不是提示词正文的部件），与
+        # :func:`edit_ask` 同一取法；区域一块都没圈时同理换整张图那一版
+        unfilled_q, unfilled_o = ui_text("ask_time", lang), [TIME_ASK_ALL_DAY]
+    elif kind == "area" and not drawn_region_names(draft):
+        unfilled_q, unfilled_o = (ask_question(ASK_REGION_WHOLE, lang, draft, text),
+                                  ask_options(ASK_REGION_WHOLE, draft, text))
+    else:
+        unfilled_q, unfilled_o = (ask_question(q_kind, lang, draft, text),
+                                  ask_options(q_kind, draft, text))
+    filled = any(slot_filled(draft, key) for key in SLOT_FILLED_KEYS.get(kind, ()))
+    if not filled:
+        return unfilled_q, unfilled_o
+    value = slot_value_text(draft, kind, lang or "cn")
+    if not value:
+        return unfilled_q, unfilled_o
+    if kind == "object":
+        # 候选只给**能改成哪几条**（从这句原话联想出的那几条）。现值本身就是①的推荐位，
+        # 而"不改"由屏上那颗「就这个」说 —— 再摆一颗「就这样」就是两颗同义按钮（12-11 他这句：
+        # 「那一起改吧」定的是不留这颗）
+        rest = [x for x in [str(o or "").strip() for o in ((draft or {}).get("slot_choices") or [])]
+                if x and x != value]
+        return ui_text("slot_confirm", lang, value=value), rest[:2]
+    return (ui_text("slot_confirm", lang, value=value),
+            [x for x in unfilled_o if x and x != value][:2])
 
 
 def unconfirmed_slots(draft: dict | None) -> list[str]:

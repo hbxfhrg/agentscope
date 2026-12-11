@@ -135,5 +135,81 @@ class SlotRiskNoteTest(_SlotBase):
         self.assertIn("烟雾出现", d.get("confirm_text") or "", d)
 
 
+class SlotFilledPromptTest(_SlotBase):
+    """这一格里已经有值 → 那一屏说的是「按这条设」，不是「还没听出您想盯的是哪一类」。
+
+    12-11 他这两句：「烟雾出现你不是可以正常出现吗，为啥还有这一句？」
+    「（人员进入、人员离开）和这句有半毛钱关系吗？」
+    """
+
+    async def test_filled_object_asks_to_confirm_not_to_restate(self) -> None:
+        self._flow_on(True)
+        self.script_chat(_intent_json(focus_events=["烟雾出现"]))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "仓库里有烟出现提醒我", "session_id": "prompt-1"}))
+        q = str(d.get("reply") or "")
+        self.assertIn("烟雾出现", q, d)
+        self.assertNotIn("还没听出", q, "值都抽出来了还问「没听出」= 屏上自己跟自己矛盾")
+        opts = ((d.get("clarify") or {}).get("options") or [])
+        self.assertNotIn("人员进入", opts, f"这句没提人员，通用清单不该塞进候选：{opts}")
+        self.assertNotIn(core.KEEP_AS_SPOKEN, opts,
+                         f"「不改」由那颗「就这个」说，候选里不该再有一颗同义的：{opts}")
+
+    async def test_confirm_slot_takes_the_picked_block(self) -> None:
+        """确认 area 时带上的那块绑定必须进草稿，并念进末屏那句复述。
+
+        这一条钉的是 `req.current` 那个 `isinstance(…, dict)` —— 它对 pydantic 对象永假，
+        客户勾的块全被丢掉，而回包形状照样好看，不真带值进测线就发现不了。
+        """
+        self._flow_on(True)
+        self.script_chat(_intent_json(focus_events=["烟雾出现"]))
+        sid = "prompt-2"
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "仓库里有烟出现提醒我", "session_id": sid}))
+        block = {"name": "店门口桌椅区", "bbox": [0.05, 0.55, 0.45, 0.95]}
+        for kind in ("object", "when"):
+            d = self.data(await self.client.post("/api/ai/intent", json={
+                "message": "就这个", "session_id": sid, "action": "confirm_slot",
+                "slot": kind, "current": d.get("config")}))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "就这一块", "session_id": sid, "action": "confirm_slot",
+            "slot": "area",
+            "current": {"focus_events": [{"label": "烟雾出现", "regions": ["店门口桌椅区"]}],
+                        "regions": [block], "region": None}}))
+        cfg = d.get("config") or {}
+        self.assertEqual([block["name"]], [r.get("name") for r in (cfg.get("regions") or [])],
+                         f"客户勾的那块没进回包：{cfg}")
+        for _ in range(3):
+            left = d.get("unconfirmed") or []
+            if not left:
+                break
+            d = self.data(await self.client.post("/api/ai/intent", json={
+                "message": "就这个", "session_id": sid, "action": "confirm_slot",
+                "slot": left[0], "current": d.get("config")}))
+        self.assertEqual(d.get("status"), "pending_confirm", d)
+        self.assertIn("店门口桌椅区", str(d.get("confirm_text") or ""), d)
+
+    async def test_a_new_sentence_voids_the_confirmations(self) -> None:
+        """重说一句新需求 = 四类重新过一遍：确认标记不许跨句留着。"""
+        self._flow_on(True)
+        self.script_chat(_intent_json(focus_events=["烟雾出现"]))
+        sid = "prompt-3"
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "仓库里有烟出现提醒我", "session_id": sid}))
+        for _ in range(5):
+            left = d.get("unconfirmed") or []
+            if not left:
+                break
+            d = self.data(await self.client.post("/api/ai/intent", json={
+                "message": "就这个", "session_id": sid, "action": "confirm_slot",
+                "slot": left[0], "current": d.get("config")}))
+        self.assertEqual([], d.get("unconfirmed"), d)
+        self.script_chat(_intent_json(focus_events=["车辆出现"]))
+        again = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "门口有车出现提醒我", "session_id": sid}))
+        self.assertEqual(["object", "when", "area", "mute"], again.get("unconfirmed"),
+                         f"新的一句把上一轮的确认全带过来了：{again.get('unconfirmed')}")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

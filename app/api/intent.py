@@ -585,6 +585,25 @@ async def _pending_draft(row) -> dict:
     return core.draft_default()
 
 
+async def _amendable_screen(sess) -> bool:
+    """这一句该当**新一轮需求**重跑，而不是当刚才那一问的答案。
+
+    两种屏：停在确认屏（`confirm_save`，判据见下面调用处那段注释）；以及逐格确认那一档
+    四类都点齐之后 —— 那时任务还挂在 `clarify_time`，可屏上画的已经是确认屏。
+    12-11 实测：只认 `confirm_save` 的话，四类点齐后再说一句新的（「门口有车出现提醒我」），
+    这一句被当成那一问的答案吃掉，回包还是旧那条（烟雾出现 / 仓库）。
+    开关关着那一档不看 `confirmed`（它压根不数这个），形状与今天逐字节相同。
+    """
+    step = str(getattr(sess, "suspend_step", "") or "")
+    if step == "confirm_save":
+        return True
+    if step not in ("clarify_time", "clarify_scope"):
+        return False
+    if not core.slot_flow_on(getattr(sess, "tenant_id", None)):
+        return False
+    return not core.unconfirmed_slots(await _pending_draft(sess))
+
+
 async def _reset_screen(sess, start: float, lang: str, also_cancel: str = "") -> dict:
     """「重新开始」那一屏：结束这一次对话，不跑模型。
 
@@ -843,8 +862,12 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         # 一次只确认一类：客户点的是这一屏那一组的值，别的类还没过他的眼，
         # 所以不显示提交整单的按钮（12-11 他这句：「不是禁用，就是不显示」）。
         draft0 = await _pending_draft(sess) if sess is not None else core.draft_default()
-        if isinstance(req.current, dict):
-            draft0 = core.merge_draft(draft0, req.current, req.message)
+        # `req.current` 是 CurrentConfig（pydantic 对象），**不是 dict** —— 以前这里判
+        # `isinstance(req.current, dict)`，那条永远不成立，于是客户在这一屏勾的块、改的时段、
+        # 挑的勿扰全被丢掉（12-11 末屏念不出「检测区域」就是这一处）。取法与 apply 那一路同一个。
+        cur0 = req.current.model_dump() if req.current is not None else None
+        if isinstance(cur0, dict):
+            draft0 = core.merge_draft(draft0, cur0, req.message)
         kind_now = (req.slot or "").strip()
         if kind_now in core.CONFIRM_KINDS:
             draft0 = core.mark_confirmed(draft0, kind_now)
@@ -871,17 +894,11 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         left = core.unconfirmed_slots(draft0)
         if left:
             nxt = left[0]
-            q_kind = core.SLOT_QUESTION.get(nxt, "")
             said0 = str(draft0.get("said_text") or req.message or "")
-            if nxt == "when":
-                # 「什么时候算」那一问的文案在 UI_TEXTS 里（不是提示词正文的部件），
-                # 走它自己的出口，别去 ap.body 找一个不存在的部件
-                question = core.ui_text("ask_time", lang)
-                opts = [core.TIME_ASK_ALL_DAY]
-            elif q_kind:
-                question = core.ask_question(q_kind, lang, draft0, said0)
-                opts = core.ask_options(q_kind, draft0, said0)
-            else:
+            # 与流程那一屏同一处选句（判据见 core.slot_prompt）：已有值那一格说确认句，
+            # 没值才问「还没听出」；两处各挑一遍的话，第一屏和后几屏迟早不是同一套话
+            question, opts = core.slot_prompt(nxt, lang, draft0, said0)
+            if not question:
                 question = core.ui_text("slot_next", lang)
                 opts = [core.NO_QUESTION]
             # 中间每一屏都要把「可能有误判」那一句带上（12-11 他这句：中间过程提醒就完事了，
@@ -955,7 +972,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
     # 现在这句话当成**新一轮需求**重跑：带上一份草稿进 ``understand`` 做增量抽取，问完该问的
     # 再回到确认屏。旧那条挂起行同时取消 —— 留着它，之后一次点击就会把过期草稿存回去。
     amend = (resume and not is_confirm and not core.is_reject_word(req.message)
-             and (sess.suspend_step or "") == "confirm_save")
+             and await _amendable_screen(sess))
     if amend:
         ctx["draft"] = await _pending_draft(sess)
         await task_repo.request_cancel(sess.task_id)

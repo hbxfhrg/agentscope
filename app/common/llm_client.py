@@ -277,10 +277,21 @@ async def chat_completion(
         "Content-Type": "application/json",
         "Accept-Encoding": "identity",
     }
-    async with httpx.AsyncClient(timeout=_request_timeout(timeout, sent_thinking)) as client:
-        resp = await client.post(DASHSCOPE_BASE_URL, json=payload, headers=headers)
-        resp.raise_for_status()
-        data = _json_body(resp)
+    _t0 = time.perf_counter()
+    try:
+        async with httpx.AsyncClient(timeout=_request_timeout(timeout, sent_thinking)) as client:
+            resp = await client.post(DASHSCOPE_BASE_URL, json=payload, headers=headers)
+            resp.raise_for_status()
+            data = _json_body(resp)
+    finally:
+        # 最底层这一道慢读数：上面那层（chat_with_retry）只管得到走它的路径，
+        # 而配置链路是直接调这个函数的 —— 12-11 查「发一句等半分钟」时日志一条没落，
+        # 就是因为记错了地方。输入字数一起报，好分清是话长还是网关掉
+        _took = time.perf_counter() - _t0
+        if _took > 12:
+            print("[LLM] 慢调用 %.1fs model=%s 思考=%s 输入约%d字" % (
+                _took, model, payload.get("enable_thinking", "未下发"),
+                len(system) + len(user)))
     add_usage(usage_out, data)
     return data["choices"][0]["message"]["content"]
 
@@ -523,8 +534,17 @@ async def chat_with_retry(
                 timeout=timeout, enable_thinking=enable_thinking,
                 usage_out=bucket,
             )
+            took = time.perf_counter() - started
+            if took > 12:
+                print("[LLM] 第%d次慢 %.1fs model=%s（这遍是成功的）" % (
+                    attempt, took, model or "默认"))
         except Exception as exc:
-            last_error = _describe_call_failure(exc, time.perf_counter() - started)
+            took = time.perf_counter() - started
+            # 一行慢/失败分解：客户报「发一句等半分钟」时，靠这行分清是**第一遍掉住重试**
+            # 还是模型真答得久（12-11 查 36 秒那一处加的，留着当常备读数）
+            print("[LLM] 第%d次失败 %.1fs model=%s：%s" % (
+                attempt, took, model or "默认", str(exc)[:90]))
+            last_error = _describe_call_failure(exc, took)
             # 额度用尽：原样再打两遍还是这句，钱照烧、并发照占（判据只有一处，
             # 见 :func:`common.error_codes.is_out_of_quota`）。这一遍之外不再试。
             if ec.is_out_of_quota(str(exc)):

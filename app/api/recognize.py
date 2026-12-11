@@ -50,7 +50,7 @@ class TimeRange(BaseModel):
 
     @field_validator("start", "end")
     @classmethod
-    def _clock_with_two_digit_hour(cls, v: str):
+    def _clock_with_two_digit_hour(cls, v: str, info):
         """把钟点收成两位小时的 ``HH:MM``，收不成的登记前就拒。
 
         判定和文案都按字符串比大小，少一个前导 0 不是难看而是**判反**：``8:00~18:00`` 被读成
@@ -58,8 +58,13 @@ class TimeRange(BaseModel):
         写法唯一（补零、两位分钟、0-23/0-59）由 :func:`common.alarm_core.norm_tr` 一处定义，
         这里只是把它借过来用，配置保存那一路吃的是同一把尺子。
         """
-        # 借 norm_tr 而不是再写一份正则：另一份正则早晚会和这一把尺子漂开
-        norm = core.norm_tr({"start": v, "end": "00:00"})
+        # 借 norm_tr 而不是再写一份正则：另一份正则早晚会和这一把尺子漂开。
+        # **起点与终点分开量**：`24:00` 只准当终点（12-10 为「22点到24点」在 norm_tr 里开的口子）。
+        # 以前两端用同一个探针，于是出口能回 24:00、界面把回包原样带回来就 400，
+        # 屏上写成「不支持 / CALL_FAILED」（12-11 台上照到的这一处）
+        field = getattr(info, "field_name", "start")
+        probe = {"start": v, "end": "00:00"} if field == "start" else {"start": "00:00", "end": v}
+        norm = core.norm_tr(probe)
         if norm is None:
             # 模板里只能填 ctx 给的名字，写 {value!r} 不会被替换（客户端会看到花括号本身）
             raise PydanticCustomError(
@@ -67,7 +72,7 @@ class TimeRange(BaseModel):
                 "时间要 24 小时制的 HH:MM（如 22:00、08:00），两位小时、两位分钟；"
                 "实为 {value}。跨天就写 start>end，例如 22:00~08:00",
                 {"value": repr(v)})
-        return norm["start"]
+        return norm[field]
 
 
 class FrameLayout(BaseModel):

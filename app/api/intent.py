@@ -1179,11 +1179,26 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         # `ctx` 传不进 worker（见上面那段注释），所以确认名单在**新一轮结果回来之后**贴回去：
         # 值没换的那几类留着已确认，换了的作废。不贴的话打一句时间就把 ① 也退回未确认，
         # 屏从「② 生效时间」掉回「① 还差 4 项」（12-11 台上照到的就是这个）
+        _p0 = None
         for _step in ("understand", "clarify_scope", "clarify_time"):
             _one = result.get(_step)
             if isinstance(_one, dict) and isinstance(_one.get("draft"), dict):
                 _one["draft"] = core.recheck_confirmed_vals(_book[core.CONFIRMED],
                                                             _book_vals, _one["draft"])
+                _p0 = _one["draft"]
+        # 只贴回包不够：下一句「确定」读的是**这一轮那条任务行**里的草稿，没写进去
+        # 就又退回未确认（12-11 复现：打字改时间后点确定，① 又跑回未确认）。
+        # 写法和 :func:`_slot_next_screen` 那条一致 —— 挂起的任务没有租约持有者，走 write_step
+        _fid = str(result.get("_fid") or "")
+        if _fid and isinstance(_p0, dict):
+            try:
+                from common import flow_store
+                await flow_store.get_store().write_step(
+                    _fid, "clarify_time",
+                    {"ok": True, "valuetype": "object",
+                     "data": {"draft": _p0, "clarified": True}})
+            except Exception:  # noqa: BLE001  写不进去也不能把这一屏搞崩
+                pass
 
     elapsed = int((time.time() - start) * 1000)
     if result.get("_suspended"):

@@ -16,8 +16,13 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 
 from common import alarm_core as core
+
+#: 这一层的等待上限（秒）：超了就回退现成那句 —— 改文案不值让客户多等
+SAY_TIMEOUT = 6
 
 #: 每类一句示例（我方写的口语，不是模板）。要改口气就改这里，不用碰抽取正文。
 EXAMPLES = {
@@ -46,8 +51,11 @@ _PROMISE_WORDS = ("保证", "一定能", "绝对不会", "准确识别", "不会
 _POINT_WORDS = ("下面", "点一条", "这几条", "旁边那条")
 
 
+#: 临时对照闸：`ALARM_SAY_LLM_OFF=1` 时这一层强制不参与，用来把"慢是不是这层加的"
+#: 一次问清楚（12-11 他这句：「前面不慢呀，后面就突然这样了」）。定完就删。
 def wanted(tenant_id: str | None = None) -> bool:
-    """这一家开没开话术重写（默认关；关着时一次调用都不打）。"""
+    if os.environ.get("ALARM_SAY_LLM_OFF") == "1":
+        return False
     try:
         from common import settings
         return bool(settings.get_bool("ALARM_SAY_LLM", tenant_id))
@@ -101,11 +109,30 @@ async def polish(kind: str, facts: dict, fallback: str, lang: str = "cn",
     keys = "、".join(sorted(core.MISREAD_WORDS.keys()))
     user = (f"这一类要说的话的示例与要求：\n{example}\n\n{_facts_text(facts)}\n\n"
             f"可以挂的风险族键（只能从这些里挑）：{keys}")
+    # 档位必须跟配置链路那一格**同一份**：不传 model 就掉到 `default_model()`，
+    # 那是给人当兜底的大模型，一句话多花 20-30 秒（12-11 他这句：「前面不慢呀，
+    # 后面就突然这样了」——量出来关掉这层 6.9 秒、开着 36 秒）
     try:
-        raw = await llm_client.chat_completion(system, user, temperature=0.4,
-                                               enable_thinking=False)
-    except Exception:      # noqa: BLE001  网关不通就用现成那句，不许把这一屏拖坏
+        from flows.alarm_config import prompt_parts as pp
+        args = pp.llm_args("understand")
+    except Exception:      # noqa: BLE001  拿不到档位就按小模型 + 明确关思考走，不许掉回大模型
+        args = {}
+    t0 = time.time()
+    try:
+        raw = await llm_client.chat_completion(
+            system, user, temperature=0.4,
+            model=args.get("model") or None,
+            # **恒关思考**：这一层只是把句子说顺，不需要推理，也不跟着 `ALARM_LLM_THINKING`
+            # 走 —— 那一格是给抽取那一步开的，跟着走等于把文案的延迟绑到最贵的那一档
+            enable_thinking=False,
+            # 硬超时：这一层只是把句子说顺，慢就回退现成那句。12-11 实测它掉到 30 秒以上，
+            # 客户看到的是"发一句等半分钟" —— 文案不值这个等待
+            timeout=SAY_TIMEOUT)
+    except Exception:      # noqa: BLE001  网关不通或超时都用现成那句，不许把这一屏拖坏
+        print("[话术] 重写未完成（%.1fs，上限 %ds）→ 用现成那句" % (
+            time.time() - t0, SAY_TIMEOUT))
         return fallback, None
+    print("[话术] 重写 %.1fs 模型=%s" % (time.time() - t0, args.get("model") or "默认"))
     body = str(raw or "").strip()
     if body.startswith("```"):
         body = body.strip("`").lstrip("json").strip()

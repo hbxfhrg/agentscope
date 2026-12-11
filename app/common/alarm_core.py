@@ -193,7 +193,11 @@ def caveat_events() -> list[str]:
 #: 「儿童在书桌前」。这张表只用来把对象词换成要存的那条写法（判据见 :func:`caveat_for_draft`），
 #: 不参与任何命中判定。
 _ATTR_SUBJECT = {"孩子": ("儿童", "小孩", "娃", "孩子"),
-                 "老人": ("老年", "长者", "老人")}
+                 "老人": ("老年", "长者", "老人"),
+                 # 等值那一组同样不是事件写法：「「只有」这类是按姿态看出来的」读不通
+                 # （12-11 六句实测照出来的，与「孩子」同一类毛病）
+                 "独自": (), "一个人": (), "只有": (), "单个": (), "唯一": (),
+                 "恰好": (), "正好": ()}
 
 
 def caveat_matched(words) -> list[str]:
@@ -263,10 +267,15 @@ def caveat_for_draft(draft: dict | None, lang: str = "", text: str = "",
     # 优先（「儿童在书桌前」），带不上的只有这一条规则时也用它；一条写法都没有就不挂这句。
     show: list[str] = []
     for one in hit:
-        alias = _ATTR_SUBJECT.get(one)
-        if not alias:
+        if one not in _ATTR_SUBJECT:
+            # 行为/状态类线索（徘徊、倒地、聚集…）本来就是事件说法，照旧用它
             if one not in show:
                 show.append(one)
+            continue
+        alias = _ATTR_SUBJECT[one]
+        if not alias:
+            # 等值那一组（只有 / 正好 / 独自…）套不上「按姿态和位置看出来」这句话：
+            # 要说的其实是"画面里只有一个"这种判法，那是族话术的活，这里直接不挂
             continue
         mine = [w for w in words if any(a in w for a in alias)]
         if not mine and len(words) == 1:
@@ -4570,7 +4579,9 @@ def slot_value_text(draft: dict | None, kind: str, lang: str = "cn") -> str:
     if kind == "when":
         win = windows_text(windows_of(d), lang)
         days = days_part(d.get("days"), lang)
-        return "，".join(x for x in (win, days) if x)
+        # days_part 自带一个领起的「，」，再 join 一次就出现「全天，，生效日：周六」
+        parts = [str(x or "").strip().strip("，,") for x in (win, days)]
+        return "，".join(x for x in parts if x)
     if kind == "area":
         regs = rule_regions(d) or {}
         blocks = list(dict.fromkeys(

@@ -933,9 +933,14 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 opts = [core.NO_QUESTION]
             # 话术重写（``ALARM_SAY_LLM``，默认关）：这一屏那句按示例表重写，顺带让它判该挂
             # 哪几族风险话；三道闸不过就回原句、族判不参与（见 common/alarm_say.py）
-            question, judged = await _say(
-                "ask_time" if nxt == "when" else "confirm_filled",
-                _say_facts(draft0, said0, opts, nxt), question, lang, who)
+            # 只重写**事件屏与时段屏**这两类（12-11 六句实测：区域屏、勿扰屏被套同一句示例后
+            # 说成「推荐按「猫出现、狗出现」设上」——那一屏问的是不要提醒什么，不是选一条写法）
+            if nxt in ("object", "when"):
+                question, judged = await _say(
+                    "ask_time" if nxt == "when" else "confirm_filled",
+                    _say_facts(draft0, said0, opts, nxt), question, lang, who)
+            else:
+                judged = None
             if judged is not None:
                 draft0 = dict(draft0, misread_hits=judged)
             # 中间每一屏都要把「可能有误判」那一句带上（12-11 他这句：中间过程提醒就完事了，
@@ -1139,7 +1144,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             # 话术重写（默认关）：这一屏那一句按示例表重写，顺带让它判该挂哪几族风险话。
             # 只在这屏确实是四类之一时参与；三道闸不过就回原句（见 common/alarm_say.py）
             _cls = core.CLASS_OF_QUESTION.get(str(result.get("_suspend_asked") or ""), "")
-            if _cls:
+            if _cls in ("object", "when"):
                 reason, judged = await _say(
                     "ask_time" if _cls == "when" else "confirm_filled",
                     _say_facts(draft, req.message, asked, _cls), reason, lang, who)

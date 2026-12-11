@@ -317,6 +317,18 @@ class SlotCopyTest(unittest.TestCase):
         line = core.caveat_for_draft(d, "cn", "深夜有人在门外徘徊提醒我", [])
         self.assertIn("徘徊", line, line)
 
+    def test_equal_cue_does_not_take_the_posture_sentence(self) -> None:
+        """等值那一组（只有 / 正好）套不上「按姿态和位置看出来」—— 那句直接不挂。"""
+        d = dict(core.draft_default(), focus_events=["人员出现"])
+        self.assertEqual("", core.caveat_for_draft(d, "cn", "只有周末有人通知我", []))
+
+    def test_when_value_has_no_double_comma(self) -> None:
+        """值念法别拼出「全天，，生效日：周六」（六句实测照出来的那一处）。"""
+        d = dict(core.draft_default(), focus_events=["人员出现"], days=["周六", "周日"])
+        got = core.slot_value_text(d, "when", "cn")
+        self.assertNotIn("，，", got, got)
+        self.assertIn("周六", got, got)
+
     def test_no_rule_wording_means_no_line(self) -> None:
         """属性线索对不上任何要存的写法、且规则不止一条时，宁可不挂这句。"""
         d = dict(core.draft_default(), focus_events=["人员出现", "车辆出现"])

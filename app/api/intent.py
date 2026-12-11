@@ -148,6 +148,13 @@ class IntentRequest(BaseModel):
                     "es-mx→es。不传或 cn/zh = 中文；不认的值按「这次没带」处理，实际生效值看响应里的 lang")
 
 
+def _settled(draft: dict | None) -> list | None:
+    """已经过客户确认的那几类（原型每步那条「✓ …已确定」）。开关关着时整格不给。"""
+    if not core.slot_flow_on():
+        return None
+    return core.settled_lines(draft)
+
+
 def _unconfirmed(draft: dict | None) -> list | None:
     """「哪几类还没跟客户确认过」。开关关着时整格不给（回 None）：那一档下后台不问第几格，
     页面要退回「四类一次画完」的老形状（线上现在跑的就是这一版），不能只靠前端判空。"""
@@ -738,6 +745,7 @@ async def _apply_screen(sid: str, cur: dict | None, text: str, start: float,
         "count_slot": core.count_slot(draft, text),
         # 这一屏是客户把四类都点过之后才走到的 → 未确认应为空（前端据此不再催他补）
         "unconfirmed": _unconfirmed(draft),
+        "settled": _settled(draft),
         "lang": lang or "cn",
     }
     opts = core.turn_options(draft, text, only_edits=core.slot_flow_on())
@@ -953,6 +961,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 "status": "clarify", "reply": question,
                 "config": core.outward_config(draft0),
                 "slot": nxt, "unconfirmed": _unconfirmed(draft0),
+                "settled": _settled(draft0),
                 "clarify": {"question": question, "options": opts,
                             "options_display": _options_display(opts, lang)},
                 "confirm_text": None,
@@ -1157,6 +1166,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 # 只回一句「还没定的是哪些」，从草稿现算、不存任何游标记账；
                 # 前端每类一个组件，自己决定显示什么、怎么合值。
                 "unconfirmed": _unconfirmed(draft),
+                "settled": _settled(draft),
                 "clarify": {"question": reason,
                             "options": asked,
                             "options_display": _options_display(asked, lang)},

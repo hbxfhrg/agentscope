@@ -609,6 +609,14 @@ def misread_keys(labels, text: str = "") -> list[str]:
     return keys
 
 
+#: 同时命中时**只留前面那条**的族对（判据：后一条讲的是同一件事、且更窄或已被前一条包含）。
+#: 12-11 六句实测照出来的形状：「蒸汽、油烟、雾气可能被认成烟（错看）」后面又接
+#: 「油烟、蒸汽和烟雾外观接近，可能认错」—— 甲方两句都写得好，攒在一屏就是同一件事说两遍。
+#: 「夜间光线差」那一句是火/烟/吸烟三句里的一个子句，所以那三族任一命中就不单挂它。
+_MISREAD_DROP = {"misread_fume": ("misread_fire_smoke",),
+                 "misread_night": ("misread_fire_smoke", "misread_fume", "misread_smoking")}
+
+
 def misread_note(labels, text: str = "", lang: str = "", hits=(),
                  head: bool = True) -> str:
     """那句「⚠️ 提示」：本轮扫出来的族 + 这一路会话里记下的族（``hits``）。
@@ -621,6 +629,7 @@ def misread_note(labels, text: str = "", lang: str = "", hits=(),
     """
     keys = list(dict.fromkeys(list(misread_keys(labels, text)) + [str(k or "") for k in hits or ()]))
     keys = [k for k in keys if k in UI_TEXTS]
+    keys = [k for k in keys if not any(w in keys for w in _MISREAD_DROP.get(k, ()))]
     if not keys:
         return ""
     # 一句「提醒一句」领起，族与族之间直接接下去（每族各领一次就成了三句一样的开头）
@@ -4617,12 +4626,22 @@ def slot_prompt(kind: str, lang: str = "", draft: dict | None = None,
     else:
         unfilled_q, unfilled_o = (ask_question(q_kind, lang, draft, text),
                                   ask_options(q_kind, draft, text))
+    # 「我推荐按 X 设」这一句只用在**事件那一格**：时间/区域/勿扰三格问的是"要不要限定"
+    # 「是哪一块」「哪些不要提醒」，值本来就亮在格子里，套同一句会变成
+    # 「推荐按「猫出现、狗出现」给您设上」（12-11 三句复测照出来的）
+    if kind != "object":
+        # 勿扰那一问的候选里本来就带「就这样」，与屏上那颗「就这个」同义（12-11 复测照出来的）
+        return unfilled_q, [x for x in (unfilled_o or []) if x and x != KEEP_AS_SPOKEN]
     filled = any(slot_filled(draft, key) for key in SLOT_FILLED_KEYS.get(kind, ()))
     if not filled:
         return unfilled_q, unfilled_o
     value = slot_value_text(draft, kind, lang or "cn")
     if not value:
         return unfilled_q, unfilled_o
+    def _no_keep(items: list) -> list:
+        # 「就这样」与屏上那颗「就这个」是同一件事：同屏摆两颗同义按钮（12-11 五屏走查照出来的）
+        return [x for x in items if x and x != KEEP_AS_SPOKEN]
+
     if kind == "object":
         # 候选 = 这句原话联想出的几条 + ⚠️ 那族的出路写法（「明火出现」这一类）。
         # 出路放在**这一屏**而不是待确认屏：它的说明就是这一格里那句误判提醒，两者必须同屏
@@ -4635,9 +4654,38 @@ def slot_prompt(kind: str, lang: str = "", draft: dict | None = None,
                 rest.append(one)
         opts = rest[:3]
     else:
-        opts = [x for x in unfilled_o if x and x != value][:2]
+        opts = _no_keep([x for x in unfilled_o if x and x != value][:2])
     # 没有可换的说法就用没有那一小句的版本（写了「下面列的是…」而下面空着，客户要往下找一圈）
     return ui_text("slot_confirm" if opts else "slot_confirm_plain", lang, value=value), opts
+
+
+#: 那一格确认过但没值时，留痕念的那一句（判据与 `slot_value_text` 同一层）
+_SETTLED_EMPTY = {"when": "全天", "area": "整张画面都算", "mute": "全都照常提醒"}
+
+
+def settled_lines(draft: dict | None) -> list[dict]:
+    """已经过客户确认的那几类，各带一句「定下来的是什么」。
+
+    原型每步下面都挂一条「✓ 重点事件已确定：人员翻越围栏、人员闯入」；我们以前只在最后一屏
+    一次性复述，中间几屏客户看不到自己刚点过什么（12-11 走查列过这条，UAT 照原型走会当缺陷报）。
+    值从草稿现算，不另存一份。
+    """
+    d = draft or {}
+    done = {str(x) for x in (d.get(CONFIRMED) or [])}
+    names = {"object": "重点事件", "when": "监控时间", "area": "检测区域", "mute": "勿扰事件"}
+    out = []
+    for kind in CONFIRM_KINDS:
+        if kind not in done:
+            continue
+        value = slot_value_text(d, kind, "cn")
+        if not value:
+            # 客户点过「就这个」但那一格里没值 —— 那是他选了默认那种，留痕要说清是哪一种，
+            # 不能空着（原型那条是「✓ 检测区域已确定：院墙翻越区、大门口」）
+            value = _SETTLED_EMPTY.get(kind, "")
+        if not value:
+            continue
+        out.append({"kind": kind, "name": names.get(kind, kind), "value": value})
+    return out
 
 
 def unconfirmed_slots(draft: dict | None) -> list[str]:

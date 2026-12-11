@@ -172,6 +172,13 @@ class SayTableTest(unittest.TestCase):
         for kind, samples in say.EXAMPLES.items():
             self.assertGreaterEqual(len(samples), 3, kind)
 
+    def test_confirm_samples_ask_before_saving(self) -> None:
+        """12-11 刀三：确认那一类的示例里有「可以吗？」这一问（宏视 124 句都这么收口，
+        我们原来只有 58 句有）。末屏那一类**不该**有这一问 —— 最终屏只给结果。"""
+        body = " ".join(say.EXAMPLES["confirm_filled"])
+        self.assertIn("可以吗", body)
+        self.assertNotIn("可以吗", " ".join(say.EXAMPLES["final_edit_row"]))
+
     def test_samples_are_distinct(self) -> None:
         for samples in say.EXAMPLES.values():
             bodies = [x for x in samples if x.startswith("样例")]

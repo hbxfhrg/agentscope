@@ -66,6 +66,13 @@ class SayGateTest(_SayBase):
         with _chat({"say": "保证能准确识别儿童在书桌前，下面几条也可以点。", "risk": []}):
             self.assertEqual("原句", self._run()[0])
 
+    def test_claiming_the_screen_saves_falls_back(self) -> None:
+        """逐格那一屏点完只是确认这一类，不能说「即可生效」——保存是末屏那颗手工的。"""
+        self._on()
+        with _chat({"say": "这条我推荐按「儿童在书桌前」给您设上，直接点「就这个」即可生效。",
+                    "risk": []}):
+            self.assertEqual("原句", self._run()[0])
+
     def test_missing_value_falls_back(self) -> None:
         self._on()
         with _chat({"say": "这条我推荐按第一条设，下面还有几条可以点。", "risk": []}):

@@ -155,6 +155,50 @@ def _settled(draft: dict | None) -> list | None:
     return core.settled_lines(draft)
 
 
+async def _slot_next_screen(sid: str, draft: dict, lang: str, who, start: float,
+                           note_src: dict | None, said: str) -> dict | None:
+    """逐格确认那一档「还有一类没确认」的那一屏。两个入口共用一处写法：
+
+    ① 客户点「就这个」之后接着问下一类；
+    ② 流程自己走到了确认屏、可还有没确认的类（12-11 他选的 A 案 —— 那种屏不该顶着
+      「待确认」的角标却还差三项，`confirmed` 只由客户动作置位这条才算数）。
+
+    没有未确认的类时回 ``None``，调用方走它原来的收口。
+    """
+    left = core.unconfirmed_slots(draft)
+    if not left:
+        return None
+    nxt = left[0]
+    # 与流程那一屏同一处选句（判据见 core.slot_prompt）：已有值那一格说确认句，没值才问那一问
+    question, opts = core.slot_prompt(nxt, lang, draft, said)
+    if not question:
+        question = core.ui_text("slot_next", lang)
+        opts = [core.NO_QUESTION]
+    judged = None
+    # 只重写**事件屏与时段屏**这两类（六句实测：区域屏、勿扰屏被套同一句示例后说成
+    # 「推荐按「猫出现、狗出现」设上」—— 那一屏问的是不要提醒什么，不是选一条写法）
+    if nxt in ("object", "when"):
+        question, judged = await _say(
+            "ask_time" if nxt == "when" else "confirm_filled",
+            _say_facts(draft, said, opts, nxt), question, lang, who)
+    if judged is not None:
+        draft = dict(draft, misread_hits=judged)
+    # 中间每一屏都带上「可能有误判」那一句（最后一屏只给结果）；判据从上一轮那几步读，不重算需求
+    note = _note(note_src or {}, lang, None, draft, said, slot_screen=True)
+    return ec.ok_envelope(core.scrub_outward({
+        "session_id": sid, "task_id": None,
+        "elapsed_ms": int((time.time() - start) * 1000),
+        "status": "clarify", "reply": question,
+        "config": core.outward_config(draft),
+        "slot": nxt, "unconfirmed": _unconfirmed(draft),
+        "settled": _settled(draft),
+        "clarify": {"question": question, "options": opts,
+                    "options_display": _options_display(opts, lang)},
+        "confirm_text": None,
+        "count_slot": core.count_slot(draft, said),
+        "lang": lang or "cn", **note}), valuetype="json")
+
+
 def _unconfirmed(draft: dict | None) -> list | None:
     """「哪几类还没跟客户确认过」。开关关着时整格不给（回 None）：那一档下后台不问第几格，
     页面要退回「四类一次画完」的老形状（线上现在跑的就是这一版），不能只靠前端判空。"""
@@ -931,42 +975,11 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 pass
         left = core.unconfirmed_slots(draft0)
         if left:
-            nxt = left[0]
             said0 = str(draft0.get("said_text") or req.message or "")
-            # 与流程那一屏同一处选句（判据见 core.slot_prompt）：已有值那一格说确认句，
-            # 没值才问「还没听出」；两处各挑一遍的话，第一屏和后几屏迟早不是同一套话
-            question, opts = core.slot_prompt(nxt, lang, draft0, said0)
-            if not question:
-                question = core.ui_text("slot_next", lang)
-                opts = [core.NO_QUESTION]
-            # 话术重写（``ALARM_SAY_LLM``，默认关）：这一屏那句按示例表重写，顺带让它判该挂
-            # 哪几族风险话；三道闸不过就回原句、族判不参与（见 common/alarm_say.py）
-            # 只重写**事件屏与时段屏**这两类（12-11 六句实测：区域屏、勿扰屏被套同一句示例后
-            # 说成「推荐按「猫出现、狗出现」设上」——那一屏问的是不要提醒什么，不是选一条写法）
-            if nxt in ("object", "when"):
-                question, judged = await _say(
-                    "ask_time" if nxt == "when" else "confirm_filled",
-                    _say_facts(draft0, said0, opts, nxt), question, lang, who)
-            else:
-                judged = None
-            if judged is not None:
-                draft0 = dict(draft0, misread_hits=judged)
-            # 中间每一屏都要把「可能有误判」那一句带上（12-11 他这句：中间过程提醒就完事了，
-            # 最后一屏只给结果）。判据从上一轮那几步的输出读，不在这儿重算需求。
-            note = _note(await _carried_result(sess), lang, None, draft0, said0,
-                         slot_screen=True)
-            return ec.ok_envelope(core.scrub_outward({
-                "session_id": sid, "task_id": None,
-                "elapsed_ms": int((time.time() - start) * 1000),
-                "status": "clarify", "reply": question,
-                "config": core.outward_config(draft0),
-                "slot": nxt, "unconfirmed": _unconfirmed(draft0),
-                "settled": _settled(draft0),
-                "clarify": {"question": question, "options": opts,
-                            "options_display": _options_display(opts, lang)},
-                "confirm_text": None,
-                "count_slot": core.count_slot(draft0, req.message),
-                "lang": lang or "cn", **note}), valuetype="json")
+            nxt_screen = await _slot_next_screen(sid, draft0, lang, who, start,
+                                                 await _carried_result(sess), said0)
+            if nxt_screen is not None:
+                return nxt_screen
         # 四类都确认过了 → 走那一屏现成的提交路径（它回 pending_confirm，
         # 并把这一屏的值原样落进草稿，一次模型都不打）
         return await _apply_screen(sid, core.outward_config(draft0), req.message,
@@ -1198,6 +1211,15 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             # 每格都带自己那句提醒，出路写法已经跟着①那一格给了。
             # 开关关着那一档（线上现在跑的）没有过程屏，出路撤掉就是彻底看不见，形状一字不改。
             slot_mode = core.slot_flow_on()
+            if slot_mode and core.unconfirmed_slots(cfg):
+                # A 案（12-11 他这句：「按A做」）：还有没确认的类就不发待确认 ——
+                # 那种屏角标写着「待确认」、底下还画着格子，等于替客户把「每类都过他眼」跳过去。
+                # 改问下一类，与点「就这个」那条路同一处写法（见 :func:`_slot_next_screen`）。
+                nxt_screen = await _slot_next_screen(
+                    sid, cfg, lang, who, start, result,
+                    str(cfg.get("said_text") or req.message or ""))
+                if nxt_screen is not None:
+                    return nxt_screen
             cond = _conditional_options(result, cfg, lang) if not slot_mode else None
             # ⚠️ 那几族的出路并进**同一格** ``clarify.options``（前端与宏视 App 都只认这一处）：
             # 值就是那条写法本身，点下去由 ``offered`` 认成换说法而不是加一条。

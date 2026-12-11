@@ -4586,11 +4586,12 @@ def slot_value_text(draft: dict | None, kind: str, lang: str = "cn") -> str:
     if kind == "object":
         return "、".join(rule_labels(d.get("focus_events") or []))
     if kind == "when":
-        win = windows_text(windows_of(d), lang)
-        days = days_part(d.get("days"), lang)
-        # days_part 自带一个领起的「，」，再 join 一次就出现「全天，，生效日：周六」
-        parts = [str(x or "").strip().strip("，,") for x in (win, days)]
-        return "，".join(x for x in parts if x)
+        # 频次 + 时段（12-11 他这句：「那段该改成频次，每天，每周，加时间段」）：
+        # 念法与那一屏组件同序 —— 先哪几天，再几点到几点；没值就是默认那两种
+        win = str(windows_text(windows_of(d), lang) or "").strip().strip("，,") or "全天"
+        days = str(days_part(d.get("days"), lang) or "").strip().strip("，,")
+        days = days.replace("生效日：", "") or "每天"
+        return f"{days} · {win}"
     if kind == "area":
         regs = rule_regions(d) or {}
         blocks = list(dict.fromkeys(
@@ -4672,7 +4673,7 @@ def settled_lines(draft: dict | None) -> list[dict]:
     """
     d = draft or {}
     done = {str(x) for x in (d.get(CONFIRMED) or [])}
-    names = {"object": "重点事件", "when": "监控时间", "area": "检测区域", "mute": "勿扰事件"}
+    names = {"object": "重点事件", "when": "生效时间", "area": "检测区域", "mute": "勿扰事件"}
     out = []
     for kind in CONFIRM_KINDS:
         if kind not in done:

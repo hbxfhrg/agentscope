@@ -300,6 +300,8 @@
   /* 每格选项前面那句提醒（12-10 他这句：「提醒注意的东西，放在每格的选项之前」）：
      比选项小一档、但比收尾那行强，客户先看到风险再挑说法。 */
   .cnote{font-size:12.5px; color:var(--ink2); margin:2px 0 4px; line-height:1.6;}
+  /* 一个组件里分两小段（哪几天 / 几点到几点）时的那行小标题 */
+  .csub{font-size:12px; color:var(--ink2); margin:6px 0 2px;}
   /* 「其他」点开的那个就地输入框：跟那一排的按钮同高同字号，看着就是这一格的东西 */
   .otherin{font:inherit; font-size:12.5px; height:26px; padding:0 9px; flex:1 1 130px;
     min-width:120px; border:1px solid var(--line2, var(--line)); border-radius:13px;
@@ -561,7 +563,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-11 R134";
+const BUILD = "2026-12-11 R135";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -675,9 +677,9 @@ const AREA_UNBOUND_SUFFIX = "（这条规则按整张画面都算）";
 /* 后端 `clarify.slot` 的五个取值 → 屏上那一格的标题（一屏一问时念进度用） */
 /* 逐条确认四类（后端 `unconfirmed` 用的就是这四个名字）。
    旧的 events/time/days 也留着：`slot_of_question` 那套按候选形状认格的判据还认它们。 */
-const SLOT_KEYS = {object: "重点关注事件", when: "什么时候算",
+const SLOT_KEYS = {object: "重点关注事件", when: "生效时间",
                    area: "检测区域", mute: "不要提醒",
-                   events: "重点关注事件", time: "什么时候算", days: "生效日"};
+                   events: "重点关注事件", time: "生效时间", days: "生效时间"};
 const TIME_ALL = "全天（每天24小时）";
 const NO_REGION = "不区分区域（整个画面都管）";
 const GO_DRAW = "我先在画面上圈一块";
@@ -1899,12 +1901,6 @@ function renderChat() {
         pk.wins = (cd.time_ranges || []).map(w => ({start: w.start, end: w.end}));
       }
       m.pk = pk;
-      const timeRow = pk.wins.map((w, j) =>
-          chip('data-slot="' + i + ':win:' + j + '"', trText(w), true, "这一段还要，点一下去掉"))
-            .join("")
-        + chip('data-slot="' + i + ':all:0"', pk.wins.length ? "全天" : "全天（推荐）",
-               pk.wins.length === 0, "不限时段，白天夜里都算")
-        + chip('data-other="' + i + ':time"', "其他", false, "在这一格里直接说几点到几点");
       /* ③ 的初值读的是**这份配置里真挂上规则的块**（见上面 pick.areas 那行），不是画面上亮着的
          那几块：亮着的块是"客户圈过的范围"，跟这条规则按哪几块算不是一件事，混用会让屏上出现
          「一条都没绑，三块却都选中」。 */
@@ -1995,11 +1991,29 @@ function renderChat() {
          被吞了。值域用现成那份 `DAY_GROUPS`（工作日/周末），不在页面另列一套写法。 */
       const dayOn = g => dayGroupOn(S.days, g);
       m.dayCands = Object.keys(DAY_GROUPS);
-      const dayRow = chip('data-slot="' + i + ':day:0"', "每天", S.days.length === 0,
-                          "不限日子，哪天都算")
-        + m.dayCands.map((g, j) => chip('data-slot="' + i + ":day:" + (j + 1) + '"', g,
-                                        dayOn(g), "只在这几天生效")).join("")
-        + chip('data-other="' + i + ':days"', "其他", false, "在这一格里直接说哪几天算");
+      /* 周几那一排默认收着：勾「工作日/周末」是常态，只有要挑单日的人才展开 */
+      const wkRow = WEEK.map(d => chip('data-wk="' + i + ':' + d + '"', d,
+                                       S.days.indexOf(d) >= 0, "算不算这一天")).join("");
+      const freqRow = chip('data-slot="' + i + ':day:0"', "每天", S.days.length === 0,
+                           "不限日子，哪天都算")
+        + chip('data-slot="' + i + ':day:1"', "工作日", dayOn("工作日"), "只在这 5 天生效")
+        + chip('data-slot="' + i + ':day:2"', "周末", dayOn("周末"), "只在这 2 天生效")
+        + chip('data-wkopen="' + i + '"', "按周几挑", !!S.dayOpen, "自己勾哪几天")
+        + (S.dayOpen ? '<div class="optrow">' + wkRow + "</div>" : "");
+      const timeRow2 = pk.wins.map((w, j) => chip('data-slot="' + i + ':win:' + j + '"',
+                                                  trText(w), true, "这一段还要，点一下去掉")).join("")
+        + chip('data-slot="' + i + ':all:0"', pk.wins.length ? "全天" : "全天（推荐）",
+               pk.wins.length === 0, "不限时段，白天夜里都算")
+        /* 已有一段时这颗是「再加一段」（后台 time_ranges 最多 3 段）；一段都没有时才叫「自定义…」 */
+        + chip('data-other="' + i + ':time"', pk.wins.length ? "再加一段" : "自定义…", false,
+               pk.wins.length ? "再算一段钟点，最多三段" : "在这一格里直接说几点到几点");
+      const whenNote = shown((m.note_slots_display || {}).time, (m.note_slots || {}).time || "")
+        || shown((m.note_slots_display || {}).days, (m.note_slots || {}).days || "");
+      const whenBlock = '<div class="cblk"><div class="cq">② 生效时间：</div>'
+        + (whenNote ? '<div class="cnote">' + esc(whenNote) + "</div>" : "")
+        + '<div class="csub">哪几天算</div><div class="optrow">' + freqRow + "</div>"
+        + '<div class="csub">几点到几点</div><div class="optrow">' + timeRow2 + "</div>"
+        + "</div>";
       const slot1 = evCands.length
         ? slot("①", "重点关注事件：", evRow, "events") : "";
       /* 一屏一组（12-11 他这两句定的：「每条组件单独确认，你老一样全出来干啥」
@@ -2012,8 +2026,10 @@ function renderChat() {
         object: () => evCands.length
           ? slot1 + (cs ? slot("①b", "数量阈值（几个算命中）：", numRow, "count") : "")
           : "",
-        when: () => slot("②", "监控时间：", timeRow, "time")
-          + slot("③", "生效日：", dayRow, "days"),
+        /* ② 生效时间 —— 一个组件、两段（12-11 他这两句：「那段该改成频次，每天，每周，
+           加时间段」「要不是选了日再选时间真得操作很怪」）。顺序固定**先哪几天、再几点到几点**，
+           与后台 `days` + `time_ranges` 一一对应；生效日不再单独占一格，一颗「就这个」确认整屏。 */
+        when: () => whenBlock,
         area: () => slot("④", "检测区域（可多选）：", areaRow, "area"),
         mute: () => slot("⑤", "勿扰事件（可多选）：", muteRow, "mute"),
       };
@@ -2255,6 +2271,20 @@ function renderChat() {
   }));
   /* 「其他」在**那一格里**开输入框（一次只开一格，光标直接落进去）。
      原来这颗是把光标丢到底部那个大输入框，客户得自己想起来那句要怎么说才归到这一格。 */
+  /* 「按周几挑」展开/收起，与勾某一周几：都算「这一类客户动过」（留痕与 confirmed 同一判据） */
+  wrap.querySelectorAll("[data-wkopen]").forEach(b => b.addEventListener("click", () => {
+    S.dayOpen = !S.dayOpen; renderChat();
+  }));
+  wrap.querySelectorAll("[data-wk]").forEach(b => b.addEventListener("click", () => {
+    const p = String(b.dataset.wk).split(":");
+    const m = S.chat[+p[0]], d = p[1];
+    if (!m || !m.pick) return;
+    m.touched = Object.assign({}, m.touched);
+    m.touched.when = true;
+    const at = S.days.indexOf(d);
+    if (at >= 0) S.days.splice(at, 1); else S.days.push(d);
+    renderChat();
+  }));
   wrap.querySelectorAll("[data-other]").forEach(b => b.addEventListener("click", () => {
     const p = String(b.dataset.other).split(":");
     const m = S.chat[+p[0]];

@@ -374,6 +374,13 @@ async def understand(ctx: dict) -> StepResult:
         # 按 §5.4.4.5 归一类出去，宏视才分得清「这句需求不支持」和「这次调用挂了」。
         return StepResult.fail(ec.classify_exc(e).as_text(),
                                valuetype="json", data=billed(usage))
+    # S1：多算一格 `intent`（**只算不用**，判据见 core.sanitize_intent / CAPABILITY）。
+    # 关着时这一格压根不产生，回包与判据都跟今天逐字节相同；开着时也只是随步骤输出带着，
+    # 供双跑对拍（主体一致率 / 方向一致率 / 误拒率）。切行为在 S3。
+    intent_v2 = core.sanitize_intent(ext) if core.intent_v2_on(ctx.get("tenant_id")) else None
+    if intent_v2 is not None and not core.intent_evidence_grounded(intent_v2, text):
+        # 出处对不上：模型凭空补的主体不算数，整份退成 unknown（宁可说没说清，不猜）
+        intent_v2 = {**intent_v2, "direction": "unknown", "usable": False}
     # 方向校验也管**模型直接给的写法**（上一轮只挡了降级候选那条路，12-11 实测被绕开）：
     # 客户要的是"东西没了/被拿走"这一侧，模型给的却是「人员出现」「店内人员出现」——
     # 那是同一处地方能盯的**另一头**，不是等价降级。装上它等于"有人经过就报警"，
@@ -490,6 +497,7 @@ async def understand(ctx: dict) -> StepResult:
                 core.guided_parts(ext, chosen, text, lang) if core.wants_display(lang)
                 else ("", None))
             return StepResult.success({"draft": guided,
+                                       "intent": intent_v2,
                                        "summary": ext.get("summary", ""),
                                        "signals": core.signals(ext),
                                        "nearest": ext.get("nearest") or [],
@@ -648,7 +656,8 @@ async def understand(ctx: dict) -> StepResult:
         #  而整格清掉会让「在②打了一句时间」这种改动把已经点过的①也退回去）
         draft = core.recheck_confirmed_vals(_marks0, _vals0, draft)
     draft = core.bind_panel(draft, text, core.labels_added(base_labels, draft))
-    return StepResult.success({"draft": draft, "summary": ext.get("summary", ""),
+    return StepResult.success({"draft": draft, "intent": intent_v2,
+                               "summary": ext.get("summary", ""),
                                # 这一句新带进来的那几个写法：回答数量那一问时要摘的就是它们
                                # （模型洗干净标签之后，光看写法认不出"这句没给准数"，判据见
                                #  :func:`common.alarm_core.drop_vague_counts`）

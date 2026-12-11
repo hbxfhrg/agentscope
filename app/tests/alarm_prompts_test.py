@@ -193,7 +193,10 @@ class PromptBaselineTest(_Clean):
         # 12-10 深夜补「所有事件/都要报」那一族（harness 对拍照出来的真丢需求：
         #   「白天所有事件都通知，晚上只通知有人靠近收银台」新读数只剩后半句那一条）：
         #   全部那批要落清单那些事件、同句两半都得落地 → 9883 字变 10307 字。
-        "intent.system": ("b994fd569a2e", 10307),
+        # 12-11 S1：正文加第 10 条 `intent`（主体/方向/位置/出处）与 schema 那一格
+        # → 10307 字变 11873 字。这一格 S1 阶段**只算不用**（判据见 core.CAPABILITY 与
+        # intent_v2_test），切行为在 S3；正文变长只影响配置链路每人每天那几屏。
+        "intent.system": ("e368f3a5a337", 11873),
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),
         "time.system": ("20ce388b723b", 205),

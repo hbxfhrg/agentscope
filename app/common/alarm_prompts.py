@@ -390,6 +390,25 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
    外文说法也照抄原字）；没指到就给空串。我方还没接上格序这一层，程序会把这句话念回
    给客户说明白；事件仍照第 6 条给全，不要因为指不出是哪一路就判不支持。
 
+10. `intent`：**这一格只写"客户要盯的那个事实"，不要挑我们能设的标签**（第 2~9 条照常填，
+   两格各说各的）：
+   - `subject`：客户自己的那个词，**不许归一**——他说「快递」就写「快递」，不写「包裹」；
+     他说「小孩」就写「小孩」，不写「儿童」。
+   - `subject_base`：这个词落到画面里哪一类基础物体，只能从
+     **人 / 车 / 宠 / 包裹 / 车牌 / 火焰 / 烟雾 / 无** 里挑一个；挑不出填「无」。
+     它只用来决定画不画框，**不代表这条能不能设**。
+   - `direction`：客户要的是哪一种事实，只能填这五个值之一——
+     `present`（画面里有这个东西 / 进来了）、「快递放门口了」「有人进店里」；
+     `absent`（该有的东西不在了）、「快递被拿走」「羊不见了」「包裹丢了」；
+     `changed`（样子或状态变了）、「东西被移动了」「增氧机停了」「门被打开」；
+     `count`（有几个）、「超过3辆车」「两个人以上」；
+     `unknown`（这句没说清要盯什么）、「看好那边那块」。
+     **别拿 `present` 顶替 `absent`**：客户说"被拿走"你填 `present`，等于装一条方向相反的规则。
+   - `place`：客户说的地点原词（「门口」「院子里」），没提给空串；
+     `place_regions`：这个地点对得上下面「客户圈好的块」里的哪几块，块名逐字取，对不上给空数组。
+   - `evidence`：`subject` / `direction` / `place` 各自是从原话哪几个字读出来的（照抄那几个字）。
+     **原话里找不到出处的，那一格改填 `unknown`** —— 这一格是程序核对用的，猜不得。
+
 【当前会话状态】
 已确认草稿配置：{draft}
 当前待澄清问题：{pending}
@@ -406,6 +425,9 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
   "mute_events": [同上两种写法都行],
   "mute_abstract": false, "time_range": null, "time_ranges": [], "region": null, "region_scope": "add|replace",
   "intent_kind": "set|ask|identify|other|reset", "asks_count": false, "time_scope": "include|exclude", "time_append": false,
+  "time_alias": "", "days": [], "inferred_events": [], "frame_said": "",
+  "intent": {{{{"subject": "", "subject_base": "", "direction": "present", "place": "",
+                "place_regions": [], "evidence": {{{{"subject": "", "direction": "", "place": ""}}}}}}}},
   "time_alias": "", "days": [], "inferred_events": [], "frame_said": "",{region_pick} "summary": ""}}
 time_range 结构：{{"start": "HH:MM", "end": "HH:MM"}} 或 null。
 time_ranges：一句里说了**几段**要提醒的时间就给几段（最多 3 段），每段同上结构，按客户说的顺序排。

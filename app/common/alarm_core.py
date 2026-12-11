@@ -4512,6 +4512,19 @@ def slot_filled(draft: dict | None, slot: str) -> bool:
 SLOT_CONFIRMED = "slot_ok"
 
 
+def intent_v2_on(tenant_id: str | None = None) -> bool:
+    """这一家开没开意图判定新链路（``ALARM_INTENT_V2``，默认关）。
+
+    单独收在一处：S1 只算不用，S3 才拿它切行为 —— 两处都读同一个口子，
+    免得出现「算了一半、判了一半」那种半截链路。
+    """
+    try:
+        from common import settings
+        return bool(settings.get_bool("ALARM_INTENT_V2", tenant_id))
+    except Exception:      # noqa: BLE001  设置层没起来（单测里常见）→ 按默认关走
+        return False
+
+
 def slot_flow_on(tenant_id: str | None = None) -> bool:
     """这一家开没开逐条确认（`ALARM_SLOT_FLOW`，默认关）。
 
@@ -6445,6 +6458,74 @@ def unreadable_head(text: str, lang: str = "", lead: str = "这句") -> str:
 _NEGATIVE_Said = re.compile(r"(被拿走|拿走|不见|消失|丢失|缺失|被移动|移动了|被搬|搬走|少了|没有|丢了)")
 #: 写法落在"有这个东西"那一侧（正向）
 _POSITIVE_LABEL = re.compile(r"(出现|进入|到达|放下|停放|停着|进来)")
+
+
+#: 方向值域（S1 起草图第 1 条）。只有这五个，别的一律当没答
+INTENT_DIRECTIONS = ("present", "absent", "changed", "count", "unknown")
+
+#: **判点表**：代码里唯一一张这类表 —— 只说"这个方向我们判不判得出"，不含任何中文词表。
+#: `ready=False` 的两行等的是识别侧新判点（缺件 / 两帧比对），没做之前**不许拿 present 顶替**。
+CAPABILITY = {
+    "present": {"ready": True, "shape": "{subject}出现", "need": "", "adjacent": ""},
+    "count": {"ready": True, "shape": "{subject}出现", "need": "", "adjacent": ""},
+    "absent": {"ready": False, "shape": "",
+               "need": "同一格里连续几帧都不见才算丢件，这个判点还没做",
+               "adjacent": "present"},
+    "changed": {"ready": False, "shape": "",
+                "need": "要靠前后两帧比对，这个判点还没做",
+                "adjacent": "present"},
+    "unknown": {"ready": False, "shape": "", "need": "要客户说清盯什么", "adjacent": ""},
+}
+
+
+def sanitize_intent(ext: dict | None) -> dict:
+    """把模型答的 ``intent`` 洗成程序用的那份（值域、出处、形状三道校验）。
+
+    只清洗不判定：**能不能落由 :data:`CAPABILITY` 查表**，这句要不要问由 ``direction`` 决定。
+    任何一格越界都退成"没答"，不猜：
+    - ``direction`` 不在五个值里 → ``unknown``；
+    - ``evidence`` 里那三格在原话里找不到 → 整份降为 ``unknown``（模型凭空起的主体不算数）；
+    - ``subject`` 超长或含换行 → 截断；``place_regions`` 里没圈过的块名 → 丢掉。
+    """
+    raw = (ext or {}).get("intent")
+    out = {"subject": "", "subject_base": "", "direction": "unknown", "place": "",
+           "place_regions": [], "evidence": {}, "usable": False}
+    if not isinstance(raw, dict):
+        return out
+    direction = str(raw.get("direction") or "").strip().lower()
+    if direction not in INTENT_DIRECTIONS:
+        direction = "unknown"
+    subject = re.sub(r"\s+", "", str(raw.get("subject") or ""))[:EVENT_LABEL_MAX_CHARS]
+    base = str(raw.get("subject_base") or "").strip()
+    place = re.sub(r"\s+", "", str(raw.get("place") or ""))[:24]
+    ev = raw.get("evidence") if isinstance(raw.get("evidence"), dict) else {}
+    out.update({"subject": subject, "subject_base": base, "direction": direction,
+                "place": place, "evidence": {k: str(v or "") for k, v in ev.items()},
+                "usable": bool(subject) and direction != "unknown"})
+    return out
+
+
+def intent_evidence_grounded(intent: dict | None, text: str) -> bool:
+    """出处核对：`evidence` 里那几段是不是真在原话里（程序只比字符串，不猜意思）。
+
+    没给 evidence 或主体出处对不上 → False，调用方按 `unknown` 处理：
+    模型凭空补的主体比它猜错方向更常见，也更难发现。
+    """
+    it = intent or {}
+    ev = it.get("evidence") or {}
+    src = str(text or "")
+    for key in ("subject", "direction"):
+        got = re.sub(r"\s+", "", str(ev.get(key) or ""))
+        if not got:
+            return False
+        if got not in src:
+            return False
+    return True
+
+
+def capability_of(direction: str) -> dict:
+    """这个方向有没有判点（查表，不看句子）。"""
+    return CAPABILITY.get(str(direction or ""), CAPABILITY["unknown"])
 
 
 def negative_change_said(text: str) -> bool:

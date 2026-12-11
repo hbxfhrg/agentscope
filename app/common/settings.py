@@ -552,6 +552,14 @@ SPEC: dict[str, dict[str, Any]] = {
                 "默认关 = 照今天这套一次抽完、五格同屏勾选。宏视 App 侧要认 `clarify.slot`/"
                 "`slot_total` 之后再由这一家打开。",
     },
+    "ALARM_INTENT_V2": {
+        "label": "意图判定新链路（S1）", "group": "AI值守", "kind": "bool", "default": False,
+        "hot": True,
+        "desc": "开着时，意图理解那一步多答一格 ``intent``（主体 / 方向 / 位置 / 出处），"
+                "程序按判点表（alarm_core.CAPABILITY）核对：S1 阶段**只算不用**，"
+                "回包形状与判据都不变，专门用来双跑对拍（主体一致率 / 方向一致率 / 误拒率）。"
+                "切行为在 S3。默认关 = 一个字都不变。",
+    },
     "ALARM_SAY_LLM": {
         "label": "界面话术按示例重写", "group": "AI值守", "kind": "bool", "default": False,
         "hot": True,
@@ -678,6 +686,8 @@ TENANT_KEYS: tuple[str, ...] = (
     "ALARM_SLOT_FLOW",
     # 界面话术按示例重写（判据与回退闸见 common/alarm_say.py）
     "ALARM_SAY_LLM",
+    # 意图判定新链路（S1 只算不用，S3 才切行为）
+    "ALARM_INTENT_V2",
     # 清单：这一家认哪些场景/事件、哪些明确不做、哪几类是推断的、标签怎么说
     "ALARM_SCENES", "ALARM_EVENTS", "ALARM_UNSUPPORTED", "ALARM_CAVEAT_EVENTS",
     "ALARM_LABEL_I18N",

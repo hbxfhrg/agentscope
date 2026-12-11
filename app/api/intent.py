@@ -169,6 +169,16 @@ async def _slot_next_screen(sid: str, draft: dict, lang: str, who, start: float,
     if not left:
         return None
     nxt = left[0]
+    # 这一档整步都不走流程（零调用拼屏），所以 `clarify_time` 里那几道兜底不会跑 ——
+    # 先用**同一把尺子**把代称窗补上：客户说「早上门口有人翻进来」，②那一屏就得亮
+    # 06:00~09:00，而不是只剩「全天（推荐）」（12-11 浏览器实测照出来的这一处）。
+    # 结构性修法（让 confirm_slot 回到流程里去）见汇报，这里不另写一套判据。
+    _alias = ("", None)
+    if nxt == "when" and not core.windows_of(draft):
+        _pairs = core.alias_windows_from_text(said)
+        if _pairs:
+            draft = dict(draft, time_ranges=[t for _w, t in _pairs])
+            _alias = ("、".join(w for w, _t in _pairs), _pairs[0][1])
     # 与流程那一屏同一处选句（判据见 core.slot_prompt）：已有值那一格说确认句，没值才问那一问
     question, opts = core.slot_prompt(nxt, lang, draft, said)
     if not question:
@@ -185,6 +195,14 @@ async def _slot_next_screen(sid: str, draft: dict, lang: str, who, start: float,
         draft = dict(draft, misread_hits=judged)
     # 中间每一屏都带上「可能有误判」那一句（最后一屏只给结果）；判据从上一轮那几步读，不重算需求
     note = _note(note_src or {}, lang, None, draft, said, slot_screen=True)
+    if _alias[0]:
+        # 补了值就得说破是哪几个字换来的（判据同 clarify_time 那一句），否则客户只看到
+        # 屏上凭空亮了一段钟点，不知道那是我方把「早上」翻译成的
+        _said_note = core.alias_note(_alias[0], _alias[1], "", "cn")
+        note["note"] = " ".join(x for x in (note.get("note"), _said_note) if x).strip()
+        _slots = dict(note.get("note_slots") or {})
+        _slots["time"] = " ".join(x for x in (_slots.get("time"), _said_note) if x).strip()
+        note["note_slots"] = _slots
     return ec.ok_envelope(core.scrub_outward({
         "session_id": sid, "task_id": None,
         "elapsed_ms": int((time.time() - start) * 1000),

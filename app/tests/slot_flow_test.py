@@ -293,6 +293,30 @@ class ConfirmScreenOptionsTest(_SlotBase):
         self.assertTrue(with_head.startswith("不过要提醒一句："), with_head)
 
 
+class SlotAliasFillTest(_SlotBase):
+    """逐格那一档不走流程步骤，`clarify_time` 的代称兜底得在这条路上同样生效。
+
+    12-11 浏览器实测：同一句「早上门口有人翻进来就立刻通知我」，走流程那一跑②屏亮着
+    06:00~09:00，走「就这个」那一跑只剩「全天（推荐）」——客户说的时间词像被吞了。
+    """
+
+    async def test_alias_window_lands_on_the_time_screen(self) -> None:
+        self._flow_on(True)
+        self.script_chat(_intent_json(focus_events=["人员翻越进入"], time_range=None))
+        sid = "alias-1"
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "早上门口有人翻进来就立刻通知我", "session_id": sid}))
+        self.assertFalse(((d.get("config") or {}).get("time_ranges") or []), d)
+        d2 = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "就这个", "session_id": sid, "action": "confirm_slot",
+            "slot": "object", "current": d.get("config")}))
+        trs = (d2.get("config") or {}).get("time_ranges") or []
+        # 出口那份会补 `cross_day`（见 outward_config），只钉钟点这两格
+        self.assertEqual([("06:00", "09:00")],
+                         [((t or {}).get("start"), (t or {}).get("end")) for t in trs], d2)
+        self.assertIn("早上", str(d2.get("note_slots") or {}) + str(d2.get("note") or ""), d2)
+
+
 class SlotCopyTest(unittest.TestCase):
     """那一屏那句话怎么说（12-11 他这两句：「为啥不是推荐这个设置，还有其他选择？」
     「『孩子』这类是按人的姿态看出来的——孩子能和你这句话是一回事吗？合不合理都不管的？」）"""

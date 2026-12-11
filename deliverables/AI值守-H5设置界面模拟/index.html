@@ -563,7 +563,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-11 R135";
+const BUILD = "2026-12-11 R136";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -2030,8 +2030,8 @@ function renderChat() {
            加时间段」「要不是选了日再选时间真得操作很怪」）。顺序固定**先哪几天、再几点到几点**，
            与后台 `days` + `time_ranges` 一一对应；生效日不再单独占一格，一颗「就这个」确认整屏。 */
         when: () => whenBlock,
-        area: () => slot("④", "检测区域（可多选）：", areaRow, "area"),
-        mute: () => slot("⑤", "勿扰事件（可多选）：", muteRow, "mute"),
+        area: () => slot("③", "检测区域（可多选）：", areaRow, "area"),
+        mute: () => slot("④", "勿扰事件（可多选）：", muteRow, "mute"),
       };
       const oneBlock = uncf ? (groups[cur] ? groups[cur]() : "")
         : Object.keys(groups).map(k => groups[k]()).join("");
@@ -2043,7 +2043,7 @@ function renderChat() {
       /* 已确定的那几条挂在本组上面（原型每步都有这条留痕）：值从回包读，页面不自己算，
          否则与末屏那句复述迟早对不上。 */
       const doneLine = (m.settled || []).filter(x => x && x.value)
-        .map(x => '✓ ' + esc(x.name) + '已确定：' + esc(x.value)).join(' ');
+        .map(x => '✓ ' + esc(x.name) + '已确定：' + esc(x.value)).join('<br>');
       const twoBlocks = !showSlots ? "" : (head2
         + (doneLine ? '<div class="cfgline"><span class="tg f">' + doneLine + "</span></div>" : "")
         + oneBlock

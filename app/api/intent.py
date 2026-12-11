@@ -975,20 +975,10 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             payload = {
                 "status": "clarify", "reply": reason,
                 "config": core.outward_config(draft),
-                # 逐条确认的进度（12-10 他定的「都占屏」）：`slot` 是这一问属于哪一格，
-                # `slot_total` 是**这句实际要占的屏数**（B 口径：只数这句提过、或我方填了
-                # 非默认值的格子，不是恒 5）—— 宏视 App 拿它画「2/3」那种进度。
-                # 数格子看**客户那句原话**，不看这一轮发的字：答题那一轮发的是「人员进入」
-                # 这种答案，照它数会把 3 屏数成 1 屏，进度条当场对不上（12-11 端到端读数）
-                "slot": core.slot_of_question(asked, draft, req.message),
-                "slot_total": len(core.slots_to_confirm(
-                    draft, str(draft.get("said_text") or req.message))),
-                # 第几项由后端数（页面按固定五格顺序自己数会错：只问两格时会显示「第 3 / 2 项」）
-                "slot_index": (core.slots_to_confirm(
-                    draft, str(draft.get("said_text") or req.message))
-                    .index(core.slot_of_question(asked, draft, req.message))
-                    if core.slot_of_question(asked, draft, req.message) in core.slots_to_confirm(
-                        draft, str(draft.get("said_text") or req.message)) else 0),
+                # 后台不再编排「第几问 / 共几问」——12-11 他定的模型：**草稿就是状态**。
+                # 只回一句「还没定的是哪些」，从草稿现算、不存任何游标记账；
+                # 前端每类一个组件，自己决定显示什么、怎么合值。
+                "missing": core.missing_slots(draft, req.message),
                 "clarify": {"question": reason,
                             "options": asked,
                             "options_display": _options_display(asked, lang)},

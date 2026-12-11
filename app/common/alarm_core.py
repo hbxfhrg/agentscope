@@ -4432,6 +4432,36 @@ def slot_of_question(options: list, draft: dict | None, text: str) -> str:
     return ""
 
 
+def missing_slots(draft: dict | None, text: str) -> list[str]:
+    """这句**还没定的是哪些**：从草稿现算，不存任何跨轮记账（12-11 他定的模型）。
+
+    后台只负责"回实际的值 + 还缺什么"；显示哪一屏、怎么把几组合成一个答案，
+    是前端组件的事。所以这里没有 index、没有 total、也没有 slot_ok 那套状态 ——
+    今晚每一个 bug（`asked` 没带、`state` 没带、`said_text` 被答案覆盖、序号数错）
+    都是那套自造状态带出来的，删掉它们，问题类别就一起没了。
+
+    每类对应前端一个组件：
+      `object`  对象（事件写法 + 数量阈值，提到数量就同屏出）
+      `when`    什么时候算（几点到几点 + 哪几天，同屏两组）
+      `area`    哪几块
+      `mute`    不要提醒
+    """
+    d = draft or {}
+    out: list[str] = []
+    if not rule_labels(d.get("focus_events") or []):
+        out.append("object")
+    elif count_slot(d, text) is not None and not d.get("time_said"):
+        pass
+    if not windows_of(d) and not d.get("time_said"):
+        out.append("when")
+    if not (d.get("region") or d.get("regions") or d.get("region_whole_ok")):
+        out.append("area")
+    if not (rule_labels(d.get("mute_events") or []) or d.get("mute_abstract")
+            or d.get("mute_said")):
+        out.append("mute")
+    return out
+
+
 def slots_to_confirm(draft: dict | None, text: str) -> list[str]:
     """B 口径下这一句需要占屏的格子，按 ①→⑤ 顺序回。
 

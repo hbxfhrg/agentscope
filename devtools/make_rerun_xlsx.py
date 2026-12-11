@@ -10,6 +10,9 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from guidance import REQUIRED as REQUIRED_FOR   # noqa: E402
+from guidance import action_of, grade_row   # noqa: E402
+from guidance import measure as guide_measure   # noqa: E402  引导达成度（验收列）
 from talk_gap import extras, measure   # noqa: E402  话术量尺与这张表同一个出处
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -24,7 +27,9 @@ BAD_FILL = PatternFill("solid", fgColor="FCE4D6")
 WIDTHS = {"用例": 15, "输入文本": 30, "输出标签": 26, "推荐标签": 22, "屏上候选": 20,
           "屏上原句": 40, "确认句": 34, "note": 40, "期望结果": 56, "期望判定": 10,
           "业务状态": 13, "是否一样": 10, "判定依据": 24,
-          "话术档位": 9, "话术相似度": 11, "话术判据": 30}
+          "话术档位": 9, "话术相似度": 11, "话术判据": 30,
+          "宏视标的系统动作": 18, "该屏要求": 11, "要素达成": 12, "缺": 9,
+          "引导达成": 10, "教的哪几类": 14, "具体写法": 24}
 
 # 两条是「把表格里的说明文字当成句子」抓出来的假行（输入文本根本不是客户会打的那句）
 PSEUDO = {"TC-CORP-S-053", "TC-CORP-S-081"}
@@ -35,7 +40,8 @@ def main():
     if not raw:
         print("没读到行：", SRC)
         return 1
-    rows, agg = measure(raw)          # 话术档位三列并进每一行
+    rows, agg = measure(raw)          # 话术档位：参考列（量的是像不像）
+    rows, gagg = guide_measure(rows)  # 引导达成度：验收列（量的是有没有把客户往下一步教）
     ex = extras(raw)
     cols = list(rows[0].keys())
     wb = openpyxl.Workbook()
@@ -57,6 +63,8 @@ def main():
                 ws.cell(row=line, column=idx).fill = BAD_FILL
         if r.get("话术档位") == "C":
             ws.cell(row=line, column=cols.index("话术档位") + 1).fill = BAD_FILL
+        if r.get("引导达成") != "齐":
+            ws.cell(row=line, column=cols.index("引导达成") + 1).fill = BAD_FILL
         # 假行标出来：输入文本是宏视表里的说明文字，不是客户会打的句子
         if r["用例"] in PSEUDO:
             c = cols.index("判定依据") + 1
@@ -83,7 +91,7 @@ def main():
     sm.append(["结果", "句数", "说明"])
     sm.append(["合计", total, "并发 2、wait_secs=120，全部跑完，无「未跑完」"])
     sm.append(["业务档位一致", same, "%.1f%% —— 这只说明「该拒的拒了、该设的设了」，"
-               "**不代表屏上那句话的说法对**" % (100.0 * same / total)])
+               "不代表屏上那句话的说法对" % (100.0 * same / total)])
     sm.append(["业务档位不一致", total - same, "其中 2 条是抓到的说明文字（假行），真不一致 %d 条" % len(real_bad)])
     sm.append([])
     sm.append(["话术达标（比的是宏视人工定稿的「话术要点」）", "句数", "判法在 devtools/talk_gap.py，阈值 A≥0.45"])
@@ -95,7 +103,7 @@ def main():
     for k, note in (("甲方要征询", "宏视那格写了「可以吗？」/「如果您回复可以…」的句子数"),
                     ("我方有征询", "我们屏上三格文字里出现「可以吗/要不要」的句子数"),
                     ("两边都有", "确实是我们在问的"),
-                    ("甲方要问而我们没问", "**最大的一个结构差**：他们要征询、我们直接复述配置"),
+                    ("甲方要问而我们没问", "最大的一个结构差：他们要征询、我们直接复述配置"),
                     ("排期上屏", "屏上写「得等我们加上…判点」——对最终用户报我们的排期，是我这两轮加进去的"),
                     ("整屏超200字", "三格文字加起来过长的"),
                     ("那句挂到不含人的句子", "「这类是按人的姿态和位置看出来的」挂到牛/狗/钱箱上的句数")):
@@ -111,19 +119,42 @@ def main():
         tot = sum(1 for r in rows if r["期望判定"] == verd)
         sm.append([verd, "%d / %d" % (hit, tot), why])
     sm.append([])
+    sm.append(["引导达成度（这才是验收列）", "句数",
+               "口径：宏视那格自己标的「系统动作」决定这一屏该有哪几条要素，不搞一刀切"])
+    sm.append(["四条要素", "A B C D",
+               "A 说清为什么判不了（画面层的因果，不是内部记号、也不是我们的排期）｜"
+               "B 给出去的写法是具体的（带对象或地点，如「门口出现人员」，光「人员出现」不算）｜"
+               "C 教了一个设准的动作（框区域 / 拆成几条 / 按疑似要人工看一眼 / 收窄时段）｜"
+               "D 一步能收尾"])
+    sm.append(["D 怎么验的", "现跑，不是推断",
+               "界面上点选那颗出路、把写法回传给我们，就真进设置流程：回传「快递出现」之后 "
+               "focus_events 落上并接着问时段。答话式的「可以」我们目前接不住（会被反问"
+               "「还没听出您要盯什么」），所以句子里只指那颗按钮；宏视原句里"
+               "「您回复可以我就进行设置」这一小截不照抄——照抄就是问了接不住"])
+    sm.append(["该屏要素全齐", gagg["达成"].get("齐", 0),
+               "%.0f%%；其余分别缺 1~3 条" % (100.0 * gagg["达成"].get("齐", 0) / len(rows))])
+    sm.append(["最常缺的要素", str(gagg["最常缺"]),
+               "B=写法不具体，A=没说清为什么判不了，C=没教设准的动作，D=一步收尾"])
+    for act in sorted({action_of(r) for r in rows}):
+        sub = [r for r in rows if action_of(r) == act]
+        fulln = sum(1 for r in sub if grade_row(r)["引导达成"] == "齐")
+        sm.append([act, "%d / %d 齐" % (fulln, len(sub)),
+                   "这一类屏该有：" + "+".join(REQUIRED_FOR[act])])
+
+    sm.append([])
     sm.append(["前后对照（12-11 那版 → 本版）", "修复前 → 修复后", "同一把量尺 `devtools/talk_gap.py`，同一批 224 句"])
     for k, val in (("话术 A 档（近似复现）", "62 → 83 句（27.7% → 37.1%）"),
                    ("话术 C 档（差得远）", "21 → 8 句"),
                    ("屏上出现「可以吗？」这类征询", "58 → 117 句（甲方 124 句都这么收口）"),
                    ("把我们的排期端上屏（「得等我们加上判点」）", "14 → 0 句"),
                    ("「按人的姿态看出来」挂到牛/狗/钱箱", "17 → 0 句"),
-                   ("整屏文字超 200 字", "4 → 21 句（**这是新冒出来的副作用**：两句半 + 族提醒叠在一起变长了，待办第一条）"),
+                   ("整屏文字超 200 字", "4 → 21 句（这是新冒出来的副作用：两句半 + 族提醒叠在一起变长了，待办第一条）"),
                    ("业务档位一致", "210 → 213 句")):
         sm.append([k, val, ""])
     sm.append([])
     sm.append(["那 6 条的定性", "", "结论：没有一条是「装了方向相反的规则」，全是「该说破的没说破」或「把客户的话解释多了」"])
     for cid, verdict in (
-        ("TC-CORP-N-075", "我方缺陷（**本表之后已修**）：「隔周一次」被日期尺子按子串读成「每周一」——"
+        ("TC-CORP-N-075", "我方缺陷（本表之后已修）：「隔周一次」被日期尺子按子串读成「每周一」——"
                           "同一处还连着错三条（每周一次→周一、两周一次→周一、一周三次→周三）。"
                           "修法：紧跟着「次/回/遍」的周X 不再当星期几，另加一把频次尺子挂那句说破。"
                           "复跑单句：days 空、note 出现「是按周期轮着来…这次按每天给您设上了」"),

@@ -44,7 +44,8 @@ class AllowlistLogicTest(unittest.TestCase):
 
     def test_allowed_prefixes(self) -> None:
         for p in ("/api/ai/recognize", "/api/admin/tasks", "/api/tenant/usage",
-                  "/api/flow/list", "/api/upload", "/web/", "/web", "/h5/", "/healthz", "/"):
+                  "/api/flow/list", "/api/upload", "/web/", "/web", "/h5/", "/h5flow/",
+                  "/h5flow/app.js", "/healthz", "/"):
             self.assertTrue(SurfaceAllowlist.allowed(p), p)
 
     def test_blocked_paths(self) -> None:
@@ -53,7 +54,8 @@ class AllowlistLogicTest(unittest.TestCase):
 
     def test_lookalikes_are_blocked(self) -> None:
         """``/apifoo``、``/webhook`` 这种「前缀撞车」不能混进来。"""
-        for p in ("/apifoo", "/webhook", "/h5x", "/healthz2", "/apiX/1"):
+        for p in ("/apifoo", "/webhook", "/h5x", "/h5flowx", "/h5flowx/app.js",
+                  "/healthz2", "/apiX/1"):
             self.assertFalse(SurfaceAllowlist.allowed(p), p)
 
 

@@ -283,6 +283,15 @@ if os.path.isdir(_hstest_dir):
     app.mount("/hstest", NoCacheHtmlStatic(directory=_hstest_dir, html=True), name="hstest")
 
 
+# 对话式规则配置（12-11 新页）：逐格确认那一档的另一份前端，和 /h5 那份模拟页各留各的，
+# 不 import 也不复制它的脚本。样式与脚本都是外链文件，所以这一页**不进** CSP 的内联例外
+# 名单（见 api/_security.py:INLINE_SCRIPT_PREFIXES）—— 少一处例外，CSP 就多守一片地方。
+_h5flow_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                           "deliverables", "AI值守-对话式规则配置")
+if os.path.isdir(_h5flow_dir):
+    app.mount("/h5flow", NoCacheHtmlStatic(directory=_h5flow_dir, html=True), name="h5flow")
+
+
 # ---------------------------------------------------------------------------
 # 长任务运行时：任务库 + worker 池 + 租约回收 + 回调投递，绑在应用生命周期上。
 #

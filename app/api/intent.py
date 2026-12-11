@@ -637,6 +637,10 @@ async def _apply_screen(sid: str, cur: dict | None, text: str, start: float,
     })
     # 三格都是客户亲手选的：时段那一问与「按哪个说法设」那一问不再追问第二次
     draft = dict(draft, time_said=True, label_ok=True)
+    # 走到 apply 就是**客户把这一屏的组件都点过了**（页面在四项点齐前不给按），
+    # 所以这四类都记为已确认 —— 判据仍然是"客户动作"，不是"我方填了值"。
+    for _kind in core.CONFIRM_KINDS:
+        draft = core.mark_confirmed(draft, _kind)
     if not core.rule_labels(draft.get("focus_events")):
         return None          # 事件一格都没选，落回去问那一问，不存一条永远不会响的规则
     payload = {
@@ -649,6 +653,8 @@ async def _apply_screen(sid: str, cur: dict | None, text: str, start: float,
         "confirm_text": core.confirm_text(draft, "cn"),
         # 三格选完一起交之后这一屏也要能看见那个数（第⑤格），否则客户改过一次就再也找不到它
         "count_slot": core.count_slot(draft, text),
+        # 这一屏是客户把四类都点过之后才走到的 → 未确认应为空（前端据此不再催他补）
+        "unconfirmed": core.unconfirmed_slots(draft),
         "lang": lang or "cn",
     }
     opts = core.turn_options(draft, text)
@@ -978,7 +984,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 # 后台不再编排「第几问 / 共几问」——12-11 他定的模型：**草稿就是状态**。
                 # 只回一句「还没定的是哪些」，从草稿现算、不存任何游标记账；
                 # 前端每类一个组件，自己决定显示什么、怎么合值。
-                "missing": core.missing_slots(draft, req.message),
+                "unconfirmed": core.unconfirmed_slots(draft),
                 "clarify": {"question": reason,
                             "options": asked,
                             "options_display": _options_display(asked, lang)},
@@ -1026,7 +1032,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 # 只在涉及数量时给：不涉及就整格不给，客户不该每句多看一格与他说的话无关的东西。
                 "count_slot": core.count_slot(cfg, req.message),
                 # 确认屏也带缺项：空表 = 四类都定了，页面就只画最终确认那一屏
-                "missing": core.missing_slots(cfg, req.message),
+                "unconfirmed": core.unconfirmed_slots(cfg),
                 "lang": lang or "cn",
                 **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
                 **({"alternatives": ga} if (ga := _guided_alternatives(result, lang, req.message)) else {}),

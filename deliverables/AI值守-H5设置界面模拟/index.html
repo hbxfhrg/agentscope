@@ -561,7 +561,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-11 R124";
+const BUILD = "2026-12-11 R125";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -2006,15 +2006,11 @@ function renderChat() {
         ? '<div class="cnote">第 ' + slotNo + " / " + (slotTotal || "?") + " 项 · "
             + esc(SLOT_KEYS[onlySlot]) + "</div>"
         : "";
-      /* 按缺项渲染组件（12-11 他定的模型：解析后看缺哪个，缺哪个给哪一屏；齐了就是确认屏）。
-         每类一个组件，组内可以有多组元素：
-           object → 事件写法 + 数量阈值（提到数量才出）
-           when   → 几点到几点 + 哪几天
-           area   → 块多选（含「整张图」）
-           mute   → 勿扰多选（含「无」）
-         后台只回实际的值和 `missing`，不再有第几问/共几问这套状态。 */
-      const miss = Array.isArray(m.missing) ? m.missing : null;
-      const want = (k) => !miss || miss.indexOf(k) >= 0;
+      /* 逐条确认按「还没跟客户确认过」渲染（12-11 他钉的口径）：
+         解析一次全填上也不算确认，四类每类都要客户点一下才收口。
+         每类一个组件，组内可以多组元素：对象含数量阈值、什么时候算含天数。 */
+      const uncf = Array.isArray(m.unconfirmed) ? m.unconfirmed : null;
+      const want = (k) => !uncf || uncf.indexOf(k) >= 0;
       const objBlock = (evCands.length && want("object"))
         ? slot1 + (cs ? slot("①b", "数量阈值（几个算命中）：", numRow, "count") : "")
         : "";
@@ -2023,6 +2019,10 @@ function renderChat() {
         : "";
       const areaBlock = want("area") ? slot("④", "检测区域（可多选）：", areaRow, "area") : "";
       const muteBlock = want("mute") ? slot("⑤", "勿扰事件（可多选）：", muteRow, "mute") : "";
+      /* 还差几类没点：四类都点过才让提交（没点过就是没确认，不能替他默认打勾） */
+      const need = uncf || ["object", "when", "area", "mute"];
+      const left = need.filter(k => !m.touched[k]).length;
+      const btnText = left ? ("还差 " + left + " 项") : "确认";
       const twoBlocks = !showSlots ? "" : (head
         + objBlock + whenBlock + areaBlock + muteBlock
         + '<div class="optrow"><button class="btn sm" data-apply="' + i
@@ -2165,6 +2165,15 @@ function renderChat() {
     const m = S.chat[+p[0]], kind = p[1], idx = +p[2];
     if (!m || !m.pick) return;
     const pk = m.pick;
+    /* 客户在这一格上做过动作 → 记为「这一类确认过」。只有动作算数：
+       后端预填的值、代称展开的窗、降级换的写法都不算（12-11 他钉的口径）。 */
+    const KIND_OF_SLOT = { events: "object", num: "object", count: "object",
+                           time: "when", all: "when", win: "when",
+                           day: "when", days: "when", area: "area", mute: "mute" };
+    if (KIND_OF_SLOT[kind]) {
+      m.touched = Object.assign({}, m.touched);
+      m.touched[KIND_OF_SLOT[kind]] = true;
+    }
     if (kind === "ev") {
       const want = (m.evCands || [])[idx];
       if (!want) return;
@@ -2649,6 +2658,8 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
       confirm_text: d.confirm_text, confirm_text_display: d.confirm_text_display,
       // 这一份是不是"刚抽完、还没让客户核对三格"那一份（渲染那边按它决定画三格还是画待确认）
       slotsFirst: !!d.slotsFirst,
+      // 哪几类还没跟客户确认过（后端算）；touched 记这一屏里客户已经点过的类
+      unconfirmed: Array.isArray(d.unconfirmed) ? d.unconfirmed : null, touched: {},
       // 缺哪几类由后端算（草稿就是状态）；没带这个字段时页面退回"全部显示"的老样子
       missing: Array.isArray(d.missing) ? d.missing : null,
       // 一屏一问：后端说这一问属于哪一格、这句一共几格（没带就是今天的一次画完）

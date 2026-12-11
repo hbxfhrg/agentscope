@@ -38,44 +38,42 @@ class _SlotBase(_AlarmBase):
         core.slot_flow_on = lambda tenant_id=None: on
 
 
-class MissingSlotsTest(_SlotBase):
-    """新模型：后台只回「还没定的是哪些」，前端组件自己决定显示与合值（12-11 他定的）。
+class UnconfirmedSlotsTest(_SlotBase):
+    """对外回的是「哪几类还没跟客户确认过」，不是「草稿里缺不缺值」。
 
-    不再有 `slot` / `slot_index` / `slot_total` / `slot_ok` / `said_text` 这套自造状态——
-    今晚每一个 bug（挂起没带 asked、没带 state、原话被答案覆盖、序号数错）都出在它身上。
-    草稿就是状态：缺什么回什么，齐了就是空表。
+    12-11 他把口径钉死：「我要是每项有没和客户确认过…你直接把所有默认都打上了，
+    那每次差不多就是最终屏，那有啥意义？」—— 所以解析一次全填上，四类也仍是未确认，
+    必须逐类让客户点过才收口。
     """
 
-    async def test_missing_lists_what_is_not_decided(self) -> None:
-        self.script_chat(_intent_json(focus_events=[], mute_events=[], time_range=None))
+    async def test_a_fresh_parse_leaves_all_four_unconfirmed(self) -> None:
+        """对象、时间、区域、勿扰都要过客户 —— 哪怕值都已经解析出来了。"""
+        self.script_chat(_intent_json(focus_events=["人员出现"], mute_events=["宠物出现"],
+                                      time_range={"start": "22:00", "end": "08:00"}))
         d = self.data(await self.client.post("/api/ai/intent", json={
-            "message": "帮我看着点店里", "session_id": "miss-1"}))
-        self.assertEqual(d.get("missing"), ["object", "when", "area", "mute"], d)
-        self.assertNotIn("slot_index", d, "游标序号已经删掉，不该再出现")
-        self.assertNotIn("slot_total", d, "同上")
+            "message": "晚上10点后门口有人出现，宠物不要提醒", "session_id": "unc-1"}))
+        self.assertEqual(["object", "when", "area", "mute"], d.get("unconfirmed"),
+                         f"刚解析完就该四类都没确认：{d.get('unconfirmed')}")
 
-    async def test_missing_shrinks_when_an_element_is_decided(self) -> None:
-        """客户把对象说了，`missing` 就不再列对象 —— 状态只在草稿里，没有第二份。"""
+    async def test_apply_confirms_every_shown_kind(self) -> None:
+        """页面在四项点齐前不给按；点了 apply = 客户都确认过 → `unconfirmed` 变空。"""
+        sid = "unc-2"
         self.script_chat(_intent_json(focus_events=["人员出现"], mute_events=[],
                                       time_range=None))
+        self.data(await self.client.post("/api/ai/intent", json={
+            "message": "门口有人出现提醒我", "session_id": sid}))
         d = self.data(await self.client.post("/api/ai/intent", json={
-            "message": "门口有人出现提醒我", "session_id": "miss-2"}))
-        self.assertNotIn("object", d.get("missing") or [],
-                         f"对象已经定了还列进缺项：{d.get('missing')}")
+            "message": "就按这些设", "action": "apply", "session_id": sid,
+            "current": {"focus_events": ["人员出现"], "mute_events": [], "time_ranges": [],
+                        "days": [], "regions": []}}))
+        self.assertEqual([], d.get("unconfirmed"), d)
+        self.assertEqual(d.get("status"), "pending_confirm", d)
 
-    def test_missing_is_derived_not_stored(self) -> None:
-        """纯函数：同一份草稿任何时候算出来一样，不需要跨轮带任何东西。"""
-        empty = core.draft_default()
-        full = core.merge_draft(core.draft_default(), {
-            "focus_events": ["人员出现"],
-            "time_ranges": [{"start": "22:00", "end": "08:00"}],
-            "regions": [{"name": "门口", "bbox": [0.0, 0.0, 0.4, 0.4]}],
-            "mute_events": ["宠物出现"]})
-        self.assertEqual(["object", "when", "area", "mute"], core.missing_slots(empty, ""))
-        self.assertEqual([], core.missing_slots(full, "门口有人出现，晚上10点后，宠物不要提醒"))
-        # 幂等：算两遍一样（没有藏在草稿里的计数器）
-        self.assertEqual(core.missing_slots(full, "x"), core.missing_slots(full, "x"))
-
+    def test_unconfirmed_is_derived_from_one_place(self) -> None:
+        """纯函数：同一份草稿任何时候算出来一样，没有藏在别处的计数器。"""
+        d = core.merge_draft(core.draft_default(), {"focus_events": ["人员出现"]})
+        self.assertEqual(["object", "when", "area", "mute"], core.unconfirmed_slots(d))
+        self.assertEqual(core.unconfirmed_slots(d), core.unconfirmed_slots(d))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

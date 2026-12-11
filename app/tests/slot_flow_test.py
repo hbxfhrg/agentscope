@@ -86,5 +86,54 @@ class UnconfirmedSlotsTest(_SlotBase):
         self.assertEqual(["object", "when", "area", "mute"], core.unconfirmed_slots(d))
         self.assertEqual(core.unconfirmed_slots(d), core.unconfirmed_slots(d))
 
+class SlotRiskNoteTest(_SlotBase):
+    """「可能有误判」那句要跟着中间每一屏走；最终那一屏只给结果。
+
+    12-11 他这两句定的：「中间过程提醒就完事了，最后一屏显示他干啥、最后一屏就显示结果」。
+    先前 `confirm_slot` 那个出口自己拼回包、没接 :func:`_note`，于是只有第 1 屏有这句 ——
+    客户在②③④屏看到的全是「可以设」，到落库前一句风险都没再听过。
+    """
+
+    async def _first(self, sid: str) -> dict:
+        self.script_chat(_intent_json(focus_events=["烟雾出现"]))
+        return self.data(await self.client.post("/api/ai/intent", json={
+            "message": "仓库里有烟出现提醒我", "session_id": sid}))
+
+    async def test_risk_note_survives_each_slot_screen(self) -> None:
+        """逐格确认那几屏（后端零模型调用）仍带那句提醒，且归在事件那一格。"""
+        self._flow_on(True)
+        sid = "risk-1"
+        d = await self._first(sid)
+        self.assertIn("初起小火可能漏看", d.get("note") or "", d)
+        seen = []
+        for _ in range(3):
+            left = d.get("unconfirmed") or []
+            if len(left) < 2:
+                break
+            d = self.data(await self.client.post("/api/ai/intent", json={
+                "message": "就这个", "session_id": sid, "action": "confirm_slot",
+                "slot": left[0]}))
+            seen.append(d.get("note") or "")
+        self.assertTrue(seen, f"一格都没确认成：{seen}")
+        for one in seen:
+            self.assertIn("初起小火可能漏看", one, one)
+
+    async def test_final_screen_shows_only_the_result(self) -> None:
+        """四类点齐那一屏：提醒整格不给，屏上只剩复述与那颗保存。"""
+        self._flow_on(True)
+        sid = "risk-2"
+        d = await self._first(sid)
+        for _ in range(6):
+            left = d.get("unconfirmed") or []
+            if not left:
+                break
+            d = self.data(await self.client.post("/api/ai/intent", json={
+                "message": "就这个", "session_id": sid, "action": "confirm_slot",
+                "slot": left[0]}))
+        self.assertEqual(d.get("status"), "pending_confirm", d)
+        self.assertIsNone(d.get("note"), "最终那一屏不该再挂提醒")
+        self.assertIn("烟雾出现", d.get("confirm_text") or "", d)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

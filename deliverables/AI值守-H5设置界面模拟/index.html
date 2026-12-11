@@ -561,7 +561,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-11 R130";
+const BUILD = "2026-12-11 R131";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1920,8 +1920,15 @@ function renderChat() {
         /* 区域这一格原来只有「全部 + 圈过的块」：一块都没圈过的客户只能去拉框，
            但他可能就是想打一个字（「车库」「后院」）—— 与其他三格同一套路子。 */
         + chip('data-other="' + i + ':area"', "其他", false, "在这一格里直接说管哪一处");
+      /* 一屏一组那一档（后端带了 `unconfirmed`）：这一屏只画一类，「可能有误判」那句不能再
+         挂在事件那一格上 —— 第 2/3/4 屏根本没有那一格，字就显示不出来。改成落在「还没定」
+         下面单独一行，格子上那行同屏不再重复（一事实一出处）。开关关着时照旧按格归位。 */
+      const uncf = Array.isArray(m.unconfirmed) ? m.unconfirmed : null;
+      const cur = uncf && uncf.length ? (m.slot || uncf[0]) : "";
+      const onePerScreen = !!(uncf && uncf.length);
+      const riskLine = onePerScreen ? shown(m.note_display, m.note || "") : "";
       const slot = (n, q, row, key) => '<div class="cblk"><div class="cq">' + n + " " + q + "</div>"
-        + (shown((m.note_slots_display || {})[key], (m.note_slots || {})[key] || "")
+        + (!onePerScreen && shown((m.note_slots_display || {})[key], (m.note_slots || {})[key] || "")
             ? '<div class="cnote">' + esc(shown((m.note_slots_display || {})[key],
                                                 (m.note_slots || {})[key] || "")) + "</div>" : "")
         + (m.otherOpen === key
@@ -2001,10 +2008,8 @@ function renderChat() {
         ? slot("①", "重点关注事件：", evRow, "events") : "";
       /* 一屏一组（12-11 他这两句定的：「每条组件单独确认，你老一样全出来干啥」
          「不是禁用，就是不显示」）：只画 `unconfirmed` 里第一类那一组，屏上只有一颗「就这个」；
-         四类都确认过之后才出最终屏和「确认」。
-         开关关着时后端不带这个字段（线上现在就是这一档）→ 四组一次画完，与加这道门之前同形。 */
-      const uncf = Array.isArray(m.unconfirmed) ? m.unconfirmed : null;
-      const cur = uncf && uncf.length ? (m.slot || uncf[0]) : "";
+         四类都确认过之后才出最终屏。开关关着时后端不带这个字段（线上现在就是这一档）
+         → 四组一次画完，与加这道门之前同形。 */
       const groups = {
         object: () => evCands.length
           ? slot1 + (cs ? slot("①b", "数量阈值（几个算命中）：", numRow, "count") : "")
@@ -2020,7 +2025,9 @@ function renderChat() {
         ? '<div class="cnote">还没定：' + esc(SLOT_KEYS[cur] || cur) +
           "（共 " + uncf.length + " 项）</div>"
         : "";
-      const twoBlocks = !showSlots ? "" : (head2 + oneBlock
+      const twoBlocks = !showSlots ? "" : (head2
+        + (riskLine ? '<div class="mrisk">' + esc(riskLine) + "</div>" : "")
+        + oneBlock
         + '<div class="optrow"><button class="btn sm" data-apply="' + i
         + '">' + (uncf && uncf.length ? "就这个" : "确认") + "</button></div>");
       let html = '<div class="who">AI 值守' + (m.src ? " · " + esc(m.src) : "") + "</div><div class=\"bubble\">"

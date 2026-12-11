@@ -135,8 +135,8 @@ class IntentRequest(BaseModel):
 
 
 def _unconfirmed(draft: dict | None) -> list | None:
-    """「哪几类还没跟客户确认过」。开关关着时回 None：那一档下后端不问第几格，
-    页面要退回"四类一次画完"的老形状（线上现在跑的就是这一版），不能只靠前端判空。"""
+    """「哪几类还没跟客户确认过」。开关关着时整格不给（回 None）：那一档下后台不问第几格，
+    页面要退回「四类一次画完」的老形状（线上现在跑的就是这一版），不能只靠前端判空。"""
     if not core.slot_flow_on():
         return None
     return core.unconfirmed_slots(draft)
@@ -375,6 +375,32 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
             if disp and core.wants_display(lang):
                 out["note_slots_display"] = disp
     return out
+
+
+async def _carried_result(sess) -> dict:
+    """把上一轮模型那几步的输出从任务步骤表读回来（零调用那一档算提醒句要用）。
+
+    「可能有误判」那一句的判据不全在草稿里：推断类名单、转写留痕、兜了全天那几族读的都是
+    ``understand`` 那一步的正文。逐格确认每一屏一次模型都不打，所以从步骤表取，
+    而不是在草稿上另存一份（同一事实两个出处，迟早和流程说的不一样）。
+    读不到就给空表：只剩草稿派生的那几族，不许把这一屏搞崩。
+    """
+    tid = str(getattr(sess, "task_id", "") or "")
+    if not tid:
+        return {}
+    try:
+        from common import step_view, task_repo
+        out: dict = {}
+        for name in ("understand", "clarify_time", "clarify_scope"):
+            # 与 :func:`_pending_draft` 同一个取法、同一个解包口：读法分两套的话，
+            # 一处认信封一处不认，就会出现「草稿读得到、提醒读不到」那种怪形状
+            raw = await task_repo.step_full(tid, name)
+            data = step_view.unwrap(raw) if raw is not None else None
+            if isinstance(data, dict):
+                out[name] = data
+        return out
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def _conditional_options(result: dict, draft: dict | None, lang: str) -> dict | None:
@@ -828,11 +854,18 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         # 所以走 write_step 而不是 put（判据见 flow_store.DbStore.write_step）。
         if sess is not None and (req.slot or "").strip() in core.CONFIRM_KINDS:
             try:
-                from common import flow_store
-                _st = flow_store.get_store()
-                await _st.write_step(sess.task_id, "clarify_time",
-                                     {"ok": True, "valuetype": "object",
-                                      "data": {"draft": draft0, "clarified": True}})
+                # 别名叫 _repo：这个函数在后面还 `from common import task_repo` 一次，
+                # 在这里引入同名变量会让 Python 把它当局部名，那一句之前就读不到它了
+                from common import flow_store, step_view
+                from common import task_repo as _repo
+                _old = step_view.unwrap(await _repo.step_full(sess.task_id, "clarify_time"))
+                # 原来那一行的正文要留着（那句「时间没听出，先按全天」就存在它里面），只盖
+                # 草稿这一格 —— 整行换掉会让下一屏的提醒少一族；套两层则谁都解不出来
+                _data = dict(_old) if isinstance(_old, dict) else {}
+                _data.update({"draft": draft0, "clarified": True})
+                await flow_store.get_store().write_step(
+                    sess.task_id, "clarify_time",
+                    {"ok": True, "valuetype": "object", "data": _data})
             except Exception:  # noqa: BLE001  写不进去也不能把这一屏搞崩
                 pass
         left = core.unconfirmed_slots(draft0)
@@ -851,6 +884,9 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             else:
                 question = core.ui_text("slot_next", lang)
                 opts = [core.NO_QUESTION]
+            # 中间每一屏都要把「可能有误判」那一句带上（12-11 他这句：中间过程提醒就完事了，
+            # 最后一屏只给结果）。判据从上一轮那几步的输出读，不在这儿重算需求。
+            note = _note(await _carried_result(sess), lang, None, draft0, said0)
             return ec.ok_envelope(core.scrub_outward({
                 "session_id": sid, "task_id": None,
                 "elapsed_ms": int((time.time() - start) * 1000),
@@ -861,7 +897,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                             "options_display": _options_display(opts, lang)},
                 "confirm_text": None,
                 "count_slot": core.count_slot(draft0, req.message),
-                "lang": lang or "cn"}), valuetype="json")
+                "lang": lang or "cn", **note}), valuetype="json")
         # 四类都确认过了 → 走那一屏现成的提交路径（它回 pending_confirm，
         # 并把这一屏的值原样落进草稿，一次模型都不打）
         return await _apply_screen(sid, core.outward_config(draft0), req.message,

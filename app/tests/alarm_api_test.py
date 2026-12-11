@@ -5380,14 +5380,14 @@ class CaveatNoteTest(_AlarmBase):
         self.assertEqual(data["status"], "pending_confirm")
         # 12-09 文案那一族：这句从「单帧会误判」改成用户读得懂的「一张画面可能看错」，
         # 钉的还是那两件事 —— 说清这条是看出来的、说清它会看错。
-        self.assertIn("姿态和位置", data["note"], data.get("note"))
+        self.assertIn("样子和所处位置推断", data["note"], data.get("note"))
         self.assertIn("一张画面可能看错", data["note"])
 
         # 反向：普通事件不该多出这一格（老形状逐字节不变）
         self.script_chat(_intent_json(focus_events=["人员出现"]))
         plain = self.data(await self.client.post("/api/ai/intent", json={
             "message": "有人出现就提醒我", "session_id": "cav-2"}))
-        self.assertNotIn("姿态和位置看出来", str(plain.get("note") or ""), plain.get("note"))
+        self.assertNotIn("样子和所处位置推断", str(plain.get("note") or ""), plain.get("note"))
 
     async def test_the_recognize_reason_says_it_even_at_high_confidence(self) -> None:
         """识别侧那句挂在归因里，而且**不靠低置信**——0.9 的推断照样要说。"""
@@ -5401,7 +5401,7 @@ class CaveatNoteTest(_AlarmBase):
             "captured_at": "2026-12-02T10:00:00+08:00",
             "config": {"focus_events": ["吸烟出现"]}}))
         self.assertTrue(data["suggest_alarm"], data["business_reason"])
-        self.assertIn("姿态和位置看出来", data["business_reason"])
+        self.assertIn("样子和所处位置推断", data["business_reason"])
         self.assertNotIn("疑似", data["business_reason"],
                          "0.9 的把握不该被写成「这一帧没看清」，那是另一件事")
 
@@ -5429,7 +5429,7 @@ class CaveatNoteTest(_AlarmBase):
                 "config": {"focus_events": ["车辆出现"]}}))
             self.assertTrue(data["suggest_alarm"], data["business_reason"])
             self.assertIn("人员出现", data["detected_events"])
-            self.assertNotIn("姿态和位置看出来", data["business_reason"],
+            self.assertNotIn("样子和所处位置推断", data["business_reason"],
                              "这次告警没用到推断类，不该跟着挂那一句")
 
             # 反向：结论真用到名单内类别时，那句必须回来
@@ -5437,7 +5437,7 @@ class CaveatNoteTest(_AlarmBase):
                 "image_url": "http://img/cav.jpg", "event_id": "ev-cav-loud",
                 "captured_at": "2026-12-02T10:00:00+08:00",
                 "config": {"focus_events": ["人员出现"]}}))
-            self.assertIn("姿态和位置看出来", data2["business_reason"])
+            self.assertIn("样子和所处位置推断", data2["business_reason"])
         finally:
             await settings.set_many({"ALARM_CAVEAT_EVENTS": ""})
 
@@ -5482,7 +5482,7 @@ class CaveatNoteTest(_AlarmBase):
             "message": "正好两只猫出现才提醒我", "session_id": "cav-exact"}))
         self.assertEqual((data.get("config") or {}).get("focus_events"), ["两只猫出现"])
         self.assertIn("数不准", data["note"], "等值线索不能因为归一就一句提醒都没有")
-        self.assertNotIn("姿态和位置", data["note"], "「正好」套不进那句按姿态推断的话")
+        self.assertNotIn("样子和所处位置推断", data["note"], "「正好」套不进那句讲推断来源的话")
 
     async def test_the_list_is_editable_and_blank_falls_back_to_code_default(self) -> None:
         """名单是设置中心一格：改了就跟着改，留空回落代码默认——宏视加一类不用等发版。"""

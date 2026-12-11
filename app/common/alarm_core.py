@@ -1548,12 +1548,12 @@ UI_TEXTS = {
     "ask_downgrade": {
         # 「姿态/位置推断」「单帧会误判」跟推送里那句一起换口径（12-09 UAT）：
         # 同一件事在两个屏上得用同一种说法，客户才知道是同一个原因。
-        "zh": "这句要盯的是按人的姿态和位置看出来的，一张画面可能看错。"
+        "zh": "这句要盯的不是直接认出的动作，是按画面里的样子和位置推断出来的，一张画面可能看错。"
               "下面这几个说法是画面里能直接认出的，您点一个我们就改成那一条；"
               "不点的话，就照您刚说的存下来，可以吗？",
-        "en": "What this rule watches is inferred from posture or position, so a single frame "
-              "can be wrong. The options below are what the frame shows directly - pick one to "
-              "switch to it, or keep your own wording.",
+        "en": "What this rule watches is inferred from how things look and where they sit, so a "
+              "single frame can be wrong. The options below are what the frame shows directly - "
+              "pick one to switch to it, or keep your own wording - is that okay?",
     },
     # 有异议那一排的「误判提醒」（12-09 他要的：降级选项**前面**要有这句话）。
     # 措辞**逐字取自《AI值守-测试用例.xlsx · DEV测试记录》「预期结果」列的 ⚠️ 提示那句**
@@ -1891,11 +1891,16 @@ REASON_TEXTS = {
     "event_caveat": {
         # 「单帧」「人工复核」是内部叫法（12-09 UAT N-007 逐字点过）：推送那句要说的是
         # 「一张画面可能看错」和「再人工看一眼」。
-        "zh": "「{labels}」这类是按人的姿态和位置看出来的，不是直接认出的动作或物件，"
+        # 12-11 刀二：这句原先写死「按**人**的姿态和位置看出来」，于是「牛走出围栏」「钱箱开启」
+        # 也照这句挂（数出来 17 句）—— 牛没有"人的姿态"。改成不点对象的中性说法：
+        # 判别力没丢（还是要说"这条是推断的、会看错"），但不会再对动物/物件说不通的话。
+        # 没走"按类别换措辞"那条路：那要靠词表判对象，而「吸烟出现」会被词根表判成烟雾类，
+        # 错得更隐蔽。
+        "zh": "「{labels}」这类不是直接认出的动作或物件，是按画面里的样子和所处位置推断出来的，"
               "一张画面可能看错；建议当线索用，再人工看一眼",
-        "en": "\"{labels}\" are inferred from posture and position in the frame rather than "
-              "directly observed, and a single frame can misjudge them - treat them as a lead "
-              "and confirm manually before acting",
+        "en": "\"{labels}\" aren't directly observed actions or objects - they're inferred from how "
+              "things look and where they sit in the frame, and a single frame can misjudge them; "
+              "treat them as a lead and confirm manually before acting",
     },
     "not_matched": {
         "zh": "未命中任何重点关注事件",

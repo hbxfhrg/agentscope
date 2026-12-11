@@ -401,7 +401,7 @@ class SlotCopyTest(unittest.TestCase):
         self.assertIn("徘徊", line, line)
 
     def test_equal_cue_does_not_take_the_posture_sentence(self) -> None:
-        """等值那一组（只有 / 正好）套不上「按姿态和位置看出来」—— 那句直接不挂。"""
+        """等值那一组（只有 / 正好）套不上那句讲"按画面推断"的话 —— 那句直接不挂。"""
         d = dict(core.draft_default(), focus_events=["人员出现"])
         self.assertEqual("", core.caveat_for_draft(d, "cn", "只有周末有人通知我", []))
 

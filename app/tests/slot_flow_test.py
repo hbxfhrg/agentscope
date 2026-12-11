@@ -48,6 +48,7 @@ class UnconfirmedSlotsTest(_SlotBase):
 
     async def test_a_fresh_parse_leaves_all_four_unconfirmed(self) -> None:
         """对象、时间、区域、勿扰都要过客户 —— 哪怕值都已经解析出来了。"""
+        self._flow_on(True)
         self.script_chat(_intent_json(focus_events=["人员出现"], mute_events=["宠物出现"],
                                       time_range={"start": "22:00", "end": "08:00"}))
         d = self.data(await self.client.post("/api/ai/intent", json={
@@ -57,6 +58,7 @@ class UnconfirmedSlotsTest(_SlotBase):
 
     async def test_apply_confirms_every_shown_kind(self) -> None:
         """页面在四项点齐前不给按；点了 apply = 客户都确认过 → `unconfirmed` 变空。"""
+        self._flow_on(True)
         sid = "unc-2"
         self.script_chat(_intent_json(focus_events=["人员出现"], mute_events=[],
                                       time_range=None))
@@ -68,6 +70,15 @@ class UnconfirmedSlotsTest(_SlotBase):
                         "days": [], "regions": []}}))
         self.assertEqual([], d.get("unconfirmed"), d)
         self.assertEqual(d.get("status"), "pending_confirm", d)
+
+    async def test_switch_off_hides_the_field(self) -> None:
+        """开关关着 = 线上现在那一档：这个字段整格不给，页面才退回"四类一次画完"。
+        12-11 浏览器走查照出来的：只要字段在，页面就跟着走一屏一组，与开关无关。"""
+        self._flow_on(False)
+        self.script_chat(_intent_json(focus_events=["人员出现"]))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "门口有人出现提醒我", "session_id": "unc-3"}))
+        self.assertIsNone(d.get("unconfirmed"), d.get("unconfirmed"))
 
     def test_unconfirmed_is_derived_from_one_place(self) -> None:
         """纯函数：同一份草稿任何时候算出来一样，没有藏在别处的计数器。"""

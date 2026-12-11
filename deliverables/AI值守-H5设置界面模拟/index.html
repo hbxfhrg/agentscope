@@ -561,7 +561,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-11 R127";
+const BUILD = "2026-12-11 R130";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1999,29 +1999,24 @@ function renderChat() {
         + chip('data-other="' + i + ':days"', "其他", false, "在这一格里直接说哪几天算");
       const slot1 = evCands.length
         ? slot("①", "重点关注事件：", evRow, "events") : "";
-      /* 一屏一问（12-10 后端游标）：回包带了 `slot` 就只画那一格 + 进度，
-         不再把五格一次铺满。没带（开关关着）就照今天这样一次画完 —— 两种模式共用一套格子渲染。 */
-      const onlySlot = m.slot && SLOT_KEYS[m.slot] ? m.slot : "";
-      const slotTotal = Number(m.slot_total || 0) || 0;
-      const slotNo = Number(m.slot_index || 0) + 1;   // 第几项由后端数，页面不自己猜
-      const isLastSlot = !onlySlot || (slotTotal ? slotNo >= slotTotal : true);
-      const head = onlySlot
-        ? '<div class="cnote">第 ' + slotNo + " / " + (slotTotal || "?") + " 项 · "
-            + esc(SLOT_KEYS[onlySlot]) + "</div>"
-        : "";
       /* 一屏一组（12-11 他这两句定的：「每条组件单独确认，你老一样全出来干啥」
-         「不是禁用，就是不显示」）：只画 `unconfirmed` 里第一类那一组，
-         屏上只有一颗「就这个」；四类都确认过之后才出最终屏和「确认」。 */
+         「不是禁用，就是不显示」）：只画 `unconfirmed` 里第一类那一组，屏上只有一颗「就这个」；
+         四类都确认过之后才出最终屏和「确认」。
+         开关关着时后端不带这个字段（线上现在就是这一档）→ 四组一次画完，与加这道门之前同形。 */
       const uncf = Array.isArray(m.unconfirmed) ? m.unconfirmed : null;
       const cur = uncf && uncf.length ? (m.slot || uncf[0]) : "";
-      const oneBlock = cur === "object"
-        ? (evCands.length ? slot1 : "") + (cs ? slot("①b", "数量阈值（几个算命中）：", numRow, "count") : "")
-        : cur === "when"
-          ? (slot("②", "监控时间：", timeRow, "time") + slot("③", "生效日：", dayRow, "days"))
-          : cur === "area" ? slot("④", "检测区域（可多选）：", areaRow, "area")
-          : cur === "mute" ? slot("⑤", "勿扰事件（可多选）：", muteRow, "mute")
-          : "";
-      const head2 = cur
+      const groups = {
+        object: () => evCands.length
+          ? slot1 + (cs ? slot("①b", "数量阈值（几个算命中）：", numRow, "count") : "")
+          : "",
+        when: () => slot("②", "监控时间：", timeRow, "time")
+          + slot("③", "生效日：", dayRow, "days"),
+        area: () => slot("④", "检测区域（可多选）：", areaRow, "area"),
+        mute: () => slot("⑤", "勿扰事件（可多选）：", muteRow, "mute"),
+      };
+      const oneBlock = uncf ? (groups[cur] ? groups[cur]() : "")
+        : Object.keys(groups).map(k => groups[k]()).join("");
+      const head2 = (uncf && uncf.length)
         ? '<div class="cnote">还没定：' + esc(SLOT_KEYS[cur] || cur) +
           "（共 " + uncf.length + " 项）</div>"
         : "";
@@ -2106,7 +2101,10 @@ function renderChat() {
         const names = S.regions.map(r => r.name);
         const lit = m.regionPick === undefined ? usedBlocks(draft()) : m.regionPick;
         const beat = regionBeat(m);
-        if (beat === "ask" && !m.slot) {
+        /* 逐格确认那一档（后端带了 `unconfirmed`）里，「管哪一块」就是④那一组，客户已经点过
+           「就这个」确认过一次 —— 这里再按本地那套节拍追问一遍，等于同一件事两个出处，
+           而且屏上会连着出现两排块名。所以那一档直接走完整一页。 */
+        if (beat === "ask" && !m.slot && uncf === null) {
           html = html.replace(">待确认<", ">需补充<").replace('st pending_confirm"', 'st clarify"');
           html += '<div class="cfgline"><span class="tg m">这条规则要管画面上哪几块？您点几块就管几块，一块都不点就整张画面都算，可以吗？</span></div>'
             + '<div class="optrow">'
@@ -2120,7 +2118,7 @@ function renderChat() {
             + "</div>"
             + '<div class="optrow"><button class="btn sm" data-rpok="' + i + '"'
             + ' title="把您选中的这几块写进这一条，并出完整的一页等您保存">确认</button></div>';
-        } else if (beat === "done") {
+        } else if (beat === "done" || uncf !== null) {
           /* 定过之后这一排不再摆按钮，只留一行"选好的是哪几块"。
              读的是本地这份（点选那排自己记的 + 已生效的绑定）：改别的格时后端那句重述
              会把这一条的绑定弄没（实测 focus_events 退回裸写法），屏上就不能跟着变成空白。 */
@@ -2281,20 +2279,9 @@ function renderChat() {
       sendLive(label, null, "confirm_slot", false, kindNow);
       return;
     }
-    /* 游标模式（回包带了 `slot`）且不是最后一格 → 这颗是「下一项」：
-       把这一格里**选中的那条**当答案发回去，让后端接着问下一格。
-       发 apply 会直接跳到确认屏，剩下几格永远问不到（12-11 浏览器真点照出来的这一处）。 */
-    const total = Number(m.slot_total || 0) || 0;
-    const no = Number(m.slot_index || 0) + 1;
-    if (m.slot && total && no < total) {
-      const card = b.closest(".msg") || b.closest("div");
-      const on = card ? card.querySelector(".chip small.on, .chip.on") : null;
-      const label = on ? on.textContent.replace(/（推荐）|（您说的）/g, "").trim() : "";
-      if (!label) return;
-      pushMsg({role: "me", text: label});
-      sendLive(label);
-      return;
-    }
+    /* 没有「还没定」这一说了（开关关着，或四类都点过）→ 这颗就是提交整单。
+       原先这里还有一条「游标模式按下一项发答案」的分支，那份进度状态已经撤掉了，
+       同一件事不能有两个出处。 */
     pushMsg({role: "me", text: "就按这三条设"});
     sendLive("就按这三条设", null, "apply");
   }));
@@ -2639,7 +2626,10 @@ async function sendLive(text, cfgHint, action, onlyChosen, slot) {
     /* 每句都先出三格（12-10 他选的）：后端这一轮直接回了待确认（没歧义要问），页面也先当
        三格屏画 —— 客户刚说完一句，第一眼看到的必须是「我方抽成了什么、时间按什么、哪几块」。
        只有那颗「确认」发出去的 apply 那一轮，才画真正的待确认（底下是「保存设置」）。 */
-    if (d.status === "pending_confirm" && action !== "apply") d.slotsFirst = true;
+    /* 这一屏是不是"刚抽完、还没让客户核对"：开关关着时后端不带这个字段 → 照旧先出格子；
+       开关开着时看还剩几类没确认，四类点齐才让这一屏变成最终页（不再挤一张只有按钮的白卡）。 */
+    const stillOpen = !Array.isArray(d.unconfirmed) || d.unconfirmed.length > 0;
+    if (d.status === "pending_confirm" && action !== "apply" && stillOpen) d.slotsFirst = true;
     S.session = d.session_id || S.session;
     lsPut(LS_SESSION, S.session || "");   // 新会话号一落地就记住，重载才接得上
     if (d.config) S.nlCfg = JSON.parse(JSON.stringify(d.config));
@@ -2676,7 +2666,7 @@ async function sendLive(text, cfgHint, action, onlyChosen, slot) {
       // 缺哪几类由后端算（草稿就是状态）；没带这个字段时页面退回"全部显示"的老样子
       missing: Array.isArray(d.missing) ? d.missing : null,
       // 一屏一问：后端说这一问属于哪一格、这句一共几格（没带就是今天的一次画完）
-      slot: d.slot || "", slot_total: d.slot_total || 0, slot_index: d.slot_index || 0,
+      slot: d.slot || "",
       task_id: d.task_id,
       lang: d.lang, display: d.display || null,
       // 返回码在顶层信封那一格（原来在 data.code）；成功码不标出来，界面只在非 SUCCESS 上多一行

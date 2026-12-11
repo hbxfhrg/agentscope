@@ -134,6 +134,14 @@ class IntentRequest(BaseModel):
                     "es-mx→es。不传或 cn/zh = 中文；不认的值按「这次没带」处理，实际生效值看响应里的 lang")
 
 
+def _unconfirmed(draft: dict | None) -> list | None:
+    """「哪几类还没跟客户确认过」。开关关着时回 None：那一档下后端不问第几格，
+    页面要退回"四类一次画完"的老形状（线上现在跑的就是这一版），不能只靠前端判空。"""
+    if not core.slot_flow_on():
+        return None
+    return core.unconfirmed_slots(draft)
+
+
 def _options_display(options: list, lang: str) -> list:
     """候选项的显示名，与 ``options`` 同序同长；不传 lang 给空数组（老形状）。"""
     if not core.display_on(lang):
@@ -659,7 +667,7 @@ async def _apply_screen(sid: str, cur: dict | None, text: str, start: float,
         # 三格选完一起交之后这一屏也要能看见那个数（第⑤格），否则客户改过一次就再也找不到它
         "count_slot": core.count_slot(draft, text),
         # 这一屏是客户把四类都点过之后才走到的 → 未确认应为空（前端据此不再催他补）
-        "unconfirmed": core.unconfirmed_slots(draft),
+        "unconfirmed": _unconfirmed(draft),
         "lang": lang or "cn",
     }
     opts = core.turn_options(draft, text)
@@ -848,7 +856,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 "elapsed_ms": int((time.time() - start) * 1000),
                 "status": "clarify", "reply": question,
                 "config": core.outward_config(draft0),
-                "slot": nxt, "unconfirmed": left,
+                "slot": nxt, "unconfirmed": _unconfirmed(draft0),
                 "clarify": {"question": question, "options": opts,
                             "options_display": _options_display(opts, lang)},
                 "confirm_text": None,
@@ -1043,7 +1051,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 # 后台不再编排「第几问 / 共几问」——12-11 他定的模型：**草稿就是状态**。
                 # 只回一句「还没定的是哪些」，从草稿现算、不存任何游标记账；
                 # 前端每类一个组件，自己决定显示什么、怎么合值。
-                "unconfirmed": core.unconfirmed_slots(draft),
+                "unconfirmed": _unconfirmed(draft),
                 "clarify": {"question": reason,
                             "options": asked,
                             "options_display": _options_display(asked, lang)},
@@ -1091,7 +1099,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 # 只在涉及数量时给：不涉及就整格不给，客户不该每句多看一格与他说的话无关的东西。
                 "count_slot": core.count_slot(cfg, req.message),
                 # 确认屏也带缺项：空表 = 四类都定了，页面就只画最终确认那一屏
-                "unconfirmed": core.unconfirmed_slots(cfg),
+                "unconfirmed": _unconfirmed(cfg),
                 "lang": lang or "cn",
                 **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
                 **({"alternatives": ga} if (ga := _guided_alternatives(result, lang, req.message)) else {}),

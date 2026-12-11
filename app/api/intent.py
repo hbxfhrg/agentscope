@@ -205,7 +205,7 @@ def _strip_engine_prefix(msg: str) -> str:
 
 
 def _note(result: dict, lang: str = "", dups: list[str] | None = None,
-          draft: dict | None = None, text: str = "") -> dict:
+          draft: dict | None = None, text: str = "", slot_screen: bool = False) -> dict:
     """步骤要补给用户的那一句（代称套了默认值、时间段抽不出来兜了全天）。
 
     这一格以前一直写在步骤输出里，但回包从不带它出去 —— 于是「我方替用户填了全天」和
@@ -250,7 +250,10 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
     # 转写留痕那句（12-07）：这句做不到、我方按近似的那条起了草稿 —— 必须在确认屏说清
     # 「这条不是你原话」，否则客户读到的是「按我说的设好了」，存的却是我方挑的写法。
     guided = str((result.get("understand") or {}).get("guided") or "")
-    if guided:
+    # 逐格确认那一屏不再念这句转写留痕（12-11 他问「是不是硬套模板的」查出来最长的一段）：
+    # 它说的三件事屏上各有一处 —— 「先按 X 设」是上面那句问话，「还能改成这几个」是
+    # 候选那排，「点『确认』」那颗在逐格屏上根本不叫这名。念一遍就是同一屏两套说法。
+    if guided and not slot_screen:
         near = {"nearest": (result.get("understand") or {}).get("nearest") or [],
                 "gap": str((result.get("understand") or {}).get("gap") or "")}
         # 12-09 客户第 1、2 条：先说为什么他那句设不了，出路那句不再重复已存的那条与
@@ -910,7 +913,8 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 opts = [core.NO_QUESTION]
             # 中间每一屏都要把「可能有误判」那一句带上（12-11 他这句：中间过程提醒就完事了，
             # 最后一屏只给结果）。判据从上一轮那几步的输出读，不在这儿重算需求。
-            note = _note(await _carried_result(sess), lang, None, draft0, said0)
+            note = _note(await _carried_result(sess), lang, None, draft0, said0,
+                       slot_screen=True)
             return ec.ok_envelope(core.scrub_outward({
                 "session_id": sid, "task_id": None,
                 "elapsed_ms": int((time.time() - start) * 1000),
@@ -1123,7 +1127,9 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 **({"display": _display(draft, lang)} if _display(draft, lang) else {}),
                 # 这一屏那一排选项属于当前这个问题；只有**没并进那一排**的出路才另走顶层 alternatives
                 **({"alternatives": cond} if cond and cond.get("options") else {}),
-                **_note(result, lang, dups, draft, req.message),
+                # 逐格确认那一档：转写留痕那句不在这里念（判据见 _note 的 slot_screen）
+                **_note(result, lang, dups, draft, req.message,
+                       slot_screen=core.slot_flow_on()),
             }
             # 问话的两版由挂起那一步一起带下来（同一张表算的两版，不是回炉翻的）
             disp = str(result.get("_suspend_reason_display") or "")

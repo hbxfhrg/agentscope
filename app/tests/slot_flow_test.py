@@ -246,6 +246,26 @@ class ConfirmScreenOptionsTest(_SlotBase):
         self.assertIn("初起小火可能漏看",
                       str((d.get("note_slots") or {}).get("events") or ""), d)
 
+    async def test_slot_screen_does_not_recite_the_guided_note(self) -> None:
+        """逐格那一屏不许把屏上已有的东西再念一遍：名单、按钮名、「先按 X 设」。
+
+        12-11 他问「这一句是不是硬套模板的」——最长的那段就是转写留痕那句，它列的候选
+        与下面那排一模一样，还写着「点『确认』」，而那一屏那颗叫「就这个」。
+        """
+        self._flow_on(True)
+        # 不带 `approximate`：那种形态下「按哪个说法设」那一问还挂着，族话术本就该只出现在
+        # 选项前面一次（12-10 定的那条），与这里要钉的接缝是两件事
+        self.script_chat(_intent_json(focus_events=["儿童在书桌前"],
+                                      guided="学习是推断行为、单帧易误判",
+                                      nearest=["儿童看书", "儿童玩手机", "儿童在书桌前学习"]))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "孩子在书桌前学习提醒我", "session_id": "guided-1"}))
+        note = str(d.get("note") or "")
+        self.assertNotIn("还能改成这几个", note, note)
+        self.assertNotIn("点「确认」", note, note)
+        self.assertIn("学习和玩手机等姿态接近", note, f"族话术那句要留着：{note}")
+        self.assertNotIn("看一眼 不过", note, note)
+
     def test_two_notes_join_without_a_stray_space(self) -> None:
         """接缝归一处：中文两段之间不留半角空格，也不挂第二句领起。"""
         cav = "「孩子」这类是按姿态看出来的，一张画面可能看错；建议当线索用，再人工看一眼"

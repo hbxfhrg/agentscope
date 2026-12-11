@@ -6628,6 +6628,30 @@ def _fragment_hits(frag: str, src: str) -> bool:
     return bool(parts) and all(p in src for p in parts)
 
 
+def intent_label(intent: dict | None) -> str:
+    """用**客户自己的词**组装那条要设的写法：`intent.place` + `出现` + `intent.subject`。
+
+    这一条不是映射表、也不是猜意思：`subject` / `place` 都是模型答的、且过了 :func:`intent_evidence_grounded`
+    出处核对的那两格（原话里找不出来的字，程序已经先把整份退成 unknown 了）。
+    要解决的问题是 12-12 数出来的那 63 句 —— **模型给的出路本身就泛**（「人员出现」「车辆出现」），
+    把客户说过的「车间」「员工」「快递」洗掉了，而我们手边正好有那两个词没用。
+
+    形状闸三条：主体太长（>8 字）不组、地点太长（>6 字）不带、没主体直接回空串。
+    回空串 = 不介入，照旧用模型给的那几条。
+    """
+    it = intent or {}
+    subject = re.sub(r"\s+", "", str(it.get("subject") or ""))
+    place = re.sub(r"\s+", "", str(it.get("place") or ""))
+    if not subject or len(subject) > 8:
+        return ""
+    # 模型有时直接把**整条写法**填进 subject（「门口出现人员」）—— 那是已经组好的，照用别再加尾
+    if any(t in subject for t in ("出现", "进入", "离开", "靠近", "活动")):
+        return subject
+    if place and len(place) <= 6 and place not in subject:
+        return "%s出现%s" % (place, subject)
+    return "%s出现" % subject
+
+
 def intent_evidence_grounded(intent: dict | None, text: str) -> bool:
     """出处核对：`evidence` 里那几段是不是真在原话里（程序只比字符串，不猜意思）。
 

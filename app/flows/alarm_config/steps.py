@@ -284,7 +284,7 @@ def _capability_candidates(ext: dict | None) -> list[str]:
 
 @step(desc="意图理解：问句先答不存 + 能力边界判断 + 结构化抽取")
 def _adjacent_exit(usage, lang, word, near, extra=(), intent=None, direction="changed",
-                   subject=""):
+                   subject="", label=""):
     """「要前后两张画面才看得出来」那一族的出口：征询式那句 + 一排**真过得了闸**的出路。
 
     两个调用点（v2 关着走正则、开着走判点表）共用这一处，理由有两条：
@@ -295,7 +295,9 @@ def _adjacent_exit(usage, lang, word, near, extra=(), intent=None, direction="ch
     """
     shape = str((core.CAPABILITY.get(core.capability_of(direction).get("adjacent") or "")
                  or {}).get("shape") or "{subject}出现")
-    cands = [shape.format(subject=subject or "")] if (subject or "") else []
+    cands = ([str(label)] if str(label or "").strip() else [])          # 客户自己的词组的那条排第一
+    if subject:
+        cands.append(shape.format(subject=subject))
     gap = str(core.capability_of(direction).get("need") or "")
     for one in [near] + list(extra or ()):
         one = str(one or "").strip()
@@ -419,6 +421,14 @@ async def understand(ctx: dict) -> StepResult:
     # （实测「增氧机停了」走的追问出口就没带，对拍读不到 changed 那一族）。
     # 回包形状与此无关 —— 关着时这一格是 None，切行为前也只是给对拍/审计看。
     ctx["intent"] = intent_v2
+    # 12-12 刀 B：出路/降级那几条的**第一位**先用客户自己的词组一条。模型给的候选常是「人员出现」
+    # 这种泛称，把他说过的「车间」「员工」「快递」洗掉了（224 句里 63 句缺这一条，且**不是选错、
+    # 是压根没给过贴的**）。这里补一条，用的两格都过了出处核对；回空串就完全不介入。
+    if intent_v2 and intent_v2.get("usable"):
+        _lab = core.intent_label(intent_v2)
+        _nearest = [str(x) for x in (ext.get("nearest") or [])]
+        if _lab and _lab not in _nearest and _lab not in core.rule_labels(ext.get("focus_events")):
+            ext = dict(ext, nearest=[_lab] + _nearest)
     # 方向校验也管**模型直接给的写法**（上一轮只挡了降级候选那条路，12-11 实测被绕开）：
     # 客户要的是"东西没了/被拿走"这一侧，模型给的却是「人员出现」「店内人员出现」——
     # 那是同一处地方能盯的**另一头**，不是等价降级。装上它等于"有人经过就报警"，
@@ -499,6 +509,7 @@ async def understand(ctx: dict) -> StepResult:
             # 空着就由出口按判点表的形状现算（「快递」→「快递出现」）并过一遍出路那道闸
             return _adjacent_exit(usage, lang, word, (now or [""])[0],
                                   ext.get("nearest") or [], intent=intent_v2, subject=subject,
+                                  label=core.intent_label(intent_v2),
                                   direction=str(intent_v2.get("direction") or "changed"))
     if core.reset_requested(ext, text):
         # 外语句子（"let's start over"）中文尺子量不出来，由模型这一格认。

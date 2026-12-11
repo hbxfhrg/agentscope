@@ -160,5 +160,28 @@ class SanitizeScopeTest(unittest.TestCase):
             self.assertEqual(want, core.sanitize_intent({"intent": raw})["subject_scope"], raw)
 
 
+class IntentLabelTest(unittest.TestCase):
+    """用客户自己的词组那条写法：形状闸三条，组不出就回空串（回空 = 不介入）。"""
+
+    def test_place_and_subject(self) -> None:
+        self.assertEqual("车间出现员工", core.intent_label({"subject": "员工", "place": "车间"}))
+        self.assertEqual("门口出现快递", core.intent_label({"subject": "快递", "place": "门口"}))
+
+    def test_without_place(self) -> None:
+        self.assertEqual("包裹出现", core.intent_label({"subject": "包裹", "place": ""}))
+
+    def test_empty_or_too_long_subject_does_not_invent(self) -> None:
+        self.assertEqual("", core.intent_label(None))
+        self.assertEqual("", core.intent_label({"subject": "", "place": "门口"}))
+        self.assertEqual("", core.intent_label({"subject": "那辆白色的带蓝色牌照的车", "place": "门口"}))
+
+    def test_long_place_is_dropped_but_subject_kept(self) -> None:
+        self.assertEqual("员工出现", core.intent_label(
+            {"subject": "员工", "place": "仓库东边靠出货口那一片"}))
+
+    def test_place_already_in_subject_is_not_doubled(self) -> None:
+        self.assertEqual("门口出现人员", core.intent_label({"subject": "门口出现人员", "place": "门口"}))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

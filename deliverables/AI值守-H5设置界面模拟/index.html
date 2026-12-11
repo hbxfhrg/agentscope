@@ -561,7 +561,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-11 R123";
+const BUILD = "2026-12-11 R124";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -2649,6 +2649,8 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
       confirm_text: d.confirm_text, confirm_text_display: d.confirm_text_display,
       // 这一份是不是"刚抽完、还没让客户核对三格"那一份（渲染那边按它决定画三格还是画待确认）
       slotsFirst: !!d.slotsFirst,
+      // 缺哪几类由后端算（草稿就是状态）；没带这个字段时页面退回"全部显示"的老样子
+      missing: Array.isArray(d.missing) ? d.missing : null,
       // 一屏一问：后端说这一问属于哪一格、这句一共几格（没带就是今天的一次画完）
       slot: d.slot || "", slot_total: d.slot_total || 0, slot_index: d.slot_index || 0,
       task_id: d.task_id,

@@ -34,6 +34,7 @@ import common.db_config  # noqa: F401,E402  导入即加载 .env（模型钥匙�
 from common import alarm_core as core  # noqa: E402
 from common.error_codes import split as split_err  # noqa: E402
 from flows.alarm_config import steps  # noqa: E402
+from flows.engine import FlowSuspend  # noqa: E402
 
 CORPUS = os.path.join(ROOT, "devtools", "intent_corpus.jsonl")
 OUT = os.path.join(ROOT, "logs", "intent_compare.csv")
@@ -83,7 +84,13 @@ async def one(text, model, thinking, v2_on=True):
     core.chat_completion = pinned
     t0 = time.time()
     try:
-        res = await steps.understand(ctx)
+        try:
+            res = await steps.understand(ctx)
+        except FlowSuspend as e:
+            # 挂起那一档是**抛异常**不是返回：不接住的话跑到 ask01 那种句子就整轮崩在这儿
+            state = getattr(e, "state", None) or {}
+            return ("挂起追问", core.rule_labels((state.get("draft") or {}).get("focus_events")),
+                    ctx.get("intent"), time.time() - t0)
     finally:
         core.chat_completion = real
     data = getattr(res, "data", None) or {}
@@ -139,8 +146,14 @@ async def run_dual(rows, model, think, delay):
     """
     out = []
     for r in rows:
-        a_code, a_labels, a_intent, _s = await one(r["text"], model, think, v2_on=False)
-        b_code, b_labels, b_intent, _s = await one(r["text"], model, think, v2_on=True)
+        try:
+            a_code, a_labels, a_intent, _s = await one(r["text"], model, think, v2_on=False)
+            b_code, b_labels, b_intent, _s = await one(r["text"], model, think, v2_on=True)
+        except Exception as exc:      # noqa: BLE001  一句崩不许带崩整轮（13 分钟的账不能丢）
+            print("  %-13s %s | 这遍没跑成：%s" % (r.get("id", ""), r["text"][:18], exc))
+            out.append({"row": r, "a": ("异常", []), "b": ("异常", []), "intent": {},
+                        "kind": "跑挂了"})
+            continue
         it = b_intent or {}
         if (a_code == "落草稿") == (b_code == "落草稿"):
             kind = "两态一致"
@@ -170,7 +183,11 @@ async def main():
     ap.add_argument("--delay", type=float, default=0.0, help="句间隔秒，给网关喘气")
     ap.add_argument("--dual", action="store_true",
                     help="S3 之后用：开关两态各跑一遍，报「切行为后这句变了什么」")
+    ap.add_argument("--out", default="", help="表写到别处（分片并行跑时各写一份，免得互相覆盖）")
     args = ap.parse_args()
+    global OUT
+    if args.out:
+        OUT = args.out if os.path.isabs(args.out) else os.path.join(ROOT, args.out)
     model = args.model or os.getenv("DASHSCOPE_MODEL", "").strip() or "qwen3.8-flash"
     if not os.getenv("DASHSCOPE_API_KEY"):
         print("[对拍] .env 里没有 DASHSCOPE_API_KEY，停。")

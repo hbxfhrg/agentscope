@@ -3802,10 +3802,23 @@ def merge_draft(draft: dict, ext: dict, text: str = "") -> dict:
     # 12-10 台上那句「时间按增加周末22点到24点」就是这样：钟点被闸门判非法 → ``wins`` 空 →
     # 合并走「这句没提时间」那一支 → 旧段照留，客户只看到「增加」没生效。
     # 整窗（``00:00~23:59``）不算丢：那是「没限定」的另一种写法（:func:`norm_window` 的口径）。
-    dropped = ["{}-{}".format(t.get("start"), t.get("end"))
-               for t in (ext.get("time_ranges") or [])
-               if isinstance(t, dict) and not norm_window(t)
-               and (str(t.get("start")), str(t.get("end"))) not in FULL_DAY_TRS]
+    def _said_window(t: dict) -> str:
+        """把这段说成人话。12-11 台上漏出过「这句里的 22:00-None」——只给起点时不能把
+        `None` 念给客户，那是程序里的形状。"""
+        st = str(t.get("start") or "").strip()
+        en = str(t.get("end") or "").strip()
+        if st and en:
+            return f"{st}到{en}"
+        if st:
+            return f"{st}以后"
+        if en:
+            return f"到{en}为止"
+        return ""
+
+    dropped = [x for x in (_said_window(t) for t in (ext.get("time_ranges") or [])
+                           if isinstance(t, dict) and not norm_window(t)
+                           and (str(t.get("start")), str(t.get("end"))) not in FULL_DAY_TRS)
+               if x]
     if dropped:
         draft["time_dropped"] = dropped
     # 「周五8到20点**也需监控**」这种跨句追加：这句给的那段是**加在后面的**，不是把上一句那段替掉。

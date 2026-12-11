@@ -85,6 +85,10 @@ async def polish(kind: str, facts: dict, fallback: str, lang: str = "cn",
     # base_lang 回的是 "zh"/"en"（不是 "cn"）：写错这一格的话，中文屏永远不参与、还看不出为什么
     if not example or core.base_lang(core.lang_of(lang)) != "zh" or not wanted(tenant_id):
         return fallback, None
+    # 这一屏没有"当前值"可念时不参与重写：12-11 台上实测，勿扰那一屏没有值，模型就自己
+    # 抓了事件名写「推荐按「仓库有烟」给您设上」——既不是要存的那条写法，也不是这一屏的事
+    if kind == "confirm_filled" and not str(facts.get("value") or "").strip():
+        return fallback, None
     from common import llm_client
     system = ("你在给一个中文告警设置界面重写提示语。只改说法，不改事实："
               "上面给的「这一屏」信息是唯一依据，没写在那里的东西一律不许提（不能凭空说"

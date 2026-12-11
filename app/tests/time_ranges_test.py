@@ -325,7 +325,7 @@ class AddWindowTest(unittest.TestCase):
                "time_ranges": [{"start": "9:5", "end": "25:00"}], "time_append": True}
         merged = core.merge_draft(dict(self._BASE), ext)
         self.assertEqual([{"start": "21:00", "end": "09:00"}], merged["time_ranges"])
-        self.assertEqual(["9:5-25:00"], merged.get("time_dropped"), merged)
+        self.assertEqual(["9:5到25:00"], merged.get("time_dropped"), merged)
 
     def test_a_full_day_is_not_reported_as_dropped(self) -> None:
         """整窗是「没限定」的另一种写法（norm_window 的口径），不是我方没听懂。"""

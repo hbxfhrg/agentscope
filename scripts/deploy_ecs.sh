@@ -17,6 +17,7 @@
 #   bash scripts/deploy_ecs.sh --dry-run    # 说清要做什么，不真做
 #   bash scripts/deploy_ecs.sh              # 快照 → 打包 → 覆盖 → 重启 → 逐样回读
 #   bash scripts/deploy_ecs.sh --keep 3     # 服务器上留几份回滚点
+  bash scripts/deploy_ecs.sh --no-smoke   # 跳过发布后那一句真请求（默认要打）
 #
 # 为什么不用 PowerShell 直接拼 ssh 命令：PowerShell 把带引号的字符串当参数交给
 # ssh.exe 时会吞掉内层双引号，远端 bash 就在 K=$(grep ...) 那种行上报
@@ -35,12 +36,13 @@ PARTS=("app" "scripts" "$H5_REL")
 # 远端 app/ 下这些是运行期数据，覆盖发布必须原地保回来
 KEEP=("uploads" "data" "blobs")
 
-MODE="deploy"; KEEP_N=2; ALLOW_DIRTY=0
+MODE="deploy"; KEEP_N=2; ALLOW_DIRTY=0; NO_SMOKE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --status) MODE="status" ;;
     --dry-run) MODE="dry" ;;
     --allow-dirty) ALLOW_DIRTY=1 ;;
+    --no-smoke) NO_SMOKE=1 ;;
     --keep) KEEP_N="${2:-2}"; shift ;;
     *) echo "未知参数：$1"; exit 2 ;;
   esac
@@ -171,19 +173,19 @@ esac
 
 TAG="$(date +%Y%m%d-%H%M%S)"
 echo
-echo "[deploy] 1/5 快照"
+echo "[deploy] 1/6 快照"
 "$SSH" -i "$KEY" -o BatchMode=yes "$HOST" \
   "tar -czf $REMOTE/rollback-$TAG.tgz -C $REMOTE app $H5_REL 2>/dev/null; du -h $REMOTE/rollback-$TAG.tgz | cut -f1" 2>&1 |
   sed "s|^|  rollback-$TAG.tgz |"
 
-echo "[deploy] 2/5 打包"
+echo "[deploy] 2/6 打包"
 [ -d logs ] || mkdir logs
 rm -f "$PKG"
 tar -czf "$PKG" --exclude=__pycache__ --exclude=.pytest_cache --exclude=uploads --exclude=data --exclude=blobs \
     --exclude=logs --exclude=tmp --exclude=workspaces --exclude=.env "${PARTS[@]}" || { echo "  打包失败"; exit 1; }
 printf '  %s 字节（%s）\n' "$(wc -c <"$PKG" | tr -d " ")" "${PARTS[*]}"
 
-echo "[deploy] 3/5 覆盖（保 uploads/data/blobs）"
+echo "[deploy] 3/6 覆盖（保 uploads/data/blobs）"
 { "scp" -q -i "$KEY" -o BatchMode=yes "$PKG" "$HOST:/tmp/ecs_release.tgz" || { echo "  scp 失败"; exit 1; }
   "$SSH" -i "$KEY" -o BatchMode=yes "$HOST" bash -s <<TPL
 set -e
@@ -202,14 +204,42 @@ TPL
 # 整段在管道里跑，子 shell 里的 exit 传不出来，所以这里按首段退出码判
 [ "${PIPESTATUS[0]}" = "0" ] || { echo "  覆盖这步失败，服务器还是旧版"; exit 1; }
 
-echo "[deploy] 4/5 重启"
+echo "[deploy] 4/6 重启"
 "$SSH" -i "$KEY" -o BatchMode=yes "$HOST" \
   "systemctl restart hongshiai && sleep 8 && systemctl is-active hongshiai" 2>&1 | sed 's/^/  服务 /'
 sleep 3
 
-echo "[deploy] 5/5 逐样回读"
+echo "[deploy] 5/6 逐样回读"
 R2="$(remote_run)"
 report "$R2"
+
+# 6/6 冒烟：机器上真打一句。三行指纹全对上、服务也 active，仍可能每一句都在失败 ——
+# 12-11 那次把 `core.CONFIRMED_KINDS` 这个拼错发上台就是这样：健康检查 200、指纹一致，
+# 配置链路 100% 失败（任务态 failed）。只有真打一句才拦得住。
+if [ "$MODE" = "deploy" ] && [ "$NO_SMOKE" != "1" ]; then
+  echo "[deploy] 6/6 冒烟：机器上真打一句"
+  "$SSH" -i "$KEY" -o BatchMode=yes "$HOST" 'sh -s' > /tmp/ecs_smoke.out 2>&1 <<'SMOKE'
+cd /opt/hongshiai || exit 1
+K=$(grep '^API_KEY' .env | cut -d= -f2- | tr -d "\"' ")
+curl -s -m 120 -X POST http://127.0.0.1:8000/api/ai/intent \
+  -H "Content-Type: application/json" -H "X-API-Key: $K" \
+  -d '{"message":"门口有人出现提醒我","wait_secs":90,"session_id":"deploy-smoke"}' \
+  | /opt/hongshiai/venv/bin/python -c 'import json,sys
+d=json.load(sys.stdin); x=d.get("data") or {}
+code, st = d.get("code"), x.get("status")
+print("code=%s status=%s focus=%s 用了%sms" % (code, st, (x.get("config") or {}).get("focus_events"), x.get("elapsed_ms")))
+sys.exit(0 if code == "SUCCESS" and st in ("clarify", "pending_confirm", "saved", "running") else 1)'
+SMOKE
+  SMOKE_RC=$?
+  sed 's/^/  /' /tmp/ecs_smoke.out
+  if [ "$SMOKE_RC" != "0" ]; then
+    echo "[deploy] 冒烟没过：台上服务活着，但这一句没答对 —— 别收工，回滚或修完再发"
+    rm -f "$PKG" /tmp/ecs_smoke.out
+    exit 1
+  fi
+  echo "  冒烟过"
+  rm -f /tmp/ecs_smoke.out
+fi
 
 "$SSH" -i "$KEY" -o BatchMode=yes "$HOST" \
   "ls -1t $REMOTE/rollback-*.tgz 2>/dev/null | tail -n +$((KEEP_N + 1)) | xargs -r rm -f; \

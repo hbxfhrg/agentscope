@@ -13,8 +13,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from talk_gap import extras, measure   # noqa: E402  话术量尺与这张表同一个出处
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(ROOT, "logs", "devcase_rerun_1211.csv")
-OUT = os.path.join(ROOT, "deliverables", "AI值守-DEV用例重跑-开新链路-1211.xlsx")
+# 12-12 那版（三刀之后重跑）是给人评的那份；1211 那份留着做前后对比，别覆盖
+SRC = os.environ.get("RERUN_SRC") or os.path.join(ROOT, "logs", "devcase_rerun_1212.csv")
+STAMP = os.environ.get("RERUN_STAMP", "（未传）")
+OUT = os.environ.get("RERUN_OUT") or os.path.join(ROOT, "deliverables", "AI值守-DEV用例重跑-开新链路-1212.xlsx")
 
 HEAD_FILL = PatternFill("solid", fgColor="1F3864")
 HEAD_FONT = Font(color="FFFFFF", bold=True, size=11)
@@ -70,14 +72,13 @@ def main():
     sm.column_dimensions["B"].width = 16
     sm.column_dimensions["C"].width = 60
     sm.append(["这一版是什么", "", ""])
-    sm.append(["代码口径", "7cc14f62b4ab → b25214252e8c", "那 121 行跑在前一枚（发布回读到，本机=磁盘=进程），"
-                "补跑的 103 行跑在后一枚（N-075 频次让路之后，本机现算 110 个文件）"])
+    sm.append(["代码口径", STAMP, "整表 224 行同一枚、一次跑批（不是两批拼的）；"
+                "含刀一（做不到那句改成两句半 + 去排期话）、刀二（降预期那句中性化）、N-075（隔周不再当星期几）"])
     sm.append(["开关", "ALARM_INTENT_V2=1", "方向判定走判点表（S3 那一刀）；话术层与逐格确认仍默认关"])
     sm.append(["跑的环境", "本机隔离实例 :8013 / :8016", "不打共享库：那边同一句会被另一台旧代码领走（12-11 实测）"])
     sm.append(["用例来源", "《AI值守-测试用例.xlsx · DEV测试记录》", "取「期望判定：能 / 不能 / 有条件能」那 224 行"])
-    sm.append(["两批读数的出处", "121 行修复前 + 103 行修复后", "「屏上文字只存了 note 一列」这个缺陷修好后，"
-                "只补跑了 note 空的那 103 句（这 103 句同时是 N-075 频次让路之后的读数）；其余 121 行"
-                "仍是修复前那批。**同一张表里两批读数，来源就写在这一行**，别当成一次跑的"])
+    sm.append(["这张表的来历", "取代 12-11 那版", "上一版（`...-1211.xlsx`）里 121 行是修复前的文字；"
+                "本版 224 行一次跑完、同一枚代码，可直接给人评"])
     sm.append([])
     sm.append(["结果", "句数", "说明"])
     sm.append(["合计", total, "并发 2、wait_secs=120，全部跑完，无「未跑完」"])
@@ -109,6 +110,16 @@ def main():
         hit = sum(1 for r in rows if r["期望判定"] == verd and r["是否一样"] == "一样")
         tot = sum(1 for r in rows if r["期望判定"] == verd)
         sm.append([verd, "%d / %d" % (hit, tot), why])
+    sm.append([])
+    sm.append(["前后对照（12-11 那版 → 本版）", "修复前 → 修复后", "同一把量尺 `devtools/talk_gap.py`，同一批 224 句"])
+    for k, val in (("话术 A 档（近似复现）", "62 → 83 句（27.7% → 37.1%）"),
+                   ("话术 C 档（差得远）", "21 → 8 句"),
+                   ("屏上出现「可以吗？」这类征询", "58 → 117 句（甲方 124 句都这么收口）"),
+                   ("把我们的排期端上屏（「得等我们加上判点」）", "14 → 0 句"),
+                   ("「按人的姿态看出来」挂到牛/狗/钱箱", "17 → 0 句"),
+                   ("整屏文字超 200 字", "4 → 21 句（**这是新冒出来的副作用**：两句半 + 族提醒叠在一起变长了，待办第一条）"),
+                   ("业务档位一致", "210 → 213 句")):
+        sm.append([k, val, ""])
     sm.append([])
     sm.append(["那 6 条的定性", "", "结论：没有一条是「装了方向相反的规则」，全是「该说破的没说破」或「把客户的话解释多了」"])
     for cid, verdict in (

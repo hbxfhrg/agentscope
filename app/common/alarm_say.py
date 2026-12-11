@@ -29,6 +29,7 @@ import json
 import os
 import re
 import time
+import zlib
 
 from common import alarm_core as core
 
@@ -78,7 +79,30 @@ _BASE_HINTS = {
     "无": ("偷懒", "可疑", "困人", "很热闹", "家里人"),
 }
 
-#: 越界就回退。两类：不许把「可能看不准」说成承诺；也不许说这一屏点完就生效/保存了 ——
+#: 起手角度轮换（12-11 实测照出来的）：每类给了三条不同句式的样例，模型仍**固定挑同一条**——
+#: 两屏（对象不同）都写成「画面里能认出来的叫法是「…」」开头。他这句：「我发现你现规则推荐
+#: 是不是走的代码，每次都是这么一句。」光靠"别抄句式"那句压不住，得把**起手角度**当场指定死。
+#: 按"这一屏要存的那条写法"取模轮换：同一个值反复问仍稳（不会每次换一种说法），
+#: 不同对象自动换起手 —— 客户连着设三条规则看见的是三种句子。
+_LEADS = {
+    "confirm_filled": (
+        "先说结论（这条按哪一句设上）",
+        "先说还能换成哪几条（可点的那几个摆在前面）",
+        "先问一句要不要换个说法（结论放在后半句）"),
+    "ask_time": (
+        "先问要不要限定钟点",
+        "先说这一格现在算全天",
+        "先给一个能照着说的样子（例：晚上10点到早上8点）"),
+    "final_edit_row": (
+        "先复述这条规则定成什么了",
+        "先说哪儿不对可以点哪一条",
+        "先给「保存设置」那颗按钮的动作"),
+}
+#: 越界回退：这类句子是**机器在解释自己**，不是界面在跟人说话（12-11 实测放行过一句
+#: 「是我方根据语境归纳的写法，并非直接引用你的原话。请确认是否按此含义记录？」）
+_BANNED_TONE = ("我方", "贵方", "并非直接引用", "请确认是否", "按此含义记录", "归纳的写法",
+                "根据您的输入", "可继续下一步", "系统提示")
+#: 越界就回退。两类：不许把「可能看不准」说成承诺；也不许说这一屏点完就生效或已保存 ——
 #: 保存是末屏那颗手工的（12-11 实测重写出来过「直接点「确定」即可生效」）
 _PROMISE_WORDS = ("保证", "一定能", "绝对不会", "准确识别", "不会有误", "百分百", "肯定",
                   "即可生效", "就生效", "已生效", "立即生效", "自动保存", "已保存", "自动启用")
@@ -125,7 +149,7 @@ def _allowed_names(facts: dict) -> set:
 def _ok(text: str, facts: dict) -> bool:
     if not text or len(text) > 160:
         return False
-    if any(w in text for w in _PROMISE_WORDS):
+    if any(w in text for w in _PROMISE_WORDS) or any(w in text for w in _BANNED_TONE):
         return False
     if not (facts.get("options") or []) and any(w in text for w in _POINT_WORDS):
         return False
@@ -136,6 +160,19 @@ def _ok(text: str, facts: dict) -> bool:
         if one not in allowed and len(one) >= 3 and not _TIMEISH.search(one):
             return False
     return True
+
+
+def _lead_for(kind: str, value: str) -> str:
+    """这一屏该从哪个角度开口。
+
+    按"要存的那条写法"取模，不按进程随机：同一个值反复问还是同一句（不能漂），
+    不同对象自动换开头。混子用 `crc32` 不用 `hash()`（后者每进程随机化，重启一次换一套说法），
+    也不用 `sum(ord)`（中文码位 mod 3 偏得厉害，实测 15 个写法里 9 个撞同一档）。
+    """
+    leads = _LEADS.get(kind) or ()
+    if not leads:
+        return ""
+    return leads[zlib.crc32(str(value or "").encode("utf-8")) % len(leads)]
 
 
 async def polish(kind: str, facts: dict, fallback: str, lang: str = "cn",
@@ -160,6 +197,8 @@ async def polish(kind: str, facts: dict, fallback: str, lang: str = "cn",
         "不许出现保证、一定、准确识别这类承诺；也不许说这一屏点完就生效或已保存——保存是最后一屏另一颗按钮。"
         "口吻照样例学，**别照抄样例的句式**，按这一屏的实际情形组织：可点项有几种就说几种，"
         "值是客户自己说的就照他的话说，是我方起的写法就说是画面里能认出来的那种叫法。"
+        "给客户看的那一句里不许出现「我方」「并非直接引用」「请确认是否」这类书面或内部说法"
+        "——那是我们在解释自己，不是界面在跟人说话。"
         "另外回答两件事：这一屏该挂哪几族风险提示（只能从给定族键里挑，没有就给空表）；"
         "以及列出的每条写法靠画面里哪个基础物体认出来。识别侧能认的就是甲方给的这八类："
         "人、车、宠、包裹、车牌、火焰、烟雾、无 —— "
@@ -171,8 +210,12 @@ async def polish(kind: str, facts: dict, fallback: str, lang: str = "cn",
     hints = "；".join("%s：%s" % (b, "、".join(w[:5])) for b, w in _BASE_HINTS.items())
     labels = "、".join([x for x in [str(facts.get("value") or "")] +
                        [str(o) for o in (facts.get("options") or [])] if x])
+    leads = _LEADS.get(kind) or ()
+    lead = _lead_for(kind, str(facts.get("value") or "")) if leads else ""
     user = ("这一类的要求与样例（句式各不相同，照风格自己组织，别抄句子）：\n" +
             "\n".join(samples) + "\n\n" + _facts_text(facts) +
+            ("\n这一句**必须**从这种角度开口（上一屏已经换过别的角度了，别再统一用"
+             "「画面里能认出来的叫法是…」那种起手）：%s" % lead if lead else "") +
             "\n\n可以挂的风险族键（只能从这些里挑）：%s" % keys +
             "\n可以填的物体类别（只能从这些里挑，「无」= 画面里没有对应物体）：%s" % bases +
             "\n各类常见的说法举例（只是帮你归类，不是判定表）：%s" % hints +

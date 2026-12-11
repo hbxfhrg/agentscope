@@ -145,6 +145,27 @@ class SayRiskAndWatchTest(_SayBase):
             self.assertEqual(("原句", None, None), self._run())
 
 
+    def test_internal_register_falls_back(self) -> None:
+        """12-11 台上实测放行过一句：「是我方根据语境归纳的写法，并非直接引用你的原话」——
+        那是机器在解释自己，不是界面在跟人说话。这类说法出现就回退底稿。"""
+        self._on()
+        with _chat({"say": "「打烊后有快递被拿走」是我方根据语境归纳的写法，并非直接引用你的原话"
+                           "，请确认是否按此含义记录。"}):
+            self.assertEqual("原句", self._run()[0])
+
+    def test_lead_angle_rotates_by_the_value_but_stays_for_one_value(self) -> None:
+        """起手角度轮换：同一个值反复问不能换说法（那是漂），不同对象要换开头（那是"每次都一句"）。
+
+        钉的是**这条性质**，不钉具体选了哪一条 —— 选哪条由取模决定，改了样例数就该跟着动。
+        """
+        self.assertEqual(say._lead_for("confirm_filled", "儿童在客厅"),
+                         say._lead_for("confirm_filled", "儿童在客厅"))
+        got = {say._lead_for("confirm_filled", v) for v in
+               ("儿童在客厅", "人员靠近收银台", "鱼缸水面漂浮物出现", "门口出现车辆", "陌生人出现在门口")}
+        self.assertGreaterEqual(len(got), 2, got)
+        self.assertEqual("", say._lead_for("no_such_kind", "x"))
+
+
 class SayTableTest(unittest.TestCase):
     def test_every_kind_has_three_samples(self) -> None:
         """每类至少三条（一条要求 + 两条以上不同句式）——只给一句，模型就照着仿。"""

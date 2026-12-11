@@ -1242,6 +1242,15 @@ UI_TEXTS = {
               "tap one to switch, or keep it as is.",
     },
     # 现值在画面里认不出来时的两句（**不靠重写**：识别性是第一位，回退句也得说清这件事）
+    # 方向不一致、只能给相邻需求时的那句（12-11 他这句：「不该拿一条方向相反的顶上」）
+    "change_adjacent": {
+        "zh": "「{word}」要看的是前后两帧的对比，这一帧判不出。画面里能判的是「{near}」——"
+              "它不是你要的那件事，只是同一处地方能盯的另一头；要真按丢件报警，"
+              "得等我们加上「这一格里该有的东西不见了」那个判点。",
+        "en": "{word} needs two frames, which one image can't show. What we can watch is "
+              "{near} - not the same thing, but the other side of it. A real missing-item "
+              "alert needs a new check we haven't built yet.",
+    },
     # 变化类降级那句（12-11 他这句：「不该是这样一下被拒了吧」）：
     # 先说这句要靠两帧，再说我们按哪条设、那一帧能看到什么
     "change_downgrade": {
@@ -6430,6 +6439,29 @@ def unreadable_head(text: str, lang: str = "", lead: str = "这句") -> str:
     en = base_lang(lang_of(lang)) == "en"
     tpl = UNREADABLE[kind]["en"] if en else UNREADABLE[kind]["zh"]
     return tpl.format(lead="" if en else lead, said=_quoted_said(text, en))
+
+
+#: 客户要的是"没了/少了"这一侧的说法（负向变化）：这类需求不能用"出现"顶替
+_NEGATIVE_Said = re.compile(r"(被拿走|拿走|不见|消失|丢失|缺失|被移动|移动了|被搬|搬走|少了|没有|丢了)")
+#: 写法落在"有这个东西"那一侧（正向）
+_POSITIVE_LABEL = re.compile(r"(出现|进入|到达|放下|停放|停着|进来)")
+
+
+def negative_change_said(text: str) -> bool:
+    """这句要的是"某物不见了/被拿走"这一侧吗（判据见 :func:`label_polarity_ok`）。"""
+    return bool(_NEGATIVE_Said.search(str(text or "")))
+
+
+def label_polarity_ok(text: str, label: str) -> bool:
+    """方向一致性校验：客户要"没了"，就不能拿"出现"那条顶替他。
+
+    12-11 他这两句定的：「这个包裹出现，为啥不是快递出现」与「客户想监控的是快递离开
+    指定区域吧，那你觉得包裹出现这个还合适吗？」—— 装上"包裹出现"的结果是**有人放快递时
+    报警、快递真被拿走时不响**，比不装更糟。
+    """
+    if not negative_change_said(text):
+        return True
+    return not bool(_POSITIVE_LABEL.search(str(label or "")))
 
 
 def change_unsupported(text: str, lang: str = "", ext: dict | None = None) -> tuple[str, dict]:

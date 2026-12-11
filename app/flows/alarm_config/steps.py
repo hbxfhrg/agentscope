@@ -374,6 +374,21 @@ async def understand(ctx: dict) -> StepResult:
         # 按 §5.4.4.5 归一类出去，宏视才分得清「这句需求不支持」和「这次调用挂了」。
         return StepResult.fail(ec.classify_exc(e).as_text(),
                                valuetype="json", data=billed(usage))
+    # 方向校验也管**模型直接给的写法**（上一轮只挡了降级候选那条路，12-11 实测被绕开）：
+    # 客户要的是"东西没了/被拿走"这一侧，模型给的却是「人员出现」「店内人员出现」——
+    # 那是同一处地方能盯的**另一头**，不是等价降级。装上它等于"有人经过就报警"，
+    # 比不装更误导（他这句：「你觉得包裹出现这个还合适吗？」）。
+    _given = core.rule_labels(ext.get("focus_events"))
+    if _given and core.negative_change_said(text) and all(
+            not core.label_polarity_ok(text, w) for w in _given):
+        _near = _given[0]
+        return StepResult.fail(
+            f"{ec.NOT_SUPPORTED}: " + core.ui_text("change_adjacent", lang,
+                                                  word=core.unreadable_change(text)[0] or "被拿走",
+                                                  near=_near),
+            valuetype="json",
+            data={**billed(usage),
+                  "alternatives": {"options": [], "note": "", "gap": _near}})
     # 可开合物件那一族（12-10 他这三句定的：「降级替写法，也说有精度识别说明」→
     # 「为啥不是门开着做推荐？」）。客户说的是「门被打开」——那是**要两帧才知道的变化**，
     # 这一帧能判的是状态「门开着」；DEV S-085/086/087 三行期望判定都是**能**，所以不拒。
@@ -586,7 +601,7 @@ async def understand(ctx: dict) -> StepResult:
             # 而"这要靠前后两帧"这件事由下面那句说破，不靠拒。
             keep = [w for w in (core.rule_labels(ext.get("focus_events"))
                                 + core.rule_labels(ext.get("mute_events")))
-                    if core.way_out_candidate(w)]
+                    if core.way_out_candidate(w) and core.label_polarity_ok(text, w)]
             if keep:
                 guided = core.guided_downgrade(dict(ext, nearest=keep, gap=""), draft,
                                                drop=core.suspicious_labels(draft), lang=lang)

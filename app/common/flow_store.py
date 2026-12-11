@@ -221,6 +221,22 @@ class DbStore:
         self._buf.setdefault(fid, {})[name] = val
         self._names.setdefault(fid, set()).add(name)
 
+    async def write_step(self, fid: str, name: str, val: Any) -> None:
+        """不带租约校验写一步：只给「已挂起任务」的记账用（见 :meth:`DbStore.write_step`）。"""
+        await self.put(fid, name, val)
+
+    async def write_step(self, fid: str, name: str, val: Any) -> None:
+        """写一步但**不校验租约**。
+
+        为什么需要：`confirm_slot` 这类"客户在挂起屏上点了一下"的记账，发生在
+        已经没有 worker 持有租约的时候（任务处于 awaiting）。走 ``put`` 会先
+        ``_touch_lease``，那条路只在跑动中成立。这里只写自己那一行，
+        不动主表、不碰别的步骤。
+        """
+        await self._write_step(fid, name, val)
+        self._buf.setdefault(fid, {})[name] = val
+        self._names.setdefault(fid, set()).add(name)
+
     async def mark_failed(self, fid: str, name: str, err: str) -> None:
         await self.put(fid, f"{name}{_ERROR_SUFFIX}", err)
 

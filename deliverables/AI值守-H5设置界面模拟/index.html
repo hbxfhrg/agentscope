@@ -561,7 +561,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-11 R125";
+const BUILD = "2026-12-11 R127";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -673,8 +673,11 @@ const AREA_UNBOUND_SUFFIX = "（这条规则按整张画面都算）";
    页面按它们判「这一问属于哪一格」，所以必须逐字相同 —— 后端改字面时这里要跟着，
    否则那一问会被当成"归不进去"而单独列出来，三格就又变成两屏事。 */
 /* 后端 `clarify.slot` 的五个取值 → 屏上那一格的标题（一屏一问时念进度用） */
-const SLOT_KEYS = {events: "重点关注事件", time: "监控时间", days: "生效日",
-                   area: "检测区域", mute: "勿扰事件"};
+/* 逐条确认四类（后端 `unconfirmed` 用的就是这四个名字）。
+   旧的 events/time/days 也留着：`slot_of_question` 那套按候选形状认格的判据还认它们。 */
+const SLOT_KEYS = {object: "重点关注事件", when: "什么时候算",
+                   area: "检测区域", mute: "不要提醒",
+                   events: "重点关注事件", time: "什么时候算", days: "生效日"};
 const TIME_ALL = "全天（每天24小时）";
 const NO_REGION = "不区分区域（整个画面都管）";
 const GO_DRAW = "我先在画面上圈一块";
@@ -2006,27 +2009,25 @@ function renderChat() {
         ? '<div class="cnote">第 ' + slotNo + " / " + (slotTotal || "?") + " 项 · "
             + esc(SLOT_KEYS[onlySlot]) + "</div>"
         : "";
-      /* 逐条确认按「还没跟客户确认过」渲染（12-11 他钉的口径）：
-         解析一次全填上也不算确认，四类每类都要客户点一下才收口。
-         每类一个组件，组内可以多组元素：对象含数量阈值、什么时候算含天数。 */
+      /* 一屏一组（12-11 他这两句定的：「每条组件单独确认，你老一样全出来干啥」
+         「不是禁用，就是不显示」）：只画 `unconfirmed` 里第一类那一组，
+         屏上只有一颗「就这个」；四类都确认过之后才出最终屏和「确认」。 */
       const uncf = Array.isArray(m.unconfirmed) ? m.unconfirmed : null;
-      const want = (k) => !uncf || uncf.indexOf(k) >= 0;
-      const objBlock = (evCands.length && want("object"))
-        ? slot1 + (cs ? slot("①b", "数量阈值（几个算命中）：", numRow, "count") : "")
+      const cur = uncf && uncf.length ? (m.slot || uncf[0]) : "";
+      const oneBlock = cur === "object"
+        ? (evCands.length ? slot1 : "") + (cs ? slot("①b", "数量阈值（几个算命中）：", numRow, "count") : "")
+        : cur === "when"
+          ? (slot("②", "监控时间：", timeRow, "time") + slot("③", "生效日：", dayRow, "days"))
+          : cur === "area" ? slot("④", "检测区域（可多选）：", areaRow, "area")
+          : cur === "mute" ? slot("⑤", "勿扰事件（可多选）：", muteRow, "mute")
+          : "";
+      const head2 = cur
+        ? '<div class="cnote">还没定：' + esc(SLOT_KEYS[cur] || cur) +
+          "（共 " + uncf.length + " 项）</div>"
         : "";
-      const whenBlock = want("when")
-        ? (slot("②", "监控时间：", timeRow, "time") + slot("③", "生效日：", dayRow, "days"))
-        : "";
-      const areaBlock = want("area") ? slot("④", "检测区域（可多选）：", areaRow, "area") : "";
-      const muteBlock = want("mute") ? slot("⑤", "勿扰事件（可多选）：", muteRow, "mute") : "";
-      /* 还差几类没点：四类都点过才让提交（没点过就是没确认，不能替他默认打勾） */
-      const need = uncf || ["object", "when", "area", "mute"];
-      const left = need.filter(k => !m.touched[k]).length;
-      const btnText = left ? ("还差 " + left + " 项") : "确认";
-      const twoBlocks = !showSlots ? "" : (head
-        + objBlock + whenBlock + areaBlock + muteBlock
+      const twoBlocks = !showSlots ? "" : (head2 + oneBlock
         + '<div class="optrow"><button class="btn sm" data-apply="' + i
-        + '">' + (onlySlot && !isLastSlot ? "下一项" : "确认") + "</button></div>");
+        + '">' + (uncf && uncf.length ? "就这个" : "确认") + "</button></div>");
       let html = '<div class="who">AI 值守' + (m.src ? " · " + esc(m.src) : "") + "</div><div class=\"bubble\">"
         + '<span class="st ' + esc(st) + '">' + esc(stName) + "</span>"
         /* 这一行只用接口那句（区域剥掉）：第二拍现在是**另一条消息**，那边按本地这份现算。
@@ -2269,6 +2270,17 @@ function renderChat() {
   wrap.querySelectorAll("[data-apply]").forEach(b => b.addEventListener("click", () => {
     const m = S.chat[+b.dataset.apply];
     if (!m || S.busy) return;
+    /* 还没定完：这一颗只确认**当前这一类**，后端记一笔再回下一类（一次一组）。
+       四类都点过：这一颗才是提交整单。没确认完的屏上没有提交按钮。 */
+    const uncfNow = Array.isArray(m.unconfirmed) ? m.unconfirmed : null;
+    if (uncfNow && uncfNow.length) {
+      const kindNow = m.slot || uncfNow[0];
+      const label = ({ object: "就这个对象", when: "就这个时间",
+                       area: "就这一块", mute: "就这些勿扰" })[kindNow] || "就这个";
+      pushMsg({ role: "me", text: label });
+      sendLive(label, null, "confirm_slot", false, kindNow);
+      return;
+    }
     /* 游标模式（回包带了 `slot`）且不是最后一格 → 这颗是「下一项」：
        把这一格里**选中的那条**当答案发回去，让后端接着问下一格。
        发 apply 会直接跳到确认屏，剩下几格永远问不到（12-11 浏览器真点照出来的这一处）。 */
@@ -2602,7 +2614,7 @@ function currentForTurn(onlyChosen) {
   if (S.imgSize && S.imgSize.length === 2) cur.image_size = S.imgSize.slice();
   return cur;
 }
-async function sendLive(text, cfgHint, action, onlyChosen) {
+async function sendLive(text, cfgHint, action, onlyChosen, slot) {
   const myGen = S.gen;
   S.busy = true; renderNlHint();
   // 把界面上当前这份配置一起带过去（含刚圈的几何区域）：以前只发一句话，接口那边
@@ -2616,6 +2628,7 @@ async function sendLive(text, cfgHint, action, onlyChosen) {
   const body = {message: text, wait_secs: 120, current: cur};   // 120 是接口上限（wait_secs le=120）
   if (S.session) body.session_id = S.session;
   if (action) body.action = action;
+  if (slot) body.slot = slot;
   if (S.lang) body.lang = S.lang;
   try {
     const res = await fetchJson("api/ai/intent", {method: "POST",

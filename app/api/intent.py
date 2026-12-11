@@ -814,6 +814,19 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         kind_now = (req.slot or "").strip()
         if kind_now in core.CONFIRM_KINDS:
             draft0 = core.mark_confirmed(draft0, kind_now)
+        # 置位结果必须落库，否则下一轮 `_pending_draft` 又读回旧草稿、
+        # 刚确认那一类会"复活"（12-11 端到端实测：确认 when 之后 object 又回到未确认里）。
+        # 这一步只写自己那一行，不动主表；任务此时是 awaiting，没有租约持有者，
+        # 所以走 write_step 而不是 put（判据见 flow_store.DbStore.write_step）。
+        if sess is not None and (req.slot or "").strip() in core.CONFIRM_KINDS:
+            try:
+                from common import flow_store
+                _st = flow_store.get_store()
+                await _st.write_step(sess.task_id, "clarify_time",
+                                     {"ok": True, "valuetype": "object",
+                                      "data": {"draft": draft0, "clarified": True}})
+            except Exception:  # noqa: BLE001  写不进去也不能把这一屏搞崩
+                pass
         left = core.unconfirmed_slots(draft0)
         if left:
             nxt = left[0]

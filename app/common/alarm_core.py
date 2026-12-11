@@ -1241,6 +1241,19 @@ UI_TEXTS = {
         "en": "I suggest setting this rule as {value}; a few closer wordings are listed below - "
               "tap one to switch, or keep it as is.",
     },
+    # 现值在画面里认不出来时的两句（**不靠重写**：识别性是第一位，回退句也得说清这件事）
+    "slot_unwatchable": {
+        "zh": "「{value}」这种说法，画面里认不出来；能认出来的是「{alt}」。"
+              "先按「{alt}」给您设上，要改说一句就行。",
+        "en": "{value} isn't something the camera can pick out; {alt} is. "
+              "I'll set it as {alt} unless you say otherwise.",
+    },
+    "slot_none_watchable": {
+        "zh": "这一条我们暂时说不出画面里能认出的对象。说一下要盯什么就行，"
+              "画面里认得出的对象都能设，点一个或说一句都可以。",
+        "en": "We can't yet name something the camera can pick out for this rule - "
+              "say what to watch, or pick one below.",
+    },
     # 这一格没有可换的说法时的那一版：不能写「下面还有几条」而下面什么都没有
     "slot_confirm_plain": {
         "zh": "这条规则我推荐按「{value}」给您设上。如果这就是您要的，直接点「确定」；"

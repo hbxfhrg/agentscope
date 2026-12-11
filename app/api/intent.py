@@ -39,17 +39,68 @@ from common import alarm_say
 from common import error_codes as ec
 
 
-async def _say(kind: str, facts: dict, text: str, lang: str, who) -> tuple[str, list | None]:
-    """按话术示例表重写这一屏那一句（开关关着 / 外语屏 / 越界 → 原句回来，族判不参与）。"""
+async def _say(kind: str, facts: dict, text: str, lang: str, who):
+    """按话术示例表重写这一屏那一句。
+
+    回 ``(那一句, 族键名单或 None, 写法→识别类别或 None)``；开关关着 / 外语屏 / 闸门不过时
+    原句回来、后两格是 None（判据见 common/alarm_say.py）。
+    """
     return await alarm_say.polish(kind, facts, text, lang, who)
 
 
 def _say_facts(draft: dict | None, said: str, opts: list, kind: str) -> dict:
-    return {"said": said,
-            "value": core.slot_value_text(draft or {}, kind, "cn")
-            if kind in core.CONFIRM_KINDS else "",
+    value = (core.slot_value_text(draft or {}, kind, "cn")
+             if kind in core.CONFIRM_KINDS else "")
+    approx = set(core.rule_labels((draft or {}).get("approximate") or []))
+    return {"said": said, "value": value,
+            # 「这个值是客户自己说的、还是我方起的写法」——模型据此决定怎么说这句话
+            "spoken": bool(value) and value not in approx,
             "options": [str(x) for x in (opts or [])][:6],
             "buttons": ["确定"]}
+
+
+def _watchable(watch: dict, label: str) -> bool:
+    """这条写法画面里认得出吗。
+
+    模型答「无」就是认不出 —— 那是 ``TARGET_BASE`` 里一个合法键，含义却是"没有对应物体"，
+    当成"认得出"等于把这条优先级最高的判据反着接（12-11 他这句：「图像大模型能识别是第一位」）。
+    """
+    base = str((watch or {}).get(label) or "")
+    return bool(base) and base != "无"
+
+
+#: 这些不是"事件写法"，不需要识别主体，别被摘掉
+_NOT_A_LABEL_OPTION = ("就这样", "无", "不区分区域（整个画面都管）", "我先在画面上圈一块",
+                       "全天（每天24小时）")
+
+
+def _apply_watch(question: str, opts: list, watch: dict | None, value: str,
+                 lang: str) -> tuple[str, list]:
+    """识别性优先：现值在画面里认不出时，推荐位让给第一条认得出的候选。
+
+    12-11 他这句定的次序：「他的优先是图像大模型能识别，其他的规则都得让路」。
+    所以这里不是把候选摘干净就完事，而是要改**推荐的那一条**并把它说破 ——
+    回退到现成那句也不行，那句同样得带这个保证。
+    """
+    if not watch:
+        return question, opts
+    if not value or _watchable(watch, value):
+        return question, opts          # 现值认得出，一切照旧
+    alt = next((str(o) for o in opts if _watchable(watch, str(o))), "")
+    if not alt:
+        return core.ui_text("slot_none_watchable", lang), []
+    return core.ui_text("slot_unwatchable", lang, value=value, alt=alt), opts
+
+
+def _drop_unwatchable(opts: list, watch: dict | None, value: str) -> list:
+    """识别侧认不出来的那条不摆给客户点（它答不出靠哪个基础物体认出来）。
+
+    只摘候选，不动已存的值：值那一格是这条规则现在长什么样，摘了等于替客户删规则。
+    """
+    if not watch:
+        return opts
+    return [o for o in opts if str(o) == value or _watchable(watch, str(o))
+            or str(o) in _NOT_A_LABEL_OPTION]
 
 # 配置形状的那一套校验只有接口二写过，这里直接借用：同一把尺子量两处，
 # 不出现「报警请求收得下、配置请求拒了」这种两边不一致的边界
@@ -190,9 +241,11 @@ async def _slot_next_screen(sid: str, draft: dict, lang: str, who, start: float,
     # 只重写**事件屏与时段屏**这两类（六句实测：区域屏、勿扰屏被套同一句示例后说成
     # 「推荐按「猫出现、狗出现」设上」—— 那一屏问的是不要提醒什么，不是选一条写法）
     if nxt in ("object", "when"):
-        question, judged = await _say(
-            "ask_time" if nxt == "when" else "confirm_filled",
-            _say_facts(draft, said, opts, nxt), question, lang, who)
+        _f = _say_facts(draft, said, opts, nxt)
+        question, judged, watch = await _say(
+            "ask_time" if nxt == "when" else "confirm_filled", _f, question, lang, who)
+        opts = _drop_unwatchable(opts, watch, _f["value"])
+        question, opts = _apply_watch(question, opts, watch, _f["value"], lang)
     if judged is not None:
         draft = dict(draft, misread_hits=judged)
     # 中间每一屏都带上「可能有误判」那一句（最后一屏只给结果）；判据从上一轮那几步读，不重算需求
@@ -816,7 +869,7 @@ async def _apply_screen(sid: str, cur: dict | None, text: str, start: float,
     if opts:
         head = _turn_question(draft, text, only_edits=core.slot_flow_on())
         # 末屏那句领起也走示例表重写（value 给空：这一屏的主语是「改哪儿」，不是某个值）
-        head, _ = await _say("final_edit_row",
+        head, _, _ = await _say("final_edit_row",
                              {"said": text, "value": "", "options": list(opts)[:6],
                               "buttons": ["保存设置"]}, head, lang, None)
         payload["clarify"] = {"question": head,
@@ -1239,9 +1292,11 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             # 只在这屏确实是四类之一时参与；三道闸不过就回原句（见 common/alarm_say.py）
             _cls = core.CLASS_OF_QUESTION.get(str(result.get("_suspend_asked") or ""), "")
             if _cls in ("object", "when"):
-                reason, judged = await _say(
-                    "ask_time" if _cls == "when" else "confirm_filled",
-                    _say_facts(draft, req.message, asked, _cls), reason, lang, who)
+                _f1 = _say_facts(draft, req.message, asked, _cls)
+                reason, judged, watch = await _say(
+                    "ask_time" if _cls == "when" else "confirm_filled", _f1, reason, lang, who)
+                asked = _drop_unwatchable(asked, watch, _f1["value"])
+                reason, asked = _apply_watch(reason, asked, watch, _f1["value"], lang)
                 if judged is not None:
                     draft = dict(draft, misread_hits=judged)
             payload = {

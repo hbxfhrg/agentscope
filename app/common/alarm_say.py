@@ -5,11 +5,21 @@
 抽取那一格的正文钉着基线号，改一个字就要重钉、要重跑漂移对比；而"这句话怎么说"是天天要调的。
 所以这里只放**示例**，一次独立的小模型调用拿它去重写屏上那一句 —— 抽取正文一字不动。
 
-三件事一次调用办完（返回 JSON）：
-1. ``say``：这一屏该说的那一句，学示例的口气，不搬示例的字；
-2. ``risk``：这一屏该挂哪几族风险话（值域 = ``MISREAD_WORDS`` 的键）—— 判语义交给模型，
-   表外的键一律丢掉，不让它自己编一族出来（12-11 他这句：「不是啥都硬套吧」）；
-3. 说完之后由代码校三道闸，任何一条不过就回退现成那句：**屏上永远有字，也不会比现在更差**。
+一次调用办三件事（返回 JSON）：
+1. ``say``：这一屏该说的那一句。**每类给两到三条句式不同的样例**，并写明别沿用样例的句式
+   （12-11 他这句：「现规则推荐是不是走的代码，每次都是这么一句」——实测确实是模型写的，
+   但三遍下来骨架一模一样，根因是我每类只给了一句整样例，它照着仿）；
+2. ``risk``：这一屏该挂哪几族风险话（值域 = ``MISREAD_WORDS`` 的键，表外的丢掉）；
+3. ``watch``：列出的每条写法**靠画面里哪个基础物体认出来**（值域 = ``TARGET_BASE`` 那八类）。
+   答不出类别的，说明这条在识别侧落不了地 —— 调用方据此把它从候选里摘掉，不摆给客户点
+   （12-11 他这句：「关键是你推荐的那个词，在识别的时候能否被识别到」）。
+
+闸门（任何一条不过就回退现成那句，屏上永远有字）：
+- 不许出现承诺词（保证 / 一定 / 准确识别…），也不许说这一屏点完就生效或已保存；
+- 这一屏没有可点候选时，不许写「下面几条」这类指空处；
+- 句子里用「」引起来的名字，必须是这一屏真有的（现值、候选、客户原话里的词、真有的按钮）
+  —— 防它自己编一条。
+  **原先那条"必须念到要存的写法"撤了**：那是我自加的，你没提过，而它正是把模型钉在样例句式上的原因。
 
 开关：``ALARM_SAY_LLM``（默认关）。关着时这一层完全不参与，回包形状与今天逐字节相同。
 """
@@ -17,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 
 from common import alarm_core as core
@@ -24,36 +35,50 @@ from common import alarm_core as core
 #: 这一层的等待上限（秒）：超了就回退现成那句 —— 改文案不值让客户多等
 SAY_TIMEOUT = 6
 
-#: 每类一句示例（我方写的口语，不是模板）。要改口气就改这里，不用碰抽取正文。
+#: 每类两到三条**句式不同**的样例：写的是"要说什么 + 可以怎么说"，不是模板
 EXAMPLES = {
-    "confirm_filled": (
-        "这一格里已经有要存的写法了，别再问「没听出您想盯什么」。要说的是：先说推荐按哪条设，"
-        "再交代下面还有更接近他那句话的说法可以点，最后一句告诉他不改就直接点、不用重说整句。"
-        "示例：这条规则我推荐按「儿童在书桌前」给您设上，下面还有几条更接近您那句话的说法，"
-        "点一条就换成那条；不改就点「确定」，不用重说整句。"),
-    "ask_time": (
-        "这一格里只有一个默认值（全天），要问的是时段。要说的是：这句要不要限定几点到几点，"
-        "给一个能照着说的样子，并告诉他不限定就全天。"
-        "示例：这条规则要限定在几点到几点吗？您说一下时间段就行，比如「晚上10点到早上8点」；"
-        "不想限定就说「全天」，那全天都算。"),
-    "final_edit_row": (
-        "这是最后那一屏，只复述结果 + 给「改哪儿」几条。领起那一句要说的是：哪儿不对可以直接点"
-        "下面这几条，或者说一句要改哪里。"
-        "示例：如果这不是您要的，点下面几条或直接说一句要改哪里；是要的，点「保存设置」就存上。"),
+    "confirm_filled": [
+        "这一格里已经有要存的写法了，别再问「没听出您想盯什么」。要说清三件事："
+        "推荐按哪条设、还能换成哪几条（有几种就说几种）、不改的话下一步做什么。",
+        "样例甲：这条我按「{value}」给您设上了，另一种叫法是「{alt}」，点一下就换过去；"
+        "照现在这样就直接点「确定」。",
+        "样例乙：您说的这个，画面里能认出来的是「{value}」——就按这条设。"
+        "想换个叫法旁边有，点一下就行，不用整句重说。",
+        "样例丙：按「{value}」设好了。这条还有更贴近您原话的叫法（比如「{alt}」），"
+        "要不要换？不换就点「确定」往下走。",
+    ],
+    "ask_time": [
+        "这一格里只有默认值（全天），要问的是时段。说清：要不要限定几点到几点、"
+        "给一个能照着说的样子、不限定就是全天。",
+        "样例甲：这条要不要只管某几个小时？比如「晚上10点到早上8点」这样说一句就行；"
+        "不管时段就按全天算。",
+        "样例乙：时间这一格现在是全天都算。要收窄的话说个起止钟点给我，比如「早上6点到9点」。",
+    ],
+    "final_edit_row": [
+        "这是最后一屏，只复述结果 + 给「改哪儿」几条。领起那句说的是：哪儿不对可以点下面"
+        "这几条，或者直接说一句要改哪里。",
+        "样例甲：以上就是这条规则。哪一处不对，点下面一条或直接说一句要改哪里；"
+        "没问题的话点「保存设置」就存上。",
+        "样例乙：都定好了。要再动哪儿，点下面那几条挑一处；不改就点「保存设置」，这条就生效了。",
+    ],
 }
 
-#: 越界就回退：风险话只能说「可能看不准」，不能变成承诺
 #: 越界就回退。两类：不许把「可能看不准」说成承诺；也不许说这一屏点完就生效/保存了 ——
 #: 保存是末屏那颗手工的（12-11 实测重写出来过「直接点「确定」即可生效」）
 _PROMISE_WORDS = ("保证", "一定能", "绝对不会", "准确识别", "不会有误", "百分百", "肯定",
                   "即可生效", "就生效", "已生效", "立即生效", "自动保存", "已保存", "自动启用")
 #: 没有可点候选时不许引用它们（写了「下面几条」而下面空着，客户要往下找一圈）
-_POINT_WORDS = ("下面", "点一条", "这几条", "旁边那条")
+_POINT_WORDS = ("下面", "点一条", "这几条", "旁边那条", "另一种叫法", "换个叫法")
+_QUOTED = re.compile(r"[「『]([^」』]{1,20})[」』]")
+#: 引号里像"一条写法名"的判据：不在这一屏的清单内、长度 ≥3、又不像钟点说法 —— 才算编造。
+#: 「明火」「早上」这类两字解释词、以及「晚上10点到早上8点」这种照着说的钟点，都放过；
+#: 不能为了句式干净把识别性说明一起回退掉（12-11 他这句：「图像大模型能识别是第一位，
+#: 其他的规则都得让路」）
+_TIMEISH = re.compile(r"[0-9０-９:：]|点|分|秒")
 
 
-#: 临时对照闸：`ALARM_SAY_LLM_OFF=1` 时这一层强制不参与，用来把"慢是不是这层加的"
-#: 一次问清楚（12-11 他这句：「前面不慢呀，后面就突然这样了」）。定完就删。
 def wanted(tenant_id: str | None = None) -> bool:
+    """这一家开没开话术重写（默认关；关着时一次调用都不打）。"""
     if os.environ.get("ALARM_SAY_LLM_OFF") == "1":
         return False
     try:
@@ -64,54 +89,74 @@ def wanted(tenant_id: str | None = None) -> bool:
 
 
 def _facts_text(facts: dict) -> str:
-    lines = [f"客户那句原话：{facts.get('said') or '（无）'}",
-             f"这一屏要存的值：{facts.get('value') or '（还没定）'}",
-             "这一屏下面真有的可点项：" + ("、".join(facts.get("options") or []) or "（没有）"),
-             "这一屏真有的按钮：" + ("、".join(facts.get("buttons") or []) or "（没有）")]
-    return "\n".join(lines)
+    opts = [str(x) for x in (facts.get("options") or []) if x]
+    return "\n".join([
+        "客户那句原话：%s" % (facts.get("said") or "（无）"),
+        "这一屏要存的值：%s" % (facts.get("value") or "（还没定）"),
+        "这个值是客户自己说的吗：%s" % ("是" if facts.get("spoken") else "不是，是我方起的写法"),
+        "这一屏下面真有的可点项：%s" % ("、".join(opts) if opts else "（没有）"),
+        "这一屏真有的按钮：%s" % ("、".join(facts.get("buttons") or []) or "（没有）"),
+    ])
+
+
+def _allowed_names(facts: dict) -> set:
+    """这一屏"真有的名字"：现值 + 候选 + 客户原话里出现过的词。"""
+    names = {str(facts.get("value") or "")}
+    names |= {str(x) for x in (facts.get("options") or [])}
+    names |= {w for w in re.split(r"[，,。;；、\s]+", str(facts.get("said") or "")) if len(w) >= 2}
+    return {n for n in names if n}
 
 
 def _ok(text: str, facts: dict) -> bool:
-    """三道闸（判据见模块开头第 3 条）。"""
     if not text or len(text) > 160:
         return False
     if any(w in text for w in _PROMISE_WORDS):
         return False
-    value = str(facts.get("value") or "")
-    if value and value not in text:
-        return False
     if not (facts.get("options") or []) and any(w in text for w in _POINT_WORDS):
         return False
+    allowed = _allowed_names(facts) | {str(b) for b in (facts.get("buttons") or [])}
+    for one in _QUOTED.findall(text):
+        # 只有"看起来像一条事件写法"的引号词才要求是这一屏真有的名字；
+        # 「明火」「早上」这类解释性用词放过 —— 它们不是一条可存的写法
+        if one not in allowed and len(one) >= 3 and not _TIMEISH.search(one):
+            return False
     return True
 
 
 async def polish(kind: str, facts: dict, fallback: str, lang: str = "cn",
-                 tenant_id: str | None = None) -> tuple[str, list | None]:
-    """按示例口气重写那一句，并让它判该挂哪几族风险话。
+                 tenant_id: str | None = None) -> tuple[str, list | None, dict | None]:
+    """按样例口气重写那一句，并让它判该挂哪几族风险话、每条写法靠什么认出来。
 
-    返回 ``(那一句, 族键名单或 None)``：``None`` = 这一层没参与（开关关着、外语屏、调用或
-    校验没过），调用方照自己的老判据走；给了名单就以它为准。
+    返回 ``(那一句, 族键名单或 None, 写法→类别 或 None)``：``None`` = 这一层没参与
+    （开关关着、外语屏、调用或闸门没过），调用方照自己的老判据走。
     """
-    example = EXAMPLES.get(kind)
+    samples = EXAMPLES.get(kind)
     # base_lang 回的是 "zh"/"en"（不是 "cn"）：写错这一格的话，中文屏永远不参与、还看不出为什么
-    if not example or core.base_lang(core.lang_of(lang)) != "zh" or not wanted(tenant_id):
-        return fallback, None
-    # 这一屏没有"当前值"可念时不参与重写：12-11 台上实测，勿扰那一屏没有值，模型就自己
-    # 抓了事件名写「推荐按「仓库有烟」给您设上」——既不是要存的那条写法，也不是这一屏的事
+    if not samples or core.base_lang(core.lang_of(lang)) != "zh" or not wanted(tenant_id):
+        return fallback, None, None
+    # 这一格没有值可念时不参与重写：12-11 台上实测，勿扰屏没值，模型就自己抓事件名写
+    # 「推荐按「猫出现、狗出现」给您设上」—— 既不是要存的那条写法，也不是这一屏的事
     if kind == "confirm_filled" and not str(facts.get("value") or "").strip():
-        return fallback, None
+        return fallback, None, None
     from common import llm_client
-    system = ("你在给一个中文告警设置界面重写提示语。只改说法，不改事实："
-              "上面给的「这一屏」信息是唯一依据，没写在那里的东西一律不许提（不能凭空说"
-              "「下面几条」如果下面没有）；不许出现保证、一定、准确识别这类承诺；"
-              "口吻照着示例学，别照抄示例的字。另外从给定的族键里挑出这一屏该挂的风险话，"
-              "没有就给空表。只回 JSON：{\"say\": \"…\", \"risk\": [\"…\"]}")
+    system = (
+        "你在给一个中文告警设置界面重写提示语。只改说法，不改事实："
+        "下面「这一屏」那几行是唯一依据，没写在那里的东西一律不许提（没有可点项就不许说「下面几条」）；"
+        "不许出现保证、一定、准确识别这类承诺；也不许说这一屏点完就生效或已保存——保存是最后一屏另一颗按钮。"
+        "口吻照样例学，**别照抄样例的句式**，按这一屏的实际情形组织：可点项有几种就说几种，"
+        "值是客户自己说的就照他的话说，是我方起的写法就说是画面里能认出来的那种叫法。"
+        "另外回答两件事：这一屏该挂哪几族风险提示（只能从给定族键里挑，没有就给空表）；"
+        "以及列出的每条写法靠画面里哪个基础物体认出来（只能从给定类别里挑，挑不出填「无」）。"
+        '只回 JSON：{"say": "…", "risk": ["…"], "watch": [{"label": "…", "base": "…"}]}')
     keys = "、".join(sorted(core.MISREAD_WORDS.keys()))
-    user = (f"这一类要说的话的示例与要求：\n{example}\n\n{_facts_text(facts)}\n\n"
-            f"可以挂的风险族键（只能从这些里挑）：{keys}")
-    # 档位必须跟配置链路那一格**同一份**：不传 model 就掉到 `default_model()`，
-    # 那是给人当兜底的大模型，一句话多花 20-30 秒（12-11 他这句：「前面不慢呀，
-    # 后面就突然这样了」——量出来关掉这层 6.9 秒、开着 36 秒）
+    bases = "、".join(core.TARGET_BASE.keys())
+    labels = "、".join([x for x in [str(facts.get("value") or "")] +
+                       [str(o) for o in (facts.get("options") or [])] if x])
+    user = ("这一类的要求与样例（句式各不相同，照风格自己组织，别抄句子）：\n" +
+            "\n".join(samples) + "\n\n" + _facts_text(facts) +
+            "\n\n可以挂的风险族键（只能从这些里挑）：%s" % keys +
+            "\n可以填的物体类别（只能从这些里挑）：%s" % bases +
+            "\n要判主体的写法：%s" % (labels or "（无）"))
     try:
         from flows.alarm_config import prompt_parts as pp
         args = pp.llm_args("understand")
@@ -120,18 +165,15 @@ async def polish(kind: str, facts: dict, fallback: str, lang: str = "cn",
     t0 = time.time()
     try:
         raw = await llm_client.chat_completion(
-            system, user, temperature=0.4,
+            system, user, temperature=0.7,
             model=args.get("model") or None,
-            # **恒关思考**：这一层只是把句子说顺，不需要推理，也不跟着 `ALARM_LLM_THINKING`
-            # 走 —— 那一格是给抽取那一步开的，跟着走等于把文案的延迟绑到最贵的那一档
+            # **恒关思考**：这一层只是把句子说顺，不跟 ALARM_LLM_THINKING 走
             enable_thinking=False,
-            # 硬超时：这一层只是把句子说顺，慢就回退现成那句。12-11 实测它掉到 30 秒以上，
-            # 客户看到的是"发一句等半分钟" —— 文案不值这个等待
             timeout=SAY_TIMEOUT)
     except Exception:      # noqa: BLE001  网关不通或超时都用现成那句，不许把这一屏拖坏
         print("[话术] 重写未完成（%.1fs，上限 %ds）→ 用现成那句" % (
             time.time() - t0, SAY_TIMEOUT))
-        return fallback, None
+        return fallback, None, None
     print("[话术] 重写 %.1fs 模型=%s" % (time.time() - t0, args.get("model") or "默认"))
     body = str(raw or "").strip()
     if body.startswith("```"):
@@ -139,8 +181,17 @@ async def polish(kind: str, facts: dict, fallback: str, lang: str = "cn",
     try:
         data = json.loads(body)
     except Exception:      # noqa: BLE001
-        return fallback, None
+        return fallback, None, None
     say = str((data or {}).get("say") or "").strip()
     risk = [str(x or "").strip() for x in ((data or {}).get("risk") or [])
             if str(x or "").strip() in core.MISREAD_WORDS]
-    return (say if _ok(say, facts) else fallback), risk
+    allowed_base = set(core.TARGET_BASE.keys())
+    watch = {}
+    for one in ((data or {}).get("watch") or []):
+        if not isinstance(one, dict):
+            continue
+        lab = str(one.get("label") or "").strip()
+        base = str(one.get("base") or "").strip()
+        if lab and base in allowed_base:
+            watch[lab] = base
+    return (say if _ok(say, facts) else fallback), risk, (watch or None)

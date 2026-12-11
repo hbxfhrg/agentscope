@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""话术示例表那一层：开关、三道闸、族键值域。
+"""话术示例表那一层：开关、三道闸、族键与识别类别的值域。
 
 不打真模型：`chat_completion` 换成替身，测的是**闸**，不是模型写得好不好
 （好不好靠台上那几句真话调，判据见模块 docstring）。
@@ -18,16 +18,16 @@ if _APP_ROOT not in sys.path:
 from common import alarm_core as core  # noqa: E402
 from common import alarm_say as say  # noqa: E402
 
-_FACTS = {"said": "孩子在书桌前学习提醒我", "value": "儿童在书桌前",
+_FACTS = {"said": "孩子在书桌前学习提醒我", "value": "儿童在书桌前", "spoken": False,
           "options": ["儿童看书", "儿童玩手机"], "buttons": ["确定"]}
+_GOOD = "这条我按「儿童在书桌前」给您设上了，另一种叫法是「儿童看书」，点一下就换过去。"
 
 
 @contextlib.contextmanager
 def _chat(payload):
     """把这一次调用的返回钉成给定内容（dict 就序列化，字符串原样回）。
 
-    必须是上下文管理器：`enter_context` 而不退出，替身会留在模块上，后面几条测线
-    读到的还是上一跑那个假回答。
+    必须是上下文管理器：不退出替身会留在模块上，后面几条测线读到的还是上一跑的假回答。
     """
     import unittest.mock as mock
 
@@ -47,69 +47,92 @@ class _SayBase(unittest.TestCase):
         say.wanted = lambda tenant_id=None: True
 
     def _run(self, kind="confirm_filled", facts=None, fallback="原句", lang="cn"):
-        return asyncio.run(say.polish(kind, facts or _FACTS, fallback, lang, None))
+        return asyncio.run(say.polish(kind, facts or dict(_FACTS), fallback, lang, None))
 
 
 class SayGateTest(_SayBase):
     def test_switch_off_returns_the_old_line(self) -> None:
         self.addCleanup(setattr, say, "wanted", say.wanted)
         say.wanted = lambda tenant_id=None: False
-        self.assertEqual(("原句", None), self._run())
+        self.assertEqual(("原句", None, None), self._run())
 
     def test_foreign_screen_is_left_alone(self) -> None:
         self._on()
-        self.assertEqual(("原句", None), self._run(lang="en"))
+        self.assertEqual(("原句", None, None), self._run(lang="en"))
+
+    def test_no_value_no_rewrite(self) -> None:
+        """这一屏没有值可念（勿扰格空着）时不参与：以前它会抓事件名写「推荐按「猫出现」设上」。"""
+        self._on()
+        with _chat({"say": _GOOD, "risk": [], "watch": []}):
+            self.assertEqual("原句", self._run(facts=dict(_FACTS, value=""))[0])
 
     def test_promise_word_falls_back(self) -> None:
-        """风险话只能说「可能看不准」，模型写成承诺就回退。"""
         self._on()
-        with _chat({"say": "保证能准确识别儿童在书桌前，下面几条也可以点。", "risk": []}):
+        with _chat({"say": "保证能准确识别「儿童在书桌前」，「儿童看书」也可以点。", "risk": []}):
             self.assertEqual("原句", self._run()[0])
 
     def test_claiming_the_screen_saves_falls_back(self) -> None:
         """逐格那一屏点完只是确认这一类，不能说「即可生效」——保存是末屏那颗手工的。"""
         self._on()
-        with _chat({"say": "这条我推荐按「儿童在书桌前」给您设上，直接点「确定」即可生效。",
-                    "risk": []}):
+        with _chat({"say": "这条我按「儿童在书桌前」给您设上了，直接点「确定」即可生效。"}):
             self.assertEqual("原句", self._run()[0])
 
-    def test_missing_value_falls_back(self) -> None:
+    def test_invented_wording_falls_back(self) -> None:
+        """引号里出现这一屏没有的名字 = 它编的 → 回退。
+
+        这条替掉了原先"必须念到要存的写法"那道闸 —— 那道是我自加的，他没过；
+        它反而把模型钉在样例句式上。
+        """
         self._on()
-        with _chat({"say": "这条我推荐按第一条设，下面还有几条可以点。", "risk": []}):
+        with _chat({"say": "这条我按「小孩写作业」给您设上了，另一种叫法是「儿童看书」。"}):
             self.assertEqual("原句", self._run()[0])
 
     def test_points_at_an_empty_row_falls_back(self) -> None:
-        """下面什么都没有，就不许写「下面几条」。"""
         self._on()
-        facts = dict(_FACTS, options=[])
-        with _chat({"say": "这条我推荐按「儿童在书桌前」设，下面几条可以点。", "risk": []}):
-            self.assertEqual("原句", self._run(facts=facts)[0])
+        with _chat({"say": "这条我按「儿童在书桌前」给您设上了，下面几条可以点。"}):
+            self.assertEqual("原句", self._run(facts=dict(_FACTS, options=[]))[0])
 
     def test_clean_rewrite_passes(self) -> None:
         self._on()
-        line = "这条我推荐按「儿童在书桌前」给您设上，下面还有更接近的说法可以点一条。"
-        with _chat({"say": line, "risk": ["misread_study"]}):
-            got, risk = self._run()
-        self.assertEqual(line, got)
+        with _chat({"say": _GOOD, "risk": ["misread_study"]}):
+            got, risk, _watch = self._run()
+        self.assertEqual(_GOOD, got)
         self.assertEqual(["misread_study"], risk)
 
 
-class SayRiskKeysTest(_SayBase):
-    def test_keys_outside_the_table_are_dropped(self) -> None:
-        """值域 = 现成那 13 族。表外的键（模型自己编的）一律丢掉，不拿它去挂话。"""
+class SayRiskAndWatchTest(_SayBase):
+    def test_risk_keys_outside_the_table_are_dropped(self) -> None:
         self._on()
-        line = "这条我推荐按「儿童在书桌前」给您设上，下面还有更接近的说法可以点一条。"
-        with _chat({"say": line, "risk": ["misread_study", "看错人", "misread_fire_smoke"]}):
-            _, risk = self._run()
+        with _chat({"say": _GOOD, "risk": ["misread_study", "看错人", "misread_fire_smoke"]}):
+            _, risk, _ = self._run()
         self.assertEqual(sorted(["misread_study", "misread_fire_smoke"]), sorted(risk))
+
+    def test_watch_keeps_only_known_categories(self) -> None:
+        """识别类别的值域 = TARGET_BASE 那八类；答不上或瞎填的那条不算"认得出"。"""
+        self._on()
+        with _chat({"say": _GOOD, "risk": [],
+                    "watch": [{"label": "儿童在书桌前", "base": "人"},
+                              {"label": "儿童看书", "base": "书本"},
+                              {"label": "儿童玩手机", "base": "人"}]}):
+            _, _, watch = self._run()
+        self.assertEqual({"儿童在书桌前": "人", "儿童玩手机": "人"}, watch)
+
+    def test_unwatchable_option_is_dropped_from_the_row(self) -> None:
+        from api import intent as I
+        opts = ["儿童看书", "儿童玩手机", "无"]
+        watch = {"儿童看书": "人"}          # 玩手机那条它答不出类别
+        self.assertEqual(["儿童看书", "无"], I._drop_unwatchable(opts, watch, "儿童在书桌前"))
+
+    def test_no_watch_keeps_the_row_as_is(self) -> None:
+        from api import intent as I
+        self.assertEqual(["a", "b"], I._drop_unwatchable(["a", "b"], None, "a"))
 
     def test_broken_json_falls_back(self) -> None:
         self._on()
         with _chat("我觉得应该这样写：这条按「儿童在书桌前」设。"):
-            self.assertEqual(("原句", None), self._run())
+            self.assertEqual(("原句", None, None), self._run())
 
     def test_call_failure_falls_back(self) -> None:
-        import contextlib
         import unittest.mock as mock
 
         from common import llm_client
@@ -118,17 +141,21 @@ class SayRiskKeysTest(_SayBase):
         async def boom(system, user, **kw):
             raise RuntimeError("网关不通")
 
-        with contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.object(llm_client, "chat_completion", boom))
-            self.assertEqual(("原句", None), self._run())
+        with mock.patch.object(llm_client, "chat_completion", boom):
+            self.assertEqual(("原句", None, None), self._run())
 
 
 class SayTableTest(unittest.TestCase):
-    def test_every_example_names_a_real_screen(self) -> None:
-        """表里每一类都得有人用（没人用的示例迟早和屏上漂）。"""
-        self.assertTrue(set(say.EXAMPLES) <= {"confirm_filled", "ask_time", "final_edit_row"})
-        for one in say.EXAMPLES.values():
-            self.assertIn("示例：", one, one[:40])
+    def test_every_kind_has_three_samples(self) -> None:
+        """每类至少三条（一条要求 + 两条以上不同句式）——只给一句，模型就照着仿。"""
+        for kind, samples in say.EXAMPLES.items():
+            self.assertGreaterEqual(len(samples), 3, kind)
+
+    def test_samples_are_distinct(self) -> None:
+        for samples in say.EXAMPLES.values():
+            bodies = [x for x in samples if x.startswith("样例")]
+            self.assertGreaterEqual(len(bodies), 2, samples)
+            self.assertEqual(len(set(bodies)), len(bodies), "样例之间有重复")
 
     def test_misread_table_keys_match_core(self) -> None:
         self.assertTrue(len(core.MISREAD_WORDS) >= 10, len(core.MISREAD_WORDS))

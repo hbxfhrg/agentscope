@@ -78,6 +78,53 @@ def action_of(row):
     return m.group(1).strip() if m else ""
 
 
+#: 算"具体"时不算数的通用尾与客套话（这些字出现在几乎每条写法/原话里，匹配上不代表贴原话）
+STOP_BIGRAMS = ("提醒", "醒我", "告诉", "诉我", "设置", "就提", "知我", "不要", "不用", "麻烦",
+                "帮我", "一个", "这次", "如果", "可以", "我们", "这边")
+#: 写法里的这些尾巴剥掉再看对象词（「牛倒地」看「牛倒」，「门口出现人员」看「门口人员」）
+TAIL_WORDS = ("出现", "进入", "离开", "活动", "靠近", "停下", "通知", "报警")
+
+
+def bigrams(text):
+    body = re.sub(r"\s+", "", str(text or ""))
+    return {body[i:i + 2] for i in range(len(body) - 1)}
+
+
+#: 这些是"改哪儿"那一排的动作按钮与时间候选，**不是事件写法** —— 拿它们比"具体不具体"是量错东西
+#: （12-12 眼看在照出来的：A-017/A-019/S-010/S-031 这几行就是被它们污染成"缺 B"的）
+NOT_A_LABEL = ("换个时间段", "改检测区域", "换个事件说法", "先不设，我就问问", "全天",
+               "不区分区域（整个画面都管）", "我先在画面上圈一块", "每天24小时")
+#: 单字对象词：「羊出现」保住的是客户说的「羊」，一个字的对象也算贴原话
+ONE_CHAR_OBJECTS = ("羊", "牛", "狗", "猫", "猪", "马", "鸡", "鸭", "人", "车", "鱼", "门", "窗",
+                    "货", "件", "梯", "池", "塘", "箱")
+
+
+def is_specific(label, said):
+    """这条写法是不是**贴着客户原话**：与原话有共同双字片段（客套话除外），
+    或带了客户说过的地点/单字对象。
+
+    别用 `[一-龥]{2,4}` 切片去比 —— 非重叠切片会把「牛倒在地里」切成「牛倒在」「地里」，
+    于是「牛倒地」永远匹配不上，一整批句子被误判成"写法不具体"（12-12 第一版就栽在这，
+    缺 B 一度报成 108 句，修完尺子是 82）。
+    """
+    text = str(label or "")
+    body = str(said or "")
+    if any(p in text for p in PLACE_WORDS if p in body):
+        return True
+    stem = text
+    for tail in TAIL_WORDS:
+        stem = stem.replace(tail, "")
+    if any(w in stem for w in ONE_CHAR_OBJECTS if w in body):
+        return True
+    shared = bigrams(stem) & (bigrams(body) - set(STOP_BIGRAMS))
+    return bool(shared)
+
+
+def labels_only(row):
+    """池子里只留**事件写法**：动作按钮与时间候选不参与 B 的判定。"""
+    return [p for p in pool(row) if not any(n in p for n in NOT_A_LABEL)]
+
+
 def grade_row(row):
     said = str(row.get("输入文本") or "")
     text = screen(row)
@@ -85,11 +132,13 @@ def grade_row(row):
     st = str(row.get("业务状态") or "")
     act = action_of(row)
     a = bool(any(w in text for w in REASON_WORDS)) and not any(w in text for w in BAD_WORDS)
-    obj_words = [w for w in re.findall(r"[一-龥]{2,4}", said)
-                 if w not in ("提醒我", "告诉我", "设置", "就提醒", "通知我", "帮我")]
-    specific = [o for o in opts if o not in GENERIC
-                and (any(p in o for p in PLACE_WORDS) or any(w in o for w in obj_words))]
+    specific = [o for o in labels_only(row) if o not in GENERIC and is_specific(o, said)]
     b = bool(specific)
+    # 单独一问：**默认落进草稿/排在最前**的那条，是不是贴原话的那条。
+    # B 只回答"池子里有没有更贴的"，回答不了"选没选它"—— 12-12 就是靠这一列才发现两回事的
+    lab = labels_only(row)
+    first = (re.split("、", str(row.get("输出标签") or ""))[0].strip() or (lab[0] if lab else ""))
+    default_ok = "是" if (first and is_specific(first, said)) else ("否" if first else "（没给写法）")
     c_hits = [name for name, roots in GUIDE_ACTIONS if any(r in text for r in roots)]
     c = bool(c_hits)
     d = bool(opts) or st in ("pending_confirm", "saved")
@@ -102,20 +151,23 @@ def grade_row(row):
             "要素达成": "+".join(hit) or "无",
             "缺": "+".join(miss) or "—",
             "引导达成": "齐" if not miss else ("缺 %d 条" % len(miss)),
+            "默认那条贴原话": default_ok,
             "教的哪几类": "、".join(c_hits),
             "具体写法": "、".join(specific[:3])}
 
 
 def measure(rows):
-    out, dist, miss = [], collections.Counter(), collections.Counter()
+    out, dist, miss, defok = [], collections.Counter(), collections.Counter(), collections.Counter()
     for r in rows:
         g = grade_row(r)
         out.append({**r, **g})
         dist[g["引导达成"]] += 1
+        defok[g["默认那条贴原话"]] += 1
         if g["缺"] != "—":
             for k in g["缺"].split("+"):
                 miss[k] += 1
-    return out, {"达成": dict(dist), "最常缺": dict(miss.most_common()), "句数": len(rows)}
+    return out, {"达成": dict(dist), "最常缺": dict(miss.most_common()),
+                 "默认写法": dict(defok), "句数": len(rows)}
 
 
 def main(argv):

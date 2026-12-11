@@ -196,7 +196,14 @@ class PromptBaselineTest(_Clean):
         # 12-11 S1：正文加第 10 条 `intent`（主体/方向/位置/出处）与 schema 那一格
         # → 10307 字变 11873 字。这一格 S1 阶段**只算不用**（判据见 core.CAPABILITY 与
         # intent_v2_test），切行为在 S3；正文变长只影响配置链路每人每天那几屏。
-        "intent.system": ("e368f3a5a337", 11873),
+        # 12-11 深夜 S3b：三处一起动 → 11873 字变 12076 字（+203）。
+        #   ① direction 补一句「持续待着/来回走（徘徊、逗留、转悠）就是 present，unknown 只留给
+        #      根本没说要盯什么」—— 对拍实测「深夜有人在门外徘徊」答 unknown，切完会变多问一句真误拒；
+        #   ② intent 多一格 `subject_scope`（single|all，由模型答）—— 实测「白天所有事件都报」
+        #      答 present/可用=True，照表查会把"所有事件"当一条写法存进 focus_events；
+        #   ③ schema 块里 `time_alias / days / inferred_events / frame_said` 那四个键 S1 抄重了
+        #      一遍（连着两行同样四个键），删掉重复那份。
+        "intent.system": ("2b1b0ee324fa", 12076),
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),
         "time.system": ("20ce388b723b", 205),

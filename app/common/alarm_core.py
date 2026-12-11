@@ -6490,6 +6490,35 @@ CAPABILITY = {
 }
 
 
+def intent_decision(intent: dict | None, labels, text: str = "") -> str:
+    """开关开着时这一句该走哪条出口 —— 只看模型答的那格，不查任何中文词表。
+
+    四个出口：
+
+    - ``as_is``：方向是我们有判点的（present / count）→ 照今天落，**写法用模型给的那条**。
+      这里刻意不做"方向与原话矛不矛盾"的反查：那是 `absent`/`changed` 分支自己管的事，
+      present 再拿词表去否模型的写法，就是把他否掉的那条路（"你咋还拿正则来拦"）换个地方重走一遍。
+    - ``adjacent``：方向是 `absent` / `changed`（判点还没做）→ 不装这条规则，
+      走 :data:`CAPABILITY` 里 `adjacent` 那条出路，并且必须说破「这不是同一件事」。
+    - ``fanout``：`subject_scope=all`（「白天所有事件都报」那类）→ 走今天的扇出展开。
+      这一格不看方向：把"所有事件"当成一条写法存进 `focus_events` 是错的（S2 实测模型答
+      present/可用=True，照表查就直接落，那一条规则根本不是客户要的东西）。
+    - ``ask``：方向 `unknown` 或压根没主体 → 追问那一问（带候选），不是一个失败出口。
+
+    判 `ask` 而不是 `as_is` 的前提是这句真没说清盯什么 —— 「门外徘徊」现在答 unknown 属于模型
+    那一格还没教会（S3b 在提示词里补），不是这里判错。
+    """
+    it = intent or {}
+    if str(it.get("subject_scope") or "") == "all":
+        return "fanout"
+    direction = str(it.get("direction") or "")
+    if direction in ("absent", "changed"):
+        return "adjacent"
+    if direction in ("present", "count") and str(it.get("subject") or "").strip():
+        return "as_is"
+    return "ask"
+
+
 def sanitize_intent(ext: dict | None) -> dict:
     """把模型答的 ``intent`` 洗成程序用的那份（值域、出处、形状三道校验）。
 
@@ -6502,12 +6531,15 @@ def sanitize_intent(ext: dict | None) -> dict:
     """
     raw = (ext or {}).get("intent")
     out = {"subject": "", "subject_base": "", "direction": "unknown", "place": "",
-           "place_regions": [], "evidence": {}, "usable": False}
+           "place_regions": [], "subject_scope": "single", "evidence": {}, "usable": False}
     if not isinstance(raw, dict):
         return out
     direction = str(raw.get("direction") or "").strip().lower()
     if direction not in INTENT_DIRECTIONS:
         direction = "unknown"
+    # 「所有事件都报」那一族：一句里要盯的不是一类东西而是全部，落库走扇出、不落一条写法。
+    # 这一格由模型答（是语义），代码只认这两个值，答别的按"盯一类"走。
+    scope = str(raw.get("subject_scope") or "").strip().lower()
     subject = re.sub(r"\s+", "", str(raw.get("subject") or ""))[:EVENT_LABEL_MAX_CHARS]
     base = str(raw.get("subject_base") or "").strip()
     place = re.sub(r"\s+", "", str(raw.get("place") or ""))[:24]
@@ -6520,6 +6552,7 @@ def sanitize_intent(ext: dict | None) -> dict:
     ev = raw.get("evidence") if isinstance(raw.get("evidence"), dict) else {}
     out.update({"subject": subject, "subject_base": base, "direction": direction,
                 "place": place, "place_regions": regions[:4],
+                "subject_scope": scope if scope in ("single", "all") else "single",
                 "evidence": {k: str(v or "") for k, v in ev.items()},
                 "usable": bool(subject) and direction != "unknown"})
     return out

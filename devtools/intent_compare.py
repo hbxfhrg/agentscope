@@ -131,6 +131,36 @@ async def run_drift(rows, model, think, repeat, delay):
     return table
 
 
+async def run_dual(rows, model, think, delay):
+    """S3 之后的双跑：这时开关**真会影响落库**，所以两态各跑一遍才有意义。
+
+    分四类报：两态一致 / 切后不再装这条（旧链装了方向相反的规则）/ 切后放开（旧链当场拒）/
+    切后改成追问。误拒率 = 后两类里"旧链本来能落、新链路变成拒或问"的那部分。
+    """
+    out = []
+    for r in rows:
+        a_code, a_labels, a_intent, _s = await one(r["text"], model, think, v2_on=False)
+        b_code, b_labels, b_intent, _s = await one(r["text"], model, think, v2_on=True)
+        it = b_intent or {}
+        if (a_code == "落草稿") == (b_code == "落草稿"):
+            kind = "两态一致"
+        elif a_code == "落草稿":
+            kind = "切后不装了（旧链装了这条）"
+        elif b_code == "落草稿":
+            kind = "切后放开（旧链当场拒）"
+        else:
+            kind = "两态都拒，说法不同"
+        out.append({"row": r, "a": (a_code, a_labels), "b": (b_code, b_labels),
+                    "intent": it, "kind": kind})
+        print("  %-13s %s | 关=%s/%s 开=%s/%s | %s | 方向=%s 范围=%s" % (
+            r.get("id", ""), r["text"][:18], a_code, "、".join(a_labels)[:14],
+            b_code, "、".join(b_labels)[:14], kind, it.get("direction", "-"),
+            it.get("subject_scope", "-")))
+        if delay:
+            await asyncio.sleep(delay)
+    return out
+
+
 async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=18, help="取前 n 句（0 = 全表）")
@@ -138,6 +168,8 @@ async def main():
     ap.add_argument("--only", default="", help="只跑这些 id（逗号分隔，子串也算）")
     ap.add_argument("--repeat", type=int, default=1, help="同句连跑几遍量漂移（>1 走漂移模式）")
     ap.add_argument("--delay", type=float, default=0.0, help="句间隔秒，给网关喘气")
+    ap.add_argument("--dual", action="store_true",
+                    help="S3 之后用：开关两态各跑一遍，报「切行为后这句变了什么」")
     args = ap.parse_args()
     model = args.model or os.getenv("DASHSCOPE_MODEL", "").strip() or "qwen3.8-flash"
     if not os.getenv("DASHSCOPE_API_KEY"):
@@ -148,6 +180,28 @@ async def main():
         print("[对拍] 没选到句子，--only 给的 id 对不上。")
         return 1
     t_all = time.time()
+
+    if args.dual:
+        print("[双跑] %d 句 · 开关两态各一遍 · 模型 %s" % (len(rows), model))
+        table = await run_dual(rows, model, False, args.delay)
+        by = {}
+        for x in table:
+            by[x["kind"]] = by.get(x["kind"], 0) + 1
+        with open(OUT, "w", encoding="utf-8-sig", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["id", "客户那句", "关着", "关着落库", "开着", "开着落库",
+                        "切行为后变成", "intent.主体", "intent.方向", "intent.范围",
+                        "intent.块名"])
+            for x in table:
+                it = x["intent"]
+                w.writerow([x["row"].get("id", ""), x["row"]["text"], x["a"][0],
+                            "、".join(x["a"][1]), x["b"][0], "、".join(x["b"][1]), x["kind"],
+                            it.get("subject", ""), it.get("direction", ""),
+                            it.get("subject_scope", ""),
+                            "、".join(str(one) for one in (it.get("place_regions") or []))])
+        print("\n[双跑] 分类：%s" % json.dumps(by, ensure_ascii=False))
+        print("[双跑] 共 %d 次调用 / %.0f 秒；表已写出：%s" % (CALLS, time.time() - t_all, OUT))
+        return 0
 
     if args.repeat > 1:
         print("[漂移] %d 句 × 同态 %d 遍 · 模型 %s" % (len(rows), args.repeat, model))
@@ -170,30 +224,35 @@ async def main():
     with open(OUT, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["id", "客户那句", "旧链结论", "旧链落库写法", "intent.主体", "intent.基础类",
-                    "intent.方向", "intent.依据原话", "intent.位置", "intent.可用",
-                    "旧链有无出路", "期望方向(待标注)"])
+                    "intent.方向", "intent.范围", "intent.依据原话", "intent.位置", "intent.块名",
+                    "intent.可用", "切行为后会怎么变", "期望方向(待标注)"])
         for x in out:
             it = x["intent"]
             d = it.get("direction", "-")
             dist[d] = dist.get(d, 0) + 1
-            # 切行为那天这句会变：旧链当场拒、新表却说能存（放开），或反过来（新增拒绝）
+            # 切行为那天这句会不会变：拿那颗纯函数现算一遍出口，再与旧链的结论对
+            decision = core.intent_decision(it, x["labels"], x["row"]["text"])
             rejected = x["code"] != "落草稿"
-            if rejected and it.get("usable") is True:
-                flip = "切后会放开"
-            elif not rejected and it.get("usable") is not True:
-                flip = "切后会新增拒绝"
+            if decision == "adjacent" and not rejected:
+                flip = "切后不再装这条（走相邻出路）"
+            elif decision == "ask" and not rejected:
+                flip = "切后改成追问"
+            elif decision == "as_is" and rejected:
+                flip = "切后放开（旧链当场拒）"
             else:
-                flip = ""
-            if flip:
+                flip = "不变（%s）" % decision
+            if not flip.startswith("不变"):
                 gap.append("%s(%s)" % (x["row"].get("id", ""), flip))
             w.writerow([x["row"].get("id", ""), x["row"]["text"], x["code"],
                         "、".join(x["labels"]), it.get("subject", ""), it.get("subject_base", ""),
-                        d, "／".join("%s=%s" % (k, v) for k, v in (it.get("evidence") or {}).items()),
-                        "、".join(str(x) for x in (it.get("place_regions") or [])),
+                        d, it.get("subject_scope", ""),
+                        "／".join("%s=%s" % (k, v) for k, v in (it.get("evidence") or {}).items()),
+                        it.get("place", ""),
+                        "、".join(str(one) for one in (it.get("place_regions") or [])),
                         it.get("usable", False), flip, ""])
 
     print("\n[对拍] 方向分布：%s" % json.dumps(dist, ensure_ascii=False))
-    print("[对拍] 旧链拒/新表说可用（或反之）：%d/%d %s" % (len(gap), len(out), "、".join(gap)))
+    print("[对拍] 切行为后会变的句子：%d/%d %s" % (len(gap), len(out), "、".join(gap)))
     print("[对拍] 共 %d 次调用 / %.0f 秒；表已写出：%s" % (CALLS, time.time() - t_all, OUT))
     return 0
 

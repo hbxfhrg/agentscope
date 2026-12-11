@@ -403,7 +403,11 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
      `changed`（样子或状态变了）、「东西被移动了」「增氧机停了」「门被打开」；
      `count`（有几个）、「超过3辆车」「两个人以上」；
      `unknown`（这句没说清要盯什么）、「看好那边那块」。
+     **东西在画面里持续待着、来回走（「徘徊」「逗留」「围着不走」「转悠」）就是"有个东西"，
+     填 `present`** —— 它不是一种新方向，`unknown` 只留给"这句根本没说要盯什么"那种。
      **别拿 `present` 顶替 `absent`**：客户说"被拿走"你填 `present`，等于装一条方向相反的规则。
+   - `subject_scope`：这句盯的是**一类东西**（`single`，「有人进来」「有快递被拿走」）还是
+     **全部都要报**（`all`，「白天所有事件都报」「什么都提醒我」）。拿不准填 `single`。
    - `place`：客户说的地点原词（「门口」「院子里」），没提给空串；
      `place_regions`：这个地点对得上下面「客户圈好的块」里的哪几块，块名逐字取，对不上给空数组。
    - `evidence`：`subject` / `direction` / `place` 各自是从原话哪几个字读出来的（照抄那几个字）。
@@ -425,9 +429,9 @@ INTENT_SYSTEM = """你是智能摄像头 App 的告警配置助手，负责把�
   "mute_events": [同上两种写法都行],
   "mute_abstract": false, "time_range": null, "time_ranges": [], "region": null, "region_scope": "add|replace",
   "intent_kind": "set|ask|identify|other|reset", "asks_count": false, "time_scope": "include|exclude", "time_append": false,
-  "time_alias": "", "days": [], "inferred_events": [], "frame_said": "",
   "intent": {{{{"subject": "", "subject_base": "", "direction": "present", "place": "",
-                "place_regions": [], "evidence": {{{{"subject": "", "direction": "", "place": ""}}}}}}}},
+                "place_regions": [], "subject_scope": "single|all",
+                "evidence": {{{{"subject": "", "direction": "", "place": ""}}}}}}}},
   "time_alias": "", "days": [], "inferred_events": [], "frame_said": "",{region_pick} "summary": ""}}
 time_range 结构：{{"start": "HH:MM", "end": "HH:MM"}} 或 null。
 time_ranges：一句里说了**几段**要提醒的时间就给几段（最多 3 段），每段同上结构，按客户说的顺序排。

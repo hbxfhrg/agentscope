@@ -108,5 +108,57 @@ class SwitchShapeTest(unittest.TestCase):
         self.assertIn("ALARM_INTENT_V2", settings.TENANT_KEYS)
 
 
+class IntentDecisionTest(unittest.TestCase):
+    """S3a：那颗出口分流的纯函数。四个出口各钉一条，外加两条"故意不做什么"。"""
+
+    def _it(self, **kw):
+        base = {"subject": "快递", "direction": "absent", "subject_scope": "single"}
+        return {**base, **kw}
+
+    def test_absent_and_changed_go_to_the_adjacent_way_out(self) -> None:
+        for d in ("absent", "changed"):
+            self.assertEqual("adjacent", core.intent_decision(self._it(direction=d), ["门口出现人员"]), d)
+
+    def test_ready_directions_keep_today_behaviour(self) -> None:
+        for d in ("present", "count"):
+            self.assertEqual("as_is", core.intent_decision(self._it(direction=d), ["快递出现"]), d)
+
+    def test_unknown_or_subjectless_asks_instead_of_refusing(self) -> None:
+        # 追问不是失败出口：屏上要给可点的候选，不是回一句「做不到」
+        self.assertEqual("ask", core.intent_decision(self._it(direction="unknown"), []))
+        # 方向答得出、主体是空的：不能落一条「出现」这种空写法
+        self.assertEqual("ask", core.intent_decision({"direction": "present"}, ["快递出现"]))
+        self.assertEqual("ask", core.intent_decision(None, []))
+        self.assertEqual("ask", core.intent_decision({}, []))
+
+    def test_scope_all_fans_out_whatever_the_direction_says(self) -> None:
+        """「白天所有事件都报」：模型答 present/可用=True，照表查会把"所有事件"当一条写法存下去。"""
+        for d in ("present", "absent", "unknown"):
+            self.assertEqual("fanout", core.intent_decision(
+                self._it(direction=d, subject_scope="all"), ["人员出现"]), d)
+
+    def test_no_word_list_vetoes_a_present_answer(self) -> None:
+        """方向说 present、写法却是「人员离开」：这里**不**反查词表否掉它。
+
+        反查就是把他否掉的那条路（"你咋还拿正则来拦"）换个地方重走一遍。方向与写法矛盾由
+        `absent`/`changed` 那一支自己管；真要修的是模型那一格，不是再加一把尺子。
+        """
+        self.assertEqual("as_is", core.intent_decision(
+            self._it(subject="人", direction="present"), ["人员离开"]))
+
+    def test_labels_do_not_change_the_verdict(self) -> None:
+        """落库写法是空还是有，都不改出口：判的是这句要盯哪一种事实。"""
+        self.assertEqual("adjacent", core.intent_decision(self._it(), []))
+        self.assertEqual("adjacent", core.intent_decision(self._it(), ["快递出现"]))
+
+
+class SanitizeScopeTest(unittest.TestCase):
+    def test_scope_only_accepts_the_two_values(self) -> None:
+        for raw, want in (({"subject": "快递", "direction": "absent", "subject_scope": "ALL"}, "all"),
+                          ({"subject": "快递", "direction": "absent", "subject_scope": "全部"}, "single"),
+                          ({"subject": "快递", "direction": "absent"}, "single")):
+            self.assertEqual(want, core.sanitize_intent({"intent": raw})["subject_scope"], raw)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

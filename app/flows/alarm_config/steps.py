@@ -390,7 +390,7 @@ async def understand(ctx: dict) -> StepResult:
     # 那是同一处地方能盯的**另一头**，不是等价降级。装上它等于"有人经过就报警"，
     # 比不装更误导（他这句：「你觉得包裹出现这个还合适吗？」）。
     _given = core.rule_labels(ext.get("focus_events"))
-    if _given and core.negative_change_said(text) and all(
+    if intent_v2 is None and _given and core.negative_change_said(text) and all(
             not core.label_polarity_ok(text, w) for w in _given):
         _near = _given[0]
         return StepResult.fail(
@@ -405,6 +405,9 @@ async def understand(ctx: dict) -> StepResult:
     # 这一帧能判的是状态「门开着」；DEV S-085/086/087 三行期望判定都是**能**，所以不拒。
     # 12-10 定的落点：**默认位给判得了的那条**（换成状态写法入库，原话那条进出路那排可点回来），
     # 而不是原话入库、判得了的那条排在第二个当"建议"。判据与三条护栏见 core.open_state_swap。
+    # 「这一族已经有能判的等价写法了」那一格**只认流程自己留的记号**：先前读 `ext.label_ok`，
+    # 而 `ext` 是模型答的那份 —— 它自己回一个同名字段就能把下面那刀绕开（12-11 自查照出来的）。
+    _family_swapped = False
     _open_obj, _open_state = core.open_state_wording(text)
     if _open_state and not (ext.get("nearest") or []):
         # 这句**就是在挑上一轮给过的那条写法**时不再换：上一轮我方把「门被打开」换成了
@@ -428,6 +431,7 @@ async def understand(ctx: dict) -> StepResult:
                        # 不是猜的——是同物件的状态写法，且原话那颗按钮就在同一屏 ① 那一格里
                        # （点了就换回来，台上实测）。多问一句只会把「几点到几点」往后推一轮。
                        label_ok=True)
+            _family_swapped = True
     # 「学习/写作业」这一族（12-10 他这三句连着定的：「算能判」→「按这种方式：说破判不了、
     # 先按降级那条设」→「或者儿童玩手机或儿童看书都可以，反正是让客户选有啥关系？」）。
     # 落点：**默认那条是判得了的，其余几条在同一格里可点**，不替客户定死哪条对；
@@ -449,6 +453,35 @@ async def understand(ctx: dict) -> StepResult:
                 ext = dict(ext, nearest=_study_rest, offered=_study_rest,
                            approximate=_study_kept, guided=(_study_kept or [""])[0],
                            label_ok=True)
+                _family_swapped = True
+    # S3 切的那一刀：**方向这一族的否决权从三把正则挪到 `intent` 查表**（开关开着时才生效）。
+    # 上面那把 `negative_change_said` + `label_polarity_ok` 只在关着时管（同一个出口、两条路）。
+    # 已经在这一屏给了"换个能判的写法 + 说破"那两族（开合状态 / 学习）不参与这一刀 ——
+    # 记号是流程自己上的 `_family_swapped`，不是模型那格的 `label_ok`（模型能自己填同名字段）。
+    if intent_v2 is not None:
+        now = core.rule_labels(ext.get("focus_events"))
+        decision = core.intent_decision(intent_v2, now, text)
+        ctx["intent_decision"] = decision
+        if decision == "adjacent" and not _family_swapped:
+            cap = core.capability_of(str(intent_v2.get("direction") or ""))
+            # 「差在哪一层」那句的主语用**客户自己那几个字**（`evidence.direction` 是照抄原话、
+            # 且过了出处核对的那格），不再由正则从字表里挑一个词
+            word = str(((intent_v2.get("evidence") or {}).get("direction") or "")).strip() or "被拿走"
+            # 写法这一刻可能还没落进 focus_events（真模型走的是 `nearest` 那条降级），
+            # 空着就按判点表那格形状现算（「快递」→「快递出现」）：句子要说的是"能盯的那一头"，
+            # 光念主体客户不知道设上之后到底报什么
+            near = (now or [str((core.CAPABILITY.get(cap.get("adjacent") or "")
+                                 or {}).get("shape") or "{subject}出现").format(
+                                     subject=str(intent_v2.get("subject") or ""))])[0]
+            # 出路那排按钮照旧给（模型联想得出才有，12-09 口径「没依据就不给按钮」）；
+            # `gap` 这一格改从判点表取 —— 表里写的是"这个方向缺哪个判点"，不是字表命中的族名
+            block = core.alternatives_block({"nearest": ext.get("nearest") or [],
+                                             "gap": cap.get("need") or ""}, "cn") or {}
+            return StepResult.fail(
+                f"{ec.NOT_SUPPORTED}: " + core.ui_text("change_adjacent", lang, word=word, near=near),
+                valuetype="json",
+                data={**billed(usage), "intent": intent_v2,
+                      "alternatives": {**block, "gap": cap.get("need") or ""}})
     if core.reset_requested(ext, text):
         # 外语句子（"let's start over"）中文尺子量不出来，由模型这一格认。
         # 这里只留一个记号，不自己拼那一屏：会话号换新的、旧挂起当场取消，这些事

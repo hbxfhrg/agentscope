@@ -162,13 +162,17 @@ def _options_display(options: list, lang: str) -> list:
     return out
 
 
-def _turn_question(draft: dict | None, message: str, *, downgrade: bool = False) -> str:
+def _turn_question(draft: dict | None, message: str, *, downgrade: bool = False,
+                   only_edits: bool = False) -> str:
     """那一排可点选项**领起的那一句**，三个屏共用一把尺子。
 
     为什么不能一处一句：这一排的内容每轮不同（降级写法 / 类别出路 / 「改哪儿」三条），
     领起句却写着「要更稳一点」——客户点「换个时间段」时读到的是一句修 bug 的话。
     所以问句跟着这一排里**真有什么**走，而不是固定一句。
     """
+    if only_edits:
+        # 待确认那一屏只剩「改哪儿」（判据见 core.turn_options 的 only_edits）
+        return core.ui_text("edit_ask_head", "cn")
     if downgrade:
         return core.ui_text("ask_downgrade", "cn")
     ways = core.risk_ways(draft, message)
@@ -331,10 +335,12 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         # 「姿态和位置」三处被顶没，而那是客户原话里说清了的一层，没人替他说。
         focus_words = core.rule_labels(draft.get("focus_events") or [])
         hits = (draft or {}).get("misread_hits") or []
-        mis = core.misread_note(focus_words, text, "cn", hits)
-        mis_disp = core.misread_note(focus_words, text, lang, hits)
-        body = " ".join(p for p in (cav, mis) if p).strip()
-        body_disp = " ".join(p for p in (cav_disp, mis_disp) if p).strip()
+        # 泛化那句本身就是提醒 → 族话术不再挂那句领起（12-11 他这句：「这一句是不是硬套
+        # 模板的？」）。两段之间的接缝按语言走，中文不留半角空格（core.join_notes）
+        mis = core.misread_note(focus_words, text, "cn", hits, head=not cav)
+        mis_disp = core.misread_note(focus_words, text, lang, hits, head=not cav_disp)
+        body = core.join_notes(cav, mis, "cn")
+        body_disp = core.join_notes(cav_disp, mis_disp, lang)
         # 12-08 他照出来的：那句「建议当作线索用，配合人工复核再定」是方向话，不是出路。
         # 这一屏下面正亮着可点的替代说法时，必须把动作一并说出来（没按钮就不加，
         # 免得接口二那种只有文字的归因里冒出一句「点下面一条」）。
@@ -715,9 +721,10 @@ async def _apply_screen(sid: str, cur: dict | None, text: str, start: float,
         "unconfirmed": _unconfirmed(draft),
         "lang": lang or "cn",
     }
-    opts = core.turn_options(draft, text)
+    opts = core.turn_options(draft, text, only_edits=core.slot_flow_on())
     if opts:
-        payload["clarify"] = {"question": _turn_question(draft, text),
+        payload["clarify"] = {"question": _turn_question(draft, text,
+                                                         only_edits=core.slot_flow_on()),
                               "options": opts,
                               "options_display": _options_display(opts, lang)}
     _disps(payload, lang, reply=core.confirm_text(draft, lang),
@@ -1129,21 +1136,26 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             # 读的是这一次调用自己那份 ctx —— 流程结果里只有步骤输出，input 那几格不在里面。
             if isinstance(ctx.get("interface"), dict):
                 cfg = core.merge_interface(cfg, ctx["interface"])
-            cond = _conditional_options(result, cfg, lang)
+            # 只有**逐格确认那一档**（开关开着）才把这一屏收成「改哪儿」三条（12-11 他这两句：
+            # 「这个明火出现，是个什么鬼？」与「末屏只留改哪儿那几条」）——那一档的过程屏
+            # 每格都带自己那句提醒，出路写法已经跟着①那一格给了。
+            # 开关关着那一档（线上现在跑的）没有过程屏，出路撤掉就是彻底看不见，形状一字不改。
+            slot_mode = core.slot_flow_on()
+            cond = _conditional_options(result, cfg, lang) if not slot_mode else None
             # ⚠️ 那几族的出路并进**同一格** ``clarify.options``（前端与宏视 App 都只认这一处）：
             # 值就是那条写法本身，点下去由 ``offered`` 认成换说法而不是加一条。
-            cond = _drop_settled(cond, cfg)
+            cond = _drop_settled(cond, cfg) if cond else None
             cond_opts = list((cond or {}).get("options") or [])
-            # 这一屏那一排**每轮都要有**（12-10 他定的模型）：出路排最前，后面用「改哪儿」三条补齐，
-            # 最多三条。以前没有异议就是空的一排，客户看着是"这次没得选"，其实是没做。
-            way_opts = list(dict.fromkeys([*cond_opts, *core.turn_options(cfg, req.message)]))
+            way_opts = core.turn_options(cfg, req.message, only_edits=slot_mode) if slot_mode \
+                else list(dict.fromkeys([*cond_opts, *core.turn_options(cfg, req.message)]))
             payload = {
                 "status": "pending_confirm",
                 "reply": core.confirm_text(cfg, "cn"),
                 "config": core.outward_config(cfg),
                 # 推断类那句：确认屏没有别的问题要问，可点的降级写法就进同一格 clarify.options
                 "clarify": ({"question": _turn_question(cfg, req.message,
-                                                        downgrade=bool(cond_opts)),
+                                                        downgrade=bool(cond_opts),
+                                                        only_edits=slot_mode),
                              "options": way_opts,
                              "options_display": _options_display(way_opts, lang)}
                             if way_opts else None),
@@ -1155,7 +1167,11 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 "unconfirmed": _unconfirmed(cfg),
                 "lang": lang or "cn",
                 **({"display": _display(cfg, lang)} if _display(cfg, lang) else {}),
-                **({"alternatives": ga} if (ga := _guided_alternatives(result, lang, req.message)) else {}),
+                # 开关开着那一档不再给「换成这些说法试试」那一排（判据同上面 `way_opts`）；
+                # 关着那一档照旧 —— 那一档没有过程屏，撤了就没地方换写法
+                **({"alternatives": ga} if (not slot_mode
+                                            and (ga := _guided_alternatives(result, lang,
+                                                                           req.message))) else {}),
                 **_note(result, lang, dups, cfg, req.message),
             }
             _disps(payload, lang,

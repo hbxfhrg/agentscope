@@ -211,5 +211,55 @@ class SlotFilledPromptTest(_SlotBase):
                          f"新的一句把上一轮的确认全带过来了：{again.get('unconfirmed')}")
 
 
+class ConfirmScreenOptionsTest(_SlotBase):
+    """待确认那一屏只剩「改哪儿」三条（12-11 他这两句：「这个明火出现，是个什么鬼？」
+    「选A，末屏只留改哪儿那几条」）。"""
+
+    async def test_final_screen_offers_only_edit_asks(self) -> None:
+        """⚠️ 那族的出路写法（「明火出现」）不许出现在末屏那一排 —— 它的说明在过程屏那句里。
+        开关关着那一档没有过程屏，这一档的确认屏照旧给出路（判据见 intent 那两处 `slot_mode`）。
+        """
+        self._flow_on(True)
+        self.script_chat(_intent_json(focus_events=["烟雾出现"], time_range=None))
+        sid = "final-opts"
+        self.data(await self.client.post("/api/ai/intent", json={
+            "message": "仓库里有烟出现提醒我", "session_id": sid}))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "就按这些设", "action": "apply", "session_id": sid,
+            "current": {"focus_events": ["烟雾出现"], "mute_events": [], "time_ranges": [],
+                        "days": [], "regions": []}}))
+        self.assertEqual(d.get("status"), "pending_confirm", d)
+        opts = ((d.get("clarify") or {}).get("options") or [])
+        self.assertTrue(opts, f"末屏那一排不该空着：{opts}")
+        for one in opts:
+            self.assertIn(one, core.EDIT_ASKS, f"末屏出现了不是「改哪儿」的一条：{opts}")
+        self.assertNotIn("明火出现", opts, d)
+
+    async def test_the_risk_way_out_moves_to_the_events_screen(self) -> None:
+        """撤掉末屏那颗不是把它弄丢：它跟着那句误判提醒落在①那一屏（同屏才看得懂）。"""
+        self._flow_on(True)
+        self.script_chat(_intent_json(focus_events=["烟雾出现"]))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "车棚有烟雾了提醒我", "session_id": "way-1"}))
+        opts = ((d.get("clarify") or {}).get("options") or [])
+        self.assertIn("明火出现", opts, f"出路写法该跟着那句提醒落在①那一屏：{opts}")
+        self.assertIn("初起小火可能漏看",
+                      str((d.get("note_slots") or {}).get("events") or ""), d)
+
+    def test_two_notes_join_without_a_stray_space(self) -> None:
+        """接缝归一处：中文两段之间不留半角空格，也不挂第二句领起。"""
+        cav = "「孩子」这类是按姿态看出来的，一张画面可能看错；建议当线索用，再人工看一眼"
+        mis = core.misread_note(["儿童在书桌前"], "孩子在书桌前学习", "cn",
+                                ["misread_study"], head=False)
+        self.assertTrue(mis, "族话术没出来，这条测线就是空的")
+        joined = core.join_notes(cav, mis, "cn")
+        self.assertNotIn("看一眼 不过", joined, joined)
+        self.assertNotIn("不过要提醒一句", joined, "泛化那句本身就是提醒，不再领第二次")
+        self.assertIn("学习和玩手机等姿态接近", joined, joined)
+        with_head = core.misread_note(["儿童在书桌前"], "孩子在书桌前学习", "cn",
+                                      ["misread_study"])
+        self.assertTrue(with_head.startswith("不过要提醒一句："), with_head)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

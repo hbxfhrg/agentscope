@@ -573,7 +573,8 @@ def misread_keys(labels, text: str = "") -> list[str]:
     return keys
 
 
-def misread_note(labels, text: str = "", lang: str = "", hits=()) -> str:
+def misread_note(labels, text: str = "", lang: str = "", hits=(),
+                 head: bool = True) -> str:
     """那句「⚠️ 提示」：本轮扫出来的族 + 这一路会话里记下的族（``hits``）。
 
     挂点由用户这条链定（12-09）：有异议、下面摆 1~3 条可点写法的那一排，**选项前面**要有这句；
@@ -589,8 +590,30 @@ def misread_note(labels, text: str = "", lang: str = "", hits=()) -> str:
     # 一句「提醒一句」领起，族与族之间直接接下去（每族各领一次就成了三句一样的开头）
     # 12-10 跟着宏视那两页的话术改：「不过…」接在前面那句话后面读着是一件事，
     # 「提醒一句：」是通知口气，普通人读像被系统警告
-    head = "不过要提醒一句：" if base_lang(lang_of(lang)) != "en" else "One thing to keep in mind: "
-    return head + " ".join(ui_text(key, lang) for key in keys)
+    # ``head=False`` 用在**前面已经有一句提醒**的场合（12-11 他这句：「这一句是不是硬套
+    # 模板的？」—— 泛化那句本身就是提醒，再接一句领起就是提醒两次才说到内容）
+    _zh = base_lang(lang_of(lang)) != "en"
+    # 每条族话术自带句号收尾：中文之间不再塞半角空格（那是拼接点留下的，12-11 他这句
+    # 「这一句是不是硬套模板的？」），英文才需要空格分词
+    body = (" " if not _zh else "").join(ui_text(key, lang) for key in keys)
+    if not head:
+        # 用在**前面已经有一句提醒**的场合：再领一次「不过要提醒一句」就是提醒两遍才说到内容
+        return body
+    return ("不过要提醒一句：" if _zh else "One thing to keep in mind: ") + body
+
+
+def join_notes(a: str, b: str, lang: str = "") -> str:
+    """两段提醒接成一句：接缝收在这一处，别在每个拼接点各写一遍（12-11 他问「是不是硬套
+    模板的」，查出来的三处毛病里有两处就是接缝：中文之间留了半角空格、领起句重复）。"""
+    a = str(a or "").strip()
+    b = str(b or "").strip()
+    if not a:
+        return b
+    if not b:
+        return a
+    if base_lang(lang_of(lang)) == "en":
+        return a.rstrip() + " " + b
+    return a.rstrip("。；;， ") + "。" + b
 
 
 #: 「⚠️ 那句之后能点的一条」：族 → 点下去送回去的那条写法。值必须是**写法本身**，
@@ -619,13 +642,20 @@ EDIT_ASKS = {
 }
 
 
-def turn_options(draft: dict | None, text: str = "", ways: dict | None = None) -> list[str]:
+def turn_options(draft: dict | None, text: str = "", ways: dict | None = None,
+                 only_edits: bool = False) -> list[str]:
     """这一轮那排可点选项：**每发一句都得有一排**，最多 3 条（12-10 他定的模型）。
 
     顺序是 出路 → 改哪儿：出路具体到这一条规则（「明火出现」），排在前面；后面按
     事件说法 → 检测区域 → 时间段补，所以哪怕这一轮没有任何异议，屏上也不会空着。
     「一会有一会没有」看着头晕是真的 —— 同一屏同一步，客户没法知道这次为什么没得选。
+
+    ``only_edits`` 是给**待确认那一屏**的（12-11 他这句：「这个明火出现，是个什么鬼？」）：
+    换写法那条的说明就是那句误判提醒，而提醒按同一天的口径不在末屏出现 —— 说明撤了、
+    按钮还留着，客户看到的是一个没头没尾的写法。那一屏只剩「改哪儿」三条。
     """
+    if only_edits:
+        return list(EDIT_ASKS)[:3]
     w = ways if ways is not None else risk_ways(draft, text)
     out = list(dict.fromkeys([*((w or {}).get("values") or []),
                               *((w or {}).get("actions") or [])]))
@@ -4526,12 +4556,16 @@ def slot_prompt(kind: str, lang: str = "", draft: dict | None = None,
     if not value:
         return unfilled_q, unfilled_o
     if kind == "object":
-        # 候选只给**能改成哪几条**（从这句原话联想出的那几条）。现值本身就是①的推荐位，
-        # 而"不改"由屏上那颗「就这个」说 —— 再摆一颗「就这样」就是两颗同义按钮（12-11 他这句：
-        # 「那一起改吧」定的是不留这颗）
-        rest = [x for x in [str(o or "").strip() for o in ((draft or {}).get("slot_choices") or [])]
-                if x and x != value]
-        return ui_text("slot_confirm", lang, value=value), rest[:2]
+        # 候选 = 这句原话联想出的几条 + ⚠️ 那族的出路写法（「明火出现」这一类）。
+        # 出路放在**这一屏**而不是待确认屏：它的说明就是这一格里那句误判提醒，两者必须同屏
+        # （12-11 他这两句：「这个明火出现，是个什么鬼？」与「末屏只留改哪儿那几条」）
+        ways = [str(x or "").strip() for x in ((risk_ways(draft, text) or {}).get("values") or [])]
+        rest: list[str] = []
+        for one in [*[str(o or "").strip() for o in ((draft or {}).get("slot_choices") or [])],
+                    *ways]:
+            if one and one != value and one not in rest:
+                rest.append(one)
+        return ui_text("slot_confirm", lang, value=value), rest[:3]
     return (ui_text("slot_confirm", lang, value=value),
             [x for x in unfilled_o if x and x != value][:2])
 

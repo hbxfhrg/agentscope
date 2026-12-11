@@ -68,7 +68,8 @@ class DirectionFromTableTest(_FlowBase):
         on = self._run(self.SAID, late, True)
         self.assertFalse(on.ok, on.data)
         said = str(on.error or "")
-        self.assertIn("不是你要的那件事", said, said)
+        self.assertIn("不是一回事", said, "那句要明说这不是同一件事")
+        self.assertIn("要按这条设吗", said, "甲方每例都以征询收口；只陈述不询问就是没接上")
         self.assertIn("被拿走", said, "那句念的必须是客户自己那几个字，不是字表命中")
         self.assertIn("快递出现", said, "方向没落进写法时要按判点表的形状说（光念「快递」客户不知道报什么）")
         # 句子里点名了那条，出路这一排就必须真有那颗按钮（说得出动作却不给点，等于让客户自己打字）
@@ -85,7 +86,7 @@ class DirectionFromTableTest(_FlowBase):
         stub = _reply(["门口出现人员"], self._INTENT, label_ok=True)
         res = self._run(self.SAID, stub, True)
         self.assertFalse(res.ok, "模型自己填的记号不该把这一刀关掉")
-        self.assertIn("不是你要的那件事", str(res.error or ""))
+        self.assertIn("不是一回事", str(res.error or ""))
 
     def test_off_state_still_saves_today_exactly(self) -> None:
         """开关关着 = 今天：直接给写法那一种句子由那把正则管，行为不动。"""
@@ -93,12 +94,19 @@ class DirectionFromTableTest(_FlowBase):
         res = self._run(self.SAID, stub, False)
         self.assertIn("NOT_SUPPORTED", str(res.error or ""),
                       "关着时那把正则仍按今天的样子拦（这一刀只换开着那一档的判据）")
+        # 关着那条出口以前回的是空 options：句子说「能判的是「X」」，屏上却没有 X 可点。
+        # 两个出口现在共用一处造法，这句话在开关两态都成立（同一份事实只有一个出处）
+        opts = [str(o.get("label") if isinstance(o, dict) else o)
+                for o in (((res.data or {}).get("alternatives") or {}).get("options") or [])]
+        self.assertIn("门口出现人员", opts, opts)
 
     def test_the_way_out_block_keeps_the_gap_from_the_table(self) -> None:
-        """``alternatives.gap`` 取自判点表那句（"连续几帧都不见才算丢件"），不是字表族名。"""
+        """``alternatives.gap`` 取自判点表那句，且必须是**给客户读的因果** ——
+        不是"缺哪个判点/等我们加"这种把我们排期端上屏的话（12-11 数出来 14 句这么写着）。"""
         res = self._run(self.SAID, _reply(["门口出现人员"], self._INTENT), True)
         gap = str(((res.data or {}).get("alternatives") or {}).get("gap") or "")
-        self.assertIn("判点", gap, gap)
+        self.assertIn("一张画面看不出来", gap, gap)
+        self.assertNotIn("判点", gap, "内部记号不许上屏")
         self.assertEqual("absent", (res.data or {}).get("intent", {}).get("direction"))
 
     def test_ready_direction_still_lands(self) -> None:
@@ -137,7 +145,7 @@ class FamilySwapStillWorksTest(_FlowBase):
         只断"没有那句"，不断它一定落草稿：这一族后面还有时段那一问要问，成不成功由别的测线管。
         """
         res = self._run(self.SAID, self._payload(), True)
-        self.assertNotIn("不是你要的那件事", str(res.error or ""),
+        self.assertNotIn("不是一回事", str(res.error or ""),
                          "`label_ok` 那一族的记号没接住：已经有等价写法，方向表不该再拦一次")
         self.assertTrue(core.open_state_wording(self.SAID)[0], "尺子还在，这一族仍该被认出来")
 

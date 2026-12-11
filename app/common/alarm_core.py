@@ -1250,13 +1250,17 @@ UI_TEXTS = {
     },
     # 现值在画面里认不出来时的两句（**不靠重写**：识别性是第一位，回退句也得说清这件事）
     # 方向不一致、只能给相邻需求时的那句（12-11 他这句：「不该拿一条方向相反的顶上」）
+    # 12-11 按宏视那格的写法重做（刀一）：他们每例都是**两句半**——先说清为什么做不到，
+    # 再给「可以先按 X 设」，最后**征询**（「可以吗？您回复可以我就设置」）。
+    # 旧那句的问题：① 结尾写「得等我们加上那个判点」= 把我们排期端上屏；② 只有陈述、
+    # 没有一问，客户读完不知道下一步做什么（数出来：甲方 124 句要征询，我们只有 58 句有）。
     "change_adjacent": {
-        "zh": "「{word}」要看的是前后两帧的对比，这一帧判不出。画面里能判的是「{near}」——"
-              "它不是你要的那件事，只是同一处地方能盯的另一头；要真按丢件报警，"
-              "得等我们加上「这一格里该有的东西不见了」那个判点。",
-        "en": "{word} needs two frames, which one image can't show. What we can watch is "
-              "{near} - not the same thing, but the other side of it. A real missing-item "
-              "alert needs a new check we haven't built yet.",
+        "zh": "「{word}」要对比前后两张画面才看得出来，一张画面判不了。可以先按「{near}」给您设上——"
+              "就是这块出现了才提醒，跟您要的不是一回事。要按这条设吗？点一下那颗就行；"
+              "不想这样，直接说一句要改哪里。",
+        "en": "Telling whether it was {word} needs two frames, so one image can't judge it. "
+              "We can set \"{near}\" for now - that alerts when it shows up, which isn't the same "
+              "thing you asked for. Want it that way? Tap that option, or just say what to change.",
     },
     # 变化类降级那句（12-11 他这句：「不该是这样一下被拒了吧」）：
     # 先说这句要靠两帧，再说我们按哪条设、那一帧能看到什么
@@ -1486,6 +1490,15 @@ UI_TEXTS = {
               "or on chosen weekdays only, so an every-other-week schedule isn't possible. This "
               "one is set to {landed}; to pin particular days, just name them (e.g. \"only "
               "Saturday and Sunday\").",
+    },
+    # 一条出路都不剩时用的那句：**不许承诺一颗不存在的按钮**（上面那句写着"点一下那颗"，
+    # 而对外那层 `options` 为空时整块 `alternatives` 都不发，客户就找不到那颗）
+    "change_adjacent_only": {
+        "zh": "「{word}」要对比前后两张画面才看得出来，一张画面判不了。说一下您想盯的是哪个东西"
+              "（比如「{subject}」），我就按「这块出现了才提醒」给您设上，可以吗？",
+        "en": "Telling whether it was {word} needs two frames, so one image can't judge it. "
+              "Tell me which thing to watch (for example \"{subject}\") and we'll set it to alert "
+              "when it shows up - is that okay?",
     },
     # 绝对距离（12-07 DEV 测试记录里那 4 条「绝对距离/深度标定」全失败）：
     # 画面没有标定，像素到米的换算每台设备都不一样 —— 这一句以前被当成能设的规则存下来，
@@ -6515,13 +6528,15 @@ INTENT_DIRECTIONS = ("present", "absent", "changed", "count", "unknown")
 CAPABILITY = {
     "present": {"ready": True, "shape": "{subject}出现", "need": "", "adjacent": ""},
     "count": {"ready": True, "shape": "{subject}出现", "need": "", "adjacent": ""},
+    # ``need`` 会被端上屏（当 ``alternatives.gap``），所以写的是**给客户读的因果**，
+    # 不是"缺哪个判点""等我们加"这种我们内部的排期话（12-11 数出来 14 句把排期上了屏）
     "absent": {"ready": False, "shape": "",
-               "need": "同一格里连续几帧都不见才算丢件，这个判点还没做",
+               "need": "要看出它不在了，得对比前后两张画面，一张画面看不出来",
                "adjacent": "present"},
     "changed": {"ready": False, "shape": "",
-                "need": "要靠前后两帧比对，这个判点还没做",
+                "need": "要看出它变了，得对比前后两张画面，一张画面看不出来",
                 "adjacent": "present"},
-    "unknown": {"ready": False, "shape": "", "need": "要客户说清盯什么", "adjacent": ""},
+    "unknown": {"ready": False, "shape": "", "need": "这句还没说要盯什么", "adjacent": ""},
 }
 
 

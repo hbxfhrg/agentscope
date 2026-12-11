@@ -283,6 +283,40 @@ def _capability_candidates(ext: dict | None) -> list[str]:
 
 
 @step(desc="意图理解：问句先答不存 + 能力边界判断 + 结构化抽取")
+def _adjacent_exit(usage, lang, word, near, extra=(), intent=None, direction="changed",
+                   subject=""):
+    """「要前后两张画面才看得出来」那一族的出口：征询式那句 + 一排**真过得了闸**的出路。
+
+    两个调用点（v2 关着走正则、开着走判点表）共用这一处，理由有两条：
+    - 句子说「可以先按「X」设」，屏上就必须真有 X 可点 —— 上一版关着那条回的是空 options，
+      而对外那层 `options` 一空整块 `alternatives` 都不发，客户读完找不到那颗（12-11 台上照到）；
+    - 先造按钮、再拿**活下来的第一条**填进句子，而不是先说一个名字再指望它能过闸。
+      一条都活不下来时换那句不承诺按钮的说法。
+    """
+    shape = str((core.CAPABILITY.get(core.capability_of(direction).get("adjacent") or "")
+                 or {}).get("shape") or "{subject}出现")
+    cands = [shape.format(subject=subject or "")] if (subject or "") else []
+    gap = str(core.capability_of(direction).get("need") or "")
+    for one in [near] + list(extra or ()):
+        one = str(one or "").strip()
+        if one and one not in cands:
+            cands.append(one)
+    block = core.alternatives_block({"nearest": cands, "gap": gap}, "cn") or {}
+    opts = [str(o.get("label") if isinstance(o, dict) else o).strip()
+            for o in (block.get("options") or [])]
+    opts = [o for o in opts if o]
+    if opts:
+        sentence = core.ui_text("change_adjacent", lang, word=word, near=opts[0])
+    else:
+        sentence = core.ui_text("change_adjacent_only", lang, word=word, subject=subject or near)
+    data = {**billed(usage)}
+    if opts:
+        data["alternatives"] = {**block, "gap": gap}
+    if intent is not None:
+        data["intent"] = intent
+    return StepResult.fail(f"{ec.NOT_SUPPORTED}: " + sentence, valuetype="json", data=data)
+
+
 async def understand(ctx: dict) -> StepResult:
     text = (ctx.get("text") or "").strip()
     if not text:
@@ -392,14 +426,8 @@ async def understand(ctx: dict) -> StepResult:
     _given = core.rule_labels(ext.get("focus_events"))
     if intent_v2 is None and _given and core.negative_change_said(text) and all(
             not core.label_polarity_ok(text, w) for w in _given):
-        _near = _given[0]
-        return StepResult.fail(
-            f"{ec.NOT_SUPPORTED}: " + core.ui_text("change_adjacent", lang,
-                                                  word=core.unreadable_change(text)[0] or "被拿走",
-                                                  near=_near),
-            valuetype="json",
-            data={**billed(usage),
-                  "alternatives": {"options": [], "note": "", "gap": _near}})
+        return _adjacent_exit(usage, lang, core.unreadable_change(text)[0] or "被拿走",
+                              _given[0], ext.get("nearest") or [])
     # 可开合物件那一族（12-10 他这三句定的：「降级替写法，也说有精度识别说明」→
     # 「为啥不是门开着做推荐？」）。客户说的是「门被打开」——那是**要两帧才知道的变化**，
     # 这一帧能判的是状态「门开着」；DEV S-085/086/087 三行期望判定都是**能**，所以不拒。
@@ -463,28 +491,15 @@ async def understand(ctx: dict) -> StepResult:
         decision = core.intent_decision(intent_v2, now, text)
         ctx["intent_decision"] = decision
         if decision == "adjacent" and not _family_swapped:
-            cap = core.capability_of(str(intent_v2.get("direction") or ""))
-            # 「差在哪一层」那句的主语用**客户自己那几个字**（`evidence.direction` 是照抄原话、
+            # 「差在哪一层」那句念的是**客户自己那几个字**（`evidence.direction` 是照抄原话、
             # 且过了出处核对的那格），不再由正则从字表里挑一个词
             word = str(((intent_v2.get("evidence") or {}).get("direction") or "")).strip() or "被拿走"
+            subject = str(intent_v2.get("subject") or "").strip()
             # 写法这一刻可能还没落进 focus_events（真模型走的是 `nearest` 那条降级），
-            # 空着就按判点表那格形状现算（「快递」→「快递出现」）：句子要说的是"能盯的那一头"，
-            # 光念主体客户不知道设上之后到底报什么
-            near = (now or [str((core.CAPABILITY.get(cap.get("adjacent") or "")
-                                 or {}).get("shape") or "{subject}出现").format(
-                                     subject=str(intent_v2.get("subject") or ""))])[0]
-            # 出路那排按钮照旧给（模型联想得出才有，12-09 口径「没依据就不给按钮」）；
-            # `gap` 这一格改从判点表取 —— 表里写的是"这个方向缺哪个判点"，不是字表命中的族名。
-            # **句子里点名了「快递出现」，这一排就必须真有这一颗**：说得出动作却不给按钮，
-            # 客户读完不知道点哪儿（12-11 台上那处「这一句是不是硬套模板的」同族的反面教材）
-            options = [near] + [x for x in (ext.get("nearest") or []) if str(x).strip() != near]
-            block = core.alternatives_block({"nearest": options,
-                                             "gap": cap.get("need") or ""}, "cn") or {}
-            return StepResult.fail(
-                f"{ec.NOT_SUPPORTED}: " + core.ui_text("change_adjacent", lang, word=word, near=near),
-                valuetype="json",
-                data={**billed(usage), "intent": intent_v2,
-                      "alternatives": {**block, "gap": cap.get("need") or ""}})
+            # 空着就由出口按判点表的形状现算（「快递」→「快递出现」）并过一遍出路那道闸
+            return _adjacent_exit(usage, lang, word, (now or [""])[0],
+                                  ext.get("nearest") or [], intent=intent_v2, subject=subject,
+                                  direction=str(intent_v2.get("direction") or "changed"))
     if core.reset_requested(ext, text):
         # 外语句子（"let's start over"）中文尺子量不出来，由模型这一格认。
         # 这里只留一个记号，不自己拼那一屏：会话号换新的、旧挂起当场取消，这些事

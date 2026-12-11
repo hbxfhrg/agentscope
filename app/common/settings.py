@@ -552,6 +552,15 @@ SPEC: dict[str, dict[str, Any]] = {
                 "默认关 = 照今天这套一次抽完、五格同屏勾选。宏视 App 侧要认 `clarify.slot`/"
                 "`slot_total` 之后再由这一家打开。",
     },
+    "ALARM_SAY_LLM": {
+        "label": "界面话术按示例重写", "group": "AI值守", "kind": "bool", "default": False,
+        "hot": True,
+        "desc": "开着时，逐格确认那几屏要说的那一句由一次独立的小模型调用按「话术示例表」"
+                "（app/common/alarm_say.py）重写，并让它判这一屏该挂哪几族风险话；"
+                "三道闸（不许出现承诺词、必须念到要存的那个写法、不许引用屏上没有的可点项）"
+                "任何一条不过就回退现成那句。默认关 = 一个字都不变，也不打这次调用。"
+                "这张示例表**不在抽取提示词里**，改它不动 `intent.system` 那个基线号。",
+    },
     "ALARM_LLM_THINKING": {
         "label": "值守配置调用开思考", "group": "AI值守", "kind": "bool", "default": False,
         "hot": True,
@@ -667,6 +676,8 @@ TENANT_KEYS: tuple[str, ...] = (
     "ALARM_CROWD_MIN", "ALARM_COUNT_OPTIONS", "ALARM_PLATE_LIST", "ALARM_SUSPECT_CONFIDENCE", "ALARM_TURNS_MAX", "ALARM_TIMEZONE",
     # 五格逐条确认的开关（12-10 基线定的 B 口径）：off = 今天这套一次抽完；on = 逐格回显确认
     "ALARM_SLOT_FLOW",
+    # 界面话术按示例重写（判据与回退闸见 common/alarm_say.py）
+    "ALARM_SAY_LLM",
     # 清单：这一家认哪些场景/事件、哪些明确不做、哪几类是推断的、标签怎么说
     "ALARM_SCENES", "ALARM_EVENTS", "ALARM_UNSUPPORTED", "ALARM_CAVEAT_EVENTS",
     "ALARM_LABEL_I18N",

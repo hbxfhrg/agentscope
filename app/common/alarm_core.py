@@ -2631,7 +2631,10 @@ _PANEL_INTERNAL_KEYS = ("time_said", "slot_ok", "slot_choices", "said_text", "co
                         "label_ok",
                         # 这句命中的「易漏/易错」族：答完追问往下走时，落库那一屏还要念这句，
                         # 而那时传进来的已是「全天」这种回答，重新扫原话就扫不到了（12-09 实测）
-                        "misread_hits")
+                        "misread_hits",
+                        # 记下这份族是对着哪几条写法量的：写法换了（客户改说一条新需求），
+                        # 旧族就作废（判据见 steps._finalize_draft）
+                        "misread_labels")
 #: 进提示词的那一份还要多剥两格：几何坐标模型读不懂，转写留痕不是需求的一部分
 _PROMPT_HIDDEN_KEYS = _PANEL_INTERNAL_KEYS + ("regions", "approximate")
 
@@ -2672,6 +2675,8 @@ def draft_default() -> dict:
             "label_ok": False,
             # 这句命中的「易漏/易错」族名单（跟着会话走，落库那一屏念的是它，见 :func:`misread_note`）
             "misread_hits": [],
+            # 这份族当时对着的那几条写法（判据见上一条键的注释）
+            "misread_labels": [],
             # 「第N格」这一层：image_size/frame_layout 是入参带进来的事实，
             # panel_derived 记着我方算过哪一块（下一句没点格号就撤掉），
             # panel_bound/panel_layout 只用来在确认屏说清这一格是怎么来的。
@@ -3760,7 +3765,7 @@ def merge_draft(draft: dict, ext: dict, text: str = "") -> dict:
     for key in ("approximate", "conflict_dropped", "time_overflow", "time_said",
                 "slot_choices", "slot_ok", "said_text",
                 "offered", "replaced", "image_size", "frame_layout", "panel_derived",
-                "region_whole_ok", "label_ok", "misread_hits"):
+                "region_whole_ok", "label_ok", "misread_hits", "misread_labels"):
         if ext.get(key):
             draft[key] = ext[key]
     # 「改成只看店门口」这类收窄由模型说（它读得懂句子里的「只/改成」），代码只认这个值

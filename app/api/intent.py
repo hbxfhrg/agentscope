@@ -35,7 +35,21 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, field_validator
 
 from common import alarm_core as core
+from common import alarm_say
 from common import error_codes as ec
+
+
+async def _say(kind: str, facts: dict, text: str, lang: str, who) -> tuple[str, list | None]:
+    """按话术示例表重写这一屏那一句（开关关着 / 外语屏 / 越界 → 原句回来，族判不参与）。"""
+    return await alarm_say.polish(kind, facts, text, lang, who)
+
+
+def _say_facts(draft: dict | None, said: str, opts: list, kind: str) -> dict:
+    return {"said": said,
+            "value": core.slot_value_text(draft or {}, kind, "cn")
+            if kind in core.CONFIRM_KINDS else "",
+            "options": [str(x) for x in (opts or [])][:6],
+            "buttons": ["就这个"]}
 
 # 配置形状的那一套校验只有接口二写过，这里直接借用：同一把尺子量两处，
 # 不出现「报警请求收得下、配置请求拒了」这种两边不一致的边界
@@ -728,8 +742,12 @@ async def _apply_screen(sid: str, cur: dict | None, text: str, start: float,
     }
     opts = core.turn_options(draft, text, only_edits=core.slot_flow_on())
     if opts:
-        payload["clarify"] = {"question": _turn_question(draft, text,
-                                                         only_edits=core.slot_flow_on()),
+        head = _turn_question(draft, text, only_edits=core.slot_flow_on())
+        # 末屏那句领起也走示例表重写（value 给空：这一屏的主语是「改哪儿」，不是某个值）
+        head, _ = await _say("final_edit_row",
+                             {"said": text, "value": "", "options": list(opts)[:6],
+                              "buttons": ["保存设置"]}, head, lang, None)
+        payload["clarify"] = {"question": head,
                               "options": opts,
                               "options_display": _options_display(opts, lang)}
     _disps(payload, lang, reply=core.confirm_text(draft, lang),
@@ -913,10 +931,17 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             if not question:
                 question = core.ui_text("slot_next", lang)
                 opts = [core.NO_QUESTION]
+            # 话术重写（``ALARM_SAY_LLM``，默认关）：这一屏那句按示例表重写，顺带让它判该挂
+            # 哪几族风险话；三道闸不过就回原句、族判不参与（见 common/alarm_say.py）
+            question, judged = await _say(
+                "ask_time" if nxt == "when" else "confirm_filled",
+                _say_facts(draft0, said0, opts, nxt), question, lang, who)
+            if judged is not None:
+                draft0 = dict(draft0, misread_hits=judged)
             # 中间每一屏都要把「可能有误判」那一句带上（12-11 他这句：中间过程提醒就完事了，
             # 最后一屏只给结果）。判据从上一轮那几步的输出读，不在这儿重算需求。
             note = _note(await _carried_result(sess), lang, None, draft0, said0,
-                       slot_screen=True)
+                         slot_screen=True)
             return ec.ok_envelope(core.scrub_outward({
                 "session_id": sid, "task_id": None,
                 "elapsed_ms": int((time.time() - start) * 1000),
@@ -1111,6 +1136,15 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 rest = [x for x in (ga.get("options") or []) if x not in asked]
                 cond = ({**ga, "options": rest} if rest else None)
             cond = _drop_settled(cond, draft)
+            # 话术重写（默认关）：这一屏那一句按示例表重写，顺带让它判该挂哪几族风险话。
+            # 只在这屏确实是四类之一时参与；三道闸不过就回原句（见 common/alarm_say.py）
+            _cls = core.CLASS_OF_QUESTION.get(str(result.get("_suspend_asked") or ""), "")
+            if _cls:
+                reason, judged = await _say(
+                    "ask_time" if _cls == "when" else "confirm_filled",
+                    _say_facts(draft, req.message, asked, _cls), reason, lang, who)
+                if judged is not None:
+                    draft = dict(draft, misread_hits=judged)
             payload = {
                 "status": "clarify", "reply": reason,
                 "config": core.outward_config(draft),

@@ -325,50 +325,37 @@ class SlotCopyTest(unittest.TestCase):
 
 
 class HitsCarryTest(unittest.TestCase):
-    """族话术跟着**这一句**走：新的一句不该带上上一句的族。
+    """族话术跟着**要存的写法**走：写法换了旧族作废，写法没换（答完追问）旧族留着。
 
-    12-11 走查照出来的：上一句「仓库里有烟」，这一句「孩子在书桌前学习」，屏上却还念
-    「初起小火可能漏看」。而 12-09 那条"答完「全天」落库那屏还要念这句"必须留着 ——
-    分界就是这一轮**是不是在回答刚才那一问**。
-    直接点这一步，不走接口：`amend` 那一刀要等旧任务取消，测线里等 60 秒不值得。
+    12-11 端到端照出来的：上一句「仓库里有烟」，下一句「孩子在书桌前学习」，屏上还在念
+    「初起小火可能漏看」。而 12-09 那条「答完『全天』落库那屏还要念这句」必须留着 ——
+    分界不是"这句是不是回答"，是**规则换没换**（判据见 steps._finalize_draft）。
+    直接点这把尺子：走整步会先合并写法，烟那条还留在规则里，挂它是对的，测不出这一刀。
     """
 
-    def _understand(self, text: str, seeded: dict, ctx_over: dict | None = None) -> dict:
-        import asyncio
-        import json as _json
-        from unittest import mock
-
-        from common import alarm_core
+    def _final(self, labels, hits, was, text):
         from flows.alarm_config import steps
+        d = dict(core.draft_default(), focus_events=list(labels),
+                 misread_hits=list(hits), misread_labels=list(was))
+        return steps._finalize_draft(d, text)
 
-        async def fake(system, user, **kw):
-            return _json.dumps({"understood": True, "supported": True,
-                                "scene": "仓库", "focus_events": ["儿童在书桌前"],
-                                "mute_events": [], "time_range": None, "region": None,
-                                "summary": "孩子在书桌前学习就提醒"}, ensure_ascii=False)
+    def test_replaced_wording_drops_the_old_family(self) -> None:
+        out = self._final(["儿童在书桌前"], ["misread_fire_smoke"], ["烟雾出现"],
+                          "孩子在书桌前学习提醒我")
+        got = out.get("misread_hits") or []
+        self.assertNotIn("misread_fire_smoke", got, got)
+        self.assertIn("misread_study", got, got)
 
-        ctx = {"text": text, "draft": seeded}
-        ctx.update(ctx_over or {})
-        with mock.patch.object(alarm_core, "chat_completion", fake):
-            res = asyncio.run(steps.understand(ctx))
-        return (getattr(res, "data", None) or {}).get("draft") or {}
+    def test_unchanged_wording_keeps_it(self) -> None:
+        """答「全天」那一轮：写法没换，族必须留着（12-09 定的那条）。"""
+        out = self._final(["烟雾出现"], ["misread_fire_smoke"], ["烟雾出现"], "全天")
+        self.assertIn("misread_fire_smoke", out.get("misread_hits") or [], out)
 
-    def _seeded(self) -> dict:
-        d = core.merge_draft(core.draft_default(), {"focus_events": ["烟雾出现"]})
-        return dict(d, misread_hits=["misread_fire_smoke"])
-
-    def test_new_sentence_drops_the_previous_family(self) -> None:
-        got = self._understand("孩子在书桌前学习提醒我", self._seeded())
-        self.assertNotIn("misread_fire_smoke", got.get("misread_hits") or [],
-                         f"上一句的族带进来了：{got.get('misread_hits')}")
-
-    def test_answering_a_question_still_carries_it(self) -> None:
-        """答「全天」那一轮：原话已经不是那句了，族必须留着（12-09 定的那条）。"""
-        got = self._understand("全天", self._seeded(), {"__decision__": "全天",
-                                                       "_suspend_asked": core.ASK_TIME
-                                                       if hasattr(core, "ASK_TIME") else "ask_time"})
-        self.assertIn("misread_fire_smoke", got.get("misread_hits") or [],
-                      f"回答那一轮把族丢了，落库那屏就不提醒了：{got.get('misread_hits')}")
+    def test_added_wording_keeps_the_old_one(self) -> None:
+        """「再加上宠物出现」这种只是多一条：旧规则还在，旧族也还在。"""
+        out = self._final(["烟雾出现", "宠物出现"], ["misread_fire_smoke"], ["烟雾出现"],
+                          "宠物也别漏")
+        self.assertIn("misread_fire_smoke", out.get("misread_hits") or [], out)
 
 
 if __name__ == "__main__":

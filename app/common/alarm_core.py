@@ -2536,7 +2536,8 @@ PLATE_LINE_EN = ("\nThis rule needs license plates: for every plate you can actu
 #: （同一份名单在这一模块里被剥三次，早晚会漏一处 —— 漏一次就是宏视看见我方内部键名）。
 #: ``regions`` 与 ``approximate`` **不在这里**：它们是对客字段（客户圈的框要原样带回去、
 #: 转写留痕按「没有就不给」出），只有提示词那一头不给。
-_PANEL_INTERNAL_KEYS = ("time_said", "slot_ok", "slot_choices", "said_text", "conflict_dropped",
+_PANEL_INTERNAL_KEYS = ("time_said", "slot_ok", "slot_choices", "said_text", "confirmed",
+                        "conflict_dropped",
                         "time_overflow", "image_size", "frame_layout",
                         # 这句说了但没吃进去的钟点（确认屏要说破，不进对客 config、不存库）
                         "time_dropped",
@@ -4430,6 +4431,37 @@ def slot_of_question(options: list, draft: dict | None, text: str) -> str:
     if set(opts) & set(rule_labels((draft or {}).get("focus_events") or [])) or opts:
         return "events"
     return ""
+
+
+#: 四类「有没有跟客户确认过」的键。判据只有一条：
+#: **只有客户在那一格上做过动作（点了值、点了「就这样」、或提交过这一格）才置位**。
+#: 我方解析出的值、代称展开的窗、降级换的写法、默认填的整张图 —— 全都不算确认。
+#: 12-11 他这句把口径钉死：「你直接把所有默认都打上了，那每次差不多就是最终屏，那有啥意义？」
+#: 所以现成的 `time_said` / `label_ok` / `region_whole_ok` **不能拿来当确认用**：
+#: 它们表示的是「这句提到了」或「我方为少问一轮打的标记」，语义完全不同。
+CONFIRMED = "confirmed"
+CONFIRM_KINDS = ("object", "when", "area", "mute")
+
+
+def mark_confirmed(draft: dict | None, kind: str) -> dict:
+    """客户对某一格做过动作 → 记为已确认。非四类之一的值直接忽略。"""
+    d = dict(draft or {})
+    got = [str(x) for x in (d.get(CONFIRMED) or [])]
+    if kind in CONFIRM_KINDS and kind not in got:
+        got.append(kind)
+    d[CONFIRMED] = got
+    return d
+
+
+def unconfirmed_slots(draft: dict | None) -> list[str]:
+    """还没跟客户确认过的类别（顺序固定 对象→时间→区域→勿扰）。
+
+    与 :func:`missing_slots` 的区别就是今晚争的那件事：
+    `missing_slots` 问的是「草稿里有没有值」，
+    `unconfirmed_slots` 问的是「客户点过没有」——**后者才是逐条确认的依据**。
+    """
+    done = {str(x) for x in ((draft or {}).get(CONFIRMED) or [])}
+    return [k for k in CONFIRM_KINDS if k not in done]
 
 
 def missing_slots(draft: dict | None, text: str) -> list[str]:

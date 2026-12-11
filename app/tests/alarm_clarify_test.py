@@ -2521,3 +2521,45 @@ class CursorScreenChainTest(unittest.TestCase):
                                             "understand": {"draft": done}}))
         self.assertTrue(got.ok, got.error)
         self.assertEqual("", got.data["asked"])
+
+
+class ConfirmedOnlyByCustomerTest(unittest.TestCase):
+    """「确认过」只能由客户动作置位 —— 我方填的值和自动标记都不算。
+
+    12-11 他这句把口径钉死：「你直接把所有默认都打上了，那每次差不多就是最终屏，
+    那有啥意义？」现成的 `time_said` / `label_ok` / `region_whole_ok` 表示的是
+    「这句提到了」或「我方为少问一轮打的标记」，拿来当确认会把逐条确认整个掏空。
+    """
+
+    def _filled(self):
+        return ac.merge_draft(ac.draft_default(), {
+            "focus_events": ["人员出现"],
+            "time_ranges": [{"start": "22:00", "end": "08:00"}],
+            "regions": [{"name": "门口", "bbox": [0.0, 0.0, 0.4, 0.4]}],
+            "mute_events": ["宠物出现"],
+            # 三个自动标记全打上：它们证明的是"提到了/我方填了"，不是"客户确认过"
+            "time_said": True, "label_ok": True, "region_whole_ok": True})
+
+    def test_autofilled_values_are_not_confirmed(self) -> None:
+        self.assertEqual(["object", "when", "area", "mute"],
+                         ac.unconfirmed_slots(self._filled()))
+
+    def test_only_a_customer_action_confirms_one_kind(self) -> None:
+        d = ac.mark_confirmed(self._filled(), "object")
+        self.assertEqual(["when", "area", "mute"], ac.unconfirmed_slots(d))
+
+    def test_all_four_confirmed_leaves_nothing(self) -> None:
+        d = self._filled()
+        for kind in ac.CONFIRM_KINDS:
+            d = ac.mark_confirmed(d, kind)
+        self.assertEqual([], ac.unconfirmed_slots(d))
+
+    def test_unknown_kind_is_ignored(self) -> None:
+        """脏值不许把确认状态撑开（四类之外的一律不记）。"""
+        d = ac.mark_confirmed(self._filled(), "随便什么")
+        self.assertEqual(["object", "when", "area", "mute"], ac.unconfirmed_slots(d))
+
+    def test_confirmed_key_is_internal(self) -> None:
+        """这是我方的进度记号，不出现在对客 config 里。"""
+        d = ac.mark_confirmed(self._filled(), "object")
+        self.assertNotIn("confirmed", ac.outward_config(d))

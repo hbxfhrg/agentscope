@@ -189,6 +189,13 @@ def caveat_events() -> list[str]:
     return _boundary_list("ALARM_CAVEAT_EVENTS", CAVEAT_EVENTS)
 
 
+#: 属性那两条线索的**主体别名**：句子里量到「孩子」，规则里落的写法却可能是
+#: 「儿童在书桌前」。这张表只用来把对象词换成要存的那条写法（判据见 :func:`caveat_for_draft`），
+#: 不参与任何命中判定。
+_ATTR_SUBJECT = {"孩子": ("儿童", "小孩", "娃", "孩子"),
+                 "老人": ("老年", "长者", "老人")}
+
+
 def caveat_matched(words) -> list[str]:
     """这批写法里有哪些落在「推断类」名单上。
 
@@ -249,7 +256,27 @@ def caveat_for_draft(draft: dict | None, lang: str = "", text: str = "",
             named.add(name)
     if not hit:
         return ""
-    return reason_text("event_caveat", lang, labels="、".join(hit))
+    # 属性那两条线索（孩子 / 老人）量出来的是"**这人是谁**"，不是要存的那条事件写法。
+    # 直接把它塞进「这类是按人的姿态和位置看出来的，不是直接认出的动作或物件」就成了
+    # 「孩子不是直接认出的物件」这种自相矛盾的话（12-11 他这句：「孩子能和你这句话是一回事吗？
+    # 合不合理都不管的？」）。所以这两条换成**这条规则真正要存的那个写法**：写法里带同一主体的
+    # 优先（「儿童在书桌前」），带不上的只有这一条规则时也用它；一条写法都没有就不挂这句。
+    show: list[str] = []
+    for one in hit:
+        alias = _ATTR_SUBJECT.get(one)
+        if not alias:
+            if one not in show:
+                show.append(one)
+            continue
+        mine = [w for w in words if any(a in w for a in alias)]
+        if not mine and len(words) == 1:
+            mine = words
+        for w in mine:
+            if w not in show:
+                show.append(w)
+    if not show:
+        return ""
+    return reason_text("event_caveat", lang, labels="、".join(show))
 
 
 #: 基础物体类别（宏视 11-27 给的清单：人/车/宠/包裹/车牌/火焰/烟雾/无）。
@@ -1191,17 +1218,16 @@ UI_TEXTS = {
     # 先说我方按哪条设上了，再说下面几条是最接近的说法，最后一句给"不合就说、不改就继续"，
     # 不写「要换就点旁边那条」这种命令式，也不提屏上没有的按钮名。
     "slot_confirm": {
-        "zh": "这条规则我先按「{value}」给您设上了。下面列的是最接近的说法，点一条就换成"
-              "那条；如果这就是您要的，不用重说整句，直接点「就这个」就行。",
-        "en": "I've set this rule as {value} for now. The closest wordings are listed below - "
-              "tap one to switch; if this is what you want, no need to repeat the whole "
-              "sentence, just tap the button below.",
+        "zh": "这条规则我推荐按「{value}」给您设上，下面还有几条更接近您那句话的说法，"
+              "点一条就换成那条；不改就点「就这个」，不用重说整句。",
+        "en": "I suggest setting this rule as {value}; a few closer wordings are listed below - "
+              "tap one to switch, or keep it as is.",
     },
-    # 这一格没有可换的说法时的那一版：不能写「下面列的是最接近的说法」而下面什么都没有
+    # 这一格没有可换的说法时的那一版：不能写「下面还有几条」而下面什么都没有
     "slot_confirm_plain": {
-        "zh": "这条规则我先按「{value}」给您设上了。如果这就是您要的，直接点「就这个」；"
+        "zh": "这条规则我推荐按「{value}」给您设上。如果这就是您要的，直接点「就这个」；"
               "哪儿不对，说一句要改哪里就行，不用重说整句。",
-        "en": "I've set this rule as {value} for now. If that is what you want, tap the button "
+        "en": "I suggest setting this rule as {value}. If that is what you want, tap the button "
               "below; otherwise just say what to change - no need to repeat the whole sentence.",
     },
     # 答完能力那句之后接的一句：把话头引到"现在就能设"那一排上

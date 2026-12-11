@@ -86,6 +86,7 @@ def _finalize_draft(draft: dict, text: str) -> dict:
                                                   said_n - kept))
     # 这句命中的「易漏/易错」族记一格：客户答完「全天」之后，往下的屏传进来的句子已经不是那句
     # 原话，落库那一屏要念的那句只能从这格里读（族表与为什么不每轮重扫，见 core.misread_note）
+    # 「新的一句不带上一句的族」那一刀在 :func:`understand` 里下（这一层没有 ctx）
     fresh = core.misread_keys(core.rule_labels(draft.get("focus_events") or []), text)
     hits = list(dict.fromkeys(fresh + [str(k or "") for k in (draft.get("misread_hits") or [])]))
     draft = dict(draft, misread_hits=hits)
@@ -547,6 +548,12 @@ async def understand(ctx: dict) -> StepResult:
     # 同一道检查也管正常那一路：这句自己给出的写法没主体时，主体从上一份草稿带过来
     draft = _finalize_draft(core.reseat_count_subject(
         core.merge_draft(base, ext, text), base)[0], text)
+    if answer is None and not ctx.get("_suspend_asked"):
+        # 客户**重说一句新需求**（不是在回答刚才那一问）→ 上一句记下的「易漏/易错」族作废：
+        # 留着它，「仓库里有烟」之后再说「孩子在书桌前学习」，屏上还会念「初起小火可能漏看」
+        # （12-11 走查照出来的）。回答那一轮必须带 —— 那时 text 已是「全天」这种答案，
+        # 重新扫原话扫不到（判据见 :func:`common.alarm_core.misread_note`）。
+        draft = {k: v for k, v in draft.items() if k != "misread_hits"}
     # 「学习」那一族在程序侧换过去的那条也走这一格说破（上面 study_swap 那段设的 ``guided``）：
     # 出口那句「先按 X 设置了，还能改成 Y、Z」读的就是这里，不另起一句。
     guided_from = str(ext.get("guided") or "")

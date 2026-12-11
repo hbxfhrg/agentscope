@@ -293,5 +293,83 @@ class ConfirmScreenOptionsTest(_SlotBase):
         self.assertTrue(with_head.startswith("不过要提醒一句："), with_head)
 
 
+class SlotCopyTest(unittest.TestCase):
+    """那一屏那句话怎么说（12-11 他这两句：「为啥不是推荐这个设置，还有其他选择？」
+    「『孩子』这类是按人的姿态看出来的——孩子能和你这句话是一回事吗？合不合理都不管的？」）"""
+
+    def test_confirm_line_says_recommend(self) -> None:
+        """说「推荐按这条设」并交代还有别的可选，不写「就按这个设」那种定论。"""
+        for key in ("slot_confirm", "slot_confirm_plain"):
+            line = core.ui_text(key, "cn", value="儿童在书桌前")
+            self.assertIn("推荐", line, line)
+            self.assertIn("儿童在书桌前", line, line)
+
+    def test_attribute_cue_names_the_rule_wording_not_the_person(self) -> None:
+        """属性线索「孩子」量的是这人是谁，不是事件写法：那句的主语要换成要存的写法。"""
+        d = dict(core.draft_default(), focus_events=["儿童在书桌前"])
+        line = core.caveat_for_draft(d, "cn", "孩子在书桌前学习提醒我", [])
+        self.assertIn("儿童在书桌前", line, line)
+        self.assertNotIn("「孩子」这类", line, f"对象词被当成事件写法：{line}")
+
+    def test_behaviour_cue_still_names_itself(self) -> None:
+        """行为类线索（徘徊/倒地）本来就是事件说法，照旧用它，别一起改掉。"""
+        d = dict(core.draft_default(), focus_events=["有人在门外徘徊"])
+        line = core.caveat_for_draft(d, "cn", "深夜有人在门外徘徊提醒我", [])
+        self.assertIn("徘徊", line, line)
+
+    def test_no_rule_wording_means_no_line(self) -> None:
+        """属性线索对不上任何要存的写法、且规则不止一条时，宁可不挂这句。"""
+        d = dict(core.draft_default(), focus_events=["人员出现", "车辆出现"])
+        line = core.caveat_for_draft(d, "cn", "有个孩子路过", [])
+        self.assertEqual("", line, line)
+
+
+class HitsCarryTest(unittest.TestCase):
+    """族话术跟着**这一句**走：新的一句不该带上上一句的族。
+
+    12-11 走查照出来的：上一句「仓库里有烟」，这一句「孩子在书桌前学习」，屏上却还念
+    「初起小火可能漏看」。而 12-09 那条"答完「全天」落库那屏还要念这句"必须留着 ——
+    分界就是这一轮**是不是在回答刚才那一问**。
+    直接点这一步，不走接口：`amend` 那一刀要等旧任务取消，测线里等 60 秒不值得。
+    """
+
+    def _understand(self, text: str, seeded: dict, ctx_over: dict | None = None) -> dict:
+        import asyncio
+        import json as _json
+        from unittest import mock
+
+        from common import alarm_core
+        from flows.alarm_config import steps
+
+        async def fake(system, user, **kw):
+            return _json.dumps({"understood": True, "supported": True,
+                                "scene": "仓库", "focus_events": ["儿童在书桌前"],
+                                "mute_events": [], "time_range": None, "region": None,
+                                "summary": "孩子在书桌前学习就提醒"}, ensure_ascii=False)
+
+        ctx = {"text": text, "draft": seeded}
+        ctx.update(ctx_over or {})
+        with mock.patch.object(alarm_core, "chat_completion", fake):
+            res = asyncio.run(steps.understand(ctx))
+        return (getattr(res, "data", None) or {}).get("draft") or {}
+
+    def _seeded(self) -> dict:
+        d = core.merge_draft(core.draft_default(), {"focus_events": ["烟雾出现"]})
+        return dict(d, misread_hits=["misread_fire_smoke"])
+
+    def test_new_sentence_drops_the_previous_family(self) -> None:
+        got = self._understand("孩子在书桌前学习提醒我", self._seeded())
+        self.assertNotIn("misread_fire_smoke", got.get("misread_hits") or [],
+                         f"上一句的族带进来了：{got.get('misread_hits')}")
+
+    def test_answering_a_question_still_carries_it(self) -> None:
+        """答「全天」那一轮：原话已经不是那句了，族必须留着（12-09 定的那条）。"""
+        got = self._understand("全天", self._seeded(), {"__decision__": "全天",
+                                                       "_suspend_asked": core.ASK_TIME
+                                                       if hasattr(core, "ASK_TIME") else "ask_time"})
+        self.assertIn("misread_fire_smoke", got.get("misread_hits") or [],
+                      f"回答那一轮把族丢了，落库那屏就不提醒了：{got.get('misread_hits')}")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

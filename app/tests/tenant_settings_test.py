@@ -116,8 +116,13 @@ class ChainTest(ScopeBase):
         # 随松口径一起撤了，所以这里是 28 而不是 29。
         # 12-10 再加「五格逐条确认」开关（ALARM_SLOT_FLOW）：默认关，宏视 App 认了
         # `clarify.slot`/`slot_total` 之后由这一家自己开 —— 所以它是"这一家的事"。
+        # 12-11 再加两格，都是同一种东西（默认关、可热改、按家开的试验闸）：
+        #   ALARM_SAY_LLM（这一屏那句要不要让小模型重写一遍 + 让它选风险族）；
+        #   ALARM_INTENT_V2（方向判点表接管配置链路那一刀）。
+        # 放按家开而不是平台总闸，是为了能在这一家的隔离实例上先开、别家不受影响 ——
+        # S 序列切行为期间这就是我们的灰度口子。
         # 第二批（ASR / 标签提取）再加之前先让宏视用这一批
-        self.assertEqual(len(allowed), 29)
+        self.assertEqual(len(allowed), 31)
 
     async def test_blank_value_undoes_the_override(self) -> None:
         """留空 = 撤掉这一格（删行），不是「存了个空值」。"""

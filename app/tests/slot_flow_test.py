@@ -266,6 +266,18 @@ class ConfirmScreenOptionsTest(_SlotBase):
         self.assertIn("学习和玩手机等姿态接近", note, f"族话术那句要留着：{note}")
         self.assertNotIn("看一眼 不过", note, note)
 
+    async def test_no_alternatives_drops_that_clause(self) -> None:
+        """没有可换的说法时，那句里不能写「下面列的是最接近的说法」——下面什么都没有。"""
+        self._flow_on(True)
+        self.script_chat(_intent_json(focus_events=["人员出现"], mute_events=[]))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "门口有人出现提醒我", "session_id": "plain-1"}))
+        opts = ((d.get("clarify") or {}).get("options") or [])
+        q = str(d.get("reply") or "")
+        if not opts:
+            self.assertNotIn("下面列的是", q, f"没有候选却指了下面：{q}")
+            self.assertIn("人员出现", q, q)
+
     def test_two_notes_join_without_a_stray_space(self) -> None:
         """接缝归一处：中文两段之间不留半角空格，也不挂第二句领起。"""
         cav = "「孩子」这类是按姿态看出来的，一张画面可能看错；建议当线索用，再人工看一眼"

@@ -348,7 +348,9 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         # 这一屏下面正亮着可点的替代说法时，必须把动作一并说出来（没按钮就不加，
         # 免得接口二那种只有文字的归因里冒出一句「点下面一条」）。
         # 动作句只在这里加一次：先前加在 cav 上、又加在 body 上，mis 为空时同一句念两遍。
-        if body and _guided_alternatives(result, lang, text):
+        if body and not slot_screen and _guided_alternatives(result, lang, text):
+            # 逐格那一屏不追加这句：那句动作（点下面一条换掉）已经写进上面的确认句里了，
+            # 同一屏说两遍就是他又说的「太生硬」
             # `caveat_action` 自带一个领起的句号（12-09 为「…再定」那句没有句号才这么写的）；
             # 族话术里有些是带句号收尾的（「…请留意。」），再吃一遍就是双句号（12-10 读数照出来的）。
             body = body.rstrip("。") + core.ui_text("caveat_action", "cn")

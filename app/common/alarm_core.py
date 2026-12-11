@@ -1186,10 +1186,23 @@ UI_TEXTS = {
               "may not see it clearly - in that case the label is still returned but marked "
               "as uncertain.",
     },
-    # 逐格确认那一屏：这一格**已经有值**时念的确认句（不是「还没听出」那一问）
+    # 逐格确认那一屏：这一格**已经有值**时念的确认句（不是「还没听出」那一问）。
+    # 12-11 他给了一段别人的写法：「用这种方式来描述，你那个描述太生硬」——按那个口气重写：
+    # 先说我方按哪条设上了，再说下面几条是最接近的说法，最后一句给"不合就说、不改就继续"，
+    # 不写「要换就点旁边那条」这种命令式，也不提屏上没有的按钮名。
     "slot_confirm": {
-        "zh": "这条按「{value}」设。要换就点旁边那条，不改就点「就这个」。",
-        "en": "This rule is set as {value}. Pick another one below, or tap Keep this.",
+        "zh": "这条规则我先按「{value}」给您设上了。下面列的是最接近的说法，点一条就换成"
+              "那条；如果这就是您要的，不用重说整句，直接点「就这个」就行。",
+        "en": "I've set this rule as {value} for now. The closest wordings are listed below - "
+              "tap one to switch; if this is what you want, no need to repeat the whole "
+              "sentence, just tap the button below.",
+    },
+    # 这一格没有可换的说法时的那一版：不能写「下面列的是最接近的说法」而下面什么都没有
+    "slot_confirm_plain": {
+        "zh": "这条规则我先按「{value}」给您设上了。如果这就是您要的，直接点「就这个」；"
+              "哪儿不对，说一句要改哪里就行，不用重说整句。",
+        "en": "I've set this rule as {value} for now. If that is what you want, tap the button "
+              "below; otherwise just say what to change - no need to repeat the whole sentence.",
     },
     # 答完能力那句之后接的一句：把话头引到"现在就能设"那一排上
     # 这一类没有现成的那一问时兜底的一句（不该出现，出现了也要有字可念）
@@ -4565,9 +4578,11 @@ def slot_prompt(kind: str, lang: str = "", draft: dict | None = None,
                     *ways]:
             if one and one != value and one not in rest:
                 rest.append(one)
-        return ui_text("slot_confirm", lang, value=value), rest[:3]
-    return (ui_text("slot_confirm", lang, value=value),
-            [x for x in unfilled_o if x and x != value][:2])
+        opts = rest[:3]
+    else:
+        opts = [x for x in unfilled_o if x and x != value][:2]
+    # 没有可换的说法就用没有那一小句的版本（写了「下面列的是…」而下面空着，客户要往下找一圈）
+    return ui_text("slot_confirm" if opts else "slot_confirm_plain", lang, value=value), opts
 
 
 def unconfirmed_slots(draft: dict | None) -> list[str]:

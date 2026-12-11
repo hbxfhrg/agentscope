@@ -17,7 +17,7 @@
 #   bash scripts/deploy_ecs.sh --dry-run    # 说清要做什么，不真做
 #   bash scripts/deploy_ecs.sh              # 快照 → 打包 → 覆盖 → 重启 → 逐样回读
 #   bash scripts/deploy_ecs.sh --keep 3     # 服务器上留几份回滚点
-  bash scripts/deploy_ecs.sh --no-smoke   # 跳过发布后那一句真请求（默认要打）
+#   bash scripts/deploy_ecs.sh --no-smoke   # 跳过发布后那一句真请求（默认要打）
 #
 # 为什么不用 PowerShell 直接拼 ssh 命令：PowerShell 把带引号的字符串当参数交给
 # ssh.exe 时会吞掉内层双引号，远端 bash 就在 K=$(grep ...) 那种行上报

@@ -111,7 +111,7 @@ class SlotRiskNoteTest(_SlotBase):
             if len(left) < 2:
                 break
             d = self.data(await self.client.post("/api/ai/intent", json={
-                "message": "就这个", "session_id": sid, "action": "confirm_slot",
+                "message": "确定", "session_id": sid, "action": "confirm_slot",
                 "slot": left[0]}))
             seen.append(d.get("note") or "")
         self.assertTrue(seen, f"一格都没确认成：{seen}")
@@ -128,7 +128,7 @@ class SlotRiskNoteTest(_SlotBase):
             if not left:
                 break
             d = self.data(await self.client.post("/api/ai/intent", json={
-                "message": "就这个", "session_id": sid, "action": "confirm_slot",
+                "message": "确定", "session_id": sid, "action": "confirm_slot",
                 "slot": left[0]}))
         self.assertEqual(d.get("status"), "pending_confirm", d)
         self.assertIsNone(d.get("note"), "最终那一屏不该再挂提醒")
@@ -153,7 +153,7 @@ class SlotFilledPromptTest(_SlotBase):
         opts = ((d.get("clarify") or {}).get("options") or [])
         self.assertNotIn("人员进入", opts, f"这句没提人员，通用清单不该塞进候选：{opts}")
         self.assertNotIn(core.KEEP_AS_SPOKEN, opts,
-                         f"「不改」由那颗「就这个」说，候选里不该再有一颗同义的：{opts}")
+                         f"「不改」由那颗「确定」说，候选里不该再有一颗同义的：{opts}")
 
     async def test_confirm_slot_takes_the_picked_block(self) -> None:
         """确认 area 时带上的那块绑定必须进草稿，并念进末屏那句复述。
@@ -169,7 +169,7 @@ class SlotFilledPromptTest(_SlotBase):
         block = {"name": "店门口桌椅区", "bbox": [0.05, 0.55, 0.45, 0.95]}
         for kind in ("object", "when"):
             d = self.data(await self.client.post("/api/ai/intent", json={
-                "message": "就这个", "session_id": sid, "action": "confirm_slot",
+                "message": "确定", "session_id": sid, "action": "confirm_slot",
                 "slot": kind, "current": d.get("config")}))
         d = self.data(await self.client.post("/api/ai/intent", json={
             "message": "就这一块", "session_id": sid, "action": "confirm_slot",
@@ -184,7 +184,7 @@ class SlotFilledPromptTest(_SlotBase):
             if not left:
                 break
             d = self.data(await self.client.post("/api/ai/intent", json={
-                "message": "就这个", "session_id": sid, "action": "confirm_slot",
+                "message": "确定", "session_id": sid, "action": "confirm_slot",
                 "slot": left[0], "current": d.get("config")}))
         self.assertEqual(d.get("status"), "pending_confirm", d)
         self.assertIn("店门口桌椅区", str(d.get("confirm_text") or ""), d)
@@ -201,7 +201,7 @@ class SlotFilledPromptTest(_SlotBase):
             if not left:
                 break
             d = self.data(await self.client.post("/api/ai/intent", json={
-                "message": "就这个", "session_id": sid, "action": "confirm_slot",
+                "message": "确定", "session_id": sid, "action": "confirm_slot",
                 "slot": left[0], "current": d.get("config")}))
         self.assertEqual([], d.get("unconfirmed"), d)
         self.script_chat(_intent_json(focus_events=["车辆出现"]))
@@ -250,7 +250,7 @@ class ConfirmScreenOptionsTest(_SlotBase):
         """逐格那一屏不许把屏上已有的东西再念一遍：名单、按钮名、「先按 X 设」。
 
         12-11 他问「这一句是不是硬套模板的」——最长的那段就是转写留痕那句，它列的候选
-        与下面那排一模一样，还写着「点『确认』」，而那一屏那颗叫「就这个」。
+        与下面那排一模一样，而那一屏那颗叫「确定」。
         """
         self._flow_on(True)
         # 不带 `approximate`：那种形态下「按哪个说法设」那一问还挂着，族话术本就该只出现在
@@ -297,7 +297,7 @@ class SlotAliasFillTest(_SlotBase):
     """逐格那一档不走流程步骤，`clarify_time` 的代称兜底得在这条路上同样生效。
 
     12-11 浏览器实测：同一句「早上门口有人翻进来就立刻通知我」，走流程那一跑②屏亮着
-    06:00~09:00，走「就这个」那一跑只剩「全天（推荐）」——客户说的时间词像被吞了。
+    06:00~09:00，走「确定」那一跑只剩「全天（推荐）」——客户说的时间词像被吞了。
     """
 
     async def test_alias_window_lands_on_the_time_screen(self) -> None:
@@ -308,7 +308,7 @@ class SlotAliasFillTest(_SlotBase):
             "message": "早上门口有人翻进来就立刻通知我", "session_id": sid}))
         self.assertFalse(((d.get("config") or {}).get("time_ranges") or []), d)
         d2 = self.data(await self.client.post("/api/ai/intent", json={
-            "message": "就这个", "session_id": sid, "action": "confirm_slot",
+            "message": "确定", "session_id": sid, "action": "confirm_slot",
             "slot": "object", "current": d.get("config")}))
         trs = (d2.get("config") or {}).get("time_ranges") or []
         # 出口那份会补 `cross_day`（见 outward_config），只钉钟点这两格

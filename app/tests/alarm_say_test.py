@@ -19,7 +19,7 @@ from common import alarm_core as core  # noqa: E402
 from common import alarm_say as say  # noqa: E402
 
 _FACTS = {"said": "孩子在书桌前学习提醒我", "value": "儿童在书桌前",
-          "options": ["儿童看书", "儿童玩手机"], "buttons": ["就这个"]}
+          "options": ["儿童看书", "儿童玩手机"], "buttons": ["确定"]}
 
 
 @contextlib.contextmanager
@@ -69,7 +69,7 @@ class SayGateTest(_SayBase):
     def test_claiming_the_screen_saves_falls_back(self) -> None:
         """逐格那一屏点完只是确认这一类，不能说「即可生效」——保存是末屏那颗手工的。"""
         self._on()
-        with _chat({"say": "这条我推荐按「儿童在书桌前」给您设上，直接点「就这个」即可生效。",
+        with _chat({"say": "这条我推荐按「儿童在书桌前」给您设上，直接点「确定」即可生效。",
                     "risk": []}):
             self.assertEqual("原句", self._run()[0])
 

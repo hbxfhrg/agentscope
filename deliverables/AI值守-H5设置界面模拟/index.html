@@ -563,7 +563,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-11 R136";
+const BUILD = "2026-12-11 R138";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -2012,12 +2012,21 @@ function renderChat() {
       const whenBlock = '<div class="cblk"><div class="cq">② 生效时间：</div>'
         + (whenNote ? '<div class="cnote">' + esc(whenNote) + "</div>" : "")
         + '<div class="csub">哪几天算</div><div class="optrow">' + freqRow + "</div>"
-        + '<div class="csub">几点到几点</div><div class="optrow">' + timeRow2 + "</div>"
+        + '<div class="csub">几点到几点</div>'
+        /* 「自定义…」点下去要出那个输入框：`data-other` 只置 otherOpen，
+           框由这一格自己画（原来那套 slot() 里有这一段，合成组件时漏带过来了 ——
+           12-11 他实测「自定义时间，点不了」就是这一处） */
+        + (m.otherOpen === "time"
+            ? '<div class="optrow"><input class="otherin" type="text" data-otherin="' + i + ':time"'
+              + ' placeholder="' + esc((OTHER_KEYS.time || {}).ph || "") + '">'
+              + '<button class="chip small" data-otherset="' + i + ':time">确定</button>'
+              + '<button class="chip small ghost" data-othercancel="' + i + '">取消</button></div>'
+            : '<div class="optrow">' + timeRow2 + "</div>")
         + "</div>";
       const slot1 = evCands.length
         ? slot("①", "重点关注事件：", evRow, "events") : "";
       /* 一屏一组（12-11 他这两句定的：「每条组件单独确认，你老一样全出来干啥」
-         「不是禁用，就是不显示」）：只画 `unconfirmed` 里第一类那一组，屏上只有一颗「就这个」；
+         「不是禁用，就是不显示」）：只画 `unconfirmed` 里第一类那一组，屏上只有一颗「确定」；
          四类都确认过之后才出最终屏。开关关着时后端不带这个字段（线上现在就是这一档）
          → 四组一次画完，与加这道门之前同形。 */
       const uncf = Array.isArray(m.unconfirmed) ? m.unconfirmed : null;
@@ -2028,7 +2037,7 @@ function renderChat() {
           : "",
         /* ② 生效时间 —— 一个组件、两段（12-11 他这两句：「那段该改成频次，每天，每周，
            加时间段」「要不是选了日再选时间真得操作很怪」）。顺序固定**先哪几天、再几点到几点**，
-           与后台 `days` + `time_ranges` 一一对应；生效日不再单独占一格，一颗「就这个」确认整屏。 */
+           与后台 `days` + `time_ranges` 一一对应；生效日不再单独占一格，一颗「确定」确认整屏。 */
         when: () => whenBlock,
         area: () => slot("③", "检测区域（可多选）：", areaRow, "area"),
         mute: () => slot("④", "勿扰事件（可多选）：", muteRow, "mute"),
@@ -2048,7 +2057,7 @@ function renderChat() {
         + (doneLine ? '<div class="cfgline"><span class="tg f">' + doneLine + "</span></div>" : "")
         + oneBlock
         + '<div class="optrow"><button class="btn sm" data-apply="' + i
-        + '">' + (uncf && uncf.length ? "就这个" : "确认") + "</button></div>");
+        + '">' + (uncf && uncf.length ? "确定" : "确认") + "</button></div>");
       let html = '<div class="who">AI 值守' + (m.src ? " · " + esc(m.src) : "") + "</div><div class=\"bubble\">"
         + '<span class="st ' + esc(st) + '">' + esc(stName) + "</span>"
         /* 这一行只用接口那句（区域剥掉）：第二拍现在是**另一条消息**，那边按本地这份现算。
@@ -2128,7 +2137,7 @@ function renderChat() {
         const lit = m.regionPick === undefined ? usedBlocks(draft()) : m.regionPick;
         const beat = regionBeat(m);
         /* 逐格确认那一档（后端带了 `unconfirmed`）里，「管哪一块」就是④那一组，客户已经点过
-           「就这个」确认过一次 —— 这里再按本地那套节拍追问一遍，等于同一件事两个出处，
+           「确定」确认过一次 —— 这里再按本地那套节拍追问一遍，等于同一件事两个出处，
            而且屏上会连着出现两排块名。所以那一档直接走完整一页。 */
         if (beat === "ask" && !m.slot && uncf === null) {
           html = html.replace(">待确认<", ">需补充<").replace('st pending_confirm"', 'st clarify"');
@@ -2313,8 +2322,9 @@ function renderChat() {
     const uncfNow = Array.isArray(m.unconfirmed) ? m.unconfirmed : null;
     if (uncfNow && uncfNow.length) {
       const kindNow = m.slot || uncfNow[0];
-      const label = ({ object: "就这个对象", when: "就这个时间",
-                       area: "就这一块", mute: "就这些勿扰" })[kindNow] || "就这个";
+      /* 那颗按钮就叫「确定」（12-11 他这句：「把「确定」改成确定」）；发出去的那句也用它，
+          气泡里客户看到的与自己点的那颗是同一个词 */
+      const label = "确定";
       pushMsg({ role: "me", text: label });
       sendLive(label, null, "confirm_slot", false, kindNow);
       return;

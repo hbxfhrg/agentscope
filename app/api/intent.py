@@ -49,7 +49,7 @@ def _say_facts(draft: dict | None, said: str, opts: list, kind: str) -> dict:
             "value": core.slot_value_text(draft or {}, kind, "cn")
             if kind in core.CONFIRM_KINDS else "",
             "options": [str(x) for x in (opts or [])][:6],
-            "buttons": ["就这个"]}
+            "buttons": ["确定"]}
 
 # 配置形状的那一套校验只有接口二写过，这里直接借用：同一把尺子量两处，
 # 不出现「报警请求收得下、配置请求拒了」这种两边不一致的边界
@@ -159,7 +159,7 @@ async def _slot_next_screen(sid: str, draft: dict, lang: str, who, start: float,
                            note_src: dict | None, said: str) -> dict | None:
     """逐格确认那一档「还有一类没确认」的那一屏。两个入口共用一处写法：
 
-    ① 客户点「就这个」之后接着问下一类；
+    ① 客户点「确定」之后接着问下一类；
     ② 流程自己走到了确认屏、可还有没确认的类（12-11 他选的 A 案 —— 那种屏不该顶着
       「待确认」的角标却还差三项，`confirmed` 只由客户动作置位这条才算数）。
 
@@ -1232,7 +1232,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             if slot_mode and core.unconfirmed_slots(cfg):
                 # A 案（12-11 他这句：「按A做」）：还有没确认的类就不发待确认 ——
                 # 那种屏角标写着「待确认」、底下还画着格子，等于替客户把「每类都过他眼」跳过去。
-                # 改问下一类，与点「就这个」那条路同一处写法（见 :func:`_slot_next_screen`）。
+                # 改问下一类，与点「确定」那条路同一处写法（见 :func:`_slot_next_screen`）。
                 nxt_screen = await _slot_next_screen(
                     sid, cfg, lang, who, start, result,
                     str(cfg.get("said_text") or req.message or ""))

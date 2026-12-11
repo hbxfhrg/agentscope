@@ -1237,13 +1237,13 @@ UI_TEXTS = {
     # 不写「要换就点旁边那条」这种命令式，也不提屏上没有的按钮名。
     "slot_confirm": {
         "zh": "这条规则我推荐按「{value}」给您设上，下面还有几条更接近您那句话的说法，"
-              "点一条就换成那条；不改就点「就这个」，不用重说整句。",
+              "点一条就换成那条；不改就点「确定」，不用重说整句。",
         "en": "I suggest setting this rule as {value}; a few closer wordings are listed below - "
               "tap one to switch, or keep it as is.",
     },
     # 这一格没有可换的说法时的那一版：不能写「下面还有几条」而下面什么都没有
     "slot_confirm_plain": {
-        "zh": "这条规则我推荐按「{value}」给您设上。如果这就是您要的，直接点「就这个」；"
+        "zh": "这条规则我推荐按「{value}」给您设上。如果这就是您要的，直接点「确定」；"
               "哪儿不对，说一句要改哪里就行，不用重说整句。",
         "en": "I suggest setting this rule as {value}. If that is what you want, tap the button "
               "below; otherwise just say what to change - no need to repeat the whole sentence.",
@@ -4631,7 +4631,7 @@ def slot_prompt(kind: str, lang: str = "", draft: dict | None = None,
     # 「是哪一块」「哪些不要提醒」，值本来就亮在格子里，套同一句会变成
     # 「推荐按「猫出现、狗出现」给您设上」（12-11 三句复测照出来的）
     if kind != "object":
-        # 勿扰那一问的候选里本来就带「就这样」，与屏上那颗「就这个」同义（12-11 复测照出来的）
+        # 勿扰那一问的候选里本来就带「就这样」，与屏上那颗「确定」同义（12-11 复测照出来的）
         return unfilled_q, [x for x in (unfilled_o or []) if x and x != KEEP_AS_SPOKEN]
     filled = any(slot_filled(draft, key) for key in SLOT_FILLED_KEYS.get(kind, ()))
     if not filled:
@@ -4640,7 +4640,7 @@ def slot_prompt(kind: str, lang: str = "", draft: dict | None = None,
     if not value:
         return unfilled_q, unfilled_o
     def _no_keep(items: list) -> list:
-        # 「就这样」与屏上那颗「就这个」是同一件事：同屏摆两颗同义按钮（12-11 五屏走查照出来的）
+        # 「就这样」与屏上那颗「确定」是同一件事：同屏摆两颗同义按钮（12-11 五屏走查照出来的）
         return [x for x in items if x and x != KEEP_AS_SPOKEN]
 
     if kind == "object":
@@ -4680,7 +4680,7 @@ def settled_lines(draft: dict | None) -> list[dict]:
             continue
         value = slot_value_text(d, kind, "cn")
         if not value:
-            # 客户点过「就这个」但那一格里没值 —— 那是他选了默认那种，留痕要说清是哪一种，
+            # 客户点过「确定」但那一格里没值 —— 那是他选了默认那种，留痕要说清是哪一种，
             # 不能空着（原型那条是「✓ 检测区域已确定：院墙翻越区、大门口」）
             value = _SETTLED_EMPTY.get(kind, "")
         if not value:

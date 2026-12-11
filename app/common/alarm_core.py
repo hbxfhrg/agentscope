@@ -1157,6 +1157,11 @@ UI_TEXTS = {
               "as uncertain.",
     },
     # 答完能力那句之后接的一句：把话头引到"现在就能设"那一排上
+    # 这一类没有现成的那一问时兜底的一句（不该出现，出现了也要有字可念）
+    "slot_next": {
+        "zh": "这一项还没定，说一下你要什么就行；也可以直接点下面一个。",
+        "en": "This part isn't decided yet - say what you want, or pick one below.",
+    },
     "capability_guide": {
         "zh": "要设规则的话，点下面一个就行，我们按那一条给您设上；"
               "想换个说法，直接说一句要盯什么也可以。",
@@ -4451,6 +4456,11 @@ def mark_confirmed(draft: dict | None, kind: str) -> dict:
         got.append(kind)
     d[CONFIRMED] = got
     return d
+
+
+#: 每一类对应现成的哪一问（复用追问那套文案与候选，不另造一份）
+SLOT_QUESTION = {"object": ASK_EVENTS, "when": "ask_time",
+                 "area": ASK_REGION, "mute": ASK_MUTE}
 
 
 def unconfirmed_slots(draft: dict | None) -> list[str]:

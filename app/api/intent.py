@@ -119,6 +119,11 @@ class IntentRequest(BaseModel):
         description="confirm=确认保存；reset=重新开始这一次对话（取消当前挂起、换一个新会话，"
                     "已保存的规则不受影响）；apply=把界面上刚选好的那份配置直接当这一轮的答案"
                     "（要带 current；一次模型都不打，回 pending_confirm）")
+    slot: Optional[str] = Field(
+        default=None, max_length=12,
+        description="只在 ``action=confirm_slot`` 时用：这一屏客户刚确认的是哪一类，"
+                    "取值 object / when / area / mute。后台把它记为「已确认」，"
+                    "然后回下一类还没确认的屏；四类都确认过就回最终确认屏。")
     wait_secs: float = Field(default=60, ge=1, le=120,
                              description="同步等待秒数，超时返回 running + task_id")
     lang: Optional[str] = Field(
@@ -799,6 +804,47 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 else await _pending_draft(sess) if sess is not None
                 else core.draft_default())
         return await _retract_screen(sid, base, slot, qual, start, lang)
+
+    if req.action == "confirm_slot":
+        # 一次只确认一类：客户点的是这一屏那一组的值，别的类还没过他的眼，
+        # 所以不显示提交整单的按钮（12-11 他这句：「不是禁用，就是不显示」）。
+        draft0 = await _pending_draft(sess) if sess is not None else core.draft_default()
+        if isinstance(req.current, dict):
+            draft0 = core.merge_draft(draft0, req.current, req.message)
+        kind_now = (req.slot or "").strip()
+        if kind_now in core.CONFIRM_KINDS:
+            draft0 = core.mark_confirmed(draft0, kind_now)
+        left = core.unconfirmed_slots(draft0)
+        if left:
+            nxt = left[0]
+            q_kind = core.SLOT_QUESTION.get(nxt, "")
+            said0 = str(draft0.get("said_text") or req.message or "")
+            if nxt == "when":
+                # 「什么时候算」那一问的文案在 UI_TEXTS 里（不是提示词正文的部件），
+                # 走它自己的出口，别去 ap.body 找一个不存在的部件
+                question = core.ui_text("ask_time", lang)
+                opts = [core.TIME_ASK_ALL_DAY]
+            elif q_kind:
+                question = core.ask_question(q_kind, lang, draft0, said0)
+                opts = core.ask_options(q_kind, draft0, said0)
+            else:
+                question = core.ui_text("slot_next", lang)
+                opts = [core.NO_QUESTION]
+            return ec.ok_envelope(core.scrub_outward({
+                "session_id": sid, "task_id": None,
+                "elapsed_ms": int((time.time() - start) * 1000),
+                "status": "clarify", "reply": question,
+                "config": core.outward_config(draft0),
+                "slot": nxt, "unconfirmed": left,
+                "clarify": {"question": question, "options": opts,
+                            "options_display": _options_display(opts, lang)},
+                "confirm_text": None,
+                "count_slot": core.count_slot(draft0, req.message),
+                "lang": lang or "cn"}), valuetype="json")
+        # 四类都确认过了 → 走那一屏现成的提交路径（它回 pending_confirm，
+        # 并把这一屏的值原样落进草稿，一次模型都不打）
+        return await _apply_screen(sid, core.outward_config(draft0), req.message,
+                                   start, lang) or _reset_screen(sess, start, lang)
 
     if req.action == "apply":
         # 需补充那一屏「选完三格再一次提交」那颗「确认」：答案就是带过来的那份配置，

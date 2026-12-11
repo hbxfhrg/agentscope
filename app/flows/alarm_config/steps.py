@@ -354,6 +354,10 @@ async def understand(ctx: dict) -> StepResult:
     base = core.merge_draft(core.draft_default(),
                             seed if isinstance(seed, dict) else {})
     base = _swap_if_choice(base, text)
+    # 作废确认要用的那两份，必须在**合并之前**抄：`merge_draft` 就地改 base，
+    # 事后再读就是同一份草稿，比出来永远"没变"（12-11 探针照出来的）
+    _marks0 = [str(x) for x in (base.get(core.CONFIRMED) or [])]
+    _vals0 = {k: core.slot_value_text(base, k, "cn") for k in core.CONFIRMED_KINDS}
     # 合并前先抄一份名单：``merge_draft`` 就地改 ``base``，事后再看就是同一份草稿（added 会算空）
     base_labels = core.rule_labels(base.get("focus_events")) \
         + core.rule_labels(base.get("mute_events"))
@@ -615,10 +619,10 @@ async def understand(ctx: dict) -> StepResult:
     _kept = str(base.get("said_text") or "").strip()
     draft = dict(draft, said_text=(_kept or ("" if _answering else text) or text))
     if not _answering and core.slot_flow_on(ctx.get("tenant_id")):
-        # 客户**重说一句新需求** = 这一份取值整个换了，上一轮点的「我确认过」不能留着
-        # （12-11 走查实测：同一会话再说一句，四类不用再点，直接落到最终屏）。
-        # 置位只认他在这几屏上的动作，这一刀是它的另一半：不是把标记打上，是把它作废。
-        draft = {k: v for k, v in draft.items() if k != core.CONFIRMED}
+        # 重跑一轮后按**值**作废确认：换掉的那一类要重新确认，没换的留着
+        # （12-11 走查实测两件事：同一会话再说一句新需求，四类不用再点就直接落末屏；
+        #  而整格清掉会让「在②打了一句时间」这种改动把已经点过的①也退回去）
+        draft = core.recheck_confirmed_vals(_marks0, _vals0, draft)
     draft = core.bind_panel(draft, text, core.labels_added(base_labels, draft))
     return StepResult.success({"draft": draft, "summary": ext.get("summary", ""),
                                # 这一句新带进来的那几个写法：回答数量那一问时要摘的就是它们

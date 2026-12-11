@@ -3783,7 +3783,10 @@ def merge_draft(draft: dict, ext: dict, text: str = "") -> dict:
     for key in ("approximate", "conflict_dropped", "time_overflow", "time_said",
                 "slot_choices", "slot_ok", "said_text",
                 "offered", "replaced", "image_size", "frame_layout", "panel_derived",
-                "region_whole_ok", "label_ok", "misread_hits", "misread_labels"):
+                "region_whole_ok", "label_ok", "misread_hits", "misread_labels",
+                # 「哪几类客户点过」也是会话内的记账：不带着走，重跑一轮（restate）之后
+                # `recheck_confirmed` 拿到的是空名单，已确认的 ① 也会退回未确认
+                CONFIRMED):
         if ext.get(key):
             draft[key] = ext[key]
     # 「改成只看店门口」这类收窄由模型说（它读得懂句子里的「只/改成」），代码只认这个值
@@ -4698,6 +4701,40 @@ def unconfirmed_slots(draft: dict | None) -> list[str]:
     """
     done = {str(x) for x in ((draft or {}).get(CONFIRMED) or [])}
     return [k for k in CONFIRM_KINDS if k not in done]
+
+
+def recheck_confirmed_vals(marks: list | None, vals: dict | None, draft: dict | None) -> dict:
+    """按**合并前**抄下来的名单与值作废确认（判据同 :func:`recheck_confirmed`）。
+
+    为什么要单独一个入口：``merge_draft`` 是就地改草稿的，抽取那一步走到作废这里时
+    ``base`` 已经是合并后的那一份，两边一比就相等 —— 12-11 探针照出来的正是这一处。
+    """
+    d = dict(draft or {})
+    got = [str(x) for x in (marks or [])]
+    if not got:
+        return d
+    before = vals or {}
+    d[CONFIRMED] = [k for k in got if k in CONFIRM_KINDS
+                    and str(before.get(k) or "") == slot_value_text(d, k, "cn")]
+    return d
+
+
+def recheck_confirmed(base: dict | None, draft: dict | None) -> dict:
+    """重跑一轮后，**值没换的那几类留着已确认，换了的作废**。
+
+    「确认」针对的是客户看过的那一份取值（12-11 他钉的：`confirmed` 只由客户动作置位）。
+    客户在②那一屏打了一句「晚上9点到早上7点」→ 重跑一轮时 ① 的值没动，不该再让他点一遍；
+    而 ② 换了值，必须重新确认。整格清掉是错的（多点三下没道理），一律保留也是错的
+    （换了一条新规则还顶着旧确认直接进末屏）。
+    """
+    b, d = base or {}, dict(draft or {})
+    got = [str(x) for x in (b.get(CONFIRMED) or [])]
+    if not got:
+        return d
+    keep = [k for k in got if k in CONFIRM_KINDS
+            and slot_value_text(b, k, "cn") == slot_value_text(d, k, "cn")]
+    d[CONFIRMED] = keep
+    return d
 
 
 def missing_slots(draft: dict | None, text: str) -> list[str]:

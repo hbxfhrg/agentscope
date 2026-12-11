@@ -293,6 +293,47 @@ class ConfirmScreenOptionsTest(_SlotBase):
         self.assertTrue(with_head.startswith("不过要提醒一句："), with_head)
 
 
+class SlotRestateTest(_SlotBase):
+    """逐格那一屏上**打字**改时间：要落进 `time_ranges`，且没改过的那类不必重新确认。
+
+    12-11 他实测「自定义时间，点不了」：修好展开后仍不生效 —— 那句话被当成那一问的答案，
+    `apply_choice` 认不出就原问重问，而 `understand` 命中缓存不重跑。修法是新动作 `restate`。
+    """
+
+    async def test_typed_window_lands(self) -> None:
+        self._flow_on(True)
+        self.script_chat(_intent_json(focus_events=["人员出现"], time_range=None))
+        sid = "restate-1"
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "门口有人出现提醒我", "session_id": sid}))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "确定", "session_id": sid, "action": "confirm_slot",
+            "slot": "object", "current": d.get("config")}))
+        self.assertEqual("when", d.get("slot"), d)
+        self.script_chat(_intent_json(focus_events=["人员出现"],
+                                      time_range={"start": "21:00", "end": "07:00"}))
+        d2 = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "晚上9点到早上7点", "session_id": sid, "action": "restate",
+            "current": d.get("config")}))
+        trs = (d2.get("config") or {}).get("time_ranges") or []
+        self.assertEqual([("21:00", "07:00")],
+                         [((t or {}).get("start"), (t or {}).get("end")) for t in trs], d2)
+        settled = {x.get("kind") for x in (d2.get("settled") or [])}
+        self.assertIn("object", settled, f"① 的值没换，那条确认不该退：{d2.get('settled')}")
+        self.assertIn("when", d2.get("unconfirmed") or [],
+                      f"② 换了值，必须重新确认：{d2.get('unconfirmed')}")
+
+    def test_recheck_keeps_unchanged_classes(self) -> None:
+        """纯函数：值没换的类留着已确认，换了的作废。"""
+        base = core.mark_confirmed(dict(core.draft_default(), focus_events=["人员出现"],
+                                        days=["周六"]), "object")
+        base = core.mark_confirmed(base, "when")
+        same = dict(base, focus_events=["人员出现"], days=["周六"])
+        self.assertEqual(["object", "when"], core.recheck_confirmed(base, same).get(core.CONFIRMED))
+        moved = dict(base, time_ranges=[{"start": "21:00", "end": "07:00"}])
+        self.assertEqual(["object"], core.recheck_confirmed(base, moved).get(core.CONFIRMED))
+
+
 class SlotAliasFillTest(_SlotBase):
     """逐格那一档不走流程步骤，`clarify_time` 的代称兜底得在这条路上同样生效。
 

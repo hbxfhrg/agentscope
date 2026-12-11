@@ -132,7 +132,9 @@ class IntentRequest(BaseModel):
         default=None,
         description="confirm=确认保存；reset=重新开始这一次对话（取消当前挂起、换一个新会话，"
                     "已保存的规则不受影响）；apply=把界面上刚选好的那份配置直接当这一轮的答案"
-                    "（要带 current；一次模型都不打，回 pending_confirm）")
+                    "（要带 current；一次模型都不打，回 pending_confirm）；"
+                    "confirm_slot=逐条确认里点定当前这一类（配 `slot`）；"
+                    "restate=这一屏上客户**打了一句**而不是点了候选：带上一份草稿当新一轮重跑")
     slot: Optional[str] = Field(
         default=None, max_length=12,
         description="只在 ``action=confirm_slot`` 时用：这一屏客户刚确认的是哪一类，"
@@ -1054,10 +1056,28 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
     # 实测四句（「把时间段改成全天」「再加上宠物出现的提醒」「先不保存」「确认」）全 saved=True。
     # 现在这句话当成**新一轮需求**重跑：带上一份草稿进 ``understand`` 做增量抽取，问完该问的
     # 再回到确认屏。旧那条挂起行同时取消 —— 留着它，之后一次点击就会把过期草稿存回去。
-    amend = (resume and not is_confirm and not core.is_reject_word(req.message)
-             and await _amendable_screen(sess))
+    # `action=restate`：逐格那一屏上客户**打了一句**（不是点候选）。这一句必须当新需求重跑，
+    # 否则它会被当成那一问的答案 —— 12-11 实测：在②打「晚上9点到早上7点」，回包 time_ranges
+    # 还是空的，原问再问一遍（understand 命中缓存不重跑，那句话里的钟点根本没被解析过）。
+    restate = resume and req.action == "restate"
+    amend = restate or (resume and not is_confirm and not core.is_reject_word(req.message)
+                        and await _amendable_screen(sess))
+    # 会话内的记账格（哪几类点过、族名单、原话）：amend 那一段填它，下面重建起点时搬回去。
+    # 先给空表 —— 不 amend 的常态请求也要过那一段，没这一行就是 UnboundLocalError（12-11 台上 500）
+    _book: dict = {}
+    _book_vals: dict = {}
     if amend:
         ctx["draft"] = await _pending_draft(sess)
+        # 下面 `req.current` 那一段会把起点**从 draft_default() 重建**（界面那份就是这句话的起点），
+        # 那一步会把会话里记的「哪几类客户点过」丢掉 —— 于是打一句「晚上9点到早上7点」改时间，
+        # 连没改过的 ① 也退回未确认（12-11 测线照出来的）。这几格是内部记账，不是配置值，
+        # 重建之后原样搬回去。
+        _book = {k: ctx["draft"][k] for k in (core.CONFIRMED, "misread_hits", "misread_labels",
+                                              "said_text")
+                 if isinstance(ctx.get("draft"), dict) and ctx["draft"].get(k)}
+        # 抄一份**这一轮之前**的值：新一轮结果回来以后，按值决定哪几条确认还留着
+        _book_vals = {k: core.slot_value_text(ctx["draft"], k, "cn")
+                      for k in core.CONFIRM_KINDS}
         await task_repo.request_cancel(sess.task_id)
         resume = False
         decision = None
@@ -1073,7 +1093,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         # 重名的块在这份入参里还是两块，进草稿就会被按名并成一块 —— 要提醒只能在这一层数
         # （判据与那句怎么说见 :func:`common.alarm_core.dup_block_note`）。
         dups = core.duplicate_region_names(cur.get("regions"))
-        ctx["draft"] = core.merge_draft(core.draft_default(), {
+        ctx["draft"] = {**_book, **core.merge_draft(core.draft_default(), {
             "scene": cur.get("scene"),
             "focus_events": cur.get("focus_events") or [],
             "mute_events": cur.get("mute_events") or [],
@@ -1084,7 +1104,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             "image_size": cur.get("image_size") or [],
             "region": cur.get("region"),
             "regions": cur.get("regions") or [],
-        })
+        })}
 
     # 续跑那一轮（客户答完追问、或直接点「确认」）引擎读的是库里那份步骤缓存，
     # ``ctx["draft"]`` 传不进去 —— 于是**界面上刚点好的那几块**（区域标签、勾选的块）
@@ -1155,6 +1175,16 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         # 别把刚才没谈拢的半截留在会话里——这一条花了一次调用，但不会再判成不支持
         return await _reset_screen(sess, start, lang, also_cancel=result.get("_fid") or "")
 
+    if restate and _book.get(core.CONFIRMED):
+        # `ctx` 传不进 worker（见上面那段注释），所以确认名单在**新一轮结果回来之后**贴回去：
+        # 值没换的那几类留着已确认，换了的作废。不贴的话打一句时间就把 ① 也退回未确认，
+        # 屏从「② 生效时间」掉回「① 还差 4 项」（12-11 台上照到的就是这个）
+        for _step in ("understand", "clarify_scope", "clarify_time"):
+            _one = result.get(_step)
+            if isinstance(_one, dict) and isinstance(_one.get("draft"), dict):
+                _one["draft"] = core.recheck_confirmed_vals(_book[core.CONFIRMED],
+                                                            _book_vals, _one["draft"])
+
     elapsed = int((time.time() - start) * 1000)
     if result.get("_suspended"):
         step_name = result.get("_suspend_step")
@@ -1181,6 +1211,15 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 rest = [x for x in (ga.get("options") or []) if x not in asked]
                 cond = ({**ga, "options": rest} if rest else None)
             cond = _drop_settled(cond, draft)
+            # 逐格那一档下，这一屏的句子与候选**由游标定**（与点「确定」那条路同一处，
+            # 见 :func:`core.slot_prompt`）。新一轮里流程自己可能又问了别格 —— 于是出现
+            # 「问的是事件、格子画的是生效时间」这种自相矛盾（12-11 台上照到的）
+            _left0 = core.unconfirmed_slots(draft) if core.slot_flow_on() else []
+            if _left0:
+                _cls0 = _left0[0]
+                _said0 = str(draft.get("said_text") or req.message or "")
+                reason, asked = core.slot_prompt(_cls0, lang, draft, _said0)
+                result["_suspend_asked"] = core.SLOT_QUESTION.get(_cls0, "")
             # 话术重写（默认关）：这一屏那一句按示例表重写，顺带让它判该挂哪几族风险话。
             # 只在这屏确实是四类之一时参与；三道闸不过就回原句（见 common/alarm_say.py）
             _cls = core.CLASS_OF_QUESTION.get(str(result.get("_suspend_asked") or ""), "")

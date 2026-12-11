@@ -563,7 +563,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-11 R138";
+const BUILD = "2026-12-11 R139";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -2531,7 +2531,11 @@ function sendOther(key) {
   const said = (OTHER_KEYS[p[1]] || {send: x => x}).send(v);
   m.otherOpen = null;
   pushMsg({role: "me", text: said});
-  sendLive(said);
+  /* 逐格那一档下，打字 = **这一句是新需求**，不是那一问的答案（`action=restate`）。
+     不带这个动作时它被当成答案：apply_choice 认不出 → 原问再问一遍，而 understand 命中缓存
+     不重跑，客户打的「晚上9点到早上7点」一个字都没解析（12-11 实测「自定义时间，点不了」的
+     后半段）。开关关着那一档没有 unconfirmed 这一格 → 照旧走今天那条路。 */
+  sendLive(said, null, (Array.isArray(m.unconfirmed) && m.unconfirmed.length) ? "restate" : null);
 }
 async function answerOpt(key) {
   const [i, j] = key.split(":").map(Number);

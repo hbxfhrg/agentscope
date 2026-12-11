@@ -378,8 +378,13 @@ _MISREAD_COUNT_RE = re.compile(
     r"|聚集|多人|人群|扎堆|围观|数一?下"
     r"|how many|crowd|gathering|cluster|(?:\d+|many|several|a few)\s+(?:people|persons|cars|vehicles)")
 # 「只」在「只给我发一条」里是副词，不是量词：量词必须跟在数词后面才算数了几只。
+# 12-11 又照出一层：`只 / 头` 是**动物**的量词（「两只猫」「一头猪」），把它们算进车的量词，
+# 「正好两只猫出现」就吃到了甲方那句「车多、有遮挡时会数不准」——挂错族比不挂更误导。
 _MISREAD_VEHICLE_RE = re.compile(
-    r"(?:[一二两三四五六七八九十\d]\s*[辆只头台])|车|\b(?:cars?|vehicles?|trucks?)\b")
+    r"(?:[一二两三四五六七八九十\d]\s*[辆台])|车|\b(?:cars?|vehicles?|trucks?)\b")
+#: 数的是人：量词表里那些泛量词（个/位/名）配上人字，或直接出现人/员这类词根。
+_MISREAD_PEOPLE_RE = re.compile(
+    r"人|员|童|孩|翁|妇|\b(?:men|women|people|persons?|kids?|children|staff)\b")
 #: 「晚上」那一族要连着线索才算：客户说的是「晚上照片模糊」，不是「晚上10点提醒我」
 #: （后者挂一句"夜间可能漏报"就是拿默认钟点替客户编画面条件，12-09 那条等价说法让路规则同理）。
 _MISREAD_NIGHT_RE = re.compile(
@@ -594,8 +599,10 @@ def misread_keys(labels, text: str = "") -> list[str]:
             if key not in keys:
                 keys.append(key)
         if _MISREAD_COUNT_RE.search(probe) or _VAGUE_COUNT_RE.search(body):
+            # 三族分开：数人、数车、数别的（动物/物件）。先前只有前两族，"别的"一律套人多那句
             key = ("misread_count_vehicle" if _MISREAD_VEHICLE_RE.search(probe)
-                   else "misread_count_people")
+                   else "misread_count_people" if _MISREAD_PEOPLE_RE.search(probe)
+                   else "misread_count_other")
             if key not in keys:
                 keys.append(key)
         if _MISREAD_NIGHT_RE.search(probe) and "misread_night" not in keys:
@@ -807,7 +814,7 @@ def risk_ways(draft: dict | None, text: str = "") -> dict:
     values: list[str] = []
     actions: list[str] = []
     for key in keys:
-        if key in ("misread_count_people", "misread_count_vehicle"):
+        if key in ("misread_count_people", "misread_count_vehicle", "misread_count_other"):
             if counted and RISK_COUNT_OFF not in actions:
                 actions.append(RISK_COUNT_OFF)
             continue
@@ -1569,6 +1576,11 @@ UI_TEXTS = {
     "misread_count_vehicle": {
         "zh": "车多、有遮挡时会数不准。",
         "en": "with many vehicles or occlusion the count can be off.",
+    },
+    # 数的是动物或物件时，"人多"和"车多"那句都不成立 —— 沿用同一形状，只把主语换成目标
+    "misread_count_other": {
+        "zh": "目标多、有遮挡时可能数不准。",
+        "en": "with many targets or occlusion the count can be off.",
     },
     "misread_plate": {
         "zh": "车牌字符能认，但受清晰度、角度和夜间影响可能读错。",
@@ -6485,7 +6497,8 @@ def sanitize_intent(ext: dict | None) -> dict:
     任何一格越界都退成"没答"，不猜：
     - ``direction`` 不在五个值里 → ``unknown``；
     - ``evidence`` 里那三格在原话里找不到 → 整份降为 ``unknown``（模型凭空起的主体不算数）；
-    - ``subject`` 超长或含换行 → 截断；``place_regions`` 里没圈过的块名 → 丢掉。
+    - ``subject`` 超长或含换行 → 截断；``place_regions`` 只洗形状（去空、去重、限量），
+      **对不对得上客户圈的块归调用方** —— 这一层拿不到草稿，别在这里假称查过。
     """
     raw = (ext or {}).get("intent")
     out = {"subject": "", "subject_base": "", "direction": "unknown", "place": "",
@@ -6498,28 +6511,51 @@ def sanitize_intent(ext: dict | None) -> dict:
     subject = re.sub(r"\s+", "", str(raw.get("subject") or ""))[:EVENT_LABEL_MAX_CHARS]
     base = str(raw.get("subject_base") or "").strip()
     place = re.sub(r"\s+", "", str(raw.get("place") or ""))[:24]
+    # 上一版提示词让模型答这一格、清洗层却从没读它（出来永远是空数组），S3 要拿它对块名就抓瞎
+    regions = []
+    for g in (raw.get("place_regions") or []):
+        name = re.sub(r"\s+", "", str(g.get("label") if isinstance(g, dict) else g or ""))[:12]
+        if name and name not in regions:
+            regions.append(name)
     ev = raw.get("evidence") if isinstance(raw.get("evidence"), dict) else {}
     out.update({"subject": subject, "subject_base": base, "direction": direction,
-                "place": place, "evidence": {k: str(v or "") for k, v in ev.items()},
+                "place": place, "place_regions": regions[:4],
+                "evidence": {k: str(v or "") for k, v in ev.items()},
                 "usable": bool(subject) and direction != "unknown"})
     return out
+
+
+def _fragment_hits(frag: str, src: str) -> bool:
+    """一段出处算不算命中：整串逐字对上，或**按省略号/顿号切开每片都对上**。
+
+    S1 那版只认逐字整串，实测偏严：模型答 `"数一下...超过3辆"`（它想说的是"这句里两处"），
+    整串在原话里找不到 → `count` 那一族会整族退成 unknown。切开逐片命中是同一件事，
+    仍然不允许凭空补字。
+    """
+    if not frag:
+        return False
+    if frag in src:
+        return True
+    parts = [p for p in re.split(r"\.{2,}|…+|、|\s+", frag) if p]
+    return bool(parts) and all(p in src for p in parts)
 
 
 def intent_evidence_grounded(intent: dict | None, text: str) -> bool:
     """出处核对：`evidence` 里那几段是不是真在原话里（程序只比字符串，不猜意思）。
 
-    没给 evidence 或主体出处对不上 → False，调用方按 `unknown` 处理：
-    模型凭空补的主体比它猜错方向更常见，也更难发现。
+    没给 evidence、或主体/方向任一段对不上 → False，调用方按 `unknown` 处理：
+    模型凭空补的主体比它猜错方向更常见，也更难发现。位置没给不算没根据（客户可以不说地点）。
     """
     it = intent or {}
     ev = it.get("evidence") or {}
-    src = str(text or "")
+    src = re.sub(r"\s+", "", str(text or ""))
     for key in ("subject", "direction"):
         got = re.sub(r"\s+", "", str(ev.get(key) or ""))
-        if not got:
+        if not _fragment_hits(got, src):
             return False
-        if got not in src:
-            return False
+    place = re.sub(r"\s+", "", str(ev.get("place") or ""))
+    if place and not _fragment_hits(place, src):
+        return False
     return True
 
 

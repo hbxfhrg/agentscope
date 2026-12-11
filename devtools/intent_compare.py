@@ -1,0 +1,202 @@
+# -*- coding: utf-8 -*-
+"""S2 对拍：一句一次调用，同时读**旧链落库**与新 `intent` 那一格；漂移另测。
+
+为什么不再"两态各跑一遍"（上一版的错）：
+`intent_v2` 在 `steps.py:380-383` 只做两件事 —— `sanitize_intent(ext)` 和出处对不上时退成 unknown，
+然后**只塞进回包**（`steps.py:500` / `:659` 的 `data["intent"]`）。它既不进提示词、也不进草稿，
+所以开关两头发给模型的字节完全相同 → 同一句两次落库不一样**只可能是模型自己漂**，不可能是开关的副作用。
+上一版把"A 稳、B 不同"叫"新链路净影响"是错的定义，那 3 条（现测 1 条）读作漂移。
+
+所以这里改成：
+1. **开着 v2 跑一遍**：同一次调用里既有旧链的结论与落库写法（判据没切，还是今天那套），
+   也有新算出来的 `intent` 五格 —— 一次调用出两份读数，成本减半。
+2. **漂移单独量**：`--repeat 3` 把同一句连跑三遍，看落库写法有几种，这才是 S3 定验收阈值的底噪。
+3. **标注列**：`期望方向` 留空给人填；填完算主体一致率与方向一致率（不是"跑绿了多少条"）。
+
+跑法（项目根）：
+    PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe devtools/intent_compare.py --n 18 > logs/_compare.out 2>&1
+    量底噪：--only alias02,neg02,dir-absent1 --repeat 3
+"""
+import argparse
+import asyncio
+import csv
+import json
+import os
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "app"))
+for _s in (sys.stdout, sys.stderr):
+    _s.reconfigure(encoding="utf-8", errors="replace")
+
+import common.db_config  # noqa: F401,E402  导入即加载 .env（模型钥匙在这里）
+from common import alarm_core as core  # noqa: E402
+from common.error_codes import split as split_err  # noqa: E402
+from flows.alarm_config import steps  # noqa: E402
+
+CORPUS = os.path.join(ROOT, "devtools", "intent_corpus.jsonl")
+OUT = os.path.join(ROOT, "logs", "intent_compare.csv")
+OUT_NOISE = os.path.join(ROOT, "logs", "intent_drift.csv")
+
+#: 语料表那批以代称/否定为主，方向几乎全是 present。补这几句把 absent / changed / count
+#: 拉进来 —— S3 要按方向表切行为，得先知道这三族模型现在答成什么。
+EXTRA = [
+    {"id": "dir-absent1", "text": "门口有快递被拿走提醒我"},
+    {"id": "dir-absent2", "text": "包裹被人拿走了提醒我"},
+    {"id": "dir-changed1", "text": "店里东西被移动了提醒我"},
+    {"id": "dir-changed2", "text": "增氧机停了提醒我"},
+    {"id": "dir-count1", "text": "数一下门口停了几辆车，超过3辆提醒我"},
+    {"id": "dir-present1", "text": "鱼缸的水面有漂浮物提醒我"},
+]
+
+CALLS = 0
+
+
+def load_rows(n, only=None):
+    """`--only` 在全表里挑（含补的那几句），不受 `--n` 截断。"""
+    with open(CORPUS, encoding="utf-8") as f:
+        rows = [json.loads(x) for x in f if x.strip()]
+    rows = rows + EXTRA
+    if only:
+        want = [x.strip() for x in only.split(",") if x.strip()]
+        rows = [r for r in rows if r.get("id", "") in want or
+                any(w in r.get("id", "") for w in want)]
+    return rows[:n] if n else rows
+
+
+async def one(text, model, thinking, v2_on=True):
+    """跑一遍：返回 (旧链结论, 旧链落库写法, intent, 秒)."""
+    global CALLS
+    core.intent_v2_on = lambda tenant_id=None: v2_on
+    ctx = {"text": text, "lang": "", "turn": 1, "tenant_id": None}
+    real = core.chat_completion
+
+    async def pinned(system, user, **kw):
+        global CALLS
+        CALLS += 1
+        kw["model"] = model
+        kw["enable_thinking"] = thinking
+        kw.pop("fallback", None)
+        return await real(system, user, **kw)
+
+    core.chat_completion = pinned
+    t0 = time.time()
+    try:
+        res = await steps.understand(ctx)
+    finally:
+        core.chat_completion = real
+    data = getattr(res, "data", None) or {}
+    draft = data.get("draft") or {}
+    if getattr(res, "ok", False):
+        verdict = "落草稿"
+    else:
+        code, _ = split_err(str(getattr(res, "error", "")))
+        verdict = code or "fail"
+    return (verdict, core.rule_labels(draft.get("focus_events")),
+            ctx.get("intent") or data.get("intent"), time.time() - t0)
+
+
+async def run_rows(rows, model, think, delay):
+    """开 v2 跑一遍，收集旧链读数 + 新 intent 读数。"""
+    out = []
+    for r in rows:
+        code, labels, intent, secs = await one(r["text"], model, think)
+        out.append({"row": r, "code": code, "labels": labels,
+                    "intent": intent or {}, "secs": secs})
+        it = intent or {}
+        print("  %-13s %s | 旧=%s/%s | 主体=%s(%s) 方向=%s 可用=%s | %.1fs" % (
+            r.get("id", ""), r["text"][:20], code, "、".join(labels)[:16],
+            it.get("subject", "-"), it.get("subject_base", "-"),
+            it.get("direction", "-"), it.get("usable", False), secs))
+        if delay:
+            await asyncio.sleep(delay)
+    return out
+
+
+async def run_drift(rows, model, think, repeat, delay):
+    """同句连跑 repeat 遍（同态），数落库写法有几种 —— 这才是真漂移。"""
+    table = []
+    for r in rows:
+        runs = []
+        for _ in range(repeat):
+            code, labels, _i, _s = await one(r["text"], model, think)
+            runs.append("%s|%s" % (code, "、".join(labels)))
+            if delay:
+                await asyncio.sleep(delay)
+        kinds = len(set(runs))
+        table.append({"row": r, "runs": runs, "kinds": kinds})
+        print("  %-13s %s | %d 遍出了 %d 种：%s" % (
+            r.get("id", ""), r["text"][:20], repeat, kinds, " / ".join(runs)))
+    return table
+
+
+async def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--n", type=int, default=18, help="取前 n 句（0 = 全表）")
+    ap.add_argument("--model", default="")
+    ap.add_argument("--only", default="", help="只跑这些 id（逗号分隔，子串也算）")
+    ap.add_argument("--repeat", type=int, default=1, help="同句连跑几遍量漂移（>1 走漂移模式）")
+    ap.add_argument("--delay", type=float, default=0.0, help="句间隔秒，给网关喘气")
+    args = ap.parse_args()
+    model = args.model or os.getenv("DASHSCOPE_MODEL", "").strip() or "qwen3.8-flash"
+    if not os.getenv("DASHSCOPE_API_KEY"):
+        print("[对拍] .env 里没有 DASHSCOPE_API_KEY，停。")
+        return 1
+    rows = load_rows(args.n, args.only)
+    if not rows:
+        print("[对拍] 没选到句子，--only 给的 id 对不上。")
+        return 1
+    t_all = time.time()
+
+    if args.repeat > 1:
+        print("[漂移] %d 句 × 同态 %d 遍 · 模型 %s" % (len(rows), args.repeat, model))
+        table = await run_drift(rows, model, False, args.repeat, args.delay)
+        loose = [x["row"].get("id", "") for x in table if x["kinds"] > 1]
+        print("\n[漂移] 同态就不稳：%d/%d %s" % (len(loose), len(table), "、".join(loose)))
+        print("[漂移] 共 %d 次调用 / %.0f 秒；表已写出：%s" % (CALLS, time.time() - t_all, OUT_NOISE))
+        with open(OUT_NOISE, "w", encoding="utf-8-sig", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["id", "客户那句", "几种结果", "各遍读数"])
+            for x in table:
+                w.writerow([x["row"].get("id", ""), x["row"]["text"], x["kinds"],
+                            " ／ ".join(x["runs"])])
+        return 0
+
+    print("[对拍] %d 句 · 模型 %s · 关思考 · v2 开（落库判据未切，一次调用出两份读数）" % (len(rows), model))
+    out = await run_rows(rows, model, False, args.delay)
+
+    dist, gap = {}, []
+    with open(OUT, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["id", "客户那句", "旧链结论", "旧链落库写法", "intent.主体", "intent.基础类",
+                    "intent.方向", "intent.依据原话", "intent.位置", "intent.可用",
+                    "旧链有无出路", "期望方向(待标注)"])
+        for x in out:
+            it = x["intent"]
+            d = it.get("direction", "-")
+            dist[d] = dist.get(d, 0) + 1
+            # 切行为那天这句会变：旧链当场拒、新表却说能存（放开），或反过来（新增拒绝）
+            rejected = x["code"] != "落草稿"
+            if rejected and it.get("usable") is True:
+                flip = "切后会放开"
+            elif not rejected and it.get("usable") is not True:
+                flip = "切后会新增拒绝"
+            else:
+                flip = ""
+            if flip:
+                gap.append("%s(%s)" % (x["row"].get("id", ""), flip))
+            w.writerow([x["row"].get("id", ""), x["row"]["text"], x["code"],
+                        "、".join(x["labels"]), it.get("subject", ""), it.get("subject_base", ""),
+                        d, "／".join("%s=%s" % (k, v) for k, v in (it.get("evidence") or {}).items()),
+                        "、".join(str(x) for x in (it.get("place_regions") or [])),
+                        it.get("usable", False), flip, ""])
+
+    print("\n[对拍] 方向分布：%s" % json.dumps(dist, ensure_ascii=False))
+    print("[对拍] 旧链拒/新表说可用（或反之）：%d/%d %s" % (len(gap), len(out), "、".join(gap)))
+    print("[对拍] 共 %d 次调用 / %.0f 秒；表已写出：%s" % (CALLS, time.time() - t_all, OUT))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))

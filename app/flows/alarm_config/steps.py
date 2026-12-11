@@ -381,6 +381,10 @@ async def understand(ctx: dict) -> StepResult:
     if intent_v2 is not None and not core.intent_evidence_grounded(intent_v2, text):
         # 出处对不上：模型凭空补的主体不算数，整份退成 unknown（宁可说没说清，不猜）
         intent_v2 = {**intent_v2, "direction": "unknown", "usable": False}
+    # 挂在 ctx 上的一份读数：`understand` 的出口有八九个，逐个塞 `data` 迟早漏一个
+    # （实测「增氧机停了」走的追问出口就没带，对拍读不到 changed 那一族）。
+    # 回包形状与此无关 —— 关着时这一格是 None，切行为前也只是给对拍/审计看。
+    ctx["intent"] = intent_v2
     # 方向校验也管**模型直接给的写法**（上一轮只挡了降级候选那条路，12-11 实测被绕开）：
     # 客户要的是"东西没了/被拿走"这一侧，模型给的却是「人员出现」「店内人员出现」——
     # 那是同一处地方能盯的**另一头**，不是等价降级。装上它等于"有人经过就报警"，

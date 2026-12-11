@@ -5465,17 +5465,24 @@ class CaveatNoteTest(_AlarmBase):
         self.assertEqual(core.caveat_note(["人员出现", "车辆出现"], ""), "")
 
     async def test_the_warning_survives_the_model_normalising_the_wording(self) -> None:
-        """客户说了「正好」，模型把写法归一成「两只猫出现」——那句仍要挂。
+        """客户说了「正好」，模型把写法归一成「两只猫出现」——这一屏仍要有一句降预期的话。
 
         配置侧的判据因此看**原话**，不只看归一后的事件写法：等值这一族恰恰最需要
         降预期，而「正好 / 恰好」在归一里最容易丢。识别侧不看原话（那边没有原话可看），
         仍按画面事实判。
+
+        12-11 断言换过一次：原先断的是 `note` 里出现「正好」，因为那时挂的是
+        「正好这类是按姿态和位置看出来的」——主语套错（「正好」不是一个能看姿态的对象，
+        他这句：「孩子能和你这句话是一回事吗？合不合理都不管的？」）。那句今天撤了，
+        等值这一族改由数量那句说准不准。所以这里断的是**性质**：有一句降预期的话，
+        且说的是数得准不准，而不是那两个字必须被念出来。
         """
         self.script_chat(_intent_json(focus_events=["两只猫出现"]))
         data = self.data(await self.client.post("/api/ai/intent", json={
             "message": "正好两只猫出现才提醒我", "session_id": "cav-exact"}))
         self.assertEqual((data.get("config") or {}).get("focus_events"), ["两只猫出现"])
-        self.assertIn("正好", data["note"], "原话里的等值线索不能被归一吃掉")
+        self.assertIn("数不准", data["note"], "等值线索不能因为归一就一句提醒都没有")
+        self.assertNotIn("姿态和位置", data["note"], "「正好」套不进那句按姿态推断的话")
 
     async def test_the_list_is_editable_and_blank_falls_back_to_code_default(self) -> None:
         """名单是设置中心一格：改了就跟着改，留空回落代码默认——宏视加一类不用等发版。"""
@@ -6060,6 +6067,16 @@ class CrossScreenDedupeTest(_AlarmBase):
         # 正例一个不丢
         self.assertIn("misread_count_people", core.misread_keys([], "超过8个人提醒我"))
         self.assertIn("misread_count_vehicle", core.misread_keys([], "数一下有多少辆车"))
+
+    def test_a_pet_count_is_not_the_vehicle_family(self) -> None:
+        """「只 / 头」是动物的量词：「两只猫」不能吃甲方那句「车多会数不准」（12-11 红测照出来）.
+
+        三族各有各的那句 —— 挂错族比不挂更误导，客户会以为我们在说车。
+        """
+        keys = core.misread_keys(["两只猫出现"], "正好两只猫出现才提醒我")
+        self.assertIn("misread_count_other", keys, keys)
+        self.assertNotIn("misread_count_vehicle", keys, keys)
+        self.assertNotIn("misread_count_people", keys, keys)
 
 
 class OpenStateWayOutApiTest(_AlarmBase):

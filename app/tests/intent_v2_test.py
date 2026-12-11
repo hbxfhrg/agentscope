@@ -35,6 +35,21 @@ class SanitizeIntentTest(unittest.TestCase):
         got = core.sanitize_intent({"intent": {"subject": "门" * 40, "direction": "present"}})
         self.assertLessEqual(len(got["subject"]), core.EVENT_LABEL_MAX_CHARS, got["subject"])
 
+    def test_block_names_survive_the_cleaning(self) -> None:
+        """提示词让模型答 `place_regions`，清洗层以前从没读它（永远空数组）→ S3 无从对块名。
+
+        这一层拿不到草稿，所以只洗形状：去空、去重、限量；**对不对得上真圈的块归调用方**。
+        """
+        got = core.sanitize_intent({"intent": {
+            "subject": "快递", "direction": "absent", "place": "门口",
+            "place_regions": ["门口 ", {"label": "门口"}, "", "通道", "外围", "第五块"]}})
+        self.assertEqual(["门口", "通道", "外围", "第五块"], got["place_regions"], got)
+
+    def test_block_names_accept_plain_strings(self) -> None:
+        got = core.sanitize_intent({"intent": {"subject": "人", "direction": "present",
+                                               "place_regions": ["A区", "A区", None]}})
+        self.assertEqual(["A区"], got["place_regions"], got)
+
     def test_each_direction_has_a_verdict(self) -> None:
         for d in core.INTENT_DIRECTIONS:
             cap = core.capability_of(d)
@@ -61,6 +76,14 @@ class EvidenceGroundedTest(unittest.TestCase):
     def test_missing_evidence_is_not_grounded(self) -> None:
         bad = {"subject": "快递", "direction": "absent", "evidence": {"subject": "快递"}}
         self.assertFalse(core.intent_evidence_grounded(bad, "门口有快递被拿走提醒我"))
+
+    def test_segmented_evidence_counts_as_grounded(self) -> None:
+        """S2：出处允许分段命中 —— 模型答「数一下...超过3辆」是想说"这句里两处"，
+        逐字整串对不上不该判成没根据（否则 count 那一族整族退成 unknown）。"""
+        text = "数一下门口停了几辆车，超过3辆提醒我"
+        ok = {"subject": "车", "direction": "count",
+              "evidence": {"subject": "几辆车", "direction": "数一下...超过3辆"}}
+        self.assertTrue(core.intent_evidence_grounded(ok, text))
 
     def test_invented_evidence_is_not_grounded(self) -> None:
         bad = {"subject": "包裹", "direction": "absent",

@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>AI 值守 · 对话式规则配置（新页）方案 12-11</title>
+<style>
+  body{font-family:"Microsoft YaHei",system-ui,sans-serif;margin:0;padding:28px 32px;color:#1f2933;line-height:1.75;background:#fbfcfd;max-width:1080px}
+  h1{font-size:20px;margin:0 0 4px}
+  .sub{color:#5b6b7b;font-size:13px;margin-bottom:22px}
+  h2{font-size:15px;margin:28px 0 8px;padding-left:9px;border-left:3px solid #2f7d68}
+  h3{font-size:13.5px;margin:16px 0 6px;color:#28323d}
+  p{margin:6px 0}
+  ul,ol{margin:0;padding-left:22px}
+  li{margin:0 0 8px}
+  code{background:#eef1f4;border-radius:4px;padding:0 4px;font-size:12.5px}
+  pre{background:#f2f5f7;border-radius:6px;padding:10px 12px;overflow:auto;font-size:12.5px;line-height:1.6;margin:6px 0}
+  table{border-collapse:collapse;width:100%;margin:8px 0;font-size:13px}
+  th,td{border:1px solid #dfe4e9;padding:6px 9px;text-align:left;vertical-align:top}
+  th{background:#f4f7f9;font-weight:600}
+  .now{color:#3d4c5a}
+  .ask{color:#8a5a12}
+  .no{color:#9a3b3b}
+  .foot{margin-top:28px;color:#7b8794;font-size:12px;border-top:1px solid #e3e7eb;padding-top:10px}
+  .tag{display:inline-block;font-size:11.5px;border-radius:4px;padding:0 6px;margin-right:5px;background:#e8f1ee;color:#2f7d68}
+  .tag.warn{background:#fbf1e3;color:#8a5a12}
+  .tag.stop{background:#f8e8e8;color:#9a3b3b}
+  .open{background:#fbf3e6;border-left:3px solid #b8863b;padding:8px 12px;border-radius:0 6px 6px 0;margin:8px 0;font-size:13px}
+</style>
+</head>
+<body>
+
+<h1>AI 值守 · 对话式规则配置（新页）方案</h1>
+<div class="sub">2026-12-11 · 智流 · 内部定稿（十一项口径已定，见第六节）。估 12 人日，按第五节从 S0 开工。</div>
+
+<h2>一、范围</h2>
+<p>照那张原型做一份<b>逐格对话页</b>：一句话进来 → 一格一屏 → 每屏二次确认 → 每屏挂一条「✓ 已确定」→ 末屏汇总保存。与原型差两处：<b>规则类型那一屏不单独问</b>（自动判，末屏给改），其余逐屏形状照图。</p>
+<ul>
+  <li><span class="tag">新目录</span>和现有 <code>/h5</code> 那份模拟页完全分开，不改它一行脚本，也不从它里面复制代码。</li>
+  <li><span class="tag">真接口</span>开屏就打 <code>POST /api/ai/intent</code>，不留演示值域、不留手工标的假框。</li>
+  <li><span class="tag warn">只存不推</span>通知按一个 <code>notify</code> 对象存几个标识（渠道、对象、抓图张数），我方没有任何一路真推送，读出来就是存进去的。</li>
+  <li><span class="tag stop">不做</span>规则下发到宏视（§7.1 那个写库接口至今没拿到）、镜头位移检测、真接飞书、规则的启用状态位。</li>
+</ul>
+
+<h2>二、放哪里</h2>
+<p>目录：<code>deliverables/AI值守-对话式规则配置/</code>，前缀挂 <code>/h5flow</code>。不能用 <code>/chat</code>：上游控制台自带 <code>/chat/</code>，白名单会放行、路由会撞。</p>
+<p>页面拆 <code>index.html</code> + <code>app.js</code> 两个文件，不用内联脚本，这样 CSP 那份例外名单（现在只有 <code>/h5</code>、<code>/hstest</code>、<code>/api/qc/</code> 三项）不再扩。身份沿用现有那套登录名密码 + 同源 HttpOnly cookie，不新造口令、不新表。</p>
+<table>
+  <tr><th>位置</th><th>加什么</th><th>说明</th></tr>
+  <tr><td><code>app/main.py:274-283</code></td><td>一段 <code>app.mount("/h5flow", …)</code></td><td>照 <code>_hstest_dir</code> 那一块的写法指向新目录；沿用 <code>NoCacheHtmlStatic</code>，否则改版后浏览器拿旧页白屏。</td></tr>
+  <tr><td><code>app/api/_surface.py:31</code></td><td><code>ALLOW_PREFIXES</code> 加 <code>"/h5flow"</code></td><td>那里的注释要求"加新业务口时在测线里补一条"，一起补。</td></tr>
+  <tr><td><code>app/api/_security.py:36</code></td><td>不动</td><td>外链脚本，不需要 CSP 例外。</td></tr>
+  <tr><td><code>scripts/deploy_ecs.sh:33</code></td><td>先不加</td><td>这一版只本机跑，走查完再决定上不上台。</td></tr>
+</table>
+
+<h2>三、后端要动什么</h2>
+<p><b>原样复用</b>：<code>/api/ai/intent</code> 现有全部 action（<code>confirm_slot</code> / <code>apply</code> / <code>confirm</code> / <code>reset</code> / <code>restate</code>）与回包里的 <code>slot</code>、<code>unconfirmed</code>、<code>settled</code>、<code>clarify.options</code>、<code>note_slots</code>。逐格那一档整条链路已经在，只是 <code>ALARM_SLOT_FLOW</code> 默认关（<code>app/common/settings.py:546</code>，热生效不用发版），这一家勾上即可。</p>
+<p><b>新增五样：</b></p>
+
+<h3>1. 通知标识</h3>
+<pre>"notify": {
+  "channels": ["app_push"],      // app_push / sms / phone / inbox / feishu
+  "target":   "self",            // self / all
+  "snapshots": 3                 // 1~5，客户没说就不填
+}</pre>
+<p>一个对象，按「没有就不给」出：没设过时整个键不出现，老调用方读到的键集逐字节相同。<code>regions</code> / <code>days</code> / <code>approximate</code> 三次加字段都是这一套，<code>outward_config</code>（<code>app/common/alarm_core.py:3558</code>）现成的剔除逻辑直接接。</p>
+<ul>
+  <li><code>channels</code> 五个值都只当字符串存着。<code>feishu</code> 进候选是因为客户原话里出现过这三个字；末屏那一行要说清"这一条我方只记下渠道，实际发不发由贵方"。</li>
+  <li><code>target</code> 只给 <code>self</code> 和 <code>all</code>。我方规则只到租户一级、没有终端用户身份，"指定某个账号"造出来就是空头字段。</li>
+  <li><code>snapshots</code> 不预填默认值；客户没说时末屏那一行整行不给，只在「改哪儿」那排留一格让他补。</li>
+</ul>
+<p>校验按现成那套路子：值域外的值 400 + 一句客户能懂的话（和 <code>time_ranges</code> 超三段同一形状），条数封顶，空对象整格不给。</p>
+
+<h3>2. <code>clarify.slot_total</code></h3>
+<p>原型顶上那句「步骤 1/4」的分母。这个键现在<b>只存在于注释和设置项描述里</b>，全仓没有任何一处真的把它回出来（<code>settings.py:553</code> 写着"宏视 App 侧要认 <code>clarify.slot</code>/<code>slot_total</code>"，报文里没有）。补法现成：<code>slots_to_confirm()</code> 已经按"这句提过、或我方填了非默认值"数出要占几屏（<code>alarm_core.py:4770</code>），把长度带出去即可，半天含测线。不给分母前端只能写死 4，而 4 对一半的句子是假的。</p>
+
+<h3>3. 每屏二次确认那一档</h3>
+<p>实现不加新 action：在 <code>slot_prompt</code> 与 <code>confirm_slot</code> 之间插一个"值已选、还没定"的态（草稿内部键 <code>slot_confirming</code>，进 <code>_PANEL_INTERNAL_KEYS</code>，不外发）。第一屏点候选只写值不写确认，第二屏那颗「是，确定」才置位；「返回修改」回到同一格的候选态。改动集中在 <code>app/api/intent.py:160-219</code> 与 <code>alarm_core.py:4609-4663</code>。</p>
+<p><b>这一屏上客户打了一句字，分两种走</b>：</p>
+<ul>
+  <li>这句只命中<b>本格</b>的词表（在时间屏说「改成9点后」）→ 就地改这一格，一次模型都不打，改完仍回本屏的确认态。</li>
+  <li>这句牵动到<b>别的格</b>（在时间屏说「再加个猫别报」）→ 走现成的 <code>restate</code> 重跑一轮。</li>
+</ul>
+<p>判据用现成的 <code>_SLOT_SAID</code> 那五把尺子（<code>alarm_core.py:4444</code>）：本格命中、且没有任何别格命中 → 就地改。多花的半人日在"两边都命中"那一档的取舍上。</p>
+<p><b>二次确认不计轮次</b>：同格连续两屏算一轮，<code>ALARM_TURNS_MAX</code> 保持默认 8。判据放在数轮次那一处（<code>intent.py:1042</code>）：<code>action=confirm_slot</code> 且格名与上一屏相同 → 不计数。</p>
+
+<h3>4. 规则类型自动判 + 勿扰单条的例外</h3>
+<p>类型那一屏不做，改由首句抽取判：出现「不要提醒／别吵／勿扰／屏蔽」那一族就把这条判成勿扰，末屏那一行显示出来、并在「改哪儿」那排给一条「改成重点事件」。</p>
+<div class="open"><b>这一条要在现有口径上开一个有条件的例外。</b>现在 <code>_apply_screen</code> 那道关是「事件一格都没选，落回去问那一问，不存一条永远不会响的规则」（<code>intent.py:798</code>）。按"允许只存勿扰、只说破不拦"，这道关要改成：<b>客户在这条规则上对勿扰表过态</b>（勿扰格有值且已确认）→ 放行，末屏念「重点关注：未设置——这一条只压提醒、不单独触发推送」；<b>没表过态、只是抽取没抓到事件</b> → 照旧拦。两条各钉一条测线，否则已定口径会被这一刀静默放宽。</div>
+
+<h3>5. 末屏那句跨格改（不再重跑整轮）</h3>
+<p>末屏「改哪儿」那排之外，客户常常直接打一句：「改成工作日早上，再加个包裹出现」。现在这句走 <code>restate</code> 重跑整轮，代价是<b>没说过的那几格也可能漂</b>（同一句三次跑出两种写法这事量过），而且多花一次调用。</p>
+<p>改成：<b>模型只判这句动了哪几格，代码只重跑那几格</b>。判据复用 S2 那把尺子（<code>_SLOT_SAID</code> 五把，<code>alarm_core.py:4444</code>）——命中的格进重抽，没命中的格<b>原值原样带过去，一个字节不动</b>；确认状态按现成的 <code>recheck_confirmed</code> 只作废被动的格。模型给不出格名（这句它判不归属）时退回整轮重跑，不猜。</p>
+<p>两条要钉的测线：① 一句跨两格的话，改完第三格的取值与改前逐字节相同；② 模型判不出归属那句确实落回整轮重跑。<b>这一条是新出口，不靠既有测线顺路覆盖。</b></p>
+
+<h2>四、逐屏形状</h2>
+<table>
+  <tr><th>屏</th><th>内容</th><th>这一版怎么做</th></tr>
+  <tr><td>0 规则类型</td><td>原型上那一屏</td><td class="now"><b>不做单独一屏</b>。自动判，末屏显示「规则类型：重点事件／勿扰为主」，「改哪儿」那排给一条改判。96 句基线里提到勿扰的只有 9%，剩下 91% 不必多点一下。</td></tr>
+  <tr><td>1 事件（候选 + 二次确认）</td><td>可多选、第一条标（推荐）、末尾「其他」开输入框</td><td class="now">有。候选上限 3 条且只从这句原话联想，通用清单不塞 —— 这一版照后端。原型没画的 ①b 数量阈值格并进这一屏的二次确认。</td></tr>
+  <tr><td>2 时间（参考窗 + 二次确认）</td><td>「早上 → 06:00-09:00」＋全天／自定义</td><td class="now">有。代称窗三道闸、最多三段、逐段可关；"哪几天"与"几点到几点"两组同屏，照现有 ② 那一格。</td></tr>
+  <tr><td>3 区域（画面叠框 + 二次确认）</td><td>候选框、手动画框、全不选、重新识别、已选 chip</td><td class="now">交互全有，图要现取：默认从门户那批宏视真样张挑一张（<code>/api/ai/sim/scripts</code> 已回默认样张），另给一个上传口（<code>/api/upload</code>）。<b>「重新识别」点下去先说代价</b>：「这一颗要重认一次，约 5 秒；已绑的 N 块会被换掉。继续？」答了才打模型，动完留一条撤销（拖动那套历史现成）。</td></tr>
+  <tr><td>4 勿扰</td><td>可多选，默认「无」</td><td class="now">有。</td></tr>
+  <tr><td>5 末屏汇总</td><td>各行 + 通知可改那一排 + 保存那颗</td><td class="now">复述句有（<code>confirm_text</code>），新加通知三行与规则类型行。按钮叫<b>「确认并保存」</b>：「立即生效」「自动启用」在硬闸禁词表里（<code>alarm_say.py:43</code>），且规则行没有启用状态位。</td></tr>
+</table>
+<p>照这一版走满：8 张屏、计 5 轮，不撞轮次上限。</p>
+
+<h2>五、切片表</h2>
+<table>
+  <tr><th>片</th><th>做什么</th><th>人日</th><th>怎么算过</th></tr>
+  <tr><td>S0</td><td>新目录 + 两处挂载改动 + 空页能开、能读到 <code>/api/ai/sim/scripts</code></td><td>0.5</td><td>白名单测线一条（不在发布面的路径回 404）；本机 <code>/h5flow</code> 打得开、CSP 头实测不拦外链脚本</td></tr>
+  <tr><td>S1</td><td><code>notify</code> 落库（含值域校验）</td><td>1</td><td>没设过时回包键集与今天逐字节相同；设了能存能读；值域外 400 带那句客户话；<b>自己一条测线</b>，不靠既有测线顺路覆盖</td></tr>
+  <tr><td>S2</td><td><code>slot_total</code> + 二次确认那一档（含打字分两种）+ 轮次不计 + 类型自动判与勿扰单条例外</td><td>3</td><td>五句真链路端到端；二次确认不计轮次有测线钉住；<b>勿扰表过态才放行、没表过态照旧拦</b>两条各一条测线；值变了旧确认作废那条不回归</td></tr>
+  <tr><td>S2b</td><td>末屏跨格改：模型判动了哪几格，代码只重跑那几格</td><td>1</td><td>紧跟 S2（同一把尺子）；一句跨两格的话改完，第三格取值与改前逐字节相同；模型判不出归属那句落回整轮重跑；这两条各钉一条测线</td></tr>
+  <tr><td>S3</td><td>对话页主体（气泡流、逐格屏、留痕行、状态角标）</td><td>2</td><td>浏览器真点走完全程，每屏读一次回包；用 <code>elementFromPoint</code> 发真事件，不用 <code>.click()</code></td></tr>
+  <tr><td>S4</td><td>区域那一屏（样张/上传 → 识别 → 点选/画框/全不选 → 回传，含重认前那句代价确认）</td><td>2</td><td>识别秒数与 token 记账上屏；框点得中（热区撑满行高）；重名那块当场说破；重认后旧绑定的去向在末屏看得见；空值保护之后才读数</td></tr>
+  <tr><td>S5</td><td>末屏汇总与保存</td><td>1</td><td>各行齐全（含通知三行、类型行、勿扰单条那句说破）；按钮文案过禁词表；<code>action=confirm</code> 之后重复点走重放不重开一轮</td></tr>
+  <tr><td>S6</td><td>走查与回归</td><td>1.5</td><td>96 句基线不漂（<code>devtools/</code>）；相关套件 1~3 分钟那几套先跑；全量跑之前先问你</td></tr>
+</table>
+<p>合计 <b>12 人日</b>（0.5 + 1 + 3 + 1 + 2 + 2 + 1 + 1.5）。S1、S2、S2b 是后端，S3~S5 是页面，可两人并行；S0 之后页面就能开工，不用等后端那三片。</p>
+
+<h2>六、已定的十一项口径</h2>
+<table>
+  <tr><th>条目</th><th>定成</th><th>为什么</th></tr>
+  <tr><td>通知标识怎么存</td><td>一个 <code>notify</code> 对象，没有就不给</td><td>宏视未对接，现在定形状不用兼容存量；剔除逻辑一处写完</td></tr>
+  <tr><td>二次确认撞轮次上限</td><td>同格连续两屏算一轮，上限保持 8</td><td>那一格管的是"说不清又没人按确认"的会话，点「是，确定」不算说不清</td></tr>
+  <tr><td>重点／勿扰互斥</td><td>不互斥，两张清单照旧并存</td><td>真互斥会让「有人进来要提醒、猫进来别报」这句常见需求没有落点</td></tr>
+  <tr><td>类型那一屏</td><td>不单独问，自动判 + 末屏给改</td><td>原型自己写着"自动识别 → 确认"；91% 的句子答案都是重点，白点一下</td></tr>
+  <tr><td>只有勿扰、没有关注</td><td>允许存，末屏说破「只压提醒、不单独触发」</td><td>客户明说过要勿扰，拦下来等于替他否定需求；说破比拦诚实</td></tr>
+  <tr><td>确认屏上打字</td><td>只命中本格 → 就地改；牵动别格 → 重跑一轮</td><td>纯就地改会把跨格需求吃掉，纯重跑每改一个字花 8~13 秒</td></tr>
+  <tr><td>重新识别区域</td><td>先说代价（约 5 秒 + 已绑 N 块会换），答了才动，动完可撤销</td><td>块名是按块筛规则的键，悄悄换名就是一条永不响的绑定</td></tr>
+  <tr><td>区域那一屏的图</td><td>门户真样张 + 上传口都给</td><td>两个接口都是现成的，S4 不等任何人；"配置时就推图"记成对接条件</td></tr>
+  <tr><td>页面形态 / 发布面</td><td>两文件外链脚本；先只本机，不上台</td><td>不扩 CSP 内联例外；上台前先证明我这一棵更靠前</td></tr>
+  <tr><td>末屏那颗按钮</td><td>「确认并保存」</td><td>不做启用状态位，也不说"立即生效"</td></tr>
+  <tr><td>末屏跨格改</td><td>模型判动了哪几格，代码只重跑那几格；判不出归属落回整轮</td><td>整轮重跑会让没提过的那几格跟着漂，还多花一次调用</td></tr>
+</table>
+
+<h2>七、明确不做</h2>
+<ul>
+  <li>不动 <code>deliverables/AI值守-H5设置界面模拟/</code> 那一份的任何一行，也不 import 或复制它的脚本；两份页面各留各的。</li>
+  <li>不做真推送、不接飞书、不外呼；通知那一格存进去的是什么，读出来就是什么。</li>
+  <li>不做规则下发到宏视：那个写库接口在 §7.1 的嵌入表格里，至今没拿到，末屏保存只落我方草稿。</li>
+  <li>不留演示分支。现有那份页面默认图上的四个候选框是手工标的演示值，新页不复制 —— 没有图就不画框，有图就真打一次识别。</li>
+  <li>不写「立即生效」这类承诺句，禁词表照旧生效。</li>
+</ul>
+
+<div class="foot">这份方案只描述要改成什么样，没有动任何代码。定稿后从 S0 开始，每片交付给一句能照着验的判据。</div>
+
+</body>
+</html>

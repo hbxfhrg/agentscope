@@ -1,0 +1,111 @@
+/* AI 值守 · 对话式规则配置。样式外链：这一页不进 CSP 的内联例外名单，
+   所以 HTML 里不许出现 style="…"，动态位置一律走 CSSOM（el.style.x = …）。 */
+
+*{box-sizing:border-box}
+body{margin:0;background:#eef1f6;font-family:"Microsoft YaHei",system-ui,sans-serif;color:#1f2430}
+.host{max-width:520px;margin:0 auto;min-height:100vh;display:flex;flex-direction:column;background:#f6f7fb;
+      box-shadow:0 0 40px rgba(24,32,48,.10)}
+
+/* ---------- 抬头 ---------- */
+.top{padding:14px 16px 10px;background:#fff;border-bottom:1px solid #e6e9f0}
+.top .ttl{font-size:15px;font-weight:700}
+.top .sub{font-size:11.5px;color:#7a8496;margin-top:3px;line-height:1.6}
+.top .bar{display:flex;align-items:center;gap:7px;margin-top:9px}
+.badge{font-size:11px;padding:2px 8px;border-radius:20px;background:#efe9ff;color:#5b3fd6;font-weight:600}
+.badge.gray{background:#eef1f5;color:#6b7688;font-weight:500}
+.badge.warn{background:#fdf0e0;color:#96601b}
+.badge.ok{background:#e4f6ee;color:#1c7a52}
+
+/* ---------- 对话区 ---------- */
+.chat{flex:1;overflow:auto;padding:14px 12px 8px;display:flex;flex-direction:column;gap:12px}
+.msg{display:flex;gap:8px;align-items:flex-start}
+.msg.me{justify-content:flex-end}
+.ava{width:24px;height:24px;border-radius:50%;background:#5b3fd6;color:#fff;font-size:11px;
+     display:flex;align-items:center;justify-content:center;flex:none;margin-top:2px}
+.bub{max-width:80%;padding:8px 11px;border-radius:14px;font-size:13px;line-height:1.65;white-space:pre-wrap}
+.msg.me .bub{background:#5b3fd6;color:#fff;border-bottom-right-radius:5px}
+.msg.ai .bub{background:#fff;border:1px solid #e6e9f0;border-bottom-left-radius:5px;max-width:100%;flex:1}
+
+.step{align-self:center;font-size:11px;color:#98a1b1;background:#eceff5;border-radius:20px;padding:3px 12px}
+.trace{align-self:center;font-size:11.5px;color:#1c7a52;background:#e4f6ee;border-radius:20px;padding:4px 12px;
+       max-width:96%;text-align:center}
+.trace b{font-weight:600}
+
+/* ---------- AI 卡内部 ---------- */
+.card-hd{display:flex;align-items:center;gap:7px;margin-bottom:6px}
+.card-no{width:17px;height:17px;border-radius:50%;background:#5b3fd6;color:#fff;font-size:11px;
+         display:flex;align-items:center;justify-content:center;flex:none}
+.card-tt{font-size:13px;font-weight:700}
+.card-tag{font-size:10.5px;padding:1px 7px;border-radius:20px;background:#fdf0e0;color:#96601b;margin-left:auto}
+.card-tag.done{background:#e4f6ee;color:#1c7a52}
+.card-tag.final{background:#efe9ff;color:#5b3fd6}
+.card-q{font-size:13px;line-height:1.7;margin:2px 0 8px}
+.ref{background:#f5f7fb;border:1px dashed #d8deea;border-radius:9px;padding:7px 9px;font-size:12px;
+     color:#5a6478;line-height:1.65;margin-bottom:8px}
+.ref b{color:#1f2430}
+.hint{font-size:11.5px;color:#8b95a6;margin:6px 0 0;line-height:1.6}
+
+/* ---------- 候选 ---------- */
+.row{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
+.chip{border:1px solid #d8deea;background:#fff;color:#3d4759;border-radius:20px;padding:5px 11px;
+      font-size:12.5px;cursor:pointer;line-height:1.5;font-family:inherit}
+.chip:hover{border-color:#b9c2d4}
+.chip.on{background:#5b3fd6;border-color:#5b3fd6;color:#fff}
+.chip.rec::after{content:" 推荐";font-size:10.5px;opacity:.75}
+.chip.ghost{background:transparent}
+.chip.sm{padding:3px 9px;font-size:11.5px}
+.chip:disabled{opacity:.5;cursor:default}
+.optlab{font-size:11.5px;color:#8b95a6;margin:9px 0 4px}
+
+.otherin{display:flex;gap:6px;margin-top:7px}
+.otherin input{flex:1;border:1px solid #d8deea;border-radius:9px;padding:6px 9px;font-size:12.5px;font-family:inherit}
+.otherin input:focus{outline:none;border-color:#5b3fd6}
+
+/* ---------- 区域画面 ---------- */
+.shot{position:relative;border-radius:10px;overflow:hidden;background:#243044;
+      aspect-ratio:16/9;touch-action:none;margin-bottom:7px}
+.shot img{width:100%;height:100%;object-fit:cover;display:block}
+.shot .stamp{position:absolute;left:7px;bottom:6px;font-size:10.5px;color:#dbe2ee;
+             background:rgba(12,17,26,.55);padding:1px 6px;border-radius:4px}
+.rbox{position:absolute;border:2px dashed rgba(255,255,255,.7);border-radius:6px;background:rgba(255,255,255,.05)}
+.rbox.on{border:2px solid #14b8a6;background:rgba(20,184,166,.22)}
+.rbox .tag{position:absolute;left:-2px;top:-2px;transform:translateY(-100%);background:rgba(15,23,22,.82);
+           color:#fff;font-size:10px;padding:1px 6px;border-radius:5px 5px 5px 0;white-space:nowrap}
+.rbox.on .tag{background:#0f766e}
+.legend{font-size:11px;color:#8b95a6;margin:0 0 8px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin:0 3px 0 9px;vertical-align:-1px}
+.legend i.sel{background:#14b8a6}
+.legend i.cand{border:2px dashed rgba(120,130,150,.9);background:transparent}
+
+/* ---------- 末屏表 ---------- */
+.tbl{border:1px solid #e6e9f0;border-radius:9px;overflow:hidden;margin:2px 0 9px}
+.tr{display:flex;font-size:12.5px;border-bottom:1px solid #eef1f5}
+.tr:last-child{border-bottom:none}
+.tr th{width:78px;flex:none;background:#f7f8fb;color:#6b7688;font-weight:500;padding:6px 9px;text-align:left}
+.tr td{flex:1;padding:6px 9px;line-height:1.6}
+.tr td b{font-weight:600}
+.tr.dim th,.tr.dim td{color:#8b95a6;font-size:12px}
+
+/* ---------- 输入条 ---------- */
+.dock{display:flex;gap:8px;padding:10px 12px;background:#fff;border-top:1px solid #e6e9f0}
+.inp{flex:1;border:1px solid #d8deea;border-radius:22px;padding:9px 14px;font-size:13px;font-family:inherit}
+.inp:focus{outline:none;border-color:#5b3fd6}
+.send{width:36px;height:36px;flex:none;border:none;border-radius:50%;background:#5b3fd6;color:#fff;
+      font-size:16px;cursor:pointer}
+.send:disabled{background:#c4cad6;cursor:default}
+
+.note{font-size:12px;color:#96601b;background:#fdf6e8;border-radius:8px;padding:6px 9px;margin:0 0 8px;line-height:1.6}
+.err{font-size:12px;color:#9a3b3b;background:#fbecec;border-radius:8px;padding:6px 9px;margin:0 0 8px}
+
+/* ---------- 逐标签卡 ---------- */
+.lcard{border:1px solid #e6e9f0;border-radius:10px;padding:8px 10px;margin:0 0 7px;background:#fcfdff}
+.lhd{display:flex;align-items:center;gap:7px;margin-bottom:6px}
+.ltag{font-size:11px;color:#5b3fd6;background:#efe9ff;border-radius:20px;padding:1px 8px}
+.lname{font-size:13.5px;font-weight:700}
+.lbadge{font-size:11px;color:#96601b;background:#fdf0e0;border-radius:20px;padding:1px 8px;margin-left:auto}
+.lrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:4px 0}
+.lkey{font-size:11.5px;color:#8b95a6;flex:none;min-width:52px}
+.lval{font-size:12.5px;color:#1f2430}
+.editor{display:inline-flex}
+.otherin.inline{display:inline-flex;margin:0}
+.otherin.inline input{width:150px;padding:4px 8px;font-size:12px;border:1px solid #d8deea;border-radius:8px}

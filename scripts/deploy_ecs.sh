@@ -207,10 +207,16 @@ TPL
 echo "[deploy] 4/6 重启"
 "$SSH" -i "$KEY" -o BatchMode=yes "$HOST" \
   "systemctl restart hongshiai && sleep 8 && systemctl is-active hongshiai" 2>&1 | sed 's/^/  服务 /'
-sleep 3
+# 回读前**等到服务报得出号为止**：12-13 那次发布其实成功了，但这一段只 sleep 3 秒就读，
+# 服务还在启动，磁盘与进程都读成空 → 脚本报「没发对」，白紧张一场（还差点触发回滚）。
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  sleep 4
+  R2="$(remote_run)"
+  [ -n "$(grep '^CODE_LIVE ' <<<"$R2" | cut -d' ' -f2)" ] && \
+    [ -n "$(grep '^DISK_CODE ' <<<"$R2" | cut -d' ' -f2)" ] && break
+done
 
 echo "[deploy] 5/6 逐样回读"
-R2="$(remote_run)"
 report "$R2"
 
 # 6/6 冒烟：机器上真打一句。三行指纹全对上、服务也 active，仍可能每一句都在失败 ——

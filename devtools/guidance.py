@@ -58,7 +58,8 @@ RE_ACTION = re.compile(r"系统动作[：:]\s*([^|；;]+)")
 
 
 def screen(row):
-    return " ".join(str(row.get(k) or "") for k in ("屏上原句", "确认句", "note", "追问"))
+    return " ".join(str(row.get(k) or "") for k in
+                   ("屏上原句", "确认句", "屏上追问", "note", "追问"))
 
 
 def pool(row):

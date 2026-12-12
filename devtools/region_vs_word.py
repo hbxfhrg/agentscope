@@ -8,6 +8,10 @@
 - **乙法（圈块并绑规则）**：规则写成 `{label, regions:[块名]}`，模型只给"事件对应哪个目标"，
   **在不在块内由代码按归一坐标算**（11-30 定的分工：几何归代码）。
 
+- **丙法（统一之后的默认）**：写法只放对象「快递出现」、也没绑块 → 整张画面都算。
+  加进来是为了看清"漂不漂"之外另一件事：**没绑块时，件在哪儿都算命中**，
+  这正是我们要引导客户圈块的理由。
+
 判定都读 `suggest_alarm`（每次只放一条规则，所以这一格就是那条规则的结论）。
 每法各打 3 遍，看**结论有几种**——漂不漂比单次的对错更能说明该教客户怎么设。
 
@@ -85,6 +89,11 @@ async def main():
             kinds = len(set(got))
             print("  甲法 「%-8s」 命中 %s → %s" % (word, got,
                   "漂（%d 种结论）" % kinds if kinds > 1 else "稳"))
+        # 丙法 = 统一之后的默认写法：只放对象、不圈块（整张画面都算）
+        got = [(await verdict(url, {"focus_events": ["快递出现"], "mute_events": []}))[0]
+               for _ in range(REPS)]
+        print("  丙法 「快递出现  」(不绑块) 命中 %s → %s" % (got,
+              "漂（%d 种结论）" % len(set(got)) if len(set(got)) > 1 else "稳"))
         for tag, bind in (("绑有件那块", "有件那块"), ("绑不相干块", "左上角不相干块")):
             cfg = {"focus_events": [{"label": "快递出现", "regions": [bind]}],
                    "mute_events": [], "regions": named}

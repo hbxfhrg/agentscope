@@ -162,6 +162,9 @@ def main():
                # 拿空串去比甲方话术，103 句被错算成"我们没说"。三格都存下来。
                "屏上原句": str(d.get("reply") or ""),
                "确认句": str(d.get("confirm_text") or ""),
+               # 追问那一问的正文在 `clarify.question`：那句「先在画面上圈一块」是引导动作，
+               # 不存这一格，量 C（教了设准的动作）会把屏上真说了的话当成没说
+               "屏上追问": str((d.get("clarify") or {}).get("question") or ""),
                "note": str(d.get("note") or ""),
                "期望结果": item["expect"][:700], "期望判定": item["verdict"],
                "业务状态": str(d.get("status") or ""),
@@ -177,7 +180,7 @@ def main():
 
     # 上一版只截 300 字，宏视那格的「话术要点」常常在后面，量话术就抓不到
     fields = ["用例", "输入文本", "输出标签", "推荐标签", "屏上候选", "屏上原句", "确认句",
-              "note", "期望结果", "期望判定", "业务状态", "是否一样", "判定依据"]
+              "屏上追问", "note", "期望结果", "期望判定", "业务状态", "是否一样", "判定依据"]
     merged = {r["用例"]: r for r in out}
     if args.merge_into and os.path.exists(args.merge_into):
         keep = list(csv.DictReader(io.open(args.merge_into, encoding="utf-8-sig")))

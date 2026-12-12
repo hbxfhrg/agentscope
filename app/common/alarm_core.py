@@ -1493,6 +1493,17 @@ UI_TEXTS = {
     },
     # 一条出路都不剩时用的那句：**不许承诺一颗不存在的按钮**（上面那句写着"点一下那颗"，
     # 而对外那层 `options` 为空时整块 `alternatives` 都不发，客户就找不到那颗）
+    # 12-12 定案的措辞（对象进写法、地点进区域）：这句的位置对得上客户自己画好的某一块时，
+    # 不闷声绑上、也不空问「在哪一块」——把那块指给他确认。
+    # 另一支（一块都没圈）仍用现成的 `ASK_REGION_WHOLE` 那一问（劝他先圈一块），
+    # 两支合起来就是：有块可指问是不是这块，没块可指劝他圈一块 —— 措辞不用纠结第二套规则。
+    "ask_region_guess": {
+        "zh": "你说的「{place}」对得上你圈的这块「{name}」——就只在这块里算、出现了才提醒您，可以吗？"
+              "想改成整张画面都算，或者另圈一块，点下面一条就行。",
+        "en": "Your \"{place}\" matches the area you drew as \"{name}\" - alert only when something "
+              "shows up inside that area, is that right? Tap an option below to cover the whole "
+              "frame instead, or draw another area.",
+    },
     "change_adjacent_only": {
         "zh": "「{word}」要对比前后两张画面才看得出来，一张画面判不了。说一下您想盯的是哪个东西"
               "（比如「{subject}」），我就按「这块出现了才提醒」给您设上，可以吗？",
@@ -5703,12 +5714,16 @@ def _spoken_region_collides(ext: dict, draft: dict) -> bool:
                               for p in _region_parts(said))
 
 
-def ambiguity_kind(draft: dict, text: str = "") -> str:
+def ambiguity_kind(draft: dict, text: str = "", place: str = "") -> str:
     """下一个该追问的歧义类；空串表示没有歧义（或该问的已经问完）。
 
     ``text`` 是用户那句原话，只有数量那一问用得到：模型会把「几个人聚集」洗成
     「人员聚集出现」——标签里一个准数都没有，光看草稿就永远不触发追问（12-07 复跑
     照出的两条都是这个形状）。其余几问仍只看草稿，免得把"该问什么"变成看措辞猜。
+
+    ``place`` 是新链路（`ALARM_INTENT_V2` 开着）答出来的位置词：自 12-12 定「对象进写法、
+    地点进区域」之后，写法里不再有地点，光看草稿和字面就看不出这句其实指了一处 ——
+    传进来让「按整张画面都算吗」那一问也认得出这种句子（不另写第二份句子，见 ASK_REGION_WHOLE）。
     """
     if (not draft.get("focus_events") and not draft.get("mute_events")
             and not draft.get("mute_abstract")):
@@ -5739,9 +5754,14 @@ def ambiguity_kind(draft: dict, text: str = "") -> str:
                 return ASK_REGION_WHOLE
         else:
             return ASK_REGION
+    # 位置对得上客户画好的某一处（新链路记的 `region_guess`）：问一句「是这块吗」。
+    # 排在"整格丢了"那条之前 —— 有块可指时不该退化成让他自己描述位置。
+    if (not region and (draft or {}).get("region_guess") and drawn_region_names(draft)
+            and not draft.get("region_whole_ok")):
+        return ASK_REGION
     # 模型把没把握的位置**整格丢了**（本机实测「那块空地上…」回 region=null）：那种句子
     # 从草稿上看不出歧义，只能看原话 —— 客户在指某一处、而这台一块都没圈，同样问那一句。
-    if (not region and text and region_pointing(text)
+    if (not region and text and (region_pointing(text) or place)
             and not drawn_region_names(draft) and not draft.get("region_whole_ok")):
         return ASK_REGION_WHOLE
     # 一句说法同时挨上客户自己圈的两块（「通道」撞上「广场步行通道」和「货运通道」）：
@@ -5813,6 +5833,14 @@ def ask_question(kind: str, lang: str = "", draft: dict | None = None,
         # 「没找到」，而候选项里摆的本来就是那几块 —— 问话与候选不是同一份东西，
         # 客户读到的是两句不同的话，这一问就成了死信（11-26 他照出来的那条）。
         boxes = drawn_region_names(draft)
+        guess = [g for g in (str(x) for x in ((draft or {}).get("region_guess") or [])) if g in boxes]
+        if guess:
+            # 12-12 定案「对象进写法、地点进区域」的下半句：这句的位置**对得上某一处**时，
+            # 既不闷声绑上（那是替他决定），也不空问「在哪一块」（我们已经有一个候选了）。
+            # 直接把那块指给他看、问一句是不是这块 —— 与「一块都没圈时劝他先圈一块」是同一种句式，
+            # 只差有没有块可指，所以两支都用问句，不用各自的规则。
+            place = str((draft or {}).get("place_said") or "").strip() or guess[0]
+            return ui_text("ask_region_guess", lang, place=place, name="、".join(guess))
         if boxes:
             kind = ASK_REGION_BLOCKS
             names["places"] = boxes
@@ -5852,6 +5880,10 @@ def ask_options(kind: str, draft: dict, text: str = "") -> list[str]:
         return heads + supported_events()
     if kind == ASK_REGION:
         boxes = drawn_region_names(draft)
+        guess = [g for g in (str(x) for x in ((draft or {}).get("region_guess") or [])) if g in boxes]
+        if boxes and guess:
+            # 对上了某一处 → 那颗排第一（问句里念的就是它），其余块跟后面，最后仍是「整张画面都算」
+            return guess + [b for b in boxes if b not in guess] + [NO_REGION]
         # 圈过块就只摆那几块 —— 问话说的是「你圈的这几块里是哪一块」，候选就不能再混进
         # 清单的位置词，否则一句 7 块、下面 21 个按钮，客户对不上号。
         # 没圈过块才摆清单里的位置词（那时它们才是认得出的地方）。
@@ -6629,27 +6661,53 @@ def _fragment_hits(frag: str, src: str) -> bool:
 
 
 def intent_label(intent: dict | None) -> str:
-    """用**客户自己的词**组装那条要设的写法：`intent.place` + `出现` + `intent.subject`。
+    """用**客户的对象词**组那条要设的写法 —— 只放对象，**地点不拼进标签**。
 
-    这一条不是映射表、也不是猜意思：`subject` / `place` 都是模型答的、且过了 :func:`intent_evidence_grounded`
-    出处核对的那两格（原话里找不出来的字，程序已经先把整份退成 unknown 了）。
-    要解决的问题是 12-12 数出来的那 63 句 —— **模型给的出路本身就泛**（「人员出现」「车辆出现」），
-    把客户说过的「车间」「员工」「快递」洗掉了，而我们手边正好有那两个词没用。
+    12-12 他拍的分工（对象进写法、位置进区域），依据是对照实验量出来的**稳定性**：
+    同一张"门内有人、门外有件"的帧，写法写成「室内出现快递」三遍给了两种结论
+    （`False/True/True` —— "室内"的边界由模型那一刻的理解定）；把规则绑到一块几何区域后
+    三遍一致，绑对块 True、绑不相干块 False（在不在块内由代码按归一坐标算）。
+    所以「门口 / 车间 / 室内」这类词不再写进标签，它只有两个去处：客户圈了块就绑那块
+    （见 :func:`intent_region_bind`），没圈就在确认屏上劝他圈一块并说明"这一条先按整张画面算"。
 
-    形状闸三条：主体太长（>8 字）不组、地点太长（>6 字）不带、没主体直接回空串。
-    回空串 = 不介入，照旧用模型给的那几条。
+    形状闸两条：没主体或主体超 8 字回空串（回空 = 不介入）；`subject` 本身已是整条写法时照用不叠加。
     """
     it = intent or {}
     subject = re.sub(r"\s+", "", str(it.get("subject") or ""))
-    place = re.sub(r"\s+", "", str(it.get("place") or ""))
     if not subject or len(subject) > 8:
         return ""
     # 模型有时直接把**整条写法**填进 subject（「门口出现人员」）—— 那是已经组好的，照用别再加尾
     if any(t in subject for t in ("出现", "进入", "离开", "靠近", "活动")):
         return subject
-    if place and len(place) <= 6 and place not in subject:
-        return "%s出现%s" % (place, subject)
     return "%s出现" % subject
+
+
+def intent_region_bind(intent: dict | None, draft: dict | None) -> list[str]:
+    """这句话要盯的位置对得上客户画好的哪几块 —— 对得上给块名，对不上或拿不准给空表。
+
+    两个来源一起看：模型答的 `place_regions`（块名逐字取）与 `place`（他嘴上说的那个词）。
+    换原词用现成的 :func:`match_region_name`：**认不出、或同时挨上好几块就不绑** ——
+    那是「是哪一块」那一问要解决的事，不在这里替他挑（12-10 定的护栏）。
+    """
+    it = intent or {}
+    d = draft or {}
+    if not (d.get("regions") or []):
+        return []
+    spoken = [str(one.get("label") if isinstance(one, dict) else one or "").strip()
+              for one in (it.get("place_regions") or [])]
+    place = str(it.get("place") or "").strip()
+    if place:
+        spoken.append(place)
+    out: list[str] = []
+    for one in spoken:
+        if not one or not region_known(one, d):
+            continue
+        got = match_region_name(one, d)
+        for name in str(got or "").split("、"):
+            name = name.strip()
+            if name and name not in out:
+                out.append(name)
+    return out
 
 
 def intent_evidence_grounded(intent: dict | None, text: str) -> bool:

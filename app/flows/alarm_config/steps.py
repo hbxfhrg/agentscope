@@ -429,6 +429,13 @@ async def understand(ctx: dict) -> StepResult:
         _nearest = [str(x) for x in (ext.get("nearest") or [])]
         if _lab and _lab not in _nearest and _lab not in core.rule_labels(ext.get("focus_events")):
             ext = dict(ext, nearest=[_lab] + _nearest)
+        # 对象进写法、地点进区域（12-12 定案）：这句的位置对得上客户画好的某几块时，
+        # **不闷声绑上**，而是记进草稿，让区域那一问把那块指给他确认（措辞见 ask_region_guess）；
+        # 一块都没圈时仍走现成那句「按整张画面都算吗，或先圈一块」
+        _bind = core.intent_region_bind(intent_v2, base)
+        if _bind:
+            ctx["intent_guess"] = {"regions": _bind,
+                                   "place": str(intent_v2.get("place") or "")}
     # 方向校验也管**模型直接给的写法**（上一轮只挡了降级候选那条路，12-11 实测被绕开）：
     # 客户要的是"东西没了/被拿走"这一侧，模型给的却是「人员出现」「店内人员出现」——
     # 那是同一处地方能盯的**另一头**，不是等价降级。装上它等于"有人经过就报警"，
@@ -702,6 +709,11 @@ async def understand(ctx: dict) -> StepResult:
     _sc = [str(x or "").strip() for x in (ext.get("nearest") or []) if str(x or "").strip()]
     if _sc:
         draft = dict(draft, slot_choices=_sc)
+    # 位置对上了某一处块：记进草稿（内部键，对客报文里不出现）给区域那一问用 ——
+    # 绑不绑由客户点一下决定，不在这里替他定
+    _g = ctx.get("intent_guess") or {}
+    if _g.get("regions"):
+        draft = dict(draft, region_guess=_g["regions"], place_said=_g.get("place") or "")
     # 原话存进草稿：游标和「这句提过哪几格」的判据必须看**客户那句**，不能看当轮 text
     # —— 答题那一轮 text 已是「全天」这种答案，数不出他提过事件和区域
     # （12-10 端到端实测：开关开着时第一问仍是 time，events/area 两格根本没问）
@@ -765,7 +777,9 @@ async def clarify_scope(ctx: dict) -> StepResult:
     if isinstance(_carried, dict) and _carried:
         draft = {**draft, **_carried}
     # 原话一起传：模型会把「几个人聚集」洗成「人员聚集出现」，只看标签就永远不触发数量那一问
-    kind = core.ambiguity_kind(draft, str(ctx.get("text") or ""))
+    # `place` 是新链路答出的位置词：写法里不再拼地点之后，"这句指了一处"只能从这一格看出来
+    _place = str((((ctx.get("understand") or {}).get("intent") or {}).get("place")) or "")
+    kind = core.ambiguity_kind(draft, str(ctx.get("text") or ""), place=_place)
     # 逐条确认（`ALARM_SLOT_FLOW`，默认关）。答题那一轮的 kind **不能重算**：
     # 那时 text 已是答案，重算会得到另一个值 —— 用挂起时带回的那一格。
     _resumed = ctx.get("_suspend_asked") or ""

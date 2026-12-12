@@ -163,9 +163,14 @@ class SanitizeScopeTest(unittest.TestCase):
 class IntentLabelTest(unittest.TestCase):
     """用客户自己的词组那条写法：形状闸三条，组不出就回空串（回空 = 不介入）。"""
 
-    def test_place_and_subject(self) -> None:
-        self.assertEqual("车间出现员工", core.intent_label({"subject": "员工", "place": "车间"}))
-        self.assertEqual("门口出现快递", core.intent_label({"subject": "快递", "place": "门口"}))
+    def test_place_does_not_go_into_the_label(self) -> None:
+        """12-12 定案：对象进写法、地点进区域 —— 写法里不再拼「车间」「门口」。
+
+        依据是对照实验的稳定性读数：写法写成「室内出现快递」时同一帧三遍 `[False,True,True]`；
+        绑到几何块后三遍一致。地点另有去处（`intent_region_bind`），不写进标签。
+        """
+        self.assertEqual("员工出现", core.intent_label({"subject": "员工", "place": "车间"}))
+        self.assertEqual("快递出现", core.intent_label({"subject": "快递", "place": "门口"}))
 
     def test_without_place(self) -> None:
         self.assertEqual("包裹出现", core.intent_label({"subject": "包裹", "place": ""}))
@@ -175,9 +180,36 @@ class IntentLabelTest(unittest.TestCase):
         self.assertEqual("", core.intent_label({"subject": "", "place": "门口"}))
         self.assertEqual("", core.intent_label({"subject": "那辆白色的带蓝色牌照的车", "place": "门口"}))
 
-    def test_long_place_is_dropped_but_subject_kept(self) -> None:
-        self.assertEqual("员工出现", core.intent_label(
-            {"subject": "员工", "place": "仓库东边靠出货口那一片"}))
+    def test_region_bind_needs_a_drawn_block(self) -> None:
+        """地点只有在**对得上客户画好的块**时才落进区域；没块、对不上、撞几块都不绑。"""
+        drawn = {"regions": [{"name": "收银台", "bbox": [0.1, 0.1, 0.4, 0.5]}],
+                 "focus_events": ["人员出现"]}
+        self.assertEqual(["收银台"], core.intent_region_bind(
+            {"place": "收银台这块", "place_regions": ["收银台"]}, drawn))
+        self.assertEqual([], core.intent_region_bind({"place": "车间"}, drawn), "对不上就不绑")
+        self.assertEqual([], core.intent_region_bind({"place": "车间"}, {"regions": []}), "没圈块不猜")
+        two = {"regions": [{"name": "广场步行通道", "bbox": [0.1, 0.1, 0.4, 0.5]},
+                           {"name": "货运通道", "bbox": [0.5, 0.1, 0.9, 0.5]}]}
+        self.assertEqual([], core.intent_region_bind({"place": "通道"}, two),
+                         "一句「通道」挨上两块 → 留给「是哪一块」那一问，不替他挑")
+
+    def test_a_matched_block_is_asked_about_not_silently_bound(self) -> None:
+        """12-12 定案：对得上某一处时**问一句是不是这块**，候选第一颗就是它；不闷声写进规则。
+
+        两支合起来就是同一件事：有块可指 → 问「是这块吗」；一块都没圈 → 现成那句
+        「按整张画面都算吗，或先圈一块」。所以不需要第二套绑定规则，也不用纠结措辞。
+        """
+        drawn = {"regions": [{"name": "收银台", "bbox": [0.1, 0.1, 0.4, 0.5]},
+                             {"name": "仓库门口", "bbox": [0.6, 0.1, 0.95, 0.6]}],
+                 "focus_events": ["人员出现"], "region": "", "region_guess": ["仓库门口"],
+                 "place_said": "门口"}
+        self.assertEqual(core.ASK_REGION, core.ambiguity_kind(drawn, "门口有人出现就提醒"))
+        q = core.ask_question(core.ASK_REGION, "cn", drawn, "门口有人出现就提醒")
+        self.assertIn("仓库门口", q, q)
+        self.assertIn("门口", q, "问句里要念客户自己说的那个词")
+        self.assertIn("可以吗", q, "确认式，不是通知式")
+        self.assertEqual(["仓库门口", "收银台", core.NO_REGION],
+                         core.ask_options(core.ASK_REGION, drawn, "门口有人出现就提醒"))
 
     def test_place_already_in_subject_is_not_doubled(self) -> None:
         self.assertEqual("门口出现人员", core.intent_label({"subject": "门口出现人员", "place": "门口"}))

@@ -312,6 +312,24 @@ class CandidatesTest(_Clean):
         self.assertEqual(ac.ask_options(EVENTS, draft(focus_events=[], scene="鱼塘")),
                          ac.supported_events())
 
+    def test_a_time_only_sentence_gets_a_default_to_nod_at(self) -> None:
+        """只说了时段的（「工作日早上」）：给一条默认再征询一句，而不是从头问"要盯什么"。
+
+        宏视 DEV 那一格对这类句子写的就是这一式（「先按照“人员在工作日早上出现”进行设置，
+        可以吗？」）。判据挂在**原话那两格**（``time_said`` / ``region``）上：预填或代称展开
+        出来的窗、客户自己圈的块都不算 —— 那两类屏上另有各自的那一问，抢过来会把它们盖掉。
+        """
+        q = ac.ask_question(EVENTS, "", draft(focus_events=[], time_said=True), "工作日早上")
+        self.assertIn("先按「人员出现」给您设上，可以吗", q)
+        self.assertEqual(ac.ask_options(EVENTS, draft(focus_events=[], time_said=True),
+                                        "工作日早上"), ["人员出现"])
+        # 只圈过块、这句没说位置 → 照旧问清单（那一屏不是这一档）
+        self.assertEqual(ac.ask_options(EVENTS, draft(focus_events=[])),
+                         ac.ask_options(EVENTS, draft(focus_events=[], days=["周一"])))
+        # 对象已经有值就不该再给默认
+        self.assertFalse(ac._only_when_or_area_said(draft(time_said=True,
+                                                          focus_events=["人员进入"])))
+
     def test_region_options_are_place_words_without_non_places(self):
         opts = ac.ask_options(REGION, draft(region="那块地方"))
         self.assertIn("门口", opts)

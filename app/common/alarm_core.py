@@ -1275,6 +1275,16 @@ UI_TEXTS = {
         "en": "{word} is a process a single frame can't show; I'll set it as {keep} - "
               "you get alerted when {subject} is in that area.",
     },
+    # 12-12 补：这句**只说了时段或位置、没说对象**（「工作日早上」「我只想看这块」「看好那边那块」）。
+    # 宏视 DEV 那一格对这三句写的是同一式：先给一条能设的默认、再问一句「可以吗」
+    # （「工作日早上出现什么提醒您？先按照“人员在工作日早上出现”进行设置，可以吗？」），
+    # 而不是把常见清单从头念一遍。默认那条仍是**我方替他起的**，所以要他点头才算数。
+    "ask_object_default": {
+        "zh": "这句说了要管的时候或位置，还没说要盯什么。先按「{default}」给您设上，可以吗？"
+              "要盯别的，直接说一句就行。",
+        "en": "You told me when or where to watch, but not what to look for. Shall I set it as "
+              "\"{default}\" for now? Just say what else to watch if not.",
+    },
     "slot_unwatchable": {
         "zh": "「{value}」这种说法，画面里认不出来；能认出来的是「{alt}」。"
               "先按「{alt}」给您设上，要改说一句就行。",
@@ -4871,6 +4881,26 @@ def slot_value_text(draft: dict | None, kind: str, lang: str = "cn") -> str:
     return ""
 
 
+def _assoc_choices(draft: dict | None) -> list[str]:
+    """模型按客户那句联想出来的那几条写法（``slot_choices``）；没有就回空表。"""
+    return [str(x or "").strip() for x in ((draft or {}).get("slot_choices") or [])
+            if str(x or "").strip()]
+
+
+def _only_when_or_area_said(draft: dict | None) -> bool:
+    """这句是不是**只说了时段或位置、对象还空着**。
+
+    那一屏要的是给一条默认再征询一句，不是把常见清单从头问一遍（判据与出处见
+    :data:`UI_TEXTS` 里的 ``ask_object_default``）。对象已经有值就不算 —— 那是另一屏。
+    """
+    d = draft or {}
+    if rule_labels(d.get("focus_events")) or rule_labels(d.get("mute_events")):
+        return False
+    # **挂在原话那两格上**，不看值：`windows_of` 里可能有代称展开或界面预填的窗，
+    # `regions` 是客户自己圈的块（圈过不等于这句说了位置）—— 拿它们判会误触发（702 条测线当场照出）
+    return bool(d.get("time_said") or d.get("region"))
+
+
 def slot_prompt(kind: str, lang: str = "", draft: dict | None = None,
                 text: str = "") -> tuple[str, list]:
     """逐格确认那一屏的「那一句 + 候选」。
@@ -4885,6 +4915,12 @@ def slot_prompt(kind: str, lang: str = "", draft: dict | None = None,
     q_kind = SLOT_QUESTION.get(kind, "")
     if not q_kind:
         return "", []
+    if kind == "object" and _only_when_or_area_said(draft):
+        # 时段/位置都说清了、只缺对象：这一屏给一条默认并征询，不重念清单（文案见上面那一格）
+        _cand = _assoc_choices(draft) or ["人员出现"]
+        default = str(_cand[0])
+        return (ui_text("ask_object_default", lang, default=default),
+                [default] + [x for x in _cand[1:] if x != default][:2])
     if kind == "when":
         # 「什么时候算」那一问的正文在 UI_TEXTS（不是提示词正文的部件），与
         # :func:`edit_ask` 同一取法；区域一块都没圈时同理换整张图那一版
@@ -5930,6 +5966,11 @@ def ask_question(kind: str, lang: str = "", draft: dict | None = None,
     ``text`` 是这句原话，只有数量那一问用得到：候选是从这句话里推的，
     推不出一个数字时问句不能再写"可以点下面一个"（判据见 :func:`count_options`）。
     """
+    if kind == ASK_EVENTS and _only_when_or_area_said(draft):
+        # 这句只缺对象（时段/位置都说了）：给一条默认再征询，不重念清单。
+        # 线上那一档（五格同屏）走的是这一处，`slot_prompt` 里同一条判据管的是逐格那一档
+        _c = _assoc_choices(draft) or ["人员出现"]
+        return ui_text("ask_object_default", lang, default=str(_c[0]))
     names = {"events": supported_events(),
              "scenes": supported_scenes(),
              "places": place_words()}
@@ -5996,6 +6037,10 @@ def _recommend_option(scene: str) -> str:
 def ask_options(kind: str, draft: dict, text: str = "") -> list[str]:
     """候选答案，全是从清单/推荐表现出的原词 —— 下面的点选路径按同名精确落草稿。"""
     if kind == ASK_EVENTS:
+        if _only_when_or_area_said(draft):
+            # 与上面那句问话同一份名单：默认那条排第一，后面跟模型联想的两条
+            _c = _assoc_choices(draft) or ["人员出现"]
+            return _c[:3]
         # 逐条确认那一屏（12-10 他定的「都占屏，候选改模型联想」）：这句本来没说清错，
         # 摆的该是**从他那句联想出来的几条**，不是常见清单 —— 清单不是取值域，
         # 更不该在客户已经说清的时候当成"你要盯的是不是这些"塞给他。

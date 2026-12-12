@@ -1310,6 +1310,12 @@ UI_TEXTS = {
     # 客户这一轮还是什么都配不上 —— 补一句能照着说的替代。
     # 句子里**不替客户挑对象**：原来写死「有车辆出现就提醒我」，实测「今天一共来了几个人」
     # 也被套上车的说法。给两种写法让他照着换，比我方猜一个对象诚实。
+    # 有可点候选时只用这一小句：前半句「直接说一句…就能配上」与下面那颗引导
+    # （「点下面一个就行」）是同一件事说两遍，12-12 量整屏字数时照出来的（A-014 339 字）
+    "capability_count_note": {
+        "zh": "要数「一共来了几个」这种事，一张画面给不出答案。",
+        "en": "A running total cannot come from one frame.",
+    },
     "capability_count_tail": {
         # 「累计多少个这种数」是数据侧的话，读不顺。
         "zh": "要是想盯的是「出现就提醒」这件事，直接说一句「有人出现就提醒我」"
@@ -7059,7 +7065,7 @@ def drop_approximate_rules(draft: dict, *, offered: list | None = None,
 
 
 def guided_parts(ext: dict, chosen: str, text: str, lang: str = "",
-                 announce: bool = True) -> tuple[str, dict | None]:
+                 announce: bool = True, gap_said: bool = False) -> tuple[str, dict | None]:
     """转写那一屏的两样东西：气泡那句留痕 + 可点的那份出路。**一处算，两处同源**。
 
     12-09 客户第 1、2 条落在这里：
@@ -7071,7 +7077,12 @@ def guided_parts(ext: dict, chosen: str, text: str, lang: str = "",
     * 按钮那份 ``options`` 仍然带着 ``chosen``：客户点自己那条也是一次正常的换说法。
     """
     head = unreadable_head(text, lang, lead="")
-    block = alternatives_block(ext or {}, lang, skip=chosen, with_gap=not head)
+    # ``gap_said``：这一屏后面还会挂那句「这类不是直接认出的动作或物件，是按画面里的样子
+    # 和所处位置推断出来的」（`caveat_for_draft` 的泛化那句）。它和出路那句后面那个
+    # 「（因为…是推断行为、单帧易误判）」是同一层意思 —— 12-12 量整屏字数时，
+    # S-021 就是这两句并存（285 字）
+    block = alternatives_block(ext or {}, lang, skip=chosen,
+                              with_gap=not (head or gap_said))
     way = str((block or {}).get("note") or "")
     return guided_note(chosen, way, lang, reason=head, announce=announce), block
 

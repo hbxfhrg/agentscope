@@ -250,12 +250,14 @@ def _capability_answer(ctx: dict, lang: str, text: str, ext: dict | None = None)
     cands = _capability_candidates(ext)
     if cands:
         # 答一句 + 把引导做成能点的候选（候选就是这句里那些词，不是清单里那八个）
-        raise FlowSuspend(core.ui_text("ask_capability", "cn") + tail
+        # 这一支的引导是**能点的那一排**，所以数量那句只留回答那一小段（判据见上面注释）
+        tail2 = (core.ui_text("capability_count_note", "cn") if asks_count else tail)
+        raise FlowSuspend(core.ui_text("ask_capability", "cn") + tail2
                           + core.ui_text("capability_guide", "cn"),
                           options=cands + [core.NO_QUESTION],
                           display=(core.ui_text("ask_capability", lang)
                                    + core.ui_text("capability_guide", lang)
-                                   + (core.ui_text("capability_count_tail", lang)
+                                   + (core.ui_text("capability_count_note", lang)
                                       if asks_count else ""))
                           if core.wants_display(lang) else "")
     raise FlowSuspend(core.ui_text("ask_capability", "cn") + tail,

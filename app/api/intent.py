@@ -400,6 +400,11 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
     # 问话里已经念过这条写法（「先按「X」列进这条规则了」）→ note 不再重复同一件事；
     # 出路那排按钮 + 那颗「确认」本来就在同一屏，客户看得见点得动
     _said_it = bool(guided) and bool(announced) and guided in announced
+    guided_pushed = False
+    # 泛化那句（按姿态/位置推断出来的）这一屏会不会出现 —— 先算出来，两处共用一份判据
+    _labels = (core.rule_labels((draft or {}).get("focus_events") or [])
+               + core.rule_labels((draft or {}).get("mute_events") or [])) if draft is not None else []
+    _inferred = core.inferred_events(signals, _labels) if draft is not None else []
     if guided and not slot_screen:
         near = {"nearest": (result.get("understand") or {}).get("nearest") or [],
                 "gap": str((result.get("understand") or {}).get("gap") or "")}
@@ -407,9 +412,14 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         # 「（差在…）」。这一句与 ``alternatives.note`` 走同一处算（core.guided_parts），
         # 各拼一遍就会出现气泡念一套、界面读另一套。
         # A1：问话里报过这条写法时走短版 —— 只删重复的「先按X设置」，出路清单留着
-        _cn_sent, _cn_blk = core.guided_parts(near, guided, text, "cn", announce=not _said_it)
-        _dp_sent, _dp_blk = core.guided_parts(near, guided, text, lang, announce=not _said_it)
+        _cn_sent, _cn_blk = core.guided_parts(near, guided, text, "cn",
+                                             announce=not _said_it, gap_said=bool(_inferred))
+        _dp_sent, _dp_blk = core.guided_parts(near, guided, text, lang,
+                                              announce=not _said_it, gap_said=bool(_inferred))
         push("events", _cn_sent, _dp_sent)
+        # 这一句已经把「为什么设不了 + 按哪条起了草稿 + 还能改成什么」说完了，
+        # 变化类降级那句（``chg``）说的是同一件事的另一套字 —— 记一笔，下面不再挂第二遍
+        guided_pushed = bool(_cn_sent)
     frame_said = core.frame_phrase(signals, text)
     # A3：那句开头是「按住说」这类字样时，剥壳这件事要说出来（不说，客户看到的结果
     # 与他打出来的整句对不上，只会以为我们没听懂）
@@ -490,7 +500,7 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
     if draft is not None:
         labels = core.rule_labels(draft.get("focus_events") or []) + \
             core.rule_labels(draft.get("mute_events") or [])
-        inferred = core.inferred_events(signals, labels)
+        inferred = _inferred
         cav = core.caveat_for_draft(draft, "cn", text, inferred)
         cav_disp = core.caveat_for_draft(draft, lang, text, inferred)
         # 易漏/易错那一句（措辞取自《AI值守-测试用例.xlsx · DEV测试记录》「预期结果」列的
@@ -501,7 +511,7 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         # 变化类降级那句（12-11 他这句：「不该是这样一下被拒了吧」）：先说清差在哪一层
         chg = core.change_downgrade_note(draft, "cn")
         chg_disp = core.change_downgrade_note(draft, lang)
-        if chg and not _said_it:
+        if chg and not _said_it and not guided_pushed:
             push("events", chg, chg_disp)
         focus_words = core.rule_labels(draft.get("focus_events") or [])
         hits = (draft or {}).get("misread_hits") or []
@@ -515,7 +525,8 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         # 这一屏下面正亮着可点的替代说法时，必须把动作一并说出来（没按钮就不加，
         # 免得接口二那种只有文字的归因里冒出一句「点下面一条」）。
         # 动作句只在这里加一次：先前加在 cav 上、又加在 body 上，mis 为空时同一句念两遍。
-        if body and not slot_screen and _guided_alternatives(result, lang, text):
+        if (body and not slot_screen and not guided_pushed
+                and _guided_alternatives(result, lang, text)):
             # 逐格那一屏不追加这句：那句动作（点下面一条换掉）已经写进上面的确认句里了，
             # 同一屏说两遍就是他又说的「太生硬」
             # `caveat_action` 自带一个领起的句号（12-09 为「…再定」那句没有句号才这么写的）；

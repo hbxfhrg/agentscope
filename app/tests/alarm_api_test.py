@@ -5037,7 +5037,10 @@ class AlternativesOutwardTest(_AlarmBase):
         self.assertEqual((body["data"].get("config") or {}).get("approximate"), ["人员出现"],
                          "转写必须留痕：这一条不是客户原话")
         note = str(body["data"].get("note") or "")
-        self.assertIn(f"「{chosen}」", note, "留痕那句念的就是存进 config 的那条")
+        ask = str(((body["data"].get("clarify") or {}).get("question")) or "")
+        # 12-12 A1 之后这句报在哪一屏里说不定：追问那句已经说过「先按「人员出现」列进这条规则了」，
+        # note 就不再重念 —— 钉的性质不变：**屏幕上念的写法必须与 config/回传值逐字同一份**
+        self.assertIn(f"「{chosen}」", ask + note, "留痕那句念的就是存进 config 的那条")
         self.assertIn("（因为连续行为要跟踪）", note)
 
     async def test_no_way_out_gives_no_field(self) -> None:
@@ -6126,6 +6129,9 @@ class NoteDedupeTest(unittest.TestCase):
         note = str(got.get("note") or "")
         self.assertNotIn("为您设置了", note, note)
         self.assertNotIn("给您设上", note, note)
+        # 但出路清单与"怎么改回"必须留着 —— 那两件问话里没有，去重不能把信息删没
+        self.assertIn("羊倒地", note, note)
+        self.assertIn("要改哪里", note, note)
 
     def test_other_screens_still_say_it(self) -> None:
         """没在问话里报过的屏（确认屏、末屏）照今天念 —— 这条抑制不能顺手把话删没。"""

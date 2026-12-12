@@ -400,16 +400,23 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
     # 问话里已经念过这条写法（「先按「X」列进这条规则了」）→ note 不再重复同一件事；
     # 出路那排按钮 + 那颗「确认」本来就在同一屏，客户看得见点得动
     _said_it = bool(guided) and bool(announced) and guided in announced
-    if guided and not slot_screen and not _said_it:
+    if guided and not slot_screen:
         near = {"nearest": (result.get("understand") or {}).get("nearest") or [],
                 "gap": str((result.get("understand") or {}).get("gap") or "")}
         # 12-09 客户第 1、2 条：先说为什么他那句设不了，出路那句不再重复已存的那条与
         # 「（差在…）」。这一句与 ``alternatives.note`` 走同一处算（core.guided_parts），
         # 各拼一遍就会出现气泡念一套、界面读另一套。
-        _cn_sent, _cn_blk = core.guided_parts(near, guided, text, "cn")
-        _dp_sent, _dp_blk = core.guided_parts(near, guided, text, lang)
+        # A1：问话里报过这条写法时走短版 —— 只删重复的「先按X设置」，出路清单留着
+        _cn_sent, _cn_blk = core.guided_parts(near, guided, text, "cn", announce=not _said_it)
+        _dp_sent, _dp_blk = core.guided_parts(near, guided, text, lang, announce=not _said_it)
         push("events", _cn_sent, _dp_sent)
     frame_said = core.frame_phrase(signals, text)
+    # A3：那句开头是「按住说」这类字样时，剥壳这件事要说出来（不说，客户看到的结果
+    # 与他打出来的整句对不上，只会以为我们没听懂）
+    _voice = core.voice_residue(text)[1]
+    if _voice:
+        push("events", core.ui_text("voice_stripped", "cn", said=_voice),
+             core.ui_text("voice_stripped", lang, said=_voice))
     # 客户对同一个对象说了"不要监控"，那条已从关注里摘掉 —— 摘了哪几条要当场说出来，
     # 否则客户读到的是"我说的话没生效"（判据见 core.drop_conflicting_focus）
     # 客户点了另一条出路：上一轮我方起的那条已换掉，不是多加了一条规则
@@ -1113,7 +1120,11 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
     if resume and is_confirm:
         decision = "确认"
 
-    ctx: dict[str, Any] = {"text": req.message, "lang": lang}
+    # A3：语音转写留下的外壳（「按住说「…」」那类）在进流程前剥掉，整轮看到的是同一句。
+    # 原句仍留在 ``req.message`` 里 —— 提示语与语料记录读过的是客户实际打出来的那串，
+    # 不在这刀里悄悄换掉（哪些尺子拿它判过，今天的行为一字不变）。
+    _said = core.voice_residue(req.message)[0]
+    ctx: dict[str, Any] = {"text": _said, "lang": lang}
     # 轮次上限（ALARM_TURNS_MAX）数的是「这个会话说过几句」，不是这一次运行里问了几问 ——
     # 一次运行本来就只问一问，堆到第四第五句还说不清的才是跨轮次的事。这一句还没建行，
     # 所以 +1 算作本轮。新会话第一句 = 第 1 轮。

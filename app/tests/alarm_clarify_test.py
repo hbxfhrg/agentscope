@@ -475,6 +475,20 @@ class DeadEndSentencesTest(_Clean):
         for word in ac.supported_events():
             self.assertNotIn(word, got, f"清单里那个「{word}」不该被念出来")
 
+    def test_the_voice_artifact_is_stripped_not_refused(self):
+        """A3（DEV N-083）：语音转写留下的「按住说」要剥掉照设，不是回一句"不支持语音"。
+
+        他 App 就是按住说话，转成文字才发给我们 —— 需求内容已经完整，拒他等于替他自己的
+        入口报错。只认**句首**：正常句子里出现这三个字不动它。
+        """
+        self.assertEqual(("门口有人就提醒我", "按住说"), ac.voice_residue("按住说「门口有人就提醒我"))
+        self.assertEqual(("有人进店提醒我", "按住说话"), ac.voice_residue("按住说话：有人进店提醒我"))
+        self.assertEqual(("车库门被打开报警", "语音输入"), ac.voice_residue("语音输入 车库门被打开报警"))
+        for keep in ("门口有人就提醒我", "让人按住说三遍才肯走", "有人按住电梯不放行提醒我", "按住说"):
+            self.assertEqual((keep, ""), ac.voice_residue(keep), keep)
+        # 剥完要说一句（不说客户对不上：他打的是整串，看到的规则只有后半句）
+        self.assertIn("按住说", ac.ui_text("voice_stripped", "cn", said="按住说"))
+
     def test_the_cycle_schedule_is_named_on_the_ask_screen_too(self):
         """A2：只说「隔周一次」这类周期、没说要盯什么时，那一屏两句都要给。
 

@@ -1363,6 +1363,20 @@ UI_TEXTS = {
         "en": "Also, a repeating schedule like that isn't settable - days can only be every day "
               "or chosen weekdays.",
     },
+    # A1 的另一半：追问那句已报过「先按X设置」时用的短版 —— 只删重复的那一件，
+    # 出路清单与"怎么改回"留着（那两件问话里没有）
+    "guided_note_tail": {
+        "zh": "{reason}{way}如果这不是您想要的，直接说一句要改哪里就行，不用重新说整句。",
+        "en": "{reason}{way} If that is not what you meant, just say in one sentence what to "
+              "change - no need to repeat the whole rule.",
+    },
+    # 语音转写的外壳被剥掉时当场说一句（A3）：客户那句真正要设的内容我们照设，
+    # 但别让他以为整句原样生效了 —— 「按住说」是他 App 的字样，不是他要盯的东西。
+    "voice_stripped": {
+        "zh": "这句开头的「{said}」我们当成语音转写留下的字样，已按后面那句设置。",
+        "en": "The leading \"{said}\" looks like a voice-input artifact, so we set the rule from "
+              "what follows it.",
+    },
     "cycle_note": {
         # 12-09 UAT：「这一层没落上」「起点和终点两个钟点」是我方描述实现的话。
         # 用户要看到的是：哪一格空着、这一条现在按什么生效、再说一句什么就能补上。
@@ -3128,6 +3142,30 @@ def _day_hits(body: str) -> tuple[set[int], set[int]]:
             target.update(WEEK_DAYS.index(d) for d in days)
             at = body.find(word, at + len(word))
     return affirm, gone
+
+
+#: 语音转写留下的字样（宏视 App 是"按住说话"，转成文字才发给我们）。
+#: 只认**句首**，别的情况不当残留：正常句子里出现"按住说"三个字（「让人按住说…」）不动它。
+_VOICE_PREFIX_RE = re.compile(
+    r"^\s*(按住说话|按住说|语音输入)\s*[:：,，]?\s*[「\"“'‘]?(.*?)[」\"”'‘]?\s*$", re.S)
+
+
+def voice_residue(text: str) -> tuple[str, str]:
+    """剥掉语音转写的外壳 → ``(干净那句, 剥掉的字样)``；不是那种句子就原样回、第二格空串。
+
+    DEV N-083 那一条撞的是：客户说的是「按住说「门口有人就提醒我」」，整句被当成需求去抽，
+    结果既没说"这句我们按后半句理解"，也没提醒外壳没闭合（引号只有一半）。
+    处理原则是**照他要的设，并把剥了什么当场说出来**，不是退回一句"不支持语音" ——
+    他要监控的那句话已经完整了，拒他等于替他自己的 App 报错。
+    """
+    raw = str(text or "")
+    m = _VOICE_PREFIX_RE.match(raw)
+    if not m:
+        return raw, ""
+    body = m.group(2).strip()
+    if not body:
+        return raw, ""
+    return body, m.group(1)
 
 
 def cycle_freq_said(text: str) -> str:
@@ -6934,7 +6972,8 @@ def drop_approximate_rules(draft: dict, *, offered: list | None = None,
     return out, gone
 
 
-def guided_parts(ext: dict, chosen: str, text: str, lang: str = "") -> tuple[str, dict | None]:
+def guided_parts(ext: dict, chosen: str, text: str, lang: str = "",
+                 announce: bool = True) -> tuple[str, dict | None]:
     """转写那一屏的两样东西：气泡那句留痕 + 可点的那份出路。**一处算，两处同源**。
 
     12-09 客户第 1、2 条落在这里：
@@ -6948,7 +6987,7 @@ def guided_parts(ext: dict, chosen: str, text: str, lang: str = "") -> tuple[str
     head = unreadable_head(text, lang, lead="")
     block = alternatives_block(ext or {}, lang, skip=chosen, with_gap=not head)
     way = str((block or {}).get("note") or "")
-    return guided_note(chosen, way, lang, reason=head), block
+    return guided_note(chosen, way, lang, reason=head, announce=announce), block
 
 
 def way_out(nearest: list | None, gap: str, lang: str = "", *, skip: str = "",
@@ -6965,15 +7004,22 @@ def way_out(nearest: list | None, gap: str, lang: str = "", *, skip: str = "",
     return way
 
 
-def guided_note(chosen: str, way: str, lang: str = "", reason: str = "") -> str:
+def guided_note(chosen: str, way: str, lang: str = "", reason: str = "",
+                announce: bool = True) -> str:
     """确认屏那句「这条是按近似设的」：为什么这句设不了、按什么起了草稿、还能改成什么、
     怎么改回，四件都在（最后一件是 12-09 客户第 2 条补的）。
 
-    ``way`` 传的是 :func:`way_out` 那一句**原文**，不是另写一遍的理由 ——
-    12-07 测线照出来的：留痕那句自己解释「差在连续行为要跟踪」，而 ``alternatives.note``
-    说的是另一串字，界面读哪一处都会跟气泡上那句对不上。
+    ``way`` 传的是 :func:`way_out` 那一句**原文**，不是另写一遍的理由（12-07 测线照出来的：
+    留痕那句自己解释「差在连续行为要跟踪」，而 ``alternatives.note`` 说的是另一串字，
+    界面读哪一处都会跟气泡上那句对不上）。
+
+    ``announce=False`` 用于**追问那句已经报过这条写法**的屏（12-12 A1）：
+    那时「我们先按「X」为您设置了」是第二遍，删这一件；
+    但**出路清单与怎么改回要留着** —— 那两件问话里没有，一起删就成了"没说清还有什么可点"
+    （两条测线当场红过，别拿去重当删内容的借口）。
     """
-    return re.sub(r" {2,}", " ", ui_text("guided_note", lang, chosen=chosen,
+    key = "guided_note" if announce else "guided_note_tail"
+    return re.sub(r" {2,}", " ", ui_text(key, lang, chosen=chosen,
                                          way=(str(way or "").strip()),
                                          reason=(str(reason or "").strip()))).strip()
 

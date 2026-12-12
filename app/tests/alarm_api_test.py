@@ -6111,6 +6111,29 @@ class CrossScreenDedupeTest(_AlarmBase):
         self.assertNotIn("misread_count_people", keys, keys)
 
 
+class NoteDedupeTest(unittest.TestCase):
+    """同一屏同一件事只说一遍（判据见 api.intent._note 的 announced）。"""
+
+    _RESULT = {"understand": {"guided": "羊出现", "nearest": ["羊倒地"], "gap": "要两帧比",
+                              "signals": {}, "inferred_events": []}}
+    _DRAFT = {"focus_events": ["羊出现"], "mute_events": [], "approximate": ["羊出现"]}
+    _ASK = "这句我们听出几种可能，先按「羊出现」列进这条规则了。您选一个，或者直接说一句要盯什么。"
+
+    def test_no_second_announcement(self) -> None:
+        from api import intent as I
+        got = I._note(dict(self._RESULT), "cn", [], dict(self._DRAFT), "羊躺着不动",
+                      announced=self._ASK)
+        note = str(got.get("note") or "")
+        self.assertNotIn("为您设置了", note, note)
+        self.assertNotIn("给您设上", note, note)
+
+    def test_other_screens_still_say_it(self) -> None:
+        """没在问话里报过的屏（确认屏、末屏）照今天念 —— 这条抑制不能顺手把话删没。"""
+        from api import intent as I
+        got = I._note(dict(self._RESULT), "cn", [], dict(self._DRAFT), "羊躺着不动")
+        self.assertIn("为您设置了", str(got.get("note") or ""), got)
+
+
 class OpenStateWayOutApiTest(_AlarmBase):
     """开合状态那一族的两个观感缺陷（12-10 台上读数照出来的）。"""
 

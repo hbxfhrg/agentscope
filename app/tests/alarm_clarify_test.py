@@ -2250,7 +2250,7 @@ class AllEventsWordingTest(unittest.TestCase):
 
     def test_the_prompt_carries_the_all_events_rule(self) -> None:
         body = ac._intent_system(ac.merge_draft(ac.draft_default(), {}), None)
-        self.assertIn("别把它读成", body)
+        self.assertIn("别读成", body)
         self.assertIn("客户**明确要全部**", body)
 
     def test_the_all_events_list_is_the_supported_events(self) -> None:

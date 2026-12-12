@@ -673,7 +673,9 @@ async def understand(ctx: dict) -> StepResult:
         _subj = str(intent_v2.get("subject") or "").strip()
         # 泛指对象（「目标消失了」）不进这两档：落「目标不在」是一条没人能核对的空规则，
         # 让它往下走到"没落到对象"那一问 —— 那一问问的正是「是样什么东西」
-        _generic = _subj in core.GENERIC_SUBJECTS
+        # 泛指对象**不由代码列词判**：提示词第 6 条要求客户说「目标/那个」这类没点出东西时，
+        # `subject` 留空 —— 空就是"这句还不知道要盯什么"，走问对象那一屏
+        _generic = not _subj
         if _generic and _dir in ("absent", "changed"):
             # 「目标消失了」这种连"是什么东西"都没说：落任何写法都是替客户编一条。
             # 上一版让它往下走，结果装了模型给的「人员出现」—— 客户整句没提人，比空规则更坏。

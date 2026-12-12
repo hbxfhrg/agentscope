@@ -6948,10 +6948,6 @@ def _fragment_hits(frag: str, src: str) -> bool:
     return bool(parts) and all(p in src for p in parts)
 
 
-#: 客户没说出具体是什么的那些泛指词：给它们组「X不在」是一条没人能核对的空规则，
-#: 这一屏该问的是「是样什么东西」（走没落到对象那一问），不是硬落一条空写法。
-GENERIC_SUBJECTS = ("目标", "那个", "某物")
-
 
 def intent_label(intent: dict | None) -> str:
     """用**客户的对象词**组那条要设的写法 —— 只放对象，**地点不拼进标签**。

@@ -475,6 +475,20 @@ class DeadEndSentencesTest(_Clean):
         for word in ac.supported_events():
             self.assertNotIn(word, got, f"清单里那个「{word}」不该被念出来")
 
+    def test_the_cycle_schedule_is_named_on_the_ask_screen_too(self):
+        """A2：只说「隔周一次」这类周期、没说要盯什么时，那一屏两句都要给。
+
+        12-12 现跑照出来的：光问"要盯什么"，客户会以为自己那句被漏听了 ——
+        周期调度设不了这一层得当场说破（与确认屏那句走的是同一件事、不同出口）。
+        """
+        got = ac.no_event_text("隔周一次")
+        self.assertIn("按周期轮着来设不了", got, got)
+        self.assertIn("隔周一次", got, "念的是客户自己那几个字")
+        self.assertIn("说一下要盯什么", got, "原来那句出路不能被挤掉")
+        self.assertNotIn("按周期", ac.no_event_text("有人在结账"), "没说周期的句子一个字都不许多")
+        self.assertIn("every day or chosen weekdays", ac.no_event_text("隔周一次", "en"),
+                     "外语屏给英文那版，别把汉字端上去")
+
     def test_the_nearest_way_out_replaces_the_readout_list(self):
         """模型给了最近可行说法时，回的就是这一条出路，不再念那 5 类边界。
 

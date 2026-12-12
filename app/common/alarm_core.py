@@ -1350,6 +1350,19 @@ UI_TEXTS = {
     # 「工作日/周末」这一层：12-06 起规则里有 ``days`` 这一格，能存具体几天了。
     # 这一句因此只剩**兜底没接住**时才发（模型漏给、尺子也没量到），文案跟着改口：
     # 不再说"这一层还没接上"，而是说"这次没落上、再说一句具体哪几天就行"。
+    # 「隔周一次 / 一周三次」这类周期调度（DEV N-075 那一族）。追问屏也要带上这句：
+    # 客户说的位置/周期落不成规则时，光问"要盯什么"他会以为自己那句被漏听了
+    "freq_days_ask": {
+        "zh": "另外，「{said}」这种按周期轮着来设不了——生效日只按每天、或每周的哪几天。",
+        "en": "Also, a repeating schedule like \"{said}\" isn't settable - days can only be every "
+              "day or chosen weekdays.",
+    },
+    # 同一句的短版：前半句已经引用过客户那句时，别再重引一遍
+    "freq_days_ask_short": {
+        "zh": "另外，这种按周期轮着来设不了——生效日只按每天、或每周的哪几天。",
+        "en": "Also, a repeating schedule like that isn't settable - days can only be every day "
+              "or chosen weekdays.",
+    },
     "cycle_note": {
         # 12-09 UAT：「这一层没落上」「起点和终点两个钟点」是我方描述实现的话。
         # 用户要看到的是：哪一格空着、这一条现在按什么生效、再说一句什么就能补上。
@@ -6965,21 +6978,32 @@ def guided_note(chosen: str, way: str, lang: str = "", reason: str = "") -> str:
                                          reason=(str(reason or "").strip()))).strip()
 
 
-def no_event_text(text: str = "") -> str:
+def no_event_text(text: str = "", lang: str = "") -> str:
     """追问都答了还是落不到任何事件上：这句既要说清没认出来，也要把可挑的列出来。
 
     列出来的是**常见写法**，不是允许清单（11-23 起事件标签开放），所以这句同时给出路：
     直接说画面里认得出的别的对象也行。
     12-07 起带上客户那句原话（同一个理由：整句写死的话，谁问都是那一句，读着像没听懂）；
     原话只截 24 字，用来让他认出说的是自己刚才那句，不是复述需求。
+    12-12 起带一句周期调度的说破（「隔周一次」那一族）：这一屏光问"要盯什么"，客户会以为
+    自己那句被整句漏听了；`lang` 用于外语屏那一版。
     """
     said = re.sub(r"\s+", " ", str(text or "")).strip()
     head = f"这句「{said[:24]}」还没落到一个可监控的事件上。" if said else ""
     # 12-09 他把这条也点了：这一屏不许再念那份常见清单（「常见的是这些：人员进入、人员离开…」）——
     # 开屏不摆预设清单是 12-09 定下的口径，兜底那句是同一个毛病的另一个出口。
     # 出路改成**动作**：直接说要盯什么，认得出的写法都能设（清单只是显示映射，不是取值域）。
-    return (head + "麻烦说一下要盯什么就行，画面里认得出的对象都能设，"
-                   "比如「有人进店里」「门口有包裹放下」，我们照着给您设置。")
+    freq = cycle_freq_said(text)
+    # 前半句已经引用过那句原话时不再重引一遍（A1 刚做完去重，这儿自己别又叠一次）
+    body = re.sub(r"\s+", "", str(text or ""))
+    if freq:
+        said = re.sub(r"\s+", "", body[:24])
+        tail = (" " + ui_text("freq_days_ask_short" if (said and freq in said)
+                              else "freq_days_ask", lang, said=freq))
+    else:
+        tail = ""
+    return join_notes(head + "麻烦说一下要盯什么就行，画面里认得出的对象都能设，"
+                             "比如「有人进店里」「门口有包裹放下」，我们照着给您设置。", tail, lang)
 
 
 def _events_only_lang_line(lang: str | None) -> str:

@@ -305,7 +305,7 @@ def _capability_candidates(ext: dict | None) -> list[str]:
 
 @step(desc="意图理解：问句先答不存 + 能力边界判断 + 结构化抽取")
 def _adjacent_exit(usage, lang, word, near, extra=(), intent=None, direction="changed",
-                   subject="", label=""):
+                   subject="", label="", said=""):
     """「要前后两张画面才看得出来」那一族的出口：征询式那句 + 一排**真过得了闸**的出路。
 
     两个调用点（v2 关着走正则、开着走判点表）共用这一处，理由有两条：
@@ -317,21 +317,28 @@ def _adjacent_exit(usage, lang, word, near, extra=(), intent=None, direction="ch
     shape = str((core.CAPABILITY.get(core.capability_of(direction).get("adjacent") or "")
                  or {}).get("shape") or "{subject}出现")
     cands = ([str(label)] if str(label or "").strip() else [])          # 客户自己的词组的那条排第一
-    if subject:
-        cands.append(shape.format(subject=subject))
     gap = str(core.capability_of(direction).get("need") or "")
     for one in [near] + list(extra or ()):
         one = str(one or "").strip()
         if one and one not in cands:
             cands.append(one)
+    # 标准事件那条（「{subject}出现」）排到**模型联想那几条之后**：12-12 他这句
+    # 「先理解客户想设置啥，再推荐该如何说，不要局限于标准事件」—— 客户说的是「老人从屋里走出去」，
+    # 第一颗该是贴他那句的「老人朝门口走」，而不是把动作丢掉、退成「老人出现」
+    if subject:
+        std = shape.format(subject=subject)
+        if std not in cands:
+            cands.append(std)
     block = core.alternatives_block({"nearest": cands, "gap": gap}, "cn") or {}
     opts = [str(o.get("label") if isinstance(o, dict) else o).strip()
             for o in (block.get("options") or [])]
     opts = [o for o in opts if o]
+    _lead = core.ui_text("adjacent_intent", lang, said=said) if said else ""
     if opts:
-        sentence = core.ui_text("change_adjacent", lang, word=word, near=opts[0])
+        sentence = _lead + core.ui_text("change_adjacent", lang, word=word, near=opts[0])
     else:
-        sentence = core.ui_text("change_adjacent_only", lang, word=word, subject=subject or near)
+        sentence = _lead + core.ui_text("change_adjacent_only", lang,
+                                        word=word, subject=subject or near)
     data = {**billed(usage)}
     if opts:
         data["alternatives"] = {**block, "gap": gap}
@@ -558,7 +565,8 @@ async def understand(ctx: dict) -> StepResult:
     if intent_v2 is None and _given and core.negative_change_said(text) and all(
             not core.label_polarity_ok(text, w) for w in _given):
         return _adjacent_exit(usage, lang, core.unreadable_change(text)[0] or "被拿走",
-                              _given[0], ext.get("nearest") or [])
+                              _given[0], ext.get("nearest") or [],
+                              said=core.intent_said(ext, text))
     # 可开合物件那一族（12-10 他这三句定的：「降级替写法，也说有精度识别说明」→
     # 「为啥不是门开着做推荐？」）。客户说的是「门被打开」——那是**要两帧才知道的变化**，
     # 这一帧能判的是状态「门开着」；DEV S-085/086/087 三行期望判定都是**能**，所以不拒。
@@ -643,6 +651,7 @@ async def understand(ctx: dict) -> StepResult:
             # 空着就由出口按判点表的形状现算（「快递」→「快递出现」）并过一遍出路那道闸
             return _adjacent_exit(usage, lang, word, (now or [""])[0],
                                   ext.get("nearest") or [], intent=intent_v2, subject=subject,
+                                  said=core.intent_said(ext, text),
                                   label=core.intent_label(intent_v2),
                                   direction=str(intent_v2.get("direction") or "changed"))
     if core.reset_requested(ext, text):

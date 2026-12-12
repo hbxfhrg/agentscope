@@ -1258,6 +1258,13 @@ UI_TEXTS = {
     # 再给「可以先按 X 设」，最后**征询**（「可以吗？您回复可以我就设置」）。
     # 旧那句的问题：① 结尾写「得等我们加上那个判点」= 把我们排期端上屏；② 只有陈述、
     # 没有一问，客户读完不知道下一步做什么（数出来：甲方 124 句要征询，我们只有 58 句有）。
+    # 12-12 他这句：「先理解客户想设置啥，再给推荐该如何说，不要局限于标准事件」——
+    # 屏上第一句先复述意图（用客户自己话里的词，来自模型 `intent_said` 那一格），
+    # 客户先确认"听懂了"，再听我们说哪一件判得了
+    "adjacent_intent": {
+        "zh": "您这句说的是：{said}。",
+        "en": "What you're asking about is: {said}.",
+    },
     "change_adjacent": {
         "zh": "「{word}」这种事，一张画面看不出来 —— 得先知道它在不在。可以先设成「{near}」，"
               "这跟您要的不是一回事，但这块出现了会告诉您。要这样吗？点一下那颗就行；"
@@ -6447,6 +6454,23 @@ def _nearest_way_out(ext: dict, lang: str = "", *, with_gap: bool = True,
         return labels, f"最接近、而且能设上的是「{said[0]}」{tail}。"
     quoted = "、".join(f"「{x}」" for x in said)
     return labels, f"最接近、而且能设上的有这几个：{quoted}{tail}。"
+
+
+def intent_said(ext: dict | None, text: str = "") -> str:
+    """模型答的「客户到底想设什么」那一小句；没有、过长、或带我方记号时回空串。
+
+    回空串就**不加那一句** —— 宁可不复述，也不要拼一句"您是想设置事件"这种把内部词端给客户的话。
+    """
+    raw = str((ext or {}).get("intent_said") or "").strip()
+    # 模型容易把整句照抄（带着「提醒我」「告诉我」这类话头）—— 那读起来是回声，不是复述
+    raw = re.sub(r"(就|再|记得)?(提醒|通知|告诉|报)(我|一声|一下|我一下)[吧呀呢啦啊]?$", "", raw).strip("，,、 ")
+    raw = re.sub(r"^[，,。.、\s]+|[，,。.、\s]+$", "", raw)
+    if not raw or len(raw) > 24:
+        return ""
+    low = raw.replace(" ", "")
+    if any(tok in low for tok in _INTERNAL_TOKENS):
+        return ""
+    return raw
 
 
 def alternatives_block(ext: dict, lang: str = "", *, skip: str = "",

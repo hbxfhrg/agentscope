@@ -855,8 +855,9 @@ class IntentContractTest(_AlarmBase):
             "/api/ai/intent", json={"message": "就是看着点", "session_id": "sess-still"}))
         self.assertEqual(data["status"], "unsupported")
         # 「未识别到」那三个字太短，客户读完不知道该干什么（12-09 客户第 1 条）。
-        # 钉的是两件事：说清这句还没落到一条能盯的事上，并且给得出下一步怎么说。
-        self.assertIn("还没落到一个可监控的事件", data["reply"], data["reply"])
+        # 钉的是两件事：说清这句**为什么**落不到一条能盯的事上，并且给得出下一步怎么说。
+        # 12-12 把第一件从结果话换成原因话（「还没落到一个可监控的事件上」客户读不出自己哪儿缺了）
+        self.assertIn("没说出要盯的对象", data["reply"], data["reply"])
         self.assertIn("说一下要盯什么", data["reply"], "拒绝那句要给一条说得出口的下一步")
 
     async def test_bad_json_retries_three_times_then_parse_failed(self) -> None:

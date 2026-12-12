@@ -563,7 +563,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-12 R141";
+const BUILD = "2026-12-12 R142";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1670,7 +1670,14 @@ function renderSaveBar() {
   const btn = $("btnSave"), same = S.savedSig && S.savedSig === JSON.stringify(draft(true));
   /* 存过同一份就只**标一下**，不锁住：保存是手工动作，客户选完块还要再点一次它。
      锁住等于替他决定"你不用再存了"（12-09 他这句：保存动作由我自己手工点）。 */
-  if (btn) { btn.disabled = false; btn.textContent = same ? "保存设置（这份已存过）" : "保存设置"; }
+  if (btn) {
+    /* 一个关注/勿扰都没有时不亮着：点下去交的就是一份空规则。
+       上面那行「还没点任何一条」已经说了缺哪一格，这里只负责不给点。 */
+    const empty = !d.focus_events.length && !d.mute_events.length;
+    btn.disabled = empty;
+    btn.title = empty ? "还没有要盯或要屏蔽的对象 —— 先说一句要盯什么" : "";
+    btn.textContent = same ? "保存设置（这份已存过）" : "保存设置";
+  }
   const t = winsText(winsOf(d));
   /* 这一行只念真的挂上规则的那几块（与上面那句、与接口回的复述同一把尺子）：
      圈过但没绑的块名摆在这儿，读起来就像每条规则都只盯那几块。 */
@@ -1938,7 +1945,11 @@ function renderChat() {
          归不进去的（数量那一问、做不到那一问）仍单独列在三格下面。
          上一版的教训留着：那一问被吃掉时**必须真的吃掉**，否则同一答案两处出处，
          ① 那格空着只剩一个「其他」，客户读成"随便给了一个回复"。 */
-      const showSlots = st === "clarify" ? slotKind !== "turn" : !!m.slotsFirst;
+      /* 五格只在**这一句已经落出了可配的写法**时才出。连关注/勿扰都没有就摆五格，
+         客户对着四个空格子不知道先填哪个 —— 那种屏按对话处理：气泡那句 + 这一问的选项
+         （12-12 他这句：「连关注对象都没有的时候出现那五列干啥，就当正常的引导聊天也可以」）。 */
+      const hasRule = !!(cd.focus_events || []).length || !!(cd.mute_events || []).length;
+      const showSlots = st === "clarify" ? (slotKind !== "turn" && hasRule) : !!m.slotsFirst;
       /* 那一问被哪一格吃掉了：吃掉了就不再单独列问句与候选（否则同一答案两个出处）；
          归不进去的（数量那一问、做不到那一问）照旧列在三格下面。 */
       const eaten = showSlots && !!slotKind;

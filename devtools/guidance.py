@@ -25,6 +25,8 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from devcase_rerun import EXCLUDED  # noqa: E402  「剔除」那一档的定义只放一份
 
 REASON_WORDS = ("一张画面", "单张", "前后两", "前后两张", "对比前后", "看不到", "看不出",
                 "认不出", "量不出", "判不了", "没标定", "目标小", "光线", "画面远", "遮挡",
@@ -173,9 +175,12 @@ def measure(rows):
 
 def main(argv):
     src = argv[1] if len(argv) > 1 else os.path.join(ROOT, "logs", "devcase_rerun_1212.csv")
-    rows = list(csv.DictReader(io.open(src, encoding="utf-8-sig")))
+    all_rows = list(csv.DictReader(io.open(src, encoding="utf-8-sig")))
+    # 同 `talk_gap.py`：说明文字那几行不进分母，命令行读数要和出表那页对得上
+    rows = [r for r in all_rows if r.get("是否一样") != EXCLUDED]
     _, agg = measure(rows)
-    print("引导达成度 · %d 句（按宏视那格自己标的「系统动作」定该屏要哪几条）" % agg["句数"])
+    print("引导达成度 · %d 句（另有 %d 行剔在统计外）（按宏视那格自己标的「系统动作」定该屏要哪几条）"
+          % (agg["句数"], len(all_rows) - len(rows)))
     print("  达成情况：%s" % agg["达成"])
     print("  最常缺的要素：%s（A=说清为什么判不了 B=写法具体 C=教设准的动作 D=一步收尾）" % agg["最常缺"])
     for act in sorted({action_of(r) for r in rows}):

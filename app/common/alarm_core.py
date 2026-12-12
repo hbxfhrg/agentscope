@@ -1266,6 +1266,16 @@ UI_TEXTS = {
     # 「X不在」那一族的**唯一一式**：不猜客户用了哪个动词（原来那条正则里没有"打翻/碰倒"，
     # 换个说法就漏 —— 判"动作还是状态"本来就是模型 `direction` 那格的事，不该代码列词）。
     # 说的两件都是事实：确认"变了"要前后两帧；"这一刻在不在"单帧判得了。
+    # 12-13 补：变化类里模型自己都没给出方向一致写法的那一种（「增氧机停了」「门被推开」
+    # 但 nearest 为空）—— 照实说做不到，不编一条相反的顶上（提示词第 8 条④的口径）
+    "change_no_way_out": {
+        "zh": "「{word}」这件事，一张画面看不出来 —— 要看出它变了，得对比前后两张画面。"
+              "这种我们设不了，也不给您设一条不像的顶着。您可以换说一件看得见的：比如"
+              "「增氧机旁边有人」「那块出现人员」，或者把这条先放着，等能判了再设。",
+        "en": "We can\'t tell \"{word}\" from one image - it needs a before/after comparison. "
+              "We won\'t set something that doesn\'t match. You could ask for what is visible "
+              "instead, e.g. \"someone near the aerator\".",
+    },
     "absence_offer": {
         "zh": "您说的「{word}」，要确认它变了没有得对比前后两张画面；但\"这一刻在不在\"，"
               "这一帧判得了。可以先设成「{near}」—— {how}。{caveat}要这样吗？点一下那颗就行；"

@@ -684,12 +684,21 @@ async def understand(ctx: dict) -> StepResult:
                               options=core.ask_options(core.ASK_EVENTS, core.draft_default(), text),
                               asked=core.ASK_EVENTS)
         if decision == "adjacent" and not _family_swapped and not _state_already \
-                and not _generic and _dir in ("absent", "changed"):
+                and not _generic and _dir == "absent":
             # 缺失那一侧（被拿走 / 消失了 / 被挪动）：给「X不在」这条同侧落法，
             # 不给反向的「X出现」（判据见 :func:`_absent_exit`）
             _word = str(((intent_v2.get("evidence") or {}).get("direction") or "")).strip() or "被拿走"
             return _absent_exit(usage, lang, _word, intent_v2, _subj,
                                 str(intent_v2.get("place") or "").strip())
+        if decision == "adjacent" and not _family_swapped and not _state_already \
+                and not _generic and _dir == "changed" \
+                and not [str(x or "").strip() for x in (ext.get("nearest") or []) if str(x or "").strip()]:
+            # 「增氧机停了」这种：物件还在、变的是自身状态。模型按第 8 条④给了空 nearest =
+            # 它认为没有方向一致的写法，程序就照实说做不到，**不许自己造一条「X不在」顶上**
+            _word = str(((intent_v2.get("evidence") or {}).get("direction") or "")).strip() or "变了"
+            return StepResult.fail(
+                f"{ec.NOT_SUPPORTED}: " + core.ui_text("change_no_way_out", lang, word=_word),
+                valuetype="json", data={**billed(usage), "intent": intent_v2})
         if decision == "adjacent" and not _family_swapped and not _state_already and not _generic:
             # 「差在哪一层」那句念的是**客户自己那几个字**（`evidence.direction` 是照抄原话、
             # 且过了出处核对的那格），不再由正则从字表里挑一个词
@@ -700,7 +709,11 @@ async def understand(ctx: dict) -> StepResult:
             return _adjacent_exit(usage, lang, word, (now or [""])[0],
                                   ext.get("nearest") or [], intent=intent_v2, subject=subject,
                                   said=core.intent_said(ext, text),
-                                  label=core.intent_label(intent_v2),
+                                  # 变化/缺失这两档**不拿「X出现」领排**：客户问的是"不在了/变了"，
+                                  # 把主体出现放第一个就是把需求反过来设（12-13 他这条：
+                                  # 「这明明是两个相反的事情，你不是在忽悠谁」）
+                                  label=("" if _dir in ("absent", "changed")
+                                         else core.intent_label(intent_v2)),
                                   direction=str(intent_v2.get("direction") or "changed"))
     if core.reset_requested(ext, text):
         # 外语句子（"let's start over"）中文尺子量不出来，由模型这一格认。

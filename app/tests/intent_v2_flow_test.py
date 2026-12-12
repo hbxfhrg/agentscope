@@ -115,6 +115,22 @@ class DirectionFromTableTest(_FlowBase):
         self.assertNotIn("判点", gap, "内部记号不许上屏")
         self.assertEqual("absent", (res.data or {}).get("intent", {}).get("direction"))
 
+    def test_a_changed_sentence_without_a_way_out_is_not_invented(self) -> None:
+        """「增氧机停了」这种：物件还在、变的是自身状态。
+
+        模型按提示词第 8 条④给了空 `nearest` = 它认为没有方向一致的写法，程序就该照实说做不到。
+        12-13 我曾把 absent 与 changed 合成一式，硬造出「增氧机不在」——那是替模型补了一条
+        方向相反的写法，这条测线钉住不再犯。
+        """
+        stopped = _reply([], dict(self._INTENT, direction="changed", subject="增氧机",
+                                  evidence={"subject": "增氧机", "direction": "停了", "place": ""}),
+                         nearest=[])
+        res = self._run("增氧机停了告诉我", stopped, True)
+        said = str(res.error or "")
+        self.assertIn("增氧机停了告诉我"[:3], said, said[:80])
+        self.assertNotIn("增氧机不在", said, "不许编一条「X不在」顶上")
+        self.assertNotIn("**", said, "对客句子不许带标记")
+
     def test_the_absence_label_follows_the_object_kind(self) -> None:
         """缺失写法按对象分：**人说「无人」，物说「X不在」**；没点出东西就不给写法。
 

@@ -212,7 +212,7 @@ class PromptBaselineTest(_Clean):
         #   正文只剩 10 字余量，所以是**一进一出** —— 新那一行压到 44 字，另把两处纯历史
         #   的出处引文与一句重复（supported=true 时 nearest/gap 都给空，前一条已说过）删掉。
         #   校验那份默认正文 11996 字，仍在 12000 上限内（没抬上限）→ 12311 变 12317。
-        "intent.system": ("65612cf72ae0", 12317),
+        "intent.system": ("05b168672829", 12309),
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),
         "time.system": ("20ce388b723b", 205),

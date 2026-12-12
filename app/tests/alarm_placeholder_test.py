@@ -210,5 +210,28 @@ class PromptProhibitionTest(unittest.TestCase):
                          ap.INTENT_SYSTEM)
 
 
+class MarkdownLeakTest(unittest.TestCase):
+    """提示词里写惯的加粗（``**词**``）漏进对客句子，客户读到的就是星号。
+
+    12-13 发完 ECS 在机器上真打一句照出来的：屏上回「要确认它**变了没有**得对比前后两张画面」。
+    文案那处已改，这里补的是**出口那道网**：以后哪一句带星号，出口一律摘掉，不再靠人逐句看。
+    """
+
+    def test_bold_marks_are_stripped_at_the_outward_gate(self):
+        self.assertEqual("要确认它变了没有", ac.scrub_outward("要确认它**变了没有**"))
+
+    def test_single_asterisks_and_normal_text_are_untouched(self):
+        for text in ("门口出现人员", "a*b*c", "至少 3 个*"):
+            with self.subTest(text=text):
+                self.assertEqual(text, ac.scrub_outward(text))
+
+    def test_the_screen_sentence_itself_carries_no_marks(self):
+        """那一屏的正文里本来就不该有星号（网是兜底，不是让文案随便写）。"""
+        self.assertNotIn("**", ac.ui_text("absence_offer", "cn", word="被拿走",
+                                            near="快递不在", how="这块看不到它就告诉您",
+                                            caveat=""))
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

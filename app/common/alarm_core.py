@@ -1267,7 +1267,7 @@ UI_TEXTS = {
     # 换个说法就漏 —— 判"动作还是状态"本来就是模型 `direction` 那格的事，不该代码列词）。
     # 说的两件都是事实：确认"变了"要前后两帧；"这一刻在不在"单帧判得了。
     "absence_offer": {
-        "zh": "您说的「{word}」，要确认它**变了没有**得对比前后两张画面；但\"这一刻在不在\"，"
+        "zh": "您说的「{word}」，要确认它变了没有得对比前后两张画面；但\"这一刻在不在\"，"
               "这一帧判得了。可以先设成「{near}」—— {how}。{caveat}要这样吗？点一下那颗就行；"
               "不想这样，说一句要改哪儿。",
         "en": "About \"{word}\" - telling whether it *changed* needs two frames, but whether it "
@@ -6344,7 +6344,9 @@ def scrub_outward(obj: Any) -> Any:
     里不可能有这种写法 —— 全库历史输入实测 ``[[`` 出现 0 次。
     """
     if isinstance(obj, str):
-        return deplaceholder(obj)
+        # 12-13 补一道网：加粗标记（``**词**``）是写提示词时的手劲，漏进对客句子就成了
+        # 「要确认它**变了没有**」这种带星号的话。只摘成对的星号，单个星号与 URL 不动。
+        return re.sub(r"\*\*(.+?)\*\*", r"\g<1>", deplaceholder(obj))
     if isinstance(obj, dict):
         return {k: scrub_outward(v) for k, v in obj.items()}
     if isinstance(obj, list):

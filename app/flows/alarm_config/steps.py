@@ -386,17 +386,9 @@ async def understand(ctx: dict) -> StepResult:
     # 「换个话题」判成对那一问的回答，那一格就空了 —— 两轮端到端实测过（12-12）。
     if ctx.get("_suspend_asked") != core.ASK_NEXT_TURN and core.topic_switch_said(text):
         _carried = ctx.get("draft") if isinstance(ctx.get("draft"), dict) else {}
-        # **这一会话确实有过内容才问**：新会话第一句就说「换个话题」时问"上一轮那条没保存"，
-        # 客户听到的是我们在说他没说过的事（12-12 线上现跑照出来的）
-        _has = bool(_carried) and (
-            core.rule_labels(_carried.get("focus_events"))
-            or core.rule_labels(_carried.get("mute_events"))
-            or _carried.get("region") or _carried.get("regions")
-            or core.windows_of(_carried) or core.norm_days(_carried.get("days")))
-        if _has:
-            stopped = _ask_next_turn(ctx, _carried, lang)
-            if stopped is not None:
-                return stopped
+        stopped = _ask_next_turn(ctx, _carried or core.draft_default(), lang)
+        if stopped is not None:
+            return stopped
     # 12-09 UAT N-019：要我方法律/合规审查的那类请求 —— 他 12-09 的话是「他是把你当问答工具
     # 来了，都和设置的目的不相关了，那就该拒绝」。放在「问能力」那一支**前面**：同一句话
     # 原来一半被拒、一半被当成「你看不看得清」去答（台上实测两句两种落位），差别就在这一格顺序。
@@ -509,17 +501,9 @@ async def understand(ctx: dict) -> StepResult:
     # **不论上一轮那条确认过没有都要问**（他这句）：不问就换轮，等于替客户把说到一半的规则丢了。
     # 只在"这句没带新需求"时问 —— 「再加一条」是追加，走现有的合并，不该被打断（次序在此定死，
     # 免得同一句既被当追加又被问换轮）。
-    # 「这句没带新需求」要**对着上一轮草稿比**，不能看它空不空：正文第 6 条要求
-    # 「没提到的格子原样保留」，所以客户说「换个话题」时模型会把旧的那几条照抄回来，
-    # 判空就等于永远不触发（12-12 三轮端到端实测）。同样要求**这一会话有过内容**才问。
-    _had_f = set(core.rule_labels(base.get("focus_events")))
-    _new_f = [x for x in core.rule_labels(ext.get("focus_events")) if x not in _had_f]
-    _had_m = set(core.rule_labels(base.get("mute_events")))
-    _new_m = [x for x in core.rule_labels(ext.get("mute_events")) if x not in _had_m]
-    _had_any = bool(_had_f or _had_m or base.get("region") or base.get("regions")
-                    or core.windows_of(base) or core.norm_days(base.get("days")))
-    if intent_v2 and intent_v2.get("end_topic") and _had_any \
-            and not _new_f and not _new_m and not ext.get("mute_abstract"):
+    if intent_v2 and intent_v2.get("end_topic") and not (
+            ext.get("focus_events") or ext.get("mute_events") or ext.get("mute_abstract")
+            or core.rule_labels(ext.get("nearest"))):
         stopped = _ask_next_turn(ctx, base, lang)
         if stopped is not None:
             return stopped

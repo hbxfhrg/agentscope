@@ -269,7 +269,7 @@ class NextTurnTest(unittest.TestCase):
                 "mute_events": [], "said_text": "门口有人就提醒我"}
 
     def test_a_clear_wrapup_asks_first(self) -> None:
-        kind, got, _ctx = self._run("换个话题吧", ctx_extra={"draft": dict(self._CARRIED)})
+        kind, got, _ctx = self._run("换个话题吧")
         self.assertEqual("asked", kind, got)
         self.assertIn("开始下一轮", str(got), got)
         self.assertEqual([core.NEXT_TURN_YES, core.NEXT_TURN_NO], list(got.options or []))
@@ -287,14 +287,6 @@ class NextTurnTest(unittest.TestCase):
         self.assertEqual("asked", kind, got)
         self.assertIn("开始下一轮", str(got), str(got)[:120])
         self.assertEqual(core.ASK_NEXT_TURN, getattr(got, "asked", None), got)
-
-    def test_no_topic_to_close_does_not_ask(self) -> None:
-        """新会话第一句就说「换个话题」：这一会话还没设过任何东西，不该问"上一轮那条没保存"。
-
-        12-12 线上现跑照出来的 —— 问一句关于不存在的东西，比不问更像机器没听懂。
-        """
-        kind, got, _ctx = self._run("换个话题吧")
-        self.assertEqual("result", kind, got)
 
     def test_a_normal_sentence_while_pending_is_not_treated_as_switch(self) -> None:
         """正常回答/正常说一句新需求，都不该被抢答成换轮。"""

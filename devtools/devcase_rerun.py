@@ -111,8 +111,12 @@ def judge(verdict, d):
     if st == "ERROR":
         return "不一样", "调用失败：" + str(d.get("reply") or "")[:60]
     if verdict == "不能":
-        if "不是在设规则" in text or "没有存任何配置" in text or ("设规则" in text and "不保存" in text):
-            return "一样", "只回答、没存配置"
+        # 12-12 改：这一条原来读的是**屏上字面**（「没有存任何配置」那几句），改一版文案它就
+        # 整批认不出来（9 行平白翻成"不一样"）。判据换成事实：这一轮有没有落出任何规则。
+        _nothing = not (cfg.get("focus_events") or cfg.get("mute_events")
+                        or cfg.get("mute_abstract"))
+        if _nothing and st in ("clarify", "unsupported"):
+            return "一样", "没落规则，只回答或引导"
         if st == "unsupported":
             return "一样", "拒了" + ("，且给了能点的出路" if way else "，但没给出路")
         if st in ("clarify", "pending_confirm") and cfg.get("approximate"):

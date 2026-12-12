@@ -572,9 +572,8 @@ ASK_REGION_WHOLE_EN = ("This device has no drawn areas yet, so that spot cannot 
 # 12-10 按宏视那两页的话术重写：先说认得出什么，再说差在哪一层，
 # 然后给建议说法并问「可以吗」，最后一句说清接下来我方怎么做。原来那句是先说"你这句不行"。
 # 「这句不是在设规则」那一屏：两档两种说法（UAT 第 23 行②）
-ASK_CAPABILITY_OTHER = ("这句不是在这台设备上设规则，我们先不保存任何配置。"
-                        "想设的话，直接说一句要盯什么就行，比如「有人进店里提醒我」，"
-                        "我们照着给您设置。")
+ASK_CAPABILITY_OTHER = ("这句不是在给这台设备设提醒，我就先不动任何设置。"
+                        "想设的话，说一下要盯什么就行，比如「有人进店里就提醒我」。")
 ASK_CAPABILITY_OTHER_EN = ("That is not a rule to set on this camera, so nothing was saved. "
                            "To set one, just say what to watch - for example \"alert me when "
                            "someone enters the shop\" - and we will set it up for you.")

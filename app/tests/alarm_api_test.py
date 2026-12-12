@@ -755,7 +755,7 @@ class IntentContractTest(_AlarmBase):
         data = self.data(await self.client.post("/api/ai/intent", json={
             "message": "货架下面有人能看到吗", "session_id": "sess-ask"}))
         self.assertEqual(data["status"], "clarify", data)
-        self.assertIn("没有存任何配置", data["clarify"]["question"])
+        self.assertIn("这次没给您设提醒", data["clarify"]["question"])
         self.assertEqual(data["clarify"]["options"], ["先不设，我就问问"])
         # 12-10 起这一路要**一次**调用：引导那一排的候选得模型从客户话里取
         # （「货架下面」→「货架下面有人出现」）。判"是不是问句"仍靠尺子，存不存也仍由它定，
@@ -857,7 +857,7 @@ class IntentContractTest(_AlarmBase):
         # 「未识别到」那三个字太短，客户读完不知道该干什么（12-09 客户第 1 条）。
         # 钉的是两件事：说清这句**为什么**落不到一条能盯的事上，并且给得出下一步怎么说。
         # 12-12 把第一件从结果话换成原因话（「还没落到一个可监控的事件上」客户读不出自己哪儿缺了）
-        self.assertIn("没说出要盯的对象", data["reply"], data["reply"])
+        self.assertIn("没说要盯什么", data["reply"], data["reply"])
         self.assertIn("说一下要盯什么", data["reply"], "拒绝那句要给一条说得出口的下一步")
 
     async def test_bad_json_retries_three_times_then_parse_failed(self) -> None:
@@ -6319,7 +6319,7 @@ class OperationAskApiTest(_AlarmBase):
     """要我方做操作的句子（圈一块 / 把图发我）：当场答、一个模型都不打、什么都不存。
 
     12-10 他这句「先把这类的问题处理掉」：裸「能不能」从问能力那张表里摘掉之后，
-    这类句子落到了抽取那一路，屏上回的是「这句不是在这台设备上设规则」——
+    这类句子落到了抽取那一路，屏上回的是「这句不是在给这台设备设提醒」——
     既没答做法，也没告诉他下一步。两族答案不同，各自钉一条。
     """
 

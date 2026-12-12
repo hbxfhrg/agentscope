@@ -1234,9 +1234,8 @@ UI_TEXTS = {
         # 12-09 UAT N-007：屏上不许出现「疑似」这种我方记号 —— 要说的是「这条是推测出来的」。
         # 12-10 末尾那句与他无关的例子（「比如「有人进院子就提醒我」」）摘掉了：
         # 引导要落在他自己说的那些词上，而那一排现在是**能点的按钮**（见 capability_guide）。
-        "zh": "这句是在问我们看不看得到，不是在设规则，所以这次没有存任何配置。"
-              "画面里的人或车没被完全挡住就能认出来；夜里红外、隔得远、目标很小这些情况"
-              "可能看不清 —— 那种时候标签照样给，但会注明这条是推测出来的。",
+        "zh": "您问的是看不看得到 —— 目标没被完全挡住就能认出来；夜里、离得远、目标太小"
+              "就可能看不清，这种我会标一句这条是推测出来的。这次没给您设提醒，要设就说一句。",
         "en": "That reads as a question about what we can see, not a rule to save, so I did "
               "not store anything. A target is recognized when it is in frame and not fully "
               "occluded; at night under IR, from a distance, or for very small objects we "
@@ -1260,9 +1259,9 @@ UI_TEXTS = {
     # 旧那句的问题：① 结尾写「得等我们加上那个判点」= 把我们排期端上屏；② 只有陈述、
     # 没有一问，客户读完不知道下一步做什么（数出来：甲方 124 句要征询，我们只有 58 句有）。
     "change_adjacent": {
-        "zh": "「{word}」要对比前后两张画面才看得出来，一张画面判不了。可以先按「{near}」给您设上——"
-              "就是这块出现了才提醒，跟您要的不是一回事。要按这条设吗？点一下那颗就行；"
-              "不想这样，直接说一句要改哪里。",
+        "zh": "「{word}」这种事，一张画面看不出来 —— 得先知道它在不在。可以先设成「{near}」，"
+              "这跟您要的不是一回事，但这块出现了会告诉您。要这样吗？点一下那颗就行；"
+              "不想这样，说一句要改哪儿。",
         "en": "Telling whether it was {word} needs two frames, so one image can't judge it. "
               "We can set \"{near}\" for now - that alerts when it shows up, which isn't the same "
               "thing you asked for. Want it that way? Tap that option, or just say what to change.",
@@ -1283,13 +1282,14 @@ UI_TEXTS = {
     # 尺子（:func:`non_config_said`）本来就返回**命中的是哪一个词**，屏上却只丢了一句通用的
     # 「这句不是在这台设备上设规则」。把那个词说出来，客户才知道我们听懂了他说的是什么
     "ask_other_specific": {
-        "zh": "这句说的是「{word}」，不是在这台设备上设规则，所以这次没有存任何配置。",
+        "zh": "您这句说的是{word}，不是在给这台设备设提醒，所以这次什么都没动。"
+              "这个我只管摄像头什么时候该报警。",
         "en": "That sentence is about {word}, not a rule to set on this camera, so nothing was "
               "saved.",
     },
     "ask_object_default": {
-        "zh": "这句说了要管的时候或位置，还没说要盯什么。先按「{default}」给您设上，可以吗？"
-              "要盯别的，直接说一句就行。",
+        "zh": "您说了时间或位置，还没说要盯什么。先按「{default}」给您设上，可以吗？"
+              "要盯别的，说一句就行。",
         "en": "You told me when or where to watch, but not what to look for. Shall I set it as "
               "\"{default}\" for now? Just say what else to watch if not.",
     },
@@ -7221,9 +7221,12 @@ def no_event_text(text: str = "", lang: str = "") -> str:
     # 客户读不出自己那句哪儿缺了；改成两种看得出的原因：整句没有可认的内容（纯数字、纯标点），
     # 或者说了别的、没说盯什么对象。判据只用句子本身，不另立词表。
     _blank = not re.search(r"[\u4e00-\u9fa5A-Za-z]", said)
-    _why = ("里面没有认得出的文字内容" if _blank
-            else "里没说出要盯的对象（人、车、包裹这类画面里看得见的东西）")
-    head = f"这句「{said[:24]}」{_why}。" if said else ""
+    _q = "这句没说要盯什么 —— 是人、车，还是包裹？"
+    if _blank:
+        head = (f"「{said[:24]}」我没看懂，像是一串没有内容的字。" if said
+                else "这句我没看懂，像是一串没有内容的字。")
+    else:
+        head = f"「{said[:24]}」{_q}" if said else _q
     # 12-09 他把这条也点了：这一屏不许再念那份常见清单（「常见的是这些：人员进入、人员离开…」）——
     # 开屏不摆预设清单是 12-09 定下的口径，兜底那句是同一个毛病的另一个出口。
     # 出路改成**动作**：直接说要盯什么，认得出的写法都能设（清单只是显示映射，不是取值域）。
@@ -7236,8 +7239,8 @@ def no_event_text(text: str = "", lang: str = "") -> str:
                               else "freq_days_ask", lang, said=freq))
     else:
         tail = ""
-    return join_notes(head + "麻烦说一下要盯什么就行，画面里认得出的对象都能设，"
-                             "比如「有人进店里」，我们照着给您设置。", tail, lang)
+    return join_notes(head + "说一下要盯什么就行，比如「有人进店里就提醒我」，我就给您配上。",
+                      tail, lang)
 
 
 def _events_only_lang_line(lang: str | None) -> str:

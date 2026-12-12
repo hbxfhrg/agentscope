@@ -69,7 +69,7 @@ class DirectionFromTableTest(_FlowBase):
         self.assertFalse(on.ok, on.data)
         said = str(on.error or "")
         self.assertIn("不是一回事", said, "那句要明说这不是同一件事")
-        self.assertIn("要按这条设吗", said, "甲方每例都以征询收口；只陈述不询问就是没接上")
+        self.assertIn("要这样吗", said, "甲方每例都以征询收口；只陈述不询问就是没接上")
         self.assertIn("被拿走", said, "那句念的必须是客户自己那几个字，不是字表命中")
         self.assertIn("快递出现", said, "写法只放对象；地点走区域（没圈块时不拼进标签）")
         # 句子里点名了那条，出路这一排就必须真有那颗按钮（说得出动作却不给点，等于让客户自己打字）

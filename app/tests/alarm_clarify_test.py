@@ -1804,7 +1804,7 @@ class NonConfigSentenceTest(_Clean):
             with self.assertRaises(st.FlowSuspend) as box:
                 asyncio.run(st.understand({"text": "今天天气怎么样", "lang": "cn", "turn": 1}))
         self.assertEqual(boom.call_count, 0, boom.call_args_list)
-        self.assertIn("不是在这台设备上设规则", box.exception.reason)
+        self.assertIn("不是在给这台设备设提醒", box.exception.reason)
 
     def test_a_display_switch_sentence_is_the_same_tier(self) -> None:
         self.assertEqual(ac.non_config_said("我切到四画面，刚才全景设的也跟着过去吧"), "切到四画面")
@@ -2011,7 +2011,7 @@ class OperationAskTest(unittest.TestCase):
         """不带「能不能」的直接问法（怎么 / 如何 / 怎样）是同一件事，12-10 补的这一段。
 
         宾语在前那种语序（「怎么把这块圈出来」）也要接住：动词后面什么都不剩，
-        只按"动词+名词"那半条量会漏，屏上回的是「这句不是在这台设备上设规则」。
+        只按"动词+名词"那半条量会漏，屏上回的是「这句不是在给这台设备设提醒」。
         """
         for s in ("怎么把这块圈出来", "如何重新圈一个区域", "怎样框出门口那块",
                   "能不能把这块画个框"):

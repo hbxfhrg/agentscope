@@ -1528,6 +1528,24 @@ UI_TEXTS = {
     # 不闷声绑上、也不空问「在哪一块」——把那块指给他确认。
     # 另一支（一块都没圈）仍用现成的 `ASK_REGION_WHOLE` 那一问（劝他先圈一块），
     # 两支合起来就是：有块可指问是不是这块，没块可指劝他圈一块 —— 措辞不用纠结第二套规则。
+    # 上一屏拿不到时（老库里没存结果）的兜底：把"这条还等您确认"说出来
+    "next_turn_kept": {
+        "zh": "好的，这条还留着。您刚才说到一半的那条还没点确认，屏幕上接着确认或改哪一处都行。",
+        "en": "Keeping this one. The rule you were setting isn't confirmed yet - confirm it or "
+              "change any part of it from this screen.",
+    },
+    # 换轮那一问：两颗按钮都做得动 —— 「开始下一轮」清草稿重开，「继续这条」回到上一轮那屏
+    "ask_next_turn": {
+        "zh": "这条先收尾、开始下一轮吗？上一轮那条您还没点确认，开始下一轮就不会存进去。",
+        "en": "Wrap this one up and start the next round? The rule you haven't confirmed won't "
+              "be saved if you do.",
+    },
+    # 答"是"之后那一句：要说清上一轮那条没存（不说，客户以为设好了）
+    "next_turn_started": {
+        "zh": "好的，这一轮重新开始。上一轮那条「{label}」您没点确认，这次没有存进去。",
+        "en": "Starting fresh. The previous rule \"{label}\" wasn't confirmed, so it wasn't "
+              "saved.",
+    },
     "ask_region_guess": {
         "zh": "你说的「{place}」对得上你圈的这块「{name}」——就只在这块里算、出现了才提醒您，可以吗？"
               "想改成整张画面都算，或者另圈一块，点下面一条就行。",
@@ -4264,6 +4282,36 @@ ASK_COUNT = "ask_count"
 ASK_REGION_BLOCKS = "ask_region_blocks"
 #: 这台设备**一块都没圈**、而客户这句说的位置落不成范围时的那一问（12-08 他拍的）：
 #: 不替他自动认候选区域，改成问「按整张画面都算可以吗」。
+#: 换轮那一问的短答词（只用来省一次调用，判不出照样往下走、由模型那格定 ——
+#: 与「对话控制四类抢答」同一个口径，不动全局 :data:`CONFIRM_WORDS`：那些词在别的屏上
+#: 指的是"确认保存"，混用会让别处一句话就存了规则）。
+#: 宏视这句是要求：「只要确认进入下一轮的话都可以确认」（如：可以，能等）
+NEXT_YES_WORDS = CONFIRM_WORDS | {"可以", "能", "可", "行", "嗯", "开始", "开始下一轮",
+                                  "进入下一轮", "下一轮", "换个话题", "ok", "yes"}
+NEXT_NO_WORDS = REJECT_WORDS | {"不用", "不需要", "不要", "先不用", "继续", "继续这条",
+                                "这条还要", "no"}
+
+
+def _short_yes(text, words) -> bool:
+    """短答比对：只认 ≤8 字的整句（长句一律交回模型，别拿词表判语义）。"""
+    body = re.sub(r"[\s。！!,，~、？?]+", "", str(text or "")).lower()
+    return bool(body) and len(body) <= 8 and body in {
+        re.sub(r"[\s。！!,，~、？?]+", "", w).lower() for w in words}
+
+
+def next_turn_yes(text) -> bool:
+    return _short_yes(text, NEXT_YES_WORDS)
+
+
+def next_turn_no(text) -> bool:
+    return _short_yes(text, NEXT_NO_WORDS)
+
+
+#: 12-12 宏视新加：客户明确收尾这一条时，先问一句「要开始下一轮吗」。
+#: 不论上一轮那条确认过没有都要问 —— 不问就换轮，等于替他把说到一半的规则丢了。
+ASK_NEXT_TURN = "ask_next_turn"
+NEXT_TURN_YES = "开始下一轮"
+NEXT_TURN_NO = "继续这条"
 ASK_REGION_WHOLE = "ask_region_whole"
 #: 生效日那一问（12-10 第 3 步）：候选 每天/工作日/周末，值域复用 :data:`DAY_ALIASES`，
 #: 不在这一格另列一套星期几；表外说法（「每逢十五」）不在这排按钮里，交回自由文本。
@@ -6674,7 +6722,7 @@ def sanitize_intent(ext: dict | None) -> dict:
     raw = (ext or {}).get("intent")
     out = {"subject": "", "subject_base": "", "direction": "unknown", "place": "",
            "place_regions": [], "subject_scope": "single", "openable": False,
-           "evidence": {}, "usable": False}
+           "end_topic": False, "evidence": {}, "usable": False}
     if not isinstance(raw, dict):
         return out
     direction = str(raw.get("direction") or "").strip().lower()
@@ -6699,6 +6747,8 @@ def sanitize_intent(ext: dict | None) -> dict:
                 # 12-12：有没有「开着/关着」这两种可见状态，由模型判 ——
                 # 原来靠物件词表（门/窗/卷帘门…），「大门被推开」这类表外说法会被整句拒掉
                 "openable": bool(raw.get("openable")) and direction == "changed",
+                # 12-12 宏视新加：客户明确收尾这一条时，先问一句要不要开始下一轮
+                "end_topic": bool(raw.get("end_topic")),
                 "evidence": {k: str(v or "") for k, v in ev.items()},
                 "usable": bool(subject) and direction != "unknown"})
     return out

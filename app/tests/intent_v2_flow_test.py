@@ -241,5 +241,90 @@ class FallbackWayOutTest(_FlowBase):
         self.assertEqual("货架旁出现人员", opts[0] if opts else "", opts)
 
 
+class NextTurnTest(unittest.TestCase):
+    """12-12 宏视新加：客户明确收尾时先问「要开始下一轮吗」，答案在每轮开头判（零调用）。"""
+
+    def _run(self, text, payload=None, ctx_extra=None):
+        import asyncio
+        from unittest import mock
+
+        from flows.engine import FlowSuspend
+        ctx = {"text": text, "lang": "", "turn": 2, "tenant_id": None}
+        ctx.update(ctx_extra or {})
+
+        async def fake(system, user, **kw):
+            return payload or self._END
+
+        with mock.patch.object(core, "chat_completion", fake), \
+                mock.patch.object(core, "intent_v2_on", lambda t=None: True):
+            try:
+                return "result", asyncio.run(steps.understand(ctx)), ctx
+            except FlowSuspend as s:
+                return "asked", s, ctx
+
+    _END = _reply([], {"subject": "", "direction": "unknown", "place": "",
+                       "subject_scope": "single", "end_topic": True,
+                       "evidence": {"subject": "", "direction": "", "place": ""}})
+    _CARRIED = {"focus_events": ["门口出现人员"], "approximate": ["门口出现人员"],
+                "mute_events": [], "said_text": "门口有人就提醒我"}
+
+    def test_a_clear_wrapup_asks_first(self) -> None:
+        kind, got, _ctx = self._run("换个话题吧")
+        self.assertEqual("asked", kind, got)
+        self.assertIn("开始下一轮", str(got), got)
+        self.assertEqual([core.NEXT_TURN_YES, core.NEXT_TURN_NO], list(got.options or []))
+
+    def test_adding_another_rule_does_not_ask(self) -> None:
+        """「再加一条」是追加，不能被打断成"要开始下一轮吗"。"""
+        payload = _reply(["车辆出现"], {"subject": "车", "direction": "present", "place": "",
+                                        "subject_scope": "single", "end_topic": False,
+                                        "evidence": {"subject": "车", "direction": "出现",
+                                                     "place": ""}})
+        kind, got, _ctx = self._run("再加一条，有车辆出现就提醒我", payload)
+        self.assertEqual("result", kind, got)
+        self.assertTrue(getattr(got, "ok", False), got.error)
+
+    def test_yes_reopens_the_session_without_a_model_call(self) -> None:
+        for ans in (core.NEXT_TURN_YES, "可以", "好"):
+            kind, got, _ctx = self._run(ans, ctx_extra={
+                "_suspend_asked": core.ASK_NEXT_TURN,
+                "_suspend_state": dict(self._CARRIED), "__decision__": ans})
+            self.assertEqual("result", kind, (ans, got))
+            data = got.data or {}
+            self.assertTrue(data.get("reset"), (ans, data))
+            self.assertEqual("门口出现人员", data.get("unconfirmed_label"), (ans, data))
+            self.assertEqual(0, (data.get("usage") or {}).get("calls"),
+                             (ans, "点答案不该再打模型"))
+
+    def test_no_says_resend_last_without_a_model_call(self) -> None:
+        for ans in (core.NEXT_TURN_NO, "不用"):
+            kind, got, _ctx = self._run(ans, ctx_extra={
+                "_suspend_asked": core.ASK_NEXT_TURN,
+                "_suspend_state": dict(self._CARRIED), "__decision__": ans})
+            self.assertEqual("result", kind, got)
+            data = got.data or {}
+            self.assertTrue(data.get("resend_last"), (ans, data))
+            self.assertEqual(self._CARRIED["focus_events"],
+                             core.rule_labels((data.get("draft") or {}).get("focus_events")),
+                             (ans, "草稿必须一字不动地带回去"))
+            self.assertEqual(0, (data.get("usage") or {}).get("calls"), (ans, data))
+
+    def test_an_unrelated_answer_is_taken_as_a_new_sentence(self) -> None:
+        """客户没答这一问、而是接着说了条新需求 → 当新的一句往下走，不再追第二遍问。
+
+        判据是**不加词表**：短答词只认整句 ≤8 字的那些，长句一律交回模型那格。
+        """
+        fresh = _reply(["门口有包裹放下"],
+                       {"subject": "包裹", "direction": "present", "place": "门口",
+                        "subject_scope": "single", "end_topic": False,
+                        "evidence": {"subject": "包裹", "direction": "放下", "place": "门口"}})
+        kind, got, _ctx = self._run("门口有包裹放下提醒我", fresh, {
+            "_suspend_asked": core.ASK_NEXT_TURN,
+            "_suspend_state": dict(self._CARRIED), "__decision__": "门口有包裹放下提醒我"})
+        self.assertEqual("result", kind, got)
+        self.assertFalse((got.data or {}).get("resend_last"), got.data)
+        self.assertFalse((got.data or {}).get("reset"), got.data)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

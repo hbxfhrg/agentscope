@@ -335,11 +335,41 @@ def _way_out_block(intent_v2: dict | None, ext: dict) -> dict | None:
     return core.alternatives_block({"nearest": cands, "gap": ""}, "cn")
 
 
+def _ask_next_turn(ctx: dict, draft: dict, lang: str):
+    """挂「要开始下一轮吗」那一问（点选零调用）。到轮次上限时返回收口那个结果。"""
+    stopped = _stop_asking(ctx, core.ASK_NEXT_TURN)
+    if stopped is not None:
+        return stopped
+    raise FlowSuspend(core.ui_text("ask_next_turn", "cn"),
+                      options=[core.NEXT_TURN_YES, core.NEXT_TURN_NO],
+                      asked=core.ASK_NEXT_TURN, state=draft,
+                      display=(core.ui_text("ask_next_turn", lang)
+                               if core.wants_display(lang) else ""))
+
+
 async def understand(ctx: dict) -> StepResult:
     text = (ctx.get("text") or "").strip()
     if not text:
         return StepResult.fail(f"{ec.FIELD_MISSING}: 缺少必要字段 text（自然语言输入）")
     lang = core.lang_of(ctx.get("lang"))
+    # 12-12 宏视新加：上一屏问的是「要开始下一轮吗」→ 这一句就是答案，**在开头判掉**：
+    # 是 → 走现成的换轮出口（会话号重开、旧挂起取消都在接口那一处做，步骤只留记号）；
+    # 否 → 回上一轮那一屏（`resend_last`，一次模型都不打）；
+    # 答的是别的话 → 当成新的一句往下走，不重复追问（追问第二遍才是骚扰）。
+    if ctx.get("_suspend_asked") == core.ASK_NEXT_TURN:
+        prev = ctx.get("_suspend_state")
+        draft = prev if isinstance(prev, dict) and prev else {}
+        _pend = (core.rule_labels(draft.get("focus_events"))
+                 + ["（勿扰）" + x for x in core.rule_labels(draft.get("mute_events"))])[:2]
+        pending = "、".join(_pend)
+        if core.next_turn_no(text):
+            return StepResult.success({"resend_last": True, "draft": draft,
+                                       "usage": {"calls": 0}}, valuetype="json")
+        if core.next_turn_yes(text):
+            return StepResult.success({"draft": core.draft_default(), "reset": True,
+                                       "summary": "", "signals": {}, "next_turn": True,
+                                       "unconfirmed_label": pending,
+                                       "usage": {"calls": 0}}, valuetype="json")
     answer = ctx.get("__decision__")
     if answer is not None:
         ctx.pop("__decision__", None)
@@ -456,6 +486,16 @@ async def understand(ctx: dict) -> StepResult:
         if _bind:
             ctx["intent_guess"] = {"regions": _bind,
                                    "place": str(intent_v2.get("place") or "")}
+    # 12-12 宏视新加：客户明确说这条不聊了 → 先问一句「要开始下一轮吗」。
+    # **不论上一轮那条确认过没有都要问**（他这句）：不问就换轮，等于替客户把说到一半的规则丢了。
+    # 只在"这句没带新需求"时问 —— 「再加一条」是追加，走现有的合并，不该被打断（次序在此定死，
+    # 免得同一句既被当追加又被问换轮）。
+    if intent_v2 and intent_v2.get("end_topic") and not (
+            ext.get("focus_events") or ext.get("mute_events") or ext.get("mute_abstract")
+            or core.rule_labels(ext.get("nearest"))):
+        stopped = _ask_next_turn(ctx, base, lang)
+        if stopped is not None:
+            return stopped
     # 方向校验也管**模型直接给的写法**（上一轮只挡了降级候选那条路，12-11 实测被绕开）：
     # 客户要的是"东西没了/被拿走"这一侧，模型给的却是「人员出现」「店内人员出现」——
     # 那是同一处地方能盯的**另一头**，不是等价降级。装上它等于"有人经过就报警"，

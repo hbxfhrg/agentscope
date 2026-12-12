@@ -782,7 +782,8 @@ async def _amendable_screen(sess) -> bool:
     return not core.unconfirmed_slots(await _pending_draft(sess))
 
 
-async def _reset_screen(sess, start: float, lang: str, also_cancel: str = "") -> dict:
+async def _reset_screen(sess, start: float, lang: str, also_cancel: str = "",
+                        dropped: str = "") -> dict:
     """「重新开始」那一屏：结束这一次对话，不跑模型。
 
     旧挂起行当场取消（不取消的话它一直占着这个会话，三天后才过期），会话号换成新的
@@ -801,6 +802,10 @@ async def _reset_screen(sess, start: float, lang: str, also_cancel: str = "") ->
             await task_repo.request_cancel(row_id)
     sid = uuid.uuid4().hex[:12]
     reply_cn = core.ui_text("ask_reset", "cn")
+    # 12-12 换轮那一问答"是"过来的：要说清**上一轮那条没保存**（不说，客户以为设好了）
+    if dropped:
+        reply_cn = core.join_notes(reply_cn, core.ui_text("next_turn_started", "cn",
+                                                          label=dropped), "cn")
     payload = {
         "session_id": sid, "task_id": None,
         "elapsed_ms": int((time.time() - start) * 1000),
@@ -810,7 +815,11 @@ async def _reset_screen(sess, start: float, lang: str, also_cancel: str = "") ->
         "confirm_text": None, "lang": lang or "cn",
     }
     # 这一句也是程序文案：两版同一张表出，外语屏那格随后还会被整屏改写一次
-    _disps(payload, lang, reply=core.ui_text("ask_reset", lang))
+    _disp_reply = core.ui_text("ask_reset", lang)
+    if dropped:
+        _disp_reply = core.join_notes(_disp_reply,
+                                      core.ui_text("next_turn_started", lang, label=dropped), lang)
+    _disps(payload, lang, reply=_disp_reply)
     if payload.get("reply_display"):
         payload["clarify"]["question_display"] = payload["reply_display"]
     return await _ok(payload, lang)
@@ -1016,6 +1025,9 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
     who = tenant_id_of(request)
     sid = req.session_id or uuid.uuid4().hex[:12]
     sess = await task_repo.latest_by_session(sid, _CONFIG_FLOW, tenant_id=who)
+    # 12-12 换轮那一问答「否」时要把上一屏**原样**发回去，而这一行跑完就会被本次结果覆盖 ——
+    # 所以在这里先抄一份，不能等出口再读
+    prev_payload = dict((getattr(sess, "result", None) or {})) if sess else {}
     resume = sess is not None and sess.status == task_db.AWAITING
     key = sess.biz_key if sess is not None else f"intent:{sid}"
     # 生效语种：这一句没带就沿用上会话上一行存的（挂起续跑时宏视只回一句答案，
@@ -1256,10 +1268,26 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         env["code"] = code or ec.PROVIDER_ERROR
         return env
 
+    if (result.get("understand") or {}).get("resend_last"):
+        # 客户答「继续这条」：这一屏原样再发一次（草稿一字未动、一次模型都不打）——
+        # 宏视那句"提醒用户确认上一轮的事件内容"要的就是这个，不是另造一句新的
+        if prev_payload and prev_payload.get("status") in ("clarify", "pending_confirm"):
+            return await _ok({**prev_payload, "session_id": sid,
+                              "elapsed_ms": int((time.time() - start) * 1000),
+                              "lang": lang or "cn"}, lang)
+        return await _ok({
+            "session_id": sid, "status": "pending_confirm",
+            "reply": core.ui_text("next_turn_kept", "cn"),
+            "config": core.outward_config(ctx.get("draft") or core.draft_default()),
+            "confirm_text": core.confirm_text(ctx.get("draft") or core.draft_default(), lang),
+            "elapsed_ms": int((time.time() - start) * 1000), "lang": lang or "cn"}, lang)
+
     if (result.get("understand") or {}).get("reset"):
         # 模型判出这句是「放弃这次对话」（外语句子中文尺子量不出来）：按同一屏回，
         # 别把刚才没谈拢的半截留在会话里——这一条花了一次调用，但不会再判成不支持
-        return await _reset_screen(sess, start, lang, also_cancel=result.get("_fid") or "")
+        return await _reset_screen(sess, start, lang, also_cancel=result.get("_fid") or "",
+                                   dropped=str((result.get("understand") or {})
+                                               .get("unconfirmed_label") or ""))
 
     if restate and _book.get(core.CONFIRMED):
         # `ctx` 传不进 worker（见上面那段注释），所以确认名单在**新一轮结果回来之后**贴回去：

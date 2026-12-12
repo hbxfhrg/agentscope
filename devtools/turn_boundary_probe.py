@@ -18,6 +18,24 @@ import urllib.request
 BASE = os.environ.get("PROBE_BASE", "http://127.0.0.1:8037")
 
 
+def poll(task_id, limit=140):
+    """答案轮常常先回 running（异步起轮），必须**查到出结果为止**再读 ——
+    不查就会把下一句的结果当成这一句的结果（12-12 这脚本先错过一次）。"""
+    waited = 0.0
+    while waited < limit:
+        try:
+            req = urllib.request.Request(BASE + "/api/ai/tasks/%s/result" % task_id)
+            d = json.loads(urllib.request.urlopen(req, timeout=30).read().decode("utf-8"))
+            data = d.get("data") or d
+            if data.get("status") and data.get("status") != "running":
+                return data
+        except Exception:      # noqa: BLE001  结果还没落库，继续等
+            pass
+        time.sleep(3)
+        waited += 3
+    return {"status": "TIMEOUT"}
+
+
 def call(msg, sid, wait=120):
     body = {"message": msg, "session_id": sid, "wait_secs": wait}
     req = urllib.request.Request(BASE + "/api/ai/intent",
@@ -26,7 +44,10 @@ def call(msg, sid, wait=120):
     for attempt in range(3):
         try:
             d = json.loads(urllib.request.urlopen(req, timeout=wait + 30).read().decode("utf-8"))
-            return d.get("data") or d
+            data = d.get("data") or d
+            if data.get("status") == "running" and data.get("task_id"):
+                return poll(data["task_id"])
+            return data
         except Exception as exc:      # noqa: BLE001  隔离实例偶尔慢，重试两次再说
             if attempt == 2:
                 return {"status": "ERROR", "reply": str(exc)[:120]}

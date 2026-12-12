@@ -357,6 +357,9 @@ async def understand(ctx: dict) -> StepResult:
     # 否 → 回上一轮那一屏（`resend_last`，一次模型都不打）；
     # 答的是别的话 → 当成新的一句往下走，不重复追问（追问第二遍才是骚扰）。
     if ctx.get("_suspend_asked") == core.ASK_NEXT_TURN:
+        # 答案轮传进来的 `text` 是**上一句存下来的原话**（引擎按任务行的 input 重放），
+        # 客户这一句在 `__decision__` 里 —— 读错格会让「可以」被判成没答（12-12 三轮端到端实测）
+        text = str(ctx.get("__decision__") or text or "").strip()
         prev = ctx.get("_suspend_state")
         draft = prev if isinstance(prev, dict) and prev else {}
         _pend = (core.rule_labels(draft.get("focus_events"))

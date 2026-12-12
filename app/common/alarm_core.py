@@ -1542,9 +1542,11 @@ UI_TEXTS = {
     },
     # 答"是"之后那一句：要说清上一轮那条没存（不说，客户以为设好了）
     "next_turn_started": {
-        "zh": "好的，这一轮重新开始。上一轮那条「{label}」您没点确认，这次没有存进去。",
-        "en": "Starting fresh. The previous rule \"{label}\" wasn't confirmed, so it wasn't "
-              "saved.",
+        # 一句说完（不与 ask_reset 那句叠加 —— 同一件事在一屏念两遍正是 A1 刚清掉的那种毛病）
+        "zh": "好的，这一轮重新开始，之前存好的规则不受影响。上一轮那条「{label}」您还没点确认，"
+              "这次没有存进去。",
+        "en": "Starting a fresh round; rules you already saved are untouched. The previous rule "
+              "\"{label}\" wasn't confirmed, so it wasn't saved.",
     },
     "ask_region_guess": {
         "zh": "你说的「{place}」对得上你圈的这块「{name}」——就只在这块里算、出现了才提醒您，可以吗？"

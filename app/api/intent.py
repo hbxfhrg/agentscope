@@ -804,8 +804,8 @@ async def _reset_screen(sess, start: float, lang: str, also_cancel: str = "",
     reply_cn = core.ui_text("ask_reset", "cn")
     # 12-12 换轮那一问答"是"过来的：要说清**上一轮那条没保存**（不说，客户以为设好了）
     if dropped:
-        reply_cn = core.join_notes(reply_cn, core.ui_text("next_turn_started", "cn",
-                                                          label=dropped), "cn")
+        # 换轮这一屏只说这一句（它自己已含"已存的不受影响"），不再与 ask_reset 那句叠加
+        reply_cn = core.ui_text("next_turn_started", "cn", label=dropped)
     payload = {
         "session_id": sid, "task_id": None,
         "elapsed_ms": int((time.time() - start) * 1000),
@@ -815,10 +815,8 @@ async def _reset_screen(sess, start: float, lang: str, also_cancel: str = "",
         "confirm_text": None, "lang": lang or "cn",
     }
     # 这一句也是程序文案：两版同一张表出，外语屏那格随后还会被整屏改写一次
-    _disp_reply = core.ui_text("ask_reset", lang)
-    if dropped:
-        _disp_reply = core.join_notes(_disp_reply,
-                                      core.ui_text("next_turn_started", lang, label=dropped), lang)
+    _disp_reply = (core.ui_text("next_turn_started", lang, label=dropped) if dropped
+                   else core.ui_text("ask_reset", lang))
     _disps(payload, lang, reply=_disp_reply)
     if payload.get("reply_display"):
         payload["clarify"]["question_display"] = payload["reply_display"]
@@ -1033,7 +1031,11 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
     # 答案轮引擎是从挂起那一步续跑的（时段/区域那一问在 clarify 那一步里），
     # 所以加在抽取那一步的判定根本轮不到执行 —— 两轮端到端实测过两次。
     # 做法沿用"打字重说那一路"：取消旧挂起、按新句子起一轮，由抽取那一步问「要开始下一轮吗」。
+    _carry_draft = None
     if resume and core.topic_switch_said(req.message):
+        # 取消之前先把**待确认的那份草稿**抄下来：换轮那一问要把它挂在挂起状态里带下去，
+        # 客户答「继续这条」时才看得见自己说到一半的那条（不然屏上只剩一句空话）
+        _carry_draft = await _pending_draft(sess)
         await task_repo.request_cancel(sess.task_id)
         resume = False
     key = sess.biz_key if sess is not None else f"intent:{sid}"
@@ -1144,6 +1146,9 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
     # 不在这刀里悄悄换掉（哪些尺子拿它判过，今天的行为一字不变）。
     _said = core.voice_residue(req.message)[0]
     ctx: dict[str, Any] = {"text": _said, "lang": lang}
+    if _carry_draft:
+        # 上一句说到一半的那条规则，作为这一句的起点带进流程（判据见上面抄草稿那处）
+        ctx["draft"] = core.merge_draft(core.draft_default(), _carry_draft)
     # 轮次上限（ALARM_TURNS_MAX）数的是「这个会话说过几句」，不是这一次运行里问了几问 ——
     # 一次运行本来就只问一问，堆到第四第五句还说不清的才是跨轮次的事。这一句还没建行，
     # 所以 +1 算作本轮。新会话第一句 = 第 1 轮。
@@ -1278,15 +1283,20 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
     if (result.get("understand") or {}).get("resend_last"):
         # 客户答「继续这条」：这一屏原样再发一次（草稿一字未动、一次模型都不打）——
         # 宏视那句"提醒用户确认上一轮的事件内容"要的就是这个，不是另造一句新的
-        if prev_payload and prev_payload.get("status") in ("clarify", "pending_confirm"):
-            return await _ok({**prev_payload, "session_id": sid,
-                              "elapsed_ms": int((time.time() - start) * 1000),
-                              "lang": lang or "cn"}, lang)
+        # 上一屏那份草稿由步骤带回来（`resend_last` 那格里的 draft）—— 本轮的 ctx["draft"]
+        # 是**这一句**起点的草稿，不是客户要看回去的那一份（12-12 三轮端到端实测：
+        # 读错来源时屏上只剩一句"这条还留着"，要确认的那条和那颗按钮都不见了）
+        back = (result.get("understand") or {}).get("draft")
+        if not isinstance(back, dict) or not back:
+            back = prev_payload.get("config") if isinstance(prev_payload.get("config"), dict) else None
+            back = core.merge_draft(core.draft_default(), back or {}) if back else None
+        if not back:
+            back = ctx.get("draft") if isinstance(ctx.get("draft"), dict) else core.draft_default()
         return await _ok({
             "session_id": sid, "status": "pending_confirm",
             "reply": core.ui_text("next_turn_kept", "cn"),
-            "config": core.outward_config(ctx.get("draft") or core.draft_default()),
-            "confirm_text": core.confirm_text(ctx.get("draft") or core.draft_default(), lang),
+            "config": core.outward_config(back),
+            "confirm_text": core.confirm_text(back, lang),
             "elapsed_ms": int((time.time() - start) * 1000), "lang": lang or "cn"}, lang)
 
     if (result.get("understand") or {}).get("reset"):

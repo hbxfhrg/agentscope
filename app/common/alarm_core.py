@@ -4299,6 +4299,23 @@ def _short_yes(text, words) -> bool:
         re.sub(r"[\s。！!,，~、？?]+", "", w).lower() for w in words}
 
 
+#: 「明确收尾这一条」的短答抢答（12-12 换轮确认）。
+#: 与「确认 / 驳回 / 清场 / 撤格」四类同一个路数：**只用来省一次调用**，判不出照样交模型那一格
+#: （`intent.end_topic`，外语句子和长说法都走那儿）—— 所以这张表没有否决权，也不是语义表。
+#: 为什么需要抢答：上一屏挂着追问时，模型会把「换个话题」当成**对那一问的回答**去判，
+#: `end_topic` 就空了（12-12 两轮端到端实测）。
+_TOPIC_SWITCH = ("换个话题", "换话题", "换个话题吧", "下一个话题", "换个事聊",
+                 "这条不弄了", "这个不弄了", "不弄这条", "先不弄这个", "这条算了",
+                 "下一个重来", "重新设一条", "再设下一条", "下一个话题吧")
+
+
+def topic_switch_said(text) -> bool:
+    """整句就是一句收尾说法（允许带语气词/标点）才算。长句一律不抢，交模型判。"""
+    body = re.sub(r"[\s吧呀呢啦啊。！,.，~、？?]+", "", str(text or "")).lower()
+    return bool(body) and len(body) <= 10 and body in {
+        re.sub(r"[\s吧呀呢啦啊。！,.，~、？?]+", "", w).lower() for w in _TOPIC_SWITCH}
+
+
 def next_turn_yes(text) -> bool:
     return _short_yes(text, NEXT_YES_WORDS)
 

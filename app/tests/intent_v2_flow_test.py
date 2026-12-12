@@ -274,6 +274,32 @@ class NextTurnTest(unittest.TestCase):
         self.assertIn("开始下一轮", str(got), got)
         self.assertEqual([core.NEXT_TURN_YES, core.NEXT_TURN_NO], list(got.options or []))
 
+    def test_switching_topics_mid_question_asks_before_answering(self) -> None:
+        """上一屏挂在别的问题上时，「换个话题」不能被判成对那一问的回答。
+
+        12-12 两轮端到端照出来的：挂着「要不要圈区域」那一问时说「换个话题」，
+        模型把它当成答案判、`end_topic` 那格就空了，于是流程直接跳到下一问 —— 客户那句收尾
+        被吃掉。所以这条走抢答（同确认/驳回四类：只省一次调用，长句仍交模型那一格）。
+        """
+        kind, got, _ctx = self._run("换个话题", ctx_extra={
+            "_suspend_asked": core.ASK_REGION_WHOLE,
+            "draft": dict(self._CARRIED)})
+        self.assertEqual("asked", kind, got)
+        self.assertIn("开始下一轮", str(got), str(got)[:120])
+        self.assertEqual(core.ASK_NEXT_TURN, getattr(got, "asked", None), got)
+
+    def test_a_normal_sentence_while_pending_is_not_treated_as_switch(self) -> None:
+        """正常回答/正常说一句新需求，都不该被抢答成换轮。"""
+        for phrase in ("不区分区域（整个画面都管）", "门口有包裹放下提醒我"):
+            fresh = _reply(["门口有包裹放下"],
+                           {"subject": "包裹", "direction": "present", "place": "门口",
+                            "subject_scope": "single", "end_topic": False,
+                            "evidence": {"subject": "包裹", "direction": "放下", "place": "门口"}})
+            kind, got, _ctx = self._run(phrase, fresh, {"_suspend_asked": core.ASK_REGION_WHOLE,
+                                                        "draft": dict(self._CARRIED)})
+            self.assertEqual("result", kind, (phrase, got))
+            self.assertNotEqual("ask_next_turn", getattr(got, "asked", None), (phrase, got))
+
     def test_adding_another_rule_does_not_ask(self) -> None:
         """「再加一条」是追加，不能被打断成"要开始下一轮吗"。"""
         payload = _reply(["车辆出现"], {"subject": "车", "direction": "present", "place": "",

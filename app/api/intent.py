@@ -1029,6 +1029,13 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
     # 所以在这里先抄一份，不能等出口再读
     prev_payload = dict((getattr(sess, "result", None) or {})) if sess else {}
     resume = sess is not None and sess.status == task_db.AWAITING
+    # 12-12 换轮确认：客户这句是**明确收尾**时，不能被判成"对上一问的回答"。
+    # 答案轮引擎是从挂起那一步续跑的（时段/区域那一问在 clarify 那一步里），
+    # 所以加在抽取那一步的判定根本轮不到执行 —— 两轮端到端实测过两次。
+    # 做法沿用"打字重说那一路"：取消旧挂起、按新句子起一轮，由抽取那一步问「要开始下一轮吗」。
+    if resume and core.topic_switch_said(req.message):
+        await task_repo.request_cancel(sess.task_id)
+        resume = False
     key = sess.biz_key if sess is not None else f"intent:{sid}"
     # 生效语种：这一句没带就沿用上会话上一行存的（挂起续跑时宏视只回一句答案，
     # 不带 lang 是常态 —— 不沿用就会出现「第一轮英文、第二轮追问回中文」那种漂）。

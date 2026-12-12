@@ -378,6 +378,14 @@ async def understand(ctx: dict) -> StepResult:
         if core.is_reject_word(answer):
             return StepResult.fail(f"{ec.CANCELED}: 已取消：这句只当是问能力，没有存配置")
         text = str(answer).strip() or text
+    # 12-12 宏视新加：客户明确收尾这一条 → 先问「要开始下一轮吗」，**在把这句当答案消费之前**。
+    # 短答抢答放在这里（而不是只等抽取之后判 `end_topic`）：上一屏挂着追问时，模型会把
+    # 「换个话题」判成对那一问的回答，那一格就空了 —— 两轮端到端实测过（12-12）。
+    if ctx.get("_suspend_asked") != core.ASK_NEXT_TURN and core.topic_switch_said(text):
+        _carried = ctx.get("draft") if isinstance(ctx.get("draft"), dict) else {}
+        stopped = _ask_next_turn(ctx, _carried or core.draft_default(), lang)
+        if stopped is not None:
+            return stopped
     # 12-09 UAT N-019：要我方法律/合规审查的那类请求 —— 他 12-09 的话是「他是把你当问答工具
     # 来了，都和设置的目的不相关了，那就该拒绝」。放在「问能力」那一支**前面**：同一句话
     # 原来一半被拒、一半被当成「你看不看得清」去答（台上实测两句两种落位），差别就在这一格顺序。

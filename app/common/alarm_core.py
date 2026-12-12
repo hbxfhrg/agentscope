@@ -1753,9 +1753,11 @@ UI_TEXTS = {
         "en": "at night the light is poor, so something can be missed.",
     },
     "misread_pano": {
-        "zh": "全景画面远、边缘有拉伸，这一块可能看不准。",
-        "en": "a panoramic view is far away and stretched at the edges, so this area can be "
-              "misread.",
+        # 12-13：原来这句开头是「全景画面远、边缘有拉伸」—— 而摔倒/翻墙那几族的族话术里
+        # 已经各有一句「画面远或不清楚时可能看不准」，同一屏讲两遍"画面远"就是整屏超字数的主要来源。
+        # 只留这一族真正独有的那一层（边缘拉伸）。
+        "zh": "全景边缘有拉伸，这一块可能看不准。",
+        "en": "a panoramic view is stretched at the edges, so this area can be misread.",
     },
     # 可开合物件那一族（12-10 他定的：降级给状态写法 + 挂精度说明）。
     # **这句没有宏视出处** —— S-085/086/087 那三行的话术要点只有「✅ 已设置：…」，

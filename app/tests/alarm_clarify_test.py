@@ -1401,7 +1401,7 @@ class MisreadNoteBeforeOptionsTest(_Clean):
 
     def test_the_reason_comes_from_the_sentence_too(self) -> None:
         """原因常在原话里不在落库写法上（全景、夜里模糊、数车）—— 只比标签就永远挂不上。"""
-        self.assertIn("全景画面远", ac.misread_note(["人员出现"], "全景画面右边有人提醒", "cn"))
+        self.assertIn("全景边缘有拉伸", ac.misread_note(["人员出现"], "全景画面右边有人提醒", "cn"))
         self.assertIn("夜间光线差", ac.misread_note(["人员出现"], "夜里照片模糊有人进来", "cn"))
         self.assertIn("车多、有遮挡", ac.misread_note(["车辆出现"], "数一下有多少辆车", "cn"))
         self.assertEqual("", ac.misread_note(["人员进入"], "晚上10点到早上8点有人进入提醒我", "cn"),

@@ -4887,18 +4887,38 @@ def _assoc_choices(draft: dict | None) -> list[str]:
             if str(x or "").strip()]
 
 
-def _only_when_or_area_said(draft: dict | None) -> bool:
-    """这句是不是**只说了时段或位置、对象还空着**。
+def _time_said_in_words(text: str) -> bool:
+    """这句**原话**里有没有指着一段时间（「工作日早上」「晚上10点后」「打烊前」）。
+
+    读的是现成那三样：:func:`time_pointing` 那一把形状、``TIME_ALIASES`` 的代称、
+    ``DAY_ALIASES`` 的日子 —— 不另立词表。
+    """
+    said = re.sub(r"\s+", "", str(text or ""))
+    if not said:
+        return False
+    if time_pointing(said):
+        return True
+    if any(str(a.get("word")) in said for a in TIME_ALIASES if a.get("word")):
+        return True
+    return any(day in said for day in DAY_ALIASES)
+
+
+def _only_when_or_area_said(draft: dict | None, text: str = "") -> bool:
+    """这句是不是**只说了时段、对象还空着**（位置那一半不算这一档，见下面第二条）。
 
     那一屏要的是给一条默认再征询一句，不是把常见清单从头问一遍（判据与出处见
-    :data:`UI_TEXTS` 里的 ``ask_object_default``）。对象已经有值就不算 —— 那是另一屏。
+    :data:`UI_TEXTS` 里的 ``ask_object_default``）。
+
+    两条边界都是 12-12 测线当场照出来的：
+    - **挂原话，不挂草稿值**：``time_said`` 的意思是"这句抽出了时段"，替身把 ``time_range``
+      填上它就成立 —— 拿它判会把「帮我看着点店里」那种也吞进这一档（610 条里红的那两条）；
+    - **指了一处不叠这一档**：那一句本来就有「按整张画面都算吗，还是先圈一块」那一问，
+      再挂一条默认就成了同一屏两套往下走的东西。
     """
     d = draft or {}
     if rule_labels(d.get("focus_events")) or rule_labels(d.get("mute_events")):
         return False
-    # **挂在原话那两格上**，不看值：`windows_of` 里可能有代称展开或界面预填的窗，
-    # `regions` 是客户自己圈的块（圈过不等于这句说了位置）—— 拿它们判会误触发（702 条测线当场照出）
-    return bool(d.get("time_said") or d.get("region"))
+    return _time_said_in_words(text or d.get("said_text") or "")
 
 
 def slot_prompt(kind: str, lang: str = "", draft: dict | None = None,
@@ -4915,7 +4935,7 @@ def slot_prompt(kind: str, lang: str = "", draft: dict | None = None,
     q_kind = SLOT_QUESTION.get(kind, "")
     if not q_kind:
         return "", []
-    if kind == "object" and _only_when_or_area_said(draft):
+    if kind == "object" and _only_when_or_area_said(draft, text):
         # 时段/位置都说清了、只缺对象：这一屏给一条默认并征询，不重念清单（文案见上面那一格）
         _cand = _assoc_choices(draft) or ["人员出现"]
         default = str(_cand[0])
@@ -5966,7 +5986,7 @@ def ask_question(kind: str, lang: str = "", draft: dict | None = None,
     ``text`` 是这句原话，只有数量那一问用得到：候选是从这句话里推的，
     推不出一个数字时问句不能再写"可以点下面一个"（判据见 :func:`count_options`）。
     """
-    if kind == ASK_EVENTS and _only_when_or_area_said(draft):
+    if kind == ASK_EVENTS and _only_when_or_area_said(draft, text):
         # 这句只缺对象（时段/位置都说了）：给一条默认再征询，不重念清单。
         # 线上那一档（五格同屏）走的是这一处，`slot_prompt` 里同一条判据管的是逐格那一档
         _c = _assoc_choices(draft) or ["人员出现"]
@@ -6037,7 +6057,7 @@ def _recommend_option(scene: str) -> str:
 def ask_options(kind: str, draft: dict, text: str = "") -> list[str]:
     """候选答案，全是从清单/推荐表现出的原词 —— 下面的点选路径按同名精确落草稿。"""
     if kind == ASK_EVENTS:
-        if _only_when_or_area_said(draft):
+        if _only_when_or_area_said(draft, text):
             # 与上面那句问话同一份名单：默认那条排第一，后面跟模型联想的两条
             _c = _assoc_choices(draft) or ["人员出现"]
             return _c[:3]

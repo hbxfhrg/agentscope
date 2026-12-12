@@ -584,10 +584,9 @@ ASK_CAPABILITY_OTHER_EN = ("That is not a rule to set on this camera, so nothing
 # 另外两句同样写「为您设置了」（``guided_note``、``time_unrecognized``）不动：
 # 那两句是照宏视 UAT N-007 / N-006 的骨架重写的，改它们等于改客户自己定的话术。
 ASK_LABEL = ("这句我们听出几种可能，先按「{label}」列进这条规则了。"
-             "您选一个，或者直接说一句要盯什么；确认后我们按您定的那条设置。")
+             "您选一个，或者直接说一句要盯什么。")
 ASK_LABEL_EN = ("Your wording matches a few possibilities, so this rule is drafted as "
-                "\"{label}\". Pick one below, or say what to watch in your own words; "
-                "once you confirm, we will set it the way you chose.")
+                "\"{label}\". Pick one below, or say what to watch in your own words.")
 
 #: 生效日那一问（12-10 五格逐条确认第 3 步）。候选只有 每天/工作日/周末 三种，
 #: 值域是 alarm_core.DAY_ALIASES；节假日、每月某天那种**不在这排里**，也不认——

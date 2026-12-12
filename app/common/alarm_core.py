@@ -1301,8 +1301,7 @@ UI_TEXTS = {
         "en": "This part isn't decided yet - say what you want, or pick one below.",
     },
     "capability_guide": {
-        "zh": "要设规则的话，点下面一个就行，我们按那一条给您设上；"
-              "想换个说法，直接说一句要盯什么也可以。",
+        "zh": "要设规则的话，点下面一个就行；不想选就直接说一句要盯什么。",
         "en": "To set a rule, just pick one below and we will set it that way; "
               "or say what to watch in your own words.",
     },
@@ -1366,7 +1365,7 @@ UI_TEXTS = {
     # A1 的另一半：追问那句已报过「先按X设置」时用的短版 —— 只删重复的那一件，
     # 出路清单与"怎么改回"留着（那两件问话里没有）
     "guided_note_tail": {
-        "zh": "{reason}{way}如果这不是您想要的，直接说一句要改哪里就行，不用重新说整句。",
+        "zh": "{reason}{way}如果这不是您想要的，直接说一句要改哪里就行。",
         "en": "{reason}{way} If that is not what you meant, just say in one sentence what to "
               "change - no need to repeat the whole rule.",
     },
@@ -1396,7 +1395,7 @@ UI_TEXTS = {
         # 12-09 UAT N-007 逐字点名的那一句：「设的」是缩写、「不用重新录」没引号读着像半句、
         # 「就存这一条」不知道存的是什么。照他们给的骨架重写，两版同一处出。
         "zh": "{reason}这条规则我们先按「{chosen}」为您设置了。{way}如果这不是您想要的，"
-              "直接说一句要改哪里就行，不用重新说整句；如果就是您想要的，点「确认」我们就为您保存这条规则。",
+              "直接说一句要改哪里就行；如果就是您想要的，点「确认」我们就为您保存这条规则。",
         "en": "{reason}I have set this rule as \"{chosen}\" for now. {way} If that is not what "
               "you meant, just say in one sentence what to change - no need to repeat the whole "
               "rule; if it is right, tap Confirm to save this rule.",

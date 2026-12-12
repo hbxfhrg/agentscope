@@ -241,11 +241,13 @@ def _capability_answer(ctx: dict, lang: str, text: str, ext: dict | None = None)
     tail = core.ui_text("capability_count_tail", "") if asks_count else ""
     # 两档两句话（UAT 第 23 行②）：问别的业务时不答能力，直接说这句不在这里设、什么都没存
     # 中文尺子先判（零调用那一路 ext 是 None，只能看句子本身），模型那一格兜外语
-    if core.non_config_said(text) or core.capability_other(ext, text):
-        raise FlowSuspend(ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "ask_other")
-                          + tail,
+    _nc_word = core.non_config_said(text)
+    if _nc_word or core.capability_other(ext, text):
+        # 尺子认得出这句说的是什么（天气 / 笑话 / 切画面…）就把那个词说出来：客户读到的是
+        # 「我们听懂了这句在问别的」，而不是同一句通用回绝（12-12 那 7 句屏上只有后者）
+        raise FlowSuspend(_ask_other_text(_nc_word, "cn") + tail,
                           options=[core.NO_QUESTION],
-                          display=(ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "ask_other.en")
+                          display=(_ask_other_text(_nc_word, lang)
                                    if core.wants_display(lang) else ""))
     cands = _capability_candidates(ext)
     if cands:
@@ -266,6 +268,23 @@ def _capability_answer(ctx: dict, lang: str, text: str, ext: dict | None = None)
                                + (core.ui_text("capability_count_tail", lang)
                                   if asks_count else ""))
                       if core.wants_display(lang) else "")
+
+
+def _ask_other_text(word: str, lang: str) -> str:
+    """「这句不是在这里设规则」那一屏的正文。
+
+    认得出是哪个话题（:func:`common.alarm_core.non_config_said` 返回命中的那个词）时，
+    第一句换成说破它的那一句，**后半段（怎么引回设置）照旧用编排台那份** —— 正文在台上可改，
+    这里只换第一句，不另抄一份引导话。
+    """
+    body = ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND,
+                   "ask_other.en" if core.base_lang(core.lang_of(lang)) == "en" else "ask_other")
+    if not word:
+        return body
+    _first, sep, rest = body.partition("。")
+    head = core.ui_text("ask_other_specific", lang or "cn", word=word)
+    # 自己那句已带句号，这里只接**后半段**，别把原句那个句号再补一遍
+    return head + (rest.strip() if sep else body)
 
 
 def _capability_candidates(ext: dict | None) -> list[str]:

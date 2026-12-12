@@ -5685,10 +5685,12 @@ class DaysContractTest(_AlarmBase):
         判点写在 :func:`common.alarm_core.cycle_freq_said`：这一句落不成「哪几天」，
         尺子让路之后必须当场说一句 —— 不说破就等于悄悄按每天配上，客户要等没收到提醒才发现。
         """
-        for text in ("隔周一次", "每周一次有人进店提醒", "一周三次", "每隔一周盘一次", "双周一次"):
+        for text in ("隔周一次", "每周一次有人进店提醒", "一周三次", "每隔一周盘一次", "双周一次",
+                     "每隔一天提醒", "每两天有人进店里提醒我", "隔一个月报一次"):
             with self.subTest(text=text):
                 self.assertTrue(core.cycle_freq_said(text), text)
-        for text in ("每周一早上有人进店提醒", "周三下午盘点", "周末一次", "有人进店提醒我"):
+        for text in ("每周一早上有人进店提醒", "周三下午盘点", "周末一次", "有人进店提醒我",
+                     "每天傍晚有人进店提醒", "每日盘点一次"):
             with self.subTest(text=text):
                 self.assertEqual("", core.cycle_freq_said(text), text)
 

@@ -563,7 +563,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-12 R140";
+const BUILD = "2026-12-12 R141";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1866,8 +1866,7 @@ function renderChat() {
          三格写的是卡 1 那套状态（S.ev / S.wins+S.allDay / S.regions[].on），
          不在这里再存一份选择：同一件事两个出处，迟早对不上。 */
       const pk = m.pick || (m.pick = {
-        ev: ((cd.focus_events || [])[0] || {}).label
-            || String((cd.focus_events || [])[0] || ""),
+        evs: (cd.focus_events || []).map(x => (x && x.label) || String(x || "")).filter(Boolean),
         time: (cd.time_ranges || []).length ? "win" : "all",
         win: (cd.time_ranges || [])[0] || null,
         // 初值必须是数组：以前留 null，点第一块时 `pk.areas.indexOf(...)` 当场抛，
@@ -1896,7 +1895,7 @@ function renderChat() {
       const evTag = (e, j) => (j === 0 ? "（推荐）" : (saidRaw.indexOf(e) >= 0 ? "（您说的）" : ""));
       const evRow = evCands.slice(0, 3).map((e, j) =>
         chip('data-slot="' + i + ':ev:' + j + '"', e + evTag(e, j),
-             pk.ev === e, "这条按这个说法设")).join("")
+             pk.evs.indexOf(e) >= 0, "这条按这个说法设；不要就再点一下摘掉")).join("")
         + chip('data-other="' + i + ':events"', "其他", false, "在这一格里直接说要盯什么");
       /* ② 监控时间改成**可逐段开关**（12-10 他点头：「②改多选一起做 收进这一笔」）。
          后端 `time_ranges` 本来就支持最多 3 段（12-07 定的），这一格却一直只让选一段或全天 ——
@@ -2029,7 +2028,7 @@ function renderChat() {
             : '<div class="optrow">' + timeRow2 + "</div>")
         + "</div>";
       const slot1 = evCands.length
-        ? slot("①", "重点关注事件：", evRow, "events") : "";
+        ? slot("①", "重点关注事件（可多选）：", evRow, "events") : "";
       /* 一屏一组（12-11 他这两句定的：「每条组件单独确认，你老一样全出来干啥」
          「不是禁用，就是不显示」）：只画 `unconfirmed` 里第一类那一组，屏上只有一颗「确定」；
          四类都确认过之后才出最终屏。开关关着时后端不带这个字段（线上现在就是这一档）
@@ -2216,10 +2215,20 @@ function renderChat() {
     if (kind === "ev") {
       const want = (m.evCands || [])[idx];
       if (!want) return;
-      if (S.ev[pk.ev] === "focus") delete S.ev[pk.ev];
-      pk.ev = want;
-      S.ev[want] = "focus";
-      if (S.events.indexOf(want) < 0) S.events.push(want);
+      /* ① 可多选（12-12 他这句：「重点关注事件允许多选，这个会话谈到两个关注点，都该命中」）。
+         接口那份 `focus_events` 本来就给两条、各自绑自己的块，这一格却一直只让留一条：
+         屏上「人员出现」是灭的，客户看不出它其实已经在这条规则里，也没有摘掉它的地方。
+         现在点一下加上、再点一下摘掉；全摘光时底下那颗自己会说「这句话还缺一格」。 */
+      const at = pk.evs.indexOf(want);
+      if (at >= 0) {
+        pk.evs.splice(at, 1);
+        if (S.ev[want] === "focus") delete S.ev[want];
+      } else {
+        pk.evs.push(want);
+        if (S.ev[want] === "mute") delete S.ev[want];
+        S.ev[want] = "focus";
+        if (S.events.indexOf(want) < 0) S.events.push(want);
+      }
     } else if (kind === "all") {
       pk.wins = []; S.allDay = true; S.wins = [];
     } else if (kind === "win") {

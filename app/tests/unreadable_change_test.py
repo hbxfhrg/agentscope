@@ -417,6 +417,16 @@ class GuidedDaysTest(_AlarmBase):
 
     """接口上真走这一刀：当场拒、一个标签都不存、可点替代带出去、不花模型。"""
 
+def _screen(d: dict) -> str:
+    """这一屏客户看得见的全部文字。
+
+    12-12 A1 之后，「先按「X」设置了」这类句子可能落在**问话**而不是 ``note`` 里 ——
+    只读 note 一格会把"屏幕上明明说了"判成"没说"。性质不变：每个可点的选项都要在屏幕上被念到。
+    """
+    return " ".join(str(x or "") for x in (
+        d.get("note"), ((d.get("clarify") or {}).get("question")), d.get("confirm_text")))
+
+
 class ChangeApiTest(_AlarmBase):
     """两个接口上的实际出口：转写、留痕、给不出路时才拒。"""
 
@@ -494,16 +504,18 @@ class ChangeApiTest(_AlarmBase):
         self.assertEqual([i.get("label") if isinstance(i, dict) else i for i in cfg],
                          ["门口出现人员"], "起草稿要用最贴的那条，不是清单里最泛的那条")
         self.assertIn("要判断的是意图或状态", note, "没说清这句为什么设不了")
-        self.assertIn("这条规则我们先按「门口出现人员」为您设置了", note)
-        self.assertEqual(note.count("门口出现人员"), 1,
-                         f"已存的那条又在出路里列了一遍：{note}")
+        screen = _screen(d)
+        self.assertIn("「门口出现人员」", screen,
+                      "起草的那条要在这一屏被念到（A1 之后这句可能在问话里，不在 note 里）")
+        self.assertEqual(screen.count("门口出现人员"), 1,
+                         f"已存的那条不该在屏幕上出现两遍：{screen}")
         self.assertNotIn("差在", note, "差在哪一层已经由前一句说过，不该再挂一遍")
         self.assertNotIn("/", note, f"并列写法要折成顿号：{note}")
         alt = self._clickable(d)
         self.assertEqual(alt, ["门口出现人员", "人员出现"],
                          "按钮仍带上已存那条：客户点它也是一次正常换说法")
         for word in alt:
-            self.assertIn(word, note, f"选项与气泡那句不是同一份字（{word}）：{note}")
+            self.assertIn(word, screen, f"选项在屏幕上没被念到（{word}）：{screen}")
 
     async def test_transit_without_a_model_way_out_stores_no_unjudgeable_label(self) -> None:
         """这一改真正的保证不是"一定起草成人员出现"，而是**绝不把「人员经过」原样存下来**。
@@ -544,7 +556,8 @@ class ChangeApiTest(_AlarmBase):
                          ["人员出现", "人员进入"], "出路没并进这一问的候选：客户点不到")
         self.assertNotIn("人员经过", str(d.get("config") or {}),
                          "判不了那条要摘掉，不能并存两条")
-        self.assertIn("这条规则我们先按「人员出现」为您设置了", str(d.get("note") or ""))
+        self.assertIn("「人员出现」", _screen(d),
+                      "起草的那条要在这一屏念到 —— A1 之后它可能落在问话里，不在 note 里")
         self.assertEqual(chat.n, 1, "出路是模型给的，这一族一次调用")
 
         d2 = self.data(await self.client.post("/api/ai/intent", json={
@@ -662,9 +675,9 @@ class ChangeApiTest(_AlarmBase):
         al = self._clickable(d)
         self.assertEqual(al, ["羊出现", "羊躺卧", "羊倒地"],
                          f"出路只在说明里出现、点不到：{d.get('alternatives')}")
-        note = str(d.get("note") or "")
+        screen = _screen(d)
         for word in al:
-            self.assertIn(word, note, f"选项与 note 不是同一份（{word}）：{note}")
+            self.assertIn(word, screen, f"选项在屏幕上没被念到（{word}）：{screen}")
 
     async def test_no_way_out_still_refuses_with_the_reason(self) -> None:
         """模型给不出出路时才回「做不到」，而且按哪一把尺子分开说。"""

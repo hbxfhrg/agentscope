@@ -319,6 +319,22 @@ def _adjacent_exit(usage, lang, word, near, extra=(), intent=None, direction="ch
     return StepResult.fail(f"{ec.NOT_SUPPORTED}: " + sentence, valuetype="json", data=data)
 
 
+def _way_out_block(intent_v2: dict | None, ext: dict) -> dict | None:
+    """「这句设不了」那一屏的可点出路：模型给了联想就用它，一条都没给就拿客户的对象词兜底。
+
+    12-12 数「没给写法」19 句里有 8 句是这个形状（距离族、意图族）：那句确实设不了，
+    但屏上只留一句拒绝、一颗可点的都没有 —— 客户只能自己从头再说一句。
+    兜底那条来自 `intent.subject`（已过出处核对），不是新造的写法表。
+    """
+    cands = [str(x).strip() for x in (ext.get("nearest") or []) if str(x).strip()]
+    if not cands and intent_v2:
+        label = core.intent_label(intent_v2)
+        cands = [label] if label else []
+    if not cands:
+        return None
+    return core.alternatives_block({"nearest": cands, "gap": ""}, "cn")
+
+
 async def understand(ctx: dict) -> StepResult:
     text = (ctx.get("text") or "").strip()
     if not text:
@@ -427,8 +443,12 @@ async def understand(ctx: dict) -> StepResult:
     if intent_v2 and intent_v2.get("usable"):
         _lab = core.intent_label(intent_v2)
         _nearest = [str(x) for x in (ext.get("nearest") or [])]
+        # 次序：**模型给了联想就把它的排前面**，模板那条只作兜底 —— 「人出现」这种形状
+        # 本身就比「货架旁出现人员」泛，抢在第一颗等于用模板盖掉更贴句子的那条
+        # （12-12 测线照出来的：兜底排到了模型候选前面）。
+        # 一条都没给、或模板那条已经在了，才不动名单。
         if _lab and _lab not in _nearest and _lab not in core.rule_labels(ext.get("focus_events")):
-            ext = dict(ext, nearest=[_lab] + _nearest)
+            ext = dict(ext, nearest=(_nearest + [_lab]) if _nearest else [_lab])
         # 对象进写法、地点进区域（12-12 定案）：这句的位置对得上客户画好的某几块时，
         # **不闷声绑上**，而是记进草稿，让区域那一问把那块指给他确认（措辞见 ask_region_guess）；
         # 一块都没圈时仍走现成那句「按整张画面都算吗，或先圈一块」
@@ -601,10 +621,18 @@ async def understand(ctx: dict) -> StepResult:
             # 米数和「东西被移动」不是一回事，混成一句客户就不知道下一步该做什么。
             dist = core.distance_said(text)
             if dist:
+                # 米数量不出来，但客户的对象词就在手上：给一颗能点的出路，别只留一句拒绝（A5）
+                way = _way_out_block(intent_v2, ext)
                 return StepResult.fail(
                     f"{ec.NOT_SUPPORTED}: {core.ui_text('distance_unsupported', lang, said=dist)}",
-                    valuetype="json", data=billed(usage))
-            sentence, block = core.change_unsupported(text, lang, ext)
+                    valuetype="json",
+                    data={**billed(usage), **({"alternatives": way} if way else {})})
+            # 模型一个联想都没给时，用客户对象词补一条（A5）：这一屏不能只剩一句"做不到"
+            way_ext = dict(ext)
+            _lab = core.intent_label(intent_v2) if intent_v2 else ""
+            if _lab and not (way_ext.get("nearest") or []):
+                way_ext["nearest"] = [_lab]
+            sentence, block = core.change_unsupported(text, lang, way_ext)
             return StepResult.fail(f"{ec.NOT_SUPPORTED}: {sentence}", valuetype="json",
                                    data={**billed(usage), "alternatives": block})
         # 「这句不支持」是模型答完才判的，那一次调用的钱照样花出去了 —— 语料里三成输入
@@ -681,9 +709,12 @@ async def understand(ctx: dict) -> StepResult:
         if guided is None:
             dist = core.distance_said(text)
             if dist:
+                # 米数量不出来，但客户的对象词就在手上：给一颗能点的出路，别只留一句拒绝（A5）
+                way = _way_out_block(intent_v2, ext)
                 return StepResult.fail(
                     f"{ec.NOT_SUPPORTED}: {core.ui_text('distance_unsupported', lang, said=dist)}",
-                    valuetype="json", data=billed(usage))
+                    valuetype="json",
+                    data={**billed(usage), **({"alternatives": way} if way else {})})
             # 模型说「能设」却把判不了的那一层写进了标签里（「增氧机停了/水面有漂浮物」→
             # 它给 ["增氧机停止","水面漂浮物出现"]）：这句里**自己就有能设的那条**。
             # 摘掉踩尺子的那条，剩下的按转写留痕走 —— 出路仍全部来自模型这份输出，
@@ -700,7 +731,12 @@ async def understand(ctx: dict) -> StepResult:
                 guided = core.guided_downgrade(dict(ext, nearest=keep, gap=""), draft,
                                                drop=core.suspicious_labels(draft), lang=lang)
         if guided is None:
-            sentence, block = core.change_unsupported(text, lang, ext)
+            # 模型一个联想都没给时，用客户对象词补一条（A5）：这一屏不能只剩一句"做不到"
+            way_ext = dict(ext)
+            _lab = core.intent_label(intent_v2) if intent_v2 else ""
+            if _lab and not (way_ext.get("nearest") or []):
+                way_ext["nearest"] = [_lab]
+            sentence, block = core.change_unsupported(text, lang, way_ext)
             # 出路一个都给不出（「看好那边那块」「我只想看这块」这种指代不明）：
             # 那不是在说"这件事判不了"，是**还没说清要盯什么** —— DEV 那页 S-047/S-053/A-023
             # 三行期望的是追问一句，不是回「做不到」。有出路时照旧（那句说清了差在哪一层）。

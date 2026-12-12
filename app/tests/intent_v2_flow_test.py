@@ -211,5 +211,35 @@ class OpenStateBeyondWordListTest(_FlowBase):
         self.assertNotIn("大门开着", labels, labels)
 
 
+class FallbackWayOutTest(_FlowBase):
+    """A5：那句确实设不了时，屏上也要有一颗能点的东西（19 句里 8 句原本什么都没有）。"""
+
+    def test_distance_gives_a_tappable_way_out(self) -> None:
+        payload = _reply([], {"subject": "人", "subject_base": "人", "direction": "present",
+                              "place": "货架", "subject_scope": "single",
+                              "evidence": {"subject": "人", "direction": "有人", "place": "货架"}},
+                         nearest=[], supported=False, unsupported_reason="要判距离")
+        res = self._run("离货架两米内有人就提醒", payload, True)
+        block = (res.data or {}).get("alternatives") or {}
+        opts = [str(o.get("label") if isinstance(o, dict) else o)
+                for o in (block.get("options") or [])]
+        self.assertIn("人出现", opts, opts)
+
+    def test_model_candidates_come_first(self) -> None:
+        """模型给了联想时它排第一 —— 模板那条（「人出现」）比它泛，抢第一颗等于盖掉更贴句子的。
+
+        12-12 现跑照出来的次序错：`['人出现', '货架旁出现人员']`。
+        模板仍可作为后面的补位，不禁止出现。
+        """
+        payload = _reply([], {"subject": "人", "direction": "present", "place": "货架",
+                              "evidence": {"subject": "人", "direction": "有人", "place": "货架"}},
+                         nearest=["货架旁出现人员"], supported=False,
+                         unsupported_reason="要判距离")
+        res = self._run("离货架两米内有人就提醒", payload, True)
+        opts = [str(o.get("label") if isinstance(o, dict) else o)
+                for o in (((res.data or {}).get("alternatives") or {}).get("options") or [])]
+        self.assertEqual("货架旁出现人员", opts[0] if opts else "", opts)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

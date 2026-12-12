@@ -1719,7 +1719,14 @@ class OtherElementStillAskedTest(_Clean):
         got = self._run("我只想看这块，别的地方不用管", ext)
         self.assertTrue(got.ok, got.error)
         draft = got.data["draft"]
-        self.assertEqual(ac.ambiguity_kind(draft, "我只想看这块，别的地方不用管"), ac.ASK_EVENTS)
+        # 12-12 改的这一格：指了一处先问那一处（是哪一块 / 要不要按整张画面），
+        # 对象那一问排在它后面 —— 这句缺的是能指的落点，不是"要盯什么"的清单。
+        # 这条测线钉的性质没变：**是在设规则，该追问**，不是回「做不到」。
+        said = "我只想看这块，别的地方不用管"
+        self.assertEqual(ac.ASK_REGION_WHOLE, ac.ambiguity_kind(draft, said), draft)
+        # 对象那一问不能被这一问吞掉：他把区域那格答了（「整张画面都算」）之后，还得问要盯什么
+        self.assertEqual(ac.ASK_EVENTS,
+                         ac.ambiguity_kind(dict(draft, region_whole_ok=True), said))
 
     def test_a_pointed_period_does_the_same(self) -> None:
         ext = {"understood": True, "supported": False, "focus_events": [], "mute_events": [],

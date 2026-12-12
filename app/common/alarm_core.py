@@ -5911,6 +5911,13 @@ def ambiguity_kind(draft: dict, text: str = "", place: str = "") -> str:
     """
     if (not draft.get("focus_events") and not draft.get("mute_events")
             and not draft.get("mute_abstract")):
+        # 这句**指了一处、还没说对象**（「看好那边那块」「我只想看这块」「关注院子大门那一块」）：
+        # 先让他把那一处落地（是哪一块 / 要不要按整张画面），再问要盯什么。
+        # 排在对象那一问前面是 12-12 定的：这几句缺的不是"要盯什么的清单"，是一个能指的落点 ——
+        # 先问对象就把他们推到了那串通用清单上（DEV 表里那 4 句屏上只有清单、没有原因）。
+        # 他已经答过「整张画面都算」时不再拦（同 12-08 那条：会连着问第二遍）。
+        if (bool(place) or region_pointing(text)) and not draft.get("region_whole_ok"):
+            return ASK_REGION if drawn_region_names(draft) else ASK_REGION_WHOLE
         return ASK_EVENTS
     # 我方替他起的写法（转写/按姿态推断）：先让他点一下头，再问区域、数量、时段。
     # 这一条排在最前是 12-09 他拍的：「有人在门口踩点」以前直接挂上「门口出现人员」就去问

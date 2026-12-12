@@ -1261,6 +1261,21 @@ UI_TEXTS = {
     # 12-12 他这句：「先理解客户想设置啥，再给推荐该如何说，不要局限于标准事件」——
     # 屏上第一句先复述意图（用客户自己话里的词，来自模型 `intent_said` 那一格），
     # 客户先确认"听懂了"，再听我们说哪一件判得了
+    # 「消失/被拿走」那一族的屏：说破判不了 + 需要什么，**不给反向的"先按X出现设上"**
+    "absent_honest": {
+        "zh": "{word}这件事，一张画面看不出来 —— 要判的是它从「在」变成「不在」，得对比前后两张画面。"
+              "这种我们设不了，也不给您设一条相反的顶着。要判它，需要您那边推前后两帧"
+              "（或「目标消失」这类事件）过来。",
+        "en": "We can't tell {word} from one image - it needs a before/after comparison. "
+              "We won't set the opposite as a substitute. To judge it, send us two frames "
+              "(or a \"target missing\" event).",
+    },
+    "absent_clue": {
+        "zh": "现在能设的只有一件相关的：「{clue}」—— 那块出现人会告诉您，"
+              "但这不等于{word}，只能当线索。",
+        "en": "The only related thing we can set now is \"{clue}\" - it tells you someone "
+              "is there, which is not the same as {word}.",
+    },
     "adjacent_intent": {
         "zh": "您这句说的是：{said}。",
         "en": "What you're asking about is: {said}.",
@@ -6804,9 +6819,12 @@ CAPABILITY = {
     "count": {"ready": True, "shape": "{subject}出现", "need": "", "adjacent": ""},
     # ``need`` 会被端上屏（当 ``alternatives.gap``），所以写的是**给客户读的因果**，
     # 不是"缺哪个判点""等我们加"这种我们内部的排期话（12-11 数出来 14 句把排期上了屏）
+    # 12-12 撤掉这一行的 `adjacent`：`absent` 的相邻项**不是** `present` —— 客户要的是
+    # "不在了"，给一条"出现了才提醒"是把需求反过来设（`label_polarity_ok` 那句注释早就写了
+    # 「客户要"没了"，就不能拿"出现"那条顶替他」，我上一轮把否决权挪进这张表时填了 present，
+    # 等于亲手绕过了自己定的口径）。没有同侧的等价落法，就照实说设不了。
     "absent": {"ready": False, "shape": "",
-               "need": "要看出它不在了，得对比前后两张画面，一张画面看不出来",
-               "adjacent": "present"},
+               "need": "要看出它不在了，得对比前后两张画面，一张画面看不出来", "adjacent": ""},
     "changed": {"ready": False, "shape": "",
                 "need": "要看出它变了，得对比前后两张画面，一张画面看不出来",
                 "adjacent": "present"},

@@ -68,14 +68,15 @@ class DirectionFromTableTest(_FlowBase):
         on = self._run(self.SAID, late, True)
         self.assertFalse(on.ok, on.data)
         said = str(on.error or "")
-        self.assertIn("不是一回事", said, "那句要明说这不是同一件事")
-        self.assertIn("要这样吗", said, "甲方每例都以征询收口；只陈述不询问就是没接上")
         self.assertIn("被拿走", said, "那句念的必须是客户自己那几个字，不是字表命中")
-        self.assertIn("快递出现", said, "写法只放对象；地点走区域（没圈块时不拼进标签）")
-        # 句子里点名了那条，出路这一排就必须真有那颗按钮（说得出动作却不给点，等于让客户自己打字）
+        self.assertIn("前后两张画面", said, "要说清差在哪一层")
+        self.assertIn("不给您设一条相反的", said, "12-12 他这句：不能把反向的事包装成退一步的方案")
+        self.assertNotIn("可以先按", said, "撤掉那句包装")
+        self.assertNotIn("快递出现", said, "屏上不许再出现「先按快递出现设上」那条反向写法")
         opts = [str(o.get("label") if isinstance(o, dict) else o)
                 for o in (((on.data or {}).get("alternatives") or {}).get("options") or [])]
-        self.assertIn("快递出现", opts, opts)
+        self.assertIn("门口出现人员", opts, "留一条相关线索可点（它不等于被拿走，note 里说破）")
+        self.assertNotIn("快递出现", opts, opts)
         self.assertEqual("adjacent", self.ctx.get("intent_decision"))
 
     def test_a_model_supplied_marker_does_not_disable_the_guard(self) -> None:
@@ -86,7 +87,7 @@ class DirectionFromTableTest(_FlowBase):
         stub = _reply(["门口出现人员"], self._INTENT, label_ok=True)
         res = self._run(self.SAID, stub, True)
         self.assertFalse(res.ok, "模型自己填的记号不该把这一刀关掉")
-        self.assertIn("不是一回事", str(res.error or ""))
+        self.assertIn("不给您设一条相反的", str(res.error or ""))
 
     def test_off_state_still_saves_today_exactly(self) -> None:
         """开关关着 = 今天：直接给写法那一种句子由那把正则管，行为不动。"""
@@ -104,8 +105,12 @@ class DirectionFromTableTest(_FlowBase):
         """``alternatives.gap`` 取自判点表那句，且必须是**给客户读的因果** ——
         不是"缺哪个判点/等我们加"这种把我们排期端上屏的话（12-11 数出来 14 句这么写着）。"""
         res = self._run(self.SAID, _reply(["门口出现人员"], self._INTENT), True)
+        # 12-12 改：absent 那一族不给反向出路，"差在哪一层"那句挪进主句说一次 ——
+        # 主句本来就要说"要对比前后两张画面"，gap 里再说一遍就是同一件事两个出处
+        said = str(res.error or "")
+        self.assertEqual(1, said.count("一张画面看不出来"), said)
+        self.assertNotIn("判点", said, "内部记号不许上屏")
         gap = str(((res.data or {}).get("alternatives") or {}).get("gap") or "")
-        self.assertIn("一张画面看不出来", gap, gap)
         self.assertNotIn("判点", gap, "内部记号不许上屏")
         self.assertEqual("absent", (res.data or {}).get("intent", {}).get("direction"))
 

@@ -347,6 +347,22 @@ def _adjacent_exit(usage, lang, word, near, extra=(), intent=None, direction="ch
     return StepResult.fail(f"{ec.NOT_SUPPORTED}: " + sentence, valuetype="json", data=data)
 
 
+def _absent_exit(usage, lang, word, intent, subject, place):
+    """「被拿走 / 消失」那一族的屏：说破判不了、需要什么，**不给反向的出路**。
+
+    判据在判点表那条注释里（`CAPABILITY["absent"].adjacent` 已撤 —— 客户要"不在了"，
+    给一条"出现了才提醒"是把需求反过来设）。屏上留一颗**相关但不是它**的线索（那块出现人员）：
+    它不进默认、不落库，note 里明说"这不等于被拿走"。
+    """
+    clue = (f"{place}出现人员" if str(place or "").strip() else "人员出现")
+    block = core.alternatives_block({"nearest": [clue], "gap": ""}, "cn") or {}
+    block = {**block, "note": core.ui_text("absent_clue", "cn", clue=clue, word=word)}
+    data = {**billed(usage), "alternatives": block, "intent": intent}
+    return StepResult.fail(
+        f"{ec.NOT_SUPPORTED}: " + core.ui_text("absent_honest", lang, word=word),
+        valuetype="json", data=data)
+
+
 def _way_out_block(intent_v2: dict | None, ext: dict) -> dict | None:
     """「这句设不了」那一屏的可点出路：模型给了联想就用它，一条都没给就拿客户的对象词兜底。
 
@@ -642,6 +658,12 @@ async def understand(ctx: dict) -> StepResult:
         _state_already = any(
             core.open_state_wording(x)[1] and core.norm_label(core.open_state_wording(x)[1])
             == core.norm_label(x) for x in now)
+        if decision == "adjacent" and not _family_swapped and not _state_already                 and str(intent_v2.get("direction") or "") == "absent":
+            # 消失那一侧：不给反向方案（判据见 :func:`_absent_exit`）
+            _word = str(((intent_v2.get("evidence") or {}).get("direction") or "")).strip() or "被拿走"
+            return _absent_exit(usage, lang, _word, intent_v2,
+                                str(intent_v2.get("subject") or "").strip(),
+                                str(intent_v2.get("place") or "").strip())
         if decision == "adjacent" and not _family_swapped and not _state_already:
             # 「差在哪一层」那句念的是**客户自己那几个字**（`evidence.direction` 是照抄原话、
             # 且过了出处核对的那格），不再由正则从字表里挑一个词

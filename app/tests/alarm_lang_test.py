@@ -380,7 +380,7 @@ class RecognizeLangTest(unittest.TestCase):
         #  「个数归代码数、模型只标 base 与给 count」→ 12921072136f；12-10 夜细节层加
         #  「物件可见状态」那一类（门开着/卷帘门开启/遮阳伞收起），并写明两帧才知道的
         #  变化不许报也不许猜 → aea0e9f97419）
-        self.assertEqual(hashlib.sha1(got.encode("utf-8")).hexdigest()[:12], "aea0e9f97419")
+        self.assertEqual(hashlib.sha1(got.encode("utf-8")).hexdigest()[:12], "1b99d4068be9")
         self.assertNotIn("补充：summary", got)
 
     def test_perceive_suffix_keeps_labels_chinese(self) -> None:

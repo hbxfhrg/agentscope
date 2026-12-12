@@ -1262,6 +1262,16 @@ UI_TEXTS = {
     # 屏上第一句先复述意图（用客户自己话里的词，来自模型 `intent_said` 那一格），
     # 客户先确认"听懂了"，再听我们说哪一件判得了
     # 「消失/被拿走」那一族的屏：说破判不了 + 需要什么，**不给反向的"先按X出现设上"**
+    # 12-12 改：这一族**给得出同侧落法**（「这块看不到它」），不再回"设不了"
+    "absent_as_state": {
+        "zh": "「{word}」那一下，一张画面看不出来；但它还在不在，这一帧判得了。"
+              "可以先设成「{near}」—— 这块看不到它就告诉您。被挡住、抱出画面也会报，"
+              "只能当线索。要这样吗？点一下那颗就行；不想这样，说一句要改哪儿。",
+        "en": "We can't see the moment it was {word}, but we can tell whether it is still "
+              "there in this frame. We can set \"{near}\" - it alerts when this area shows "
+              "none of it. Occlusion or someone carrying it out also triggers it, so treat "
+              "it as a clue. Set it that way? Tap that option, or say what to change.",
+    },
     "absent_honest": {
         "zh": "{word}这件事，一张画面看不出来 —— 要判的是它从「在」变成「不在」，得对比前后两张画面。"
               "这种我们设不了，也不给您设一条相反的顶着。要判它，需要您那边推前后两帧"
@@ -6823,8 +6833,16 @@ CAPABILITY = {
     # "不在了"，给一条"出现了才提醒"是把需求反过来设（`label_polarity_ok` 那句注释早就写了
     # 「客户要"没了"，就不能拿"出现"那条顶替他」，我上一轮把否决权挪进这张表时填了 present，
     # 等于亲手绕过了自己定的口径）。没有同侧的等价落法，就照实说设不了。
+    # 12-12 改判：客户说「被拿走/不见了」，他要的**结果状态**是「这块看不到它了」——
+    # 而"这一帧有没有报出那个对象"单帧就判得了（负向命中由代码算，见 :func:`negative_label`）。
+    # 要两帧的是"看到被拿走这个动作"，不是"报它不在了"。所以这一行退到 `absent_now` 那一行，
+    # 不再写"得对比前后两张画面"（那句把能设的事说成设不了，是我判错的）。
     "absent": {"ready": False, "shape": "",
-               "need": "要看出它不在了，得对比前后两张画面，一张画面看不出来", "adjacent": ""},
+               "need": "要看到「被拿走」那一下，得对比前后两张画面；但「它还在不在」这一帧就判得了",
+               "adjacent": "absent_now"},
+    # 缺失类落法那一行：写法「{subject}不在」是个**正经事件名**，识别侧报得出就算检测到，
+    # 命中走那条统一的"标签在报出的事件里"判定，代码不取反
+    "absent_now": {"ready": True, "shape": "{subject}不在", "need": "", "adjacent": ""},
     "changed": {"ready": False, "shape": "",
                 "need": "要看出它变了，得对比前后两张画面，一张画面看不出来",
                 "adjacent": "present"},
@@ -7397,6 +7415,19 @@ def bbox_to_unit(bbox) -> list[float] | None:
 
 #: 一次感知最多收多少条命中判定（关注 + 勿扰两边各 20 项，再加余量；超出的按模型输出顺序丢）。
 RULE_HITS_MAX = 60
+
+
+def negative_label(label: Any) -> str:
+    """这个写法是不是**缺失类事件**（「快递不在」「门口无人」），是就回那个对象。
+
+    12-12 定：缺失类是一个**正经事件名**，由识别侧报进 `detected_events`（见提示词第 3 条尾），
+    命中判定仍是"标签出现在报出的事件里"那一条 —— 代码不做"没报出就算命中"的取反，
+    因为那种逻辑客户读不懂（他这句：「门口无人」普通人看得懂，"人出现了但不在那块"是程序逻辑）。
+    这一格只用来认形状：屏显那句要说"这块看不到它"、精度提示要挂那句。
+    """
+    got = re.match(r"^(.+?)(?:不在|不见了|没出现|未出现)$",
+                   norm_label(str(label or "").strip()))
+    return got.group(1).strip() if got else ""
 
 
 def _clean_rule_hits(raw, detected: list[str]) -> list[dict]:

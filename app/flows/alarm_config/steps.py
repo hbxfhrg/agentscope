@@ -348,18 +348,19 @@ def _adjacent_exit(usage, lang, word, near, extra=(), intent=None, direction="ch
 
 
 def _absent_exit(usage, lang, word, intent, subject, place):
-    """「被拿走 / 消失」那一族的屏：说破判不了、需要什么，**不给反向的出路**。
+    """「被拿走 / 不见了」那一族：给**同侧的负向落法**（这块看不到它了），不落默认、让他点。
 
-    判据在判点表那条注释里（`CAPABILITY["absent"].adjacent` 已撤 —— 客户要"不在了"，
-    给一条"出现了才提醒"是把需求反过来设）。屏上留一颗**相关但不是它**的线索（那块出现人员）：
-    它不进默认、不落库，note 里明说"这不等于被拿走"。
+    12-12 改判：客户要的结果状态是"它不在了"，而"这一帧有没有报出那个对象"单帧判得了
+    （负向命中由代码算，见 :func:`common.alarm_core.negative_label`）。原来那屏回的是
+    「设不了，要前后两帧」—— 把能设的事说成设不了，也把"看到被拿走这个动作"和
+    "报它不在了"混成了一件事。
+    仍**不替他落库**：这条写法是我方起的（把动作换成状态），要他点头才算（同 ASK_LABEL 口径）。
     """
-    clue = (f"{place}出现人员" if str(place or "").strip() else "人员出现")
-    block = core.alternatives_block({"nearest": [clue], "gap": ""}, "cn") or {}
-    block = {**block, "note": core.ui_text("absent_clue", "cn", clue=clue, word=word)}
+    near = f"{subject}不在" if str(subject or "").strip() else "目标不在"
+    block = core.alternatives_block({"nearest": [near], "gap": ""}, "cn") or {}
     data = {**billed(usage), "alternatives": block, "intent": intent}
     return StepResult.fail(
-        f"{ec.NOT_SUPPORTED}: " + core.ui_text("absent_honest", lang, word=word),
+        f"{ec.NOT_SUPPORTED}: " + core.ui_text("absent_as_state", lang, word=word, near=near),
         valuetype="json", data=data)
 
 

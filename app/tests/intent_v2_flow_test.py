@@ -69,13 +69,13 @@ class DirectionFromTableTest(_FlowBase):
         self.assertFalse(on.ok, on.data)
         said = str(on.error or "")
         self.assertIn("被拿走", said, "那句念的必须是客户自己那几个字，不是字表命中")
-        self.assertIn("前后两张画面", said, "要说清差在哪一层")
-        self.assertIn("不给您设一条相反的", said, "12-12 他这句：不能把反向的事包装成退一步的方案")
-        self.assertNotIn("可以先按", said, "撤掉那句包装")
-        self.assertNotIn("快递出现", said, "屏上不许再出现「先按快递出现设上」那条反向写法")
+        self.assertIn("这一帧判得了", said, "说清差在哪一层：动作判不了，状态判得了")
+        self.assertIn("可以先设成「快递不在」", said, "给同侧的负向落法（这块看不到它）")
+        self.assertIn("只能当线索", said, "遮挡、抱出画面会误报，必须说破")
+        self.assertNotIn("快递出现", said, "屏上不许再出现那条反向写法")
         opts = [str(o.get("label") if isinstance(o, dict) else o)
                 for o in (((on.data or {}).get("alternatives") or {}).get("options") or [])]
-        self.assertIn("门口出现人员", opts, "留一条相关线索可点（它不等于被拿走，note 里说破）")
+        self.assertIn("快递不在", opts, "可点那颗就是那条负向写法（点了才落库）")
         self.assertNotIn("快递出现", opts, opts)
         self.assertEqual("adjacent", self.ctx.get("intent_decision"))
 
@@ -87,7 +87,7 @@ class DirectionFromTableTest(_FlowBase):
         stub = _reply(["门口出现人员"], self._INTENT, label_ok=True)
         res = self._run(self.SAID, stub, True)
         self.assertFalse(res.ok, "模型自己填的记号不该把这一刀关掉")
-        self.assertIn("不给您设一条相反的", str(res.error or ""))
+        self.assertIn("可以先设成「快递不在」", str(res.error or ""))
 
     def test_off_state_still_saves_today_exactly(self) -> None:
         """开关关着 = 今天：直接给写法那一种句子由那把正则管，行为不动。"""
@@ -113,6 +113,27 @@ class DirectionFromTableTest(_FlowBase):
         gap = str(((res.data or {}).get("alternatives") or {}).get("gap") or "")
         self.assertNotIn("判点", gap, "内部记号不许上屏")
         self.assertEqual("absent", (res.data or {}).get("intent", {}).get("direction"))
+
+    def test_an_absence_event_hits_like_any_other_event(self) -> None:
+        """「快递不在」是一个**正经事件名**：识别侧报出来就算命中，判定逻辑一条，不取反。
+
+        12-12 定这条的理由（他原话）：代码算得出"这一帧没报出它"，但普通人看不懂 ——
+        「门口无人」谁都读得懂，"人出现了但不在那块"是程序逻辑。所以让识别侧把缺失
+        当成事件报进 `detected_events`（见提示词 3a），命中仍是"依据落在报出的事件里"。
+        """
+        self.assertEqual("快递", core.negative_label("快递不在"))   # 只用来认形状（屏显/精度提示）
+        self.assertEqual("", core.negative_label("快递出现"))
+        # 报出了这个事件 → 命中照留，依据仍是它自己
+        self.assertEqual([{"rule": "快递不在", "kind": "focus", "hit": True,
+                           "basis": "快递不在"}],
+                         core._clean_rule_hits(
+                             [{"rule": "快递不在", "kind": "focus", "hit": True,
+                               "basis": "快递不在"}], ["人员进入", "快递不在"]))
+        # 没报出来 → 那道统一的闸照旧把它退回不命中（不给"没有依据"的命中开洞）
+        self.assertEqual([{"rule": "快递不在", "kind": "focus", "hit": False, "basis": ""}],
+                         core._clean_rule_hits(
+                             [{"rule": "快递不在", "kind": "focus", "hit": True,
+                               "basis": ""}], ["人员进入"]))
 
     def test_ready_direction_still_lands(self) -> None:
         """present 那句一个字都不该变：查表不是拿来多拒人的。"""

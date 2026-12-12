@@ -457,7 +457,12 @@ def open_state_swap(ext: dict | None, obj: str, state: str) -> tuple[dict, str]:
         for item in e.get(key) or []:
             label = str((item or {}).get("label") if isinstance(item, dict) else item or "").strip()
             o, s = open_state_wording(label)
-            if label and o == obj and s and norm_label(s) != norm_label(label):
+            # 「同一物件」两种认法：词表认得出的照旧按表；表外说法（大门/栅栏/井盖）
+            # 只有当**模型给的那个物件词就写在这条标签里**时才算同一物件 —— 不放宽到近义，
+            # 否则「门」和「卷帘门」会互串（12-10 那条护栏的原本要防的事）
+            same = (o == obj and bool(s)) or (not o and bool(obj) and obj in label)
+            if (label and same and norm_label(state) != norm_label(label)
+                    and (not s or norm_label(s) != norm_label(label))):
                 swapped = swapped or label
                 item = dict(item, label=state) if isinstance(item, dict) else state
                 if any(norm_label(str((x or {}).get("label") if isinstance(x, dict) else x or ""))
@@ -6618,7 +6623,8 @@ def sanitize_intent(ext: dict | None) -> dict:
     """
     raw = (ext or {}).get("intent")
     out = {"subject": "", "subject_base": "", "direction": "unknown", "place": "",
-           "place_regions": [], "subject_scope": "single", "evidence": {}, "usable": False}
+           "place_regions": [], "subject_scope": "single", "openable": False,
+           "evidence": {}, "usable": False}
     if not isinstance(raw, dict):
         return out
     direction = str(raw.get("direction") or "").strip().lower()
@@ -6640,6 +6646,9 @@ def sanitize_intent(ext: dict | None) -> dict:
     out.update({"subject": subject, "subject_base": base, "direction": direction,
                 "place": place, "place_regions": regions[:4],
                 "subject_scope": scope if scope in ("single", "all") else "single",
+                # 12-12：有没有「开着/关着」这两种可见状态，由模型判 ——
+                # 原来靠物件词表（门/窗/卷帘门…），「大门被推开」这类表外说法会被整句拒掉
+                "openable": bool(raw.get("openable")) and direction == "changed",
                 "evidence": {k: str(v or "") for k, v in ev.items()},
                 "usable": bool(subject) and direction != "unknown"})
     return out
@@ -6680,6 +6689,23 @@ def intent_label(intent: dict | None) -> str:
     if any(t in subject for t in ("出现", "进入", "离开", "靠近", "活动")):
         return subject
     return "%s出现" % subject
+
+
+def intent_open_state(intent: dict | None) -> tuple[str, str]:
+    """模型说这东西有开合状态时，给出 ``(物件, 要设的状态写法)``；没有就回两个空串。
+
+    取代物件词表那条路：原来 `open_state_wording` 只认表里那几个物件词（门/窗/卷帘门/抽屉…），
+    「仓库大门被推开」「栅栏被拉开」这类**表外说法整句被拒** —— 而画面里"开着/关着"这件事
+    本来就看得到，是词表不认识那个词，不是模型看不出这件事。
+    状态词固定按「{{subject}}开着」组：单帧判得出的就是状态，不是"正在被打开"那个动作。
+    """
+    it = intent or {}
+    if not it.get("openable"):
+        return "", ""
+    subject = re.sub(r"\s+", "", str(it.get("subject") or ""))
+    if not subject or len(subject) > 8:
+        return "", ""
+    return subject, "%s开着" % subject
 
 
 def intent_region_bind(intent: dict | None, draft: dict | None) -> list[str]:

@@ -454,7 +454,16 @@ async def understand(ctx: dict) -> StepResult:
     # 而 `ext` 是模型答的那份 —— 它自己回一个同名字段就能把下面那刀绕开（12-11 自查照出来的）。
     _family_swapped = False
     _open_obj, _open_state = core.open_state_wording(text)
-    if _open_state and not (ext.get("nearest") or []):
+    # 词表没认出来的说法交给模型那一格（12-12）：原来「仓库大门被推开」「栅栏被拉开」因为
+    # 物件词表里没有那个词，整句被当成做不到 —— 可"开着/关着"在画面里本来就看得到。
+    # 词表那条路照旧（关着时行为一字不变），这里只补它认不出的那些。
+    if not _open_state and intent_v2:
+        _open_obj, _open_state = core.intent_open_state(intent_v2)
+    # 「这一族优先于降级候选」由模型的 `openable` 定，**不看 nearest 空不空、也不看物件词是谁认出来的**：
+    # 12-12 现跑照出来的回归 —— 物件词表认得出「门」，可模型顺手给了联想候选，
+    # 旧前提 `not ext.nearest` 就把换写法整段跳过，句子转而被"做不到"那一刀拒掉（本该是「门开着」入库）。
+    _open_from_intent = bool(intent_v2 and intent_v2.get("openable")) and bool(_open_state)
+    if _open_state and (_open_from_intent or not (ext.get("nearest") or [])):
         # 这句**就是在挑上一轮给过的那条写法**时不再换：上一轮我方把「门被打开」换成了
         # 「门开着」，客户不认、又照自己那句打一遍「门被打开」——再换一次就等于他改不回
         # 自己的词（台上实测：点那颗按钮走得通，打字这条路被这一行堵死过）。
@@ -507,7 +516,11 @@ async def understand(ctx: dict) -> StepResult:
         now = core.rule_labels(ext.get("focus_events"))
         decision = core.intent_decision(intent_v2, now, text)
         ctx["intent_decision"] = decision
-        if decision == "adjacent" and not _family_swapped:
+        # 写法本身已经是状态形式（「卷帘门开启」「门开着」）：那没有"要前后两帧"这件事可拒
+        _state_already = any(
+            core.open_state_wording(x)[1] and core.norm_label(core.open_state_wording(x)[1])
+            == core.norm_label(x) for x in now)
+        if decision == "adjacent" and not _family_swapped and not _state_already:
             # 「差在哪一层」那句念的是**客户自己那几个字**（`evidence.direction` 是照抄原话、
             # 且过了出处核对的那格），不再由正则从字表里挑一个词
             word = str(((intent_v2.get("evidence") or {}).get("direction") or "")).strip() or "被拿走"

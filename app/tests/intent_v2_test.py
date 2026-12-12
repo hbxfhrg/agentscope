@@ -215,5 +215,31 @@ class IntentLabelTest(unittest.TestCase):
         self.assertEqual("门口出现人员", core.intent_label({"subject": "门口出现人员", "place": "门口"}))
 
 
+class OpenStateFromModelTest(unittest.TestCase):
+    """开合状态由模型判 —— 物件词表认不出不等于画面看不出来。
+
+    原来的毛病：「仓库大门被推开」「栅栏被拉开」撞在表外（表里只有门/窗/卷帘门/抽屉…），
+    于是整句被当成做不到；可"开着/关着"这一帧本来就看得见。词表退成回落路径，
+    模型那格 `openable` 说了算，代码只校验物件词是否在客户那句话里。
+    """
+
+    def test_shapes(self) -> None:
+        self.assertEqual(("大门", "大门开着"), core.intent_open_state(
+            {"openable": True, "subject": "大门", "direction": "changed"}))
+        self.assertEqual(("", ""), core.intent_open_state({"openable": False, "subject": "大门"}))
+        self.assertEqual(("", ""), core.intent_open_state({"openable": True, "subject": ""}))
+        self.assertEqual(("", ""), core.intent_open_state(
+            {"openable": True, "subject": "那扇通往后巷的铁栅栏门", "direction": "changed"}),
+            "主体过长不组，别拿一句话当标签")
+
+    def test_openable_only_means_something_with_a_subject(self) -> None:
+        got = core.sanitize_intent({"intent": {"subject": "井盖", "direction": "changed",
+                                               "openable": "yes"}})
+        self.assertTrue(got["openable"], got)
+        # 方向不是 changed 时这一格不算数（「井盖出现」这种已经是状态/存在的句子别再来换写法）
+        self.assertFalse(core.sanitize_intent({"intent": {"subject": "井盖", "direction": "present",
+                                                          "openable": True}})["openable"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

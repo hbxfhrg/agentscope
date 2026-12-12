@@ -192,7 +192,8 @@ class LangRulesTest(unittest.TestCase):
         # → 同一枚新号（与 alarm_prompts_test 的 intent.system 同步，两处必须一起动）
         # 12-11 深夜 S3b：direction 补「持续待着算 present」+ intent 多一格 subject_scope
         #   + 删掉 schema 里抄重的那四个键 → 与 prompts 测线同步到 2b1b0ee324fa/12076
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "2b1b0ee324fa")
+        # 12-12 再加一格 ``openable``（开合状态由模型判，物件词表退成回落路径）→ 同一处同步
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "eaeb0b4dc6a8")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")

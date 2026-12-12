@@ -150,5 +150,66 @@ class FamilySwapStillWorksTest(_FlowBase):
         self.assertTrue(core.open_state_wording(self.SAID)[0], "尺子还在，这一族仍该被认出来")
 
 
+class OpenStateBeyondWordListTest(_FlowBase):
+    """词表外的物件（大门/栅栏）：开着这一族能不能设，不该由表里有没有那个词决定。
+
+    12-12 之前：`open_state_wording('仓库大门被推开')` 回空 → 这一族整段跳过 →
+    句子被当成"要靠前后两帧"拒掉。现在模型答 `openable=true` + 主体「大门」，
+    程序照同一物件换成状态写法「大门开着」入库，原话那条进出路那排可点回来。
+    """
+
+    SAID = "仓库大门被推开就提醒我"
+
+    def _payload(self):
+        return _reply([{"label": "大门被推开"}],
+                      {"subject": "大门", "subject_base": "无", "direction": "changed",
+                       "place": "仓库", "subject_scope": "single", "openable": True,
+                       "evidence": {"subject": "大门", "direction": "被推开", "place": "仓库"}})
+
+    def test_the_state_form_is_set_instead_of_refusing(self) -> None:
+        res = self._run(self.SAID, self._payload(), True)
+        self.assertTrue(res.ok, res.error)
+        labels = core.rule_labels((res.data or {}).get("draft", {}).get("focus_events"))
+        self.assertEqual(["大门开着"], labels, labels)
+        # 原话那条没丢：它进出路那排，客户点一下就换回去
+        self.assertIn("大门被推开", [str(x) for x in ((res.data or {}).get("draft", {})
+                                                  .get("offered") or [])], res.data)
+
+    def test_a_candidate_list_does_not_skip_the_swap(self) -> None:
+        """12-12 现跑照出来的回归：模型顺手给了联想候选，换写法那一整段就被旧前提跳过。
+
+        「门被打开」本该换成「门开着」入库（DEV S-085/086/087 期望=能），实际却被"做不到"那一刀拒掉。
+        优先权因此改由 `openable` 给，**不再看 nearest 空不空**。
+        """
+        payload = _reply([{"label": "门被打开"}],
+                         {"subject": "门", "subject_base": "无", "direction": "changed",
+                          "place": "", "subject_scope": "single", "openable": True,
+                          "evidence": {"subject": "门", "direction": "被打开", "place": ""}},
+                         nearest=["门口出现人员", "人员出现"])
+        res = self._run("门被打开就提醒我", payload, True)
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(["门开着"], core.rule_labels(
+            (res.data or {}).get("draft", {}).get("focus_events")), res.data)
+
+    def test_an_already_state_label_is_not_refused(self) -> None:
+        """写法本身已经是状态形式（「卷帘门开启」）时不能再当"要两帧"拒掉。
+
+        12-12 现跑照出来的第四条：换写法那步正确地什么都没换（替换词与原标签一字不差），
+        于是句子接着落到"做不到"那一刀 —— 可"卷帘门开着"这一帧就看得见。
+        """
+        payload = _reply([{"label": "卷帘门开启"}],
+                         {"subject": "卷帘门", "subject_base": "无", "direction": "changed",
+                          "place": "", "subject_scope": "single", "openable": True,
+                          "evidence": {"subject": "卷帘门", "direction": "开启", "place": ""}})
+        res = self._run("卷帘门开启报警", payload, True)
+        self.assertNotIn("不是一回事", str(res.error or ""), res.error)
+
+    def test_off_state_is_left_alone(self) -> None:
+        """开关关着时这一族仍按词表走（现表认不出「大门被推开」）—— 旧档一个字没变。"""
+        res = self._run(self.SAID, self._payload(), False)
+        labels = core.rule_labels((res.data or {}).get("draft", {}).get("focus_events"))
+        self.assertNotIn("大门开着", labels, labels)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

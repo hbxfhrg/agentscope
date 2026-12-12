@@ -203,7 +203,10 @@ class PromptBaselineTest(_Clean):
         #      答 present/可用=True，照表查会把"所有事件"当一条写法存进 focus_events；
         #   ③ schema 块里 `time_alias / days / inferred_events / frame_said` 那四个键 S1 抄重了
         #      一遍（连着两行同样四个键），删掉重复那份。
-        "intent.system": ("2b1b0ee324fa", 12076),
+        # 12-12 开合那一族改由模型判（`openable` 一格 + schema 那一键）：
+        # 物件词表认不出的说法（大门/栅栏/井盖）原来被整句拒掉，现在按「X开着」设状态
+        # → 12076 字变 12207 字（校验那份默认正文 11886，上限 12000，余 34）
+        "intent.system": ("eaeb0b4dc6a8", 12207),
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),
         "time.system": ("20ce388b723b", 205),

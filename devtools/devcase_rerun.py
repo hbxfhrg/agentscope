@@ -85,6 +85,19 @@ def options_of(d, where):
     return got
 
 
+def display_options_of(d, where):
+    """屏上**真渲染**的按钮文案：按接口文档那句规矩「读 xxx_display，取不到就用 xxx」——
+    中文屏的 options_display 是空数组，屏上看到的就是 options 那些中文字本身。
+    取法与 options_of 同形（同样的 label/字符串两种形状、同样去重），不另发明字段。"""
+    got = []
+    for one in ((d.get(where) or {}).get("options_display")
+                or (d.get(where) or {}).get("options") or []):
+        lab = str(one.get("label") if isinstance(one, dict) else one).strip()
+        if lab and lab not in got:
+            got.append(lab)
+    return got
+
+
 def judge(verdict, d):
     """返回 ("一样"/"不一样", 原因)。判定只看业务档位，不看措辞。"""
     st = d.get("status")
@@ -153,6 +166,16 @@ def main():
             d = {"status": "ERROR", "reply": str(exc)[:120]}
         cfg = d.get("config") or {}
         same, why = judge(item["verdict"], d)
+        # 追问那一问的正文在 `clarify.question`：那句「先在画面上圈一块」是引导动作，
+        # 不存这一格，量 C（教了设准的动作）会把屏上真说了的话当成没说。
+        # 同一轮屏上还出现过的引导句/按钮文案也收进这一格：确认屏的复述 `confirm_text`、
+        # 出路那颗按钮 `alternatives.options_display`、这一问的候选 `clarify.options_display`
+        # （中文屏 display 格为空，回退读 options，屏上显示的就是它）——S-065 那句
+        # 「把'靠近'改成'进入'或'离开'」就散在这几格里，只认 note 会把它误判成缺 C。
+        follow_ups = [str((d.get("clarify") or {}).get("question") or "").strip(),
+                      str(d.get("confirm_text") or "").strip()]
+        follow_ups += display_options_of(d, "alternatives") + display_options_of(d, "clarify")
+        uniq_follow = [x for i, x in enumerate(follow_ups) if x and x not in follow_ups[:i]]
         got = {"用例": item["case"], "输入文本": item["said"],
                "输出标签": "、".join(labels_of(cfg, "focus_events") +
                                         ["（勿扰）" + x for x in labels_of(cfg, "mute_events")]),
@@ -162,9 +185,7 @@ def main():
                # 拿空串去比甲方话术，103 句被错算成"我们没说"。三格都存下来。
                "屏上原句": str(d.get("reply") or ""),
                "确认句": str(d.get("confirm_text") or ""),
-               # 追问那一问的正文在 `clarify.question`：那句「先在画面上圈一块」是引导动作，
-               # 不存这一格，量 C（教了设准的动作）会把屏上真说了的话当成没说
-               "屏上追问": str((d.get("clarify") or {}).get("question") or ""),
+               "屏上追问": "、".join(uniq_follow),
                "note": str(d.get("note") or ""),
                "期望结果": item["expect"][:700], "期望判定": item["verdict"],
                "业务状态": str(d.get("status") or ""),

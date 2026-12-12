@@ -699,5 +699,67 @@ class ChangeApiTest(_AlarmBase):
         self.assertNotEqual(d.get("status"), "unsupported", d)
 
 
+class ActiveOpenStateApiTest(_AlarmBase):
+    """DEV S-085 一族（期望能、实际被拒的 4 条同形状）：主动式开合句在接口上要被接住。
+
+    「有人把门打开提醒我」「把卷帘门开启就通知我」——模型没答 `openable` 那一格时，
+    清洗层按封闭物件表对**模型自己给的** subject/evidence 补一次形状校验（判据见
+    core.sanitize_intent），换写法那一刀照被动式走：默认落「门开着」这类状态写法，
+    原话那条进出路那排可点回来。被动式「门被打开就通知我」行为一字不变作对照。
+    开 ALARM_INTENT_V2 才有这一刀 —— 关着时 nearest 不会被模板灌满，本来就走得通。
+    """
+
+    def _v2_on(self):
+        from unittest import mock
+        p = mock.patch("common.alarm_core.intent_v2_on", lambda tenant_id=None: True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    @staticmethod
+    def _open_intent(subject: str, said: str) -> dict:
+        return {"subject": subject, "subject_base": "", "direction": "changed", "place": "",
+                "subject_scope": "single", "evidence": {"subject": subject, "direction": said,
+                                                        "place": ""}}
+
+    async def _sent(self, message, focus_label, subject, ev_dir, sid):
+        self._v2_on()
+        self.script_chat(_intent_json(supported=True, focus_events=[{"label": focus_label}],
+                                      mute_events=[], nearest=[], time_range=None,
+                                      intent=self._open_intent(subject, ev_dir)))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": message, "wait_secs": 60, "session_id": sid}))
+        return d
+
+    async def test_active_door_opener_lands_the_state_wording(self) -> None:
+        """「有人把门打开提醒我」：不再回"识别不了/做不到"，默认那条换成「门开着」。"""
+        d = await self._sent("有人把门打开提醒我", "有人把门打开", "门", "把门打开",
+                             "sess-active-1")
+        self.assertNotEqual(d.get("status"), "unsupported", d)
+        cfg = d.get("config") or {}
+        self.assertIn("门开着", core.rule_labels(cfg.get("focus_events")), cfg)
+        self.assertNotIn("有人把门打开", core.rule_labels(cfg.get("focus_events")),
+                         "原话那条只能出现在出路那排，不能与「门开着」并成两条规则")
+        # 我方起的写法要留痕（规则列表要标出这不是客户原话）；出路那排带不带原话由
+        # intent_v2_flow_test 在流程层钉，接口这一屏 config 不回 offered 那格
+        self.assertIn("门开着", [str(x) for x in (cfg.get("approximate") or [])], cfg)
+
+    async def test_active_roller_shutter_lands_the_state_wording(self) -> None:
+        """「把卷帘门开启就通知我」：同一族，落法是表里那条「卷帘门开启」。"""
+        d = await self._sent("把卷帘门开启就通知我", "把卷帘门开启", "卷帘门", "开启",
+                             "sess-active-2")
+        self.assertNotEqual(d.get("status"), "unsupported", d)
+        self.assertIn("卷帘门开启", core.rule_labels(
+            (d.get("config") or {}).get("focus_events")), d.get("config"))
+
+    async def test_passive_form_behaviour_is_unchanged(self) -> None:
+        """对照组（DEV S-087 今天就能过的那条）：被动式仍换成「门开着」，一字不变。"""
+        d = await self._sent("门被打开就通知我", "门被打开", "门", "被打开", "sess-active-3")
+        self.assertNotEqual(d.get("status"), "unsupported", d)
+        self.assertIn("门开着", core.rule_labels(
+            (d.get("config") or {}).get("focus_events")), d.get("config"))
+        screen = _screen(d)
+        self.assertNotIn("不是一回事", screen, "这一族不该落「跟您要的不是一回事」那句")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

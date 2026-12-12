@@ -6695,6 +6695,12 @@ CAPABILITY = {
     "changed": {"ready": False, "shape": "",
                 "need": "要看出它变了，得对比前后两张画面，一张画面看不出来",
                 "adjacent": "present"},
+    # 12-12 补「开合」那一行（DEV S-085 一族）：`direction` 值域里没有它 —— 模型答的还是
+    # changed，这一行说的是那一族的**等价落法**：物件有开着/关着两种看得见的状态时，
+    # 单帧判得了的是状态（形状 `{subject}开着`，见 :func:`intent_open_state`），
+    # 换写法那条路由 steps 的 open_state_swap 走，ready=True = 这一族**不该被整句拒**。
+    # `need` 是客户能读的因果（这里没有"差在哪一层"要说破，留空即不屏显）。
+    "open_close": {"ready": True, "shape": "{subject}开着", "need": "", "adjacent": "changed"},
     "unknown": {"ready": False, "shape": "", "need": "这句还没说要盯什么", "adjacent": ""},
 }
 
@@ -6760,12 +6766,24 @@ def sanitize_intent(ext: dict | None) -> dict:
         if name and name not in regions:
             regions.append(name)
     ev = raw.get("evidence") if isinstance(raw.get("evidence"), dict) else {}
+    # 12-12 修「有人把门打开提醒我」被整句拒：模型答了 openable 时照它的（上面那条注释的理由不变）；
+    # **没答**这一格时，按封闭物件表的形状补认一次 —— 语义仍然是模型判的（subject、evidence.direction
+    # 都是它给的两格，且归调用方过出处核对），代码只校验这两格落不落在 :data:`OPEN_STATE_WORDS`
+    # 那一族**有状态写法**的物件上。此前主动式（「有人把门打开」「把卷帘门开启」）撞上
+    # steps 里「nearest 非空就不换写法」那道闸，被当成"要靠前后两帧"拒掉，而同件事的被动式
+    # （「门被打开」）模型会答 openable、能换成「门开着」—— 同一件事两种结果。
+    _open_said = bool(raw.get("openable"))
+    if not _open_said and direction == "changed":
+        _ev_dir = re.sub(r"\s+", "", str(ev.get("direction") or ""))
+        _open_said = bool(subject) and subject in OPEN_STATE_WORDS \
+            and bool(_OPEN_STATE_RE.search(_ev_dir))
     out.update({"subject": subject, "subject_base": base, "direction": direction,
                 "place": place, "place_regions": regions[:4],
                 "subject_scope": scope if scope in ("single", "all") else "single",
                 # 12-12：有没有「开着/关着」这两种可见状态，由模型判 ——
                 # 原来靠物件词表（门/窗/卷帘门…），「大门被推开」这类表外说法会被整句拒掉
-                "openable": bool(raw.get("openable")) and direction == "changed",
+                # 12-12：模型没答这格时，按上面那段形状补认一次（主动式那一族）
+                "openable": _open_said and direction == "changed",
                 # 12-12 宏视新加：客户明确收尾这一条时，先问一句要不要开始下一轮
                 "end_topic": bool(raw.get("end_topic")),
                 "evidence": {k: str(v or "") for k, v in ev.items()},

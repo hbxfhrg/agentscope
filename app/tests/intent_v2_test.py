@@ -240,6 +240,49 @@ class OpenStateFromModelTest(unittest.TestCase):
         self.assertFalse(core.sanitize_intent({"intent": {"subject": "井盖", "direction": "present",
                                                           "openable": True}})["openable"])
 
+    def test_active_form_gets_openable_from_the_closed_shape(self) -> None:
+        """12-12 DEV S-085 一族：主动式「有人把门打开」模型没答 openable 也要接住。
+
+        语义仍是模型判的（subject / evidence.direction 都是它给的两格），清洗层只拿
+        这两格对**封闭物件表**做一次形状校验 —— 此前同一件事被动式能换成「门开着」、
+        主动式整句被拒，两种结果不该存在。
+        """
+        got = core.sanitize_intent({"intent": {
+            "subject": "门", "direction": "changed",
+            "evidence": {"subject": "门", "direction": "把门打开"}}})
+        self.assertTrue(got["openable"], got)
+        got2 = core.sanitize_intent({"intent": {
+            "subject": "卷帘门", "direction": "changed",
+            "evidence": {"subject": "卷帘门", "direction": "开启"}}})
+        self.assertTrue(got2["openable"], got2)
+
+    def test_derivation_does_not_widen_beyond_the_family(self) -> None:
+        """补认只收"物件在表上 + 出处里说了开合形态"的那一格，别拿它当第二张语义表。"""
+        # 物件在表上、出处说的不是开合（「抽屉里的钱被拿走」）：不补
+        self.assertFalse(core.sanitize_intent({"intent": {
+            "subject": "钱", "direction": "changed",
+            "evidence": {"subject": "钱", "direction": "被拿走"}}})["openable"])
+        # 说了开合形态、物件在表外（栅栏/大门）：仍归模型那格，代码不替它判
+        self.assertFalse(core.sanitize_intent({"intent": {
+            "subject": "栅栏", "direction": "changed",
+            "evidence": {"subject": "栅栏", "direction": "打开了"}}})["openable"])
+        # 表内物件但方向答的不是 changed：与既有那条一致，不算数
+        self.assertFalse(core.sanitize_intent({"intent": {
+            "subject": "门", "direction": "present",
+            "evidence": {"subject": "门", "direction": "开着"}}})["openable"])
+
+
+class OpenCloseCapabilityRowTest(unittest.TestCase):
+    """判点表里「开合」那一行：这一族该是 ready，形状是状态写法，need 不许上内部词。"""
+
+    def test_row_exists_with_customer_readable_fields(self) -> None:
+        cap = core.CAPABILITY["open_close"]
+        self.assertTrue(cap["ready"], "开合那一族有等价状态写法，不该整族当做不到")
+        self.assertEqual("{subject}开着", cap["shape"])
+        for word in ("判点", "两帧", "降级"):
+            self.assertNotIn(word, cap["need"], "need 是客户能读的因果，不是我们的排期话")
+        self.assertEqual(cap, core.capability_of("open_close"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

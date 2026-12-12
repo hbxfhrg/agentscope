@@ -347,7 +347,7 @@ def _adjacent_exit(usage, lang, word, near, extra=(), intent=None, direction="ch
     return StepResult.fail(f"{ec.NOT_SUPPORTED}: " + sentence, valuetype="json", data=data)
 
 
-def _absent_exit(usage, lang, word, intent, subject, place, action=True):
+def _absent_exit(usage, lang, word, intent, subject, place):
     """缺失那一族：给**同侧的落法**（这块看不到它了），不落默认、让他点。
 
     12-12 改判两次：① 客户要的结果状态是"它不在了"，而"这一帧有没有报出那个对象"单帧判得了
@@ -370,8 +370,7 @@ def _absent_exit(usage, lang, word, intent, subject, place, action=True):
     data = {**billed(usage), "alternatives": block, "intent": intent}
     return StepResult.fail(
         f"{ec.NOT_SUPPORTED}: " + core.ui_text(
-            "absent_as_state" if action else "absence_direct", lang,
-            word=word, near=near, how=how, caveat=caveat),
+            "absence_offer", lang, word=word, near=near, how=how, caveat=caveat),
         valuetype="json", data=data)
 
 
@@ -688,10 +687,7 @@ async def understand(ctx: dict) -> StepResult:
             # 不给反向的「X出现」（判据见 :func:`_absent_exit`）
             _word = str(((intent_v2.get("evidence") or {}).get("direction") or "")).strip() or "被拿走"
             return _absent_exit(usage, lang, _word, intent_v2, _subj,
-                                str(intent_v2.get("place") or "").strip(),
-                                # 说的是动作还是状态（判据见 core.absence_is_action）
-                                action=(core.absence_is_action(text)
-                                        or core.absence_is_action(_word)))
+                                str(intent_v2.get("place") or "").strip())
         if decision == "adjacent" and not _family_swapped and not _state_already and not _generic:
             # 「差在哪一层」那句念的是**客户自己那几个字**（`evidence.direction` 是照抄原话、
             # 且过了出处核对的那格），不再由正则从字表里挑一个词

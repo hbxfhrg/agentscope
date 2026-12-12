@@ -108,7 +108,8 @@ class DirectionFromTableTest(_FlowBase):
         # 12-12 改：absent 那一族不给反向出路，"差在哪一层"那句挪进主句说一次 ——
         # 主句本来就要说"要对比前后两张画面"，gap 里再说一遍就是同一件事两个出处
         said = str(res.error or "")
-        self.assertEqual(1, said.count("一张画面看不出来"), said)
+        self.assertEqual(1, said.count("前后两张画面"), said)
+        self.assertIn("您说的", said, "那句要先接住客户自己那几个字")
         self.assertNotIn("判点", said, "内部记号不许上屏")
         gap = str(((res.data or {}).get("alternatives") or {}).get("gap") or "")
         self.assertNotIn("判点", gap, "内部记号不许上屏")

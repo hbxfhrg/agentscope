@@ -1263,19 +1263,16 @@ UI_TEXTS = {
     # 客户先确认"听懂了"，再听我们说哪一件判得了
     # 「消失/被拿走」那一族的屏：说破判不了 + 需要什么，**不给反向的"先按X出现设上"**
     # 12-12 改：这一族**给得出同侧落法**（「这块看不到它」），不再回"设不了"
-    "absence_direct": {
-        "zh": "可以先设成「{near}」—— {how}。{caveat}要这样吗？点一下那颗就行；不想这样，说一句要改哪儿。",
-        "en": "We can set \"{near}\" - it alerts when this area shows none of it. Occlusion "
-              "or the target being out of frame also triggers it, so treat it as a clue. "
+    # 「X不在」那一族的**唯一一式**：不猜客户用了哪个动词（原来那条正则里没有"打翻/碰倒"，
+    # 换个说法就漏 —— 判"动作还是状态"本来就是模型 `direction` 那格的事，不该代码列词）。
+    # 说的两件都是事实：确认"变了"要前后两帧；"这一刻在不在"单帧判得了。
+    "absence_offer": {
+        "zh": "您说的「{word}」，要确认它**变了没有**得对比前后两张画面；但\"这一刻在不在\"，"
+              "这一帧判得了。可以先设成「{near}」—— {how}。{caveat}要这样吗？点一下那颗就行；"
+              "不想这样，说一句要改哪儿。",
+        "en": "About \"{word}\" - telling whether it *changed* needs two frames, but whether it "
+              "is here *now* comes from this frame. We can set \"{near}\" - {how}. {caveat} "
               "Set it that way? Tap that option, or say what to change.",
-    },
-    "absent_as_state": {
-        "zh": "「{word}」那一下，一张画面看不出来；但它还在不在，这一帧判得了。"
-              "可以先设成「{near}」—— {how}。{caveat}要这样吗？点一下那颗就行；不想这样，说一句要改哪儿。",
-        "en": "We can't see the moment it was {word}, but we can tell whether it is still "
-              "there in this frame. We can set \"{near}\" - it alerts when this area shows "
-              "none of it. Occlusion or someone carrying it out also triggers it, so treat "
-              "it as a clue. Set it that way? Tap that option, or say what to change.",
     },
     "adjacent_intent": {
         "zh": "您这句说的是：{said}。",
@@ -7416,16 +7413,6 @@ def bbox_to_unit(bbox) -> list[float] | None:
 RULE_HITS_MAX = 60
 
 
-_ABSENCE_ACTION_RE = re.compile(r"(被.{0,3}(走|偷|搬|移动)|拿走|偷走|搬走|消失|丢了|不见了)")
-
-
-def absence_is_action(text: Any) -> bool:
-    """这句的"不在"是**看到一个动作的结果**（被拿走、消失了），还是**直接说状态**（没人、空着）。
-
-    只认那几个动作记号的形状（被动式 + 走/偷/搬，或 消失/丢/不见了），不判语义：
-    状态说法（「门口没人」「车位空着」）单帧就判得了，不该先跟客户讲"那一下看不出来"。
-    """
-    return bool(_ABSENCE_ACTION_RE.search(str(text or "")))
 
 
 def negative_label(label: Any) -> str:

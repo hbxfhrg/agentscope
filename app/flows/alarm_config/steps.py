@@ -347,20 +347,31 @@ def _adjacent_exit(usage, lang, word, near, extra=(), intent=None, direction="ch
     return StepResult.fail(f"{ec.NOT_SUPPORTED}: " + sentence, valuetype="json", data=data)
 
 
-def _absent_exit(usage, lang, word, intent, subject, place):
-    """「被拿走 / 不见了」那一族：给**同侧的负向落法**（这块看不到它了），不落默认、让他点。
+def _absent_exit(usage, lang, word, intent, subject, place, action=True):
+    """缺失那一族：给**同侧的落法**（这块看不到它了），不落默认、让他点。
 
-    12-12 改判：客户要的结果状态是"它不在了"，而"这一帧有没有报出那个对象"单帧判得了
-    （负向命中由代码算，见 :func:`common.alarm_core.negative_label`）。原来那屏回的是
-    「设不了，要前后两帧」—— 把能设的事说成设不了，也把"看到被拿走这个动作"和
-    "报它不在了"混成了一件事。
-    仍**不替他落库**：这条写法是我方起的（把动作换成状态），要他点头才算（同 ASK_LABEL 口径）。
+    12-12 改判两次：① 客户要的结果状态是"它不在了"，而"这一帧有没有报出那个对象"单帧判得了
+    —— 原来那屏回「设不了，要前后两帧」是把**看到被拿走这个动作**和**报它不在了**混成一件事；
+    ② 客户直接说状态（「门口没人」「车位空着」）时，连"那一下看不出来"都不必讲 —— 那句本来就是
+    状态说法，铺垫读着像我们在狡辩。分两式见 `action`。
+    仍**不替他落库**：这条写法是我方起的（把说法收成「X不在」），要他点头才算（同 ASK_LABEL 口径）。
     """
-    near = f"{subject}不在" if str(subject or "").strip() else "目标不在"
+    # 12-12 他这条：「形状 {subject}不在 对物件行（快递不在、货物不在），对人不行」——
+    # 人说「无人」，物说「X不在」。一处小规则，不碰正文。
+    # 顺带把那句说法也按对象分：把人叫"它"（"这块看不到它就告诉您"）读不通
+    _sub = str(subject or "").strip()
+    if _sub in ("人", "人员", "有人", "无人"):
+        near, how, caveat = "无人", "这块没人就告诉您", "人在镜头外、或那块没拍到也会报，只能当线索。"
+    elif _sub:
+        near, how, caveat = f"{_sub}不在", "这块看不到它就告诉您", "被挡住、或被人抱出画面也会报，只能当线索。"
+    else:
+        near, how, caveat = "目标不在", "这块看不到它就告诉您", "被挡住、或在镜头外也会报，只能当线索。"
     block = core.alternatives_block({"nearest": [near], "gap": ""}, "cn") or {}
     data = {**billed(usage), "alternatives": block, "intent": intent}
     return StepResult.fail(
-        f"{ec.NOT_SUPPORTED}: " + core.ui_text("absent_as_state", lang, word=word, near=near),
+        f"{ec.NOT_SUPPORTED}: " + core.ui_text(
+            "absent_as_state" if action else "absence_direct", lang,
+            word=word, near=near, how=how, caveat=caveat),
         valuetype="json", data=data)
 
 
@@ -659,13 +670,29 @@ async def understand(ctx: dict) -> StepResult:
         _state_already = any(
             core.open_state_wording(x)[1] and core.norm_label(core.open_state_wording(x)[1])
             == core.norm_label(x) for x in now)
-        if decision == "adjacent" and not _family_swapped and not _state_already                 and str(intent_v2.get("direction") or "") == "absent":
-            # 消失那一侧：不给反向方案（判据见 :func:`_absent_exit`）
+        _dir = str(intent_v2.get("direction") or "")
+        _subj = str(intent_v2.get("subject") or "").strip()
+        # 泛指对象（「目标消失了」）不进这两档：落「目标不在」是一条没人能核对的空规则，
+        # 让它往下走到"没落到对象"那一问 —— 那一问问的正是「是样什么东西」
+        _generic = _subj in core.GENERIC_SUBJECTS
+        if _generic and _dir in ("absent", "changed"):
+            # 「目标消失了」这种连"是什么东西"都没说：落任何写法都是替客户编一条。
+            # 上一版让它往下走，结果装了模型给的「人员出现」—— 客户整句没提人，比空规则更坏。
+            # 所以当场问清对象（那一问的判据与候选见 core.ask_options / no_event_text）
+            raise FlowSuspend(core.ask_question(core.ASK_EVENTS, lang, core.draft_default(), text),
+                              options=core.ask_options(core.ASK_EVENTS, core.draft_default(), text),
+                              asked=core.ASK_EVENTS)
+        if decision == "adjacent" and not _family_swapped and not _state_already \
+                and not _generic and _dir in ("absent", "changed"):
+            # 缺失那一侧（被拿走 / 消失了 / 被挪动）：给「X不在」这条同侧落法，
+            # 不给反向的「X出现」（判据见 :func:`_absent_exit`）
             _word = str(((intent_v2.get("evidence") or {}).get("direction") or "")).strip() or "被拿走"
-            return _absent_exit(usage, lang, _word, intent_v2,
-                                str(intent_v2.get("subject") or "").strip(),
-                                str(intent_v2.get("place") or "").strip())
-        if decision == "adjacent" and not _family_swapped and not _state_already:
+            return _absent_exit(usage, lang, _word, intent_v2, _subj,
+                                str(intent_v2.get("place") or "").strip(),
+                                # 说的是动作还是状态（判据见 core.absence_is_action）
+                                action=(core.absence_is_action(text)
+                                        or core.absence_is_action(_word)))
+        if decision == "adjacent" and not _family_swapped and not _state_already and not _generic:
             # 「差在哪一层」那句念的是**客户自己那几个字**（`evidence.direction` 是照抄原话、
             # 且过了出处核对的那格），不再由正则从字表里挑一个词
             word = str(((intent_v2.get("evidence") or {}).get("direction") or "")).strip() or "被拿走"

@@ -114,6 +114,20 @@ class DirectionFromTableTest(_FlowBase):
         self.assertNotIn("判点", gap, "内部记号不许上屏")
         self.assertEqual("absent", (res.data or {}).get("intent", {}).get("direction"))
 
+    def test_the_absence_label_follows_the_object_kind(self) -> None:
+        """缺失写法按对象分：**人说「无人」，物说「X不在」**。
+
+        12-12 他这条：「形状 {subject}不在 对物件行（快递不在、货物不在），对人不行」。
+        「人不在」读着像把人当物件；「无人」是中文里本来就有、客户自己也这么说的说法。
+        """
+        for subject, want in (("人", "无人"), ("人员", "无人"), ("快递", "快递不在"),
+                              ("货物", "货物不在"), ("", "目标不在")):
+            with self.subTest(subject=subject):
+                res = self._run(self.SAID, _reply([], dict(self._INTENT, subject=subject)), True)
+                opts = [str(o.get("label") if isinstance(o, dict) else o)
+                        for o in (((res.data or {}).get("alternatives") or {}).get("options") or [])]
+                self.assertEqual([want], opts, (subject, opts))
+
     def test_an_absence_event_hits_like_any_other_event(self) -> None:
         """「快递不在」是一个**正经事件名**：识别侧报出来就算命中，判定逻辑一条，不取反。
 

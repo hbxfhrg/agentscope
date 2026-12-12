@@ -60,12 +60,12 @@ class SanitizeIntentTest(unittest.TestCase):
             cap = core.capability_of(d)
             self.assertFalse(cap["ready"], d)
             self.assertTrue(cap["need"], d)          # 落不下时必须有一句说得清差在哪
-        # 12-12 分开钉三族：changed 退 present（门被打开→门开着那种同侧状态）；
-        # absent 退**负向那一行**（「快递不在」= 这一帧没报出它，代码判，不需要两帧）。
-        # 唯一不许的是退成「快递出现」——那是把需求反过来设
-        self.assertEqual("present", core.capability_of("changed")["adjacent"])
+        # 12-12 他这两句定的：absent 与 changed **都退到缺失那一侧**（「X不在」）——
+        # 「东西被挪动过确实判不了，但降级引到东西看不见，意思大致相似」；
+        # 退成「东西出现」是把"出问题了"设成"来了就报"，方向反了
+        self.assertEqual("absent_now", core.capability_of("changed")["adjacent"])
         self.assertEqual("absent_now", core.capability_of("absent")["adjacent"])
-        self.assertTrue(core.capability_of("absent_now")["ready"], "负向落法得是判得出的")
+        self.assertTrue(core.capability_of("absent_now")["ready"], "缺失类得是判得出的")
 
     def test_unknown_direction_falls_back(self) -> None:
         self.assertEqual(core.CAPABILITY["unknown"], core.capability_of("随便写的"))

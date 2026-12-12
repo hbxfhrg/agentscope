@@ -1263,28 +1263,19 @@ UI_TEXTS = {
     # 客户先确认"听懂了"，再听我们说哪一件判得了
     # 「消失/被拿走」那一族的屏：说破判不了 + 需要什么，**不给反向的"先按X出现设上"**
     # 12-12 改：这一族**给得出同侧落法**（「这块看不到它」），不再回"设不了"
+    "absence_direct": {
+        "zh": "可以先设成「{near}」—— {how}。{caveat}要这样吗？点一下那颗就行；不想这样，说一句要改哪儿。",
+        "en": "We can set \"{near}\" - it alerts when this area shows none of it. Occlusion "
+              "or the target being out of frame also triggers it, so treat it as a clue. "
+              "Set it that way? Tap that option, or say what to change.",
+    },
     "absent_as_state": {
         "zh": "「{word}」那一下，一张画面看不出来；但它还在不在，这一帧判得了。"
-              "可以先设成「{near}」—— 这块看不到它就告诉您。被挡住、抱出画面也会报，"
-              "只能当线索。要这样吗？点一下那颗就行；不想这样，说一句要改哪儿。",
+              "可以先设成「{near}」—— {how}。{caveat}要这样吗？点一下那颗就行；不想这样，说一句要改哪儿。",
         "en": "We can't see the moment it was {word}, but we can tell whether it is still "
               "there in this frame. We can set \"{near}\" - it alerts when this area shows "
               "none of it. Occlusion or someone carrying it out also triggers it, so treat "
               "it as a clue. Set it that way? Tap that option, or say what to change.",
-    },
-    "absent_honest": {
-        "zh": "{word}这件事，一张画面看不出来 —— 要判的是它从「在」变成「不在」，得对比前后两张画面。"
-              "这种我们设不了，也不给您设一条相反的顶着。要判它，需要您那边推前后两帧"
-              "（或「目标消失」这类事件）过来。",
-        "en": "We can't tell {word} from one image - it needs a before/after comparison. "
-              "We won't set the opposite as a substitute. To judge it, send us two frames "
-              "(or a \"target missing\" event).",
-    },
-    "absent_clue": {
-        "zh": "现在能设的只有一件相关的：「{clue}」—— 那块出现人会告诉您，"
-              "但这不等于{word}，只能当线索。",
-        "en": "The only related thing we can set now is \"{clue}\" - it tells you someone "
-              "is there, which is not the same as {word}.",
     },
     "adjacent_intent": {
         "zh": "您这句说的是：{said}。",
@@ -6843,9 +6834,12 @@ CAPABILITY = {
     # 缺失类落法那一行：写法「{subject}不在」是个**正经事件名**，识别侧报得出就算检测到，
     # 命中走那条统一的"标签在报出的事件里"判定，代码不取反
     "absent_now": {"ready": True, "shape": "{subject}不在", "need": "", "adjacent": ""},
+    # 12-12 他这句改的：「东西少了几个、被挪动过确实判不了，但降级引到东西看不见，
+    # 意思大致相似」—— 所以 changed 也退到**缺失那一侧**，不是退成「东西出现」
+    # （那等于把"出问题了"设成"来了就报"，方向反了）
     "changed": {"ready": False, "shape": "",
                 "need": "要看出它变了，得对比前后两张画面，一张画面看不出来",
-                "adjacent": "present"},
+                "adjacent": "absent_now"},
     # 12-12 补「开合」那一行（DEV S-085 一族）：`direction` 值域里没有它 —— 模型答的还是
     # changed，这一行说的是那一族的**等价落法**：物件有开着/关着两种看得见的状态时，
     # 单帧判得了的是状态（形状 `{subject}开着`，见 :func:`intent_open_state`），
@@ -6957,6 +6951,15 @@ def _fragment_hits(frag: str, src: str) -> bool:
     return bool(parts) and all(p in src for p in parts)
 
 
+#: 客户没说出具体是什么的那些泛指词：给它们组「X不在」是一条没人能核对的空规则，
+#: 这一屏该问的是「是样什么东西」（走没落到对象那一问），不是硬落一条空写法。
+GENERIC_SUBJECTS = ("目标", "那个", "某物")
+
+#: 对象词里自带状态的那些（「羊躺卧」「门开着」「车位空着」）：写法就用这个状态本身。
+#: 拼成「羊躺卧出现」是套模板套出来的怪话 —— 客户那句里"出现"这件事根本没有。
+_STATE_WORDS = ("躺", "卧", "坐", "站", "趴", "蹲", "开着", "关着", "空着", "停着", "堵住", "遮挡")
+
+
 def intent_label(intent: dict | None) -> str:
     """用**客户的对象词**组那条要设的写法 —— 只放对象，**地点不拼进标签**。
 
@@ -6975,6 +6978,11 @@ def intent_label(intent: dict | None) -> str:
         return ""
     # 模型有时直接把**整条写法**填进 subject（「门口出现人员」）—— 那是已经组好的，照用别再加尾
     if any(t in subject for t in ("出现", "进入", "离开", "靠近", "活动")):
+        return subject
+    # 12-12 他这句：「羊躺着不动半天了，持续多久做不了，但羊躺着总能识别到，去掉那些变化的词
+    # 降级到羊躺着也没问题」—— 对象词里**已经带状态**（躺着/开着/空着…）时，那个状态就是要设的
+    # 写法，再套一个「出现」就成了「羊躺卧出现」这种没人说的话
+    if any(t in subject for t in _STATE_WORDS):
         return subject
     return "%s出现" % subject
 
@@ -7415,6 +7423,18 @@ def bbox_to_unit(bbox) -> list[float] | None:
 
 #: 一次感知最多收多少条命中判定（关注 + 勿扰两边各 20 项，再加余量；超出的按模型输出顺序丢）。
 RULE_HITS_MAX = 60
+
+
+_ABSENCE_ACTION_RE = re.compile(r"(被.{0,3}(走|偷|搬|移动)|拿走|偷走|搬走|消失|丢了|不见了)")
+
+
+def absence_is_action(text: Any) -> bool:
+    """这句的"不在"是**看到一个动作的结果**（被拿走、消失了），还是**直接说状态**（没人、空着）。
+
+    只认那几个动作记号的形状（被动式 + 走/偷/搬，或 消失/丢/不见了），不判语义：
+    状态说法（「门口没人」「车位空着」）单帧就判得了，不该先跟客户讲"那一下看不出来"。
+    """
+    return bool(_ABSENCE_ACTION_RE.search(str(text or "")))
 
 
 def negative_label(label: Any) -> str:

@@ -563,7 +563,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-11 R139";
+const BUILD = "2026-12-12 R140";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1845,12 +1845,17 @@ function renderChat() {
          「至少 3 个」那种是数量那一问的答案，也不许被当成事件写法摆进 ①。 */
       const EXIT_WORDS = ["先不设，我就问问", "换个时间段", "改检测区域", "换个事件说法"];
       const COUNT_WORD = /^(至少|超过|正好)\s*\d+/;
+      /* 换轮那一问那两颗是**这一问的答案**（收尾 / 不收尾），不是事件写法：12-12 浏览器实测，
+         它们被当成 ① 的候选画出来，点「开始下一轮」就把这四个字写进关注事件，
+         上面那句规则成了「开始下一轮 就提醒我」。 */
+      const TURN_WORDS = ["开始下一轮", "继续这条"];
       /* 判据改一条（12-10 他照出来的：屏上写「点下面一个就行」，可下面那一排根本没画出来）：
          原来这一问要归进 ① 得「候选里有一条等于**已经存进规则**的写法」，而问能力/问是什么
          那一屏什么都没存（只答不存），于是永远归不进去、候选一个都看不见。
          现在按候选本身判：不是那几条固定出口、不是数量那种形状，就是**能点的写法**。 */
       const slotKind = st !== "clarify" ? "" : (
-        cOpts.indexOf(TIME_ALL) >= 0 ? "time"
+        cOpts.some(o => TURN_WORDS.indexOf(o) >= 0) ? "turn"
+        : cOpts.indexOf(TIME_ALL) >= 0 ? "time"
         : cOpts.some(o => o === NO_REGION || o === GO_DRAW) ? "area"
         : cOpts.some(o => (cd.focus_events || []).some(
             x => ((x && x.label) || String(x || "")) === o)) ? "wording"
@@ -1934,7 +1939,7 @@ function renderChat() {
          归不进去的（数量那一问、做不到那一问）仍单独列在三格下面。
          上一版的教训留着：那一问被吃掉时**必须真的吃掉**，否则同一答案两处出处，
          ① 那格空着只剩一个「其他」，客户读成"随便给了一个回复"。 */
-      const showSlots = st === "clarify" || !!m.slotsFirst;
+      const showSlots = st === "clarify" ? slotKind !== "turn" : !!m.slotsFirst;
       /* 那一问被哪一格吃掉了：吃掉了就不再单独列问句与候选（否则同一答案两个出处）；
          归不进去的（数量那一问、做不到那一问）照旧列在三格下面。 */
       const eaten = showSlots && !!slotKind;

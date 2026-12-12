@@ -1036,6 +1036,8 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         # 取消之前先把**待确认的那份草稿**抄下来：换轮那一问要把它挂在挂起状态里带下去，
         # 客户答「继续这条」时才看得见自己说到一半的那条（不然屏上只剩一句空话）
         _carry_draft = await _pending_draft(sess)
+        # 旧行问的是哪一问，只有它自己的断点标记知道（挂起行不存对外报文）。抄进带下来的草稿，
+        # 客户答「不用」时才回得去那一屏，而不是回一张现拼的确认卡（判据见 steps._ask_next_turn）
         await task_repo.request_cancel(sess.task_id)
         resume = False
     key = sess.biz_key if sess is not None else f"intent:{sid}"
@@ -1278,6 +1280,14 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         # PROVIDER_ERROR 而不是留 null：宏视那边「看服务状态、恢复后重推」的动作对这类
         # 内部故障同样成立，而 null 是一个没法进 switch 的值。
         env["code"] = code or ec.PROVIDER_ERROR
+        try:
+            # 这一行是终态行：按 biz_key 找回来落一份，客户答「不用」时原样回看
+            # （判据见 :func:`common.task_repo.save_screen`）
+            _row = await task_repo.get_by_biz_key(_CONFIG_FLOW, key)
+            if _row is not None:
+                await task_repo.save_screen(_row.task_id, env)
+        except Exception as e:  # noqa: BLE001  同上：存不住只让「回上一屏」退化成现拼
+            print(f"[intent] 做不到那一屏没存住: {e}", flush=True)
         return env
 
     if (result.get("understand") or {}).get("resend_last"):
@@ -1292,6 +1302,21 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             back = core.merge_draft(core.draft_default(), back or {}) if back else None
         if not back:
             back = ctx.get("draft") if isinstance(ctx.get("draft"), dict) else core.draft_default()
+        # 客户答「不用」= 回到**刚才那一屏**：那一屏的报文存在它自己那一行上（判据见
+        # :func:`common.task_repo.save_screen`），这里原样取回，只换会话号与耗时 ——
+        # 现算重画那条路试过，同一问在不同草稿下会拼出另一句（「先按「」列进这条」那种空字）
+        from common import task_repo as _trepo
+        _prev = await _trepo.previous_by_session(
+            sid, _CONFIG_FLOW, tenant_id=who,
+            not_task_id=getattr(sess, "task_id", None)) if sess is not None else None
+        replay = dict(getattr(_prev, "result", None) or {}) if _prev is not None else {}
+        # 存的是整个信封（屏幕在 ``data`` 那一层），所以这里也按信封回放
+        body = replay.get("data") if isinstance(replay.get("data"), dict) else replay
+        if body.get("status") in ("clarify", "pending_confirm", "unsupported", "saved"):
+            body["session_id"] = sid
+            body["elapsed_ms"] = int((time.time() - start) * 1000)
+            body.setdefault("lang", lang or "cn")
+            return replay if body is not replay else await _ok(body, lang)
         return await _ok({
             "session_id": sid, "status": "pending_confirm",
             "reply": core.ui_text("next_turn_kept", "cn"),
@@ -1462,10 +1487,16 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             _disps(payload, lang,
                    reply=core.confirm_text(cfg, lang),
                    confirm_text=core.confirm_text(cfg, lang))
-        return await _ok({
+        _env = await _ok({
             "session_id": sid, "task_id": result.get("_fid"),
             "elapsed_ms": elapsed, **payload,
         }, lang)
+        try:
+            # 存在这一行上，客户答「不用」时原样回看（判据见 task_repo.save_screen）
+            await task_repo.save_screen(str(result.get("_fid") or ""), _env)
+        except Exception as e:  # noqa: BLE001  存不上也不能把这一屏搞崩，但要吭一声
+            print(f"[intent] 这一屏没存住（答「不用」会回不去）: {e}", flush=True)
+        return _env
 
     final = result.get("confirm_save") or {}
     saved_opts = core.turn_options(final.get("config") or core.draft_default(), req.message)

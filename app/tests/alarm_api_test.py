@@ -6402,5 +6402,77 @@ class IdentifyAskTest(_AlarmBase):
                          "问句照旧只答不存：模型抽出了事件也不能存")
 
 
+class NextTurnReplayTest(_AlarmBase):
+    """换轮那一问的两颗答案：答"不用"回到刚才那一屏，答"是"换会话号且只说一遍。
+
+    这一条测线是补的：12-12 浏览器走查照出来，接口层当时没有任何测线覆盖这两答 ——
+    屏上出现的是一张 ① 空着却带「确认」的卡（旧实现只拿挂起那行带回的草稿现拼确认屏，
+    刚才那句做不到的说法与那颗出路按钮整个不见了）。
+    """
+
+    SID = "sess-next-turn"
+
+    async def _ask(self, scripted) -> dict:
+        self.stub = self.script_chat(*scripted)
+        first = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "有人进店的时候提醒我",
+                                    "session_id": self.SID}))
+        self.assertEqual("clarify", first["status"], first)
+        asked = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "换个话题", "session_id": self.SID}))
+        self.assertEqual([core.NEXT_TURN_YES, core.NEXT_TURN_NO],
+                         (asked.get("clarify") or {}).get("options"), asked)
+        return first
+
+    async def test_no_goes_back_to_the_screen_before_that_question(self) -> None:
+        first = await self._ask([_intent_json(time_range=None)])
+        before = len(self.stub.calls)
+        back = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "不用", "session_id": self.SID}))
+        self.assertEqual(self.SID, back["session_id"], '答「不用」不该换会话号')
+        self.assertEqual(first["status"], back["status"], back)
+        self.assertEqual(first["reply"], back["reply"], "回的不是刚才那一屏那句话")
+        self.assertEqual((first.get("clarify") or {}).get("options"),
+                         (back.get("clarify") or {}).get("options"), "刚才那排候选没带回来")
+        # 这一答是「回上一屏」，不是重新理解一句需求：一次模型都不该多打
+        self.assertEqual(before, len(self.stub.calls), back)
+
+    async def test_a_way_out_screen_comes_back_with_its_button(self) -> None:
+        """上一屏是「做不到 + 出路」：答「不用」回的就是那一屏，那颗出路照旧在。
+
+        钉的是 12-12 浏览器实测那张空卡：① 一个都没有、上面连一句复述都没有，屏上却写着
+        「待确认」并挂一颗「确认」—— 客户点下去存的是空规则。
+        """
+        sid = "sess-next-turn-deadend"
+        way = {"supported": False, "understood": True,
+               "unsupported_reason": "「被拿走」要对比前后两张画面才看得出来。",
+               "nearest": ["快递出现"], "gap": "前后两帧"}
+        cur = {"scene": "未提及", "regions": [{"name": "门口", "bbox": [0.0, 0.2, 0.4, 0.6]}]}
+        self.stub = self.script_chat(_intent_json(**way))
+        first = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "门口有快递被拿走", "session_id": sid,
+                                    "current": cur}))
+        asked = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "换个话题", "session_id": sid, "current": cur}))
+        self.assertEqual([core.NEXT_TURN_YES, core.NEXT_TURN_NO],
+                         (asked.get("clarify") or {}).get("options"), asked)
+        before = len(self.stub.calls)
+        back = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "不用", "session_id": sid, "current": cur}))
+        self.assertEqual(sid, back["session_id"], '答「不用」不该换会话号')
+        self.assertEqual(first["status"], back["status"], back)
+        self.assertEqual(first["reply"], back["reply"], "回的不是刚才那一屏那句话")
+        self.assertEqual((first.get("clarify") or {}).get("options"),
+                         (back.get("clarify") or {}).get("options"), "那颗出路没带回来")
+        self.assertNotEqual("pending_confirm", back["status"], "又拼了一张空确认卡")
+        self.assertEqual(before, len(self.stub.calls), "回上一屏不该再打模型")
+
+    async def test_yes_reopens_the_session(self) -> None:
+        await self._ask([_intent_json(time_range=None)])
+        moved = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "可以", "session_id": self.SID}))
+        self.assertNotEqual(self.SID, moved["session_id"], "答「是」要换成新会话号")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

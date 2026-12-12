@@ -359,7 +359,13 @@ async def understand(ctx: dict) -> StepResult:
     if ctx.get("_suspend_asked") == core.ASK_NEXT_TURN:
         # 答案轮传进来的 `text` 是**上一句存下来的原话**（引擎按任务行的 input 重放），
         # 客户这一句在 `__decision__` 里 —— 读错格会让「可以」被判成没答（12-12 三轮端到端实测）
-        text = str(ctx.get("__decision__") or text or "").strip()
+        _ans = ctx.pop("__decision__", None)
+        # 号牌也要摘：留着它，后面的追问步骤把「换轮那一问」当成自己那一格的问题（12-12 浏览器
+        # 实测：任务行 error = 'alarm_config:understand/ask_next_turn'，那一屏退成「没听出…」）。
+        # **先取答案再摘**：只摘不取会让 `text` 退回上一句原话，而「换个话题」本身在"是"的名单里
+        # → 答「继续这条」也被判成开新一轮（12-12 同一轮实测）
+        ctx.pop("_suspend_asked", None)
+        text = str(_ans or text or "").strip()
         prev = ctx.get("_suspend_state")
         draft = prev if isinstance(prev, dict) and prev else {}
         _pend = (core.rule_labels(draft.get("focus_events"))

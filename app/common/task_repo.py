@@ -10,6 +10,7 @@
   * 只有租约持有者会写 trace/events，所以整份 JSON 覆盖写是安全的；步骤结果
     按步骤一行写 ``flow_task_steps``（:class:`DbStore` 负责），互不干扰。
 """
+import json
 import os
 from datetime import datetime
 from typing import Any
@@ -191,6 +192,33 @@ async def latest_by_session(
         cond.append(FlowTaskRow.flow_type == flow_type)
     if tenant_id:
         cond.append(FlowTaskRow.tenant_id == tenant_id)
+    async with session() as s:
+        return await s.scalar(
+            select(FlowTaskRow)
+            .where(and_(*cond))
+            .order_by(FlowTaskRow.created_at.desc())
+            .limit(1)
+        )
+
+
+async def previous_by_session(
+    session_id: str, flow_type: str | None = None,
+    tenant_id: str | None = None, not_task_id: str | None = None,
+) -> FlowTaskRow | None:
+    """会话里**这一行之前**那一行。
+
+    换轮那一问答「不用」要回到客户刚才看的那一屏（那一问自己那一行不是他要回去的地方），
+    而挂起那行只带得回它自己的正文 —— 往前再要一行。
+    """
+    cond = [FlowTaskRow.session_id == session_id]
+    if flow_type:
+        cond.append(FlowTaskRow.flow_type == flow_type)
+    if tenant_id:
+        cond.append(FlowTaskRow.tenant_id == tenant_id)
+    if not_task_id:
+        # 不按时间戳筛：同一秒里建的两行会互相被 `<` 排除（sqlite 的默认秒级精度），
+        # 而"这一行之前那一行"要的是**不是它自己**
+        cond.append(FlowTaskRow.task_id != not_task_id)
     async with session() as s:
         return await s.scalar(
             select(FlowTaskRow)
@@ -495,6 +523,27 @@ def _usage_updates(usage: dict | None) -> dict[str, Any]:
                       ("usage_calls", "calls")):
         out.update(col(name, key))
     return out
+
+
+async def save_screen(task_id: str, payload: dict) -> None:
+    """把这一屏的对外报文落到任务行的 ``result`` 列（只在挂起那一屏用）。
+
+    为什么要落：客户答「不用」要回到**刚才那一屏**，而这一屏的句子与候选是接口现场拼的
+    （步骤只留草稿与号牌），既不落库也没别处能取 —— 12-12 浏览器实测：现算重画出来的
+    是另一句（「先按「」列进这条」这种空字），客户读着像机器答非所问。存在**发生那一轮**
+    那一行上，回看就是原样回放，同一份事实只有一个出处。
+    """
+    if not task_id or not isinstance(payload, dict):
+        return
+    # 信封里偶尔有元组/集合这类 JSON 列收不下的值（MySQL 与 SQLite 都收不了）。
+    # 先过一遍标准库的编码器换成可存形状：存不进去的字段宁可原样变通，也别静默丢掉整屏
+    payload = json.loads(json.dumps(payload, ensure_ascii=False))
+    async with session() as s:
+        await s.execute(
+            update(FlowTaskRow).where(FlowTaskRow.task_id == task_id)
+            .values(result=payload, updated_at=utcnow())
+        )
+        await s.commit()
 
 
 async def finish_awaiting(

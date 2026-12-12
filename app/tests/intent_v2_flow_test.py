@@ -359,6 +359,20 @@ class NextTurnTest(unittest.TestCase):
         self.assertFalse((got.data or {}).get("resend_last"), got.data)
         self.assertFalse((got.data or {}).get("reset"), got.data)
 
+    def test_the_answer_marker_is_picked_up_after_use(self) -> None:
+        """这一问的号牌用完要从 ctx 摘掉：留着它，后面的追问步骤会把它当成自己那一格的问题。
+
+        12-12 浏览器实测那条：答案轮 `clarify_scope` 拿 `ask_next_turn` 去查提示词部件 →
+        当场报错（任务行 error 就是那串键名）→ 那一屏退成「没听出您想盯的是哪一类事件」。
+        """
+        for ans in (core.NEXT_TURN_YES, core.NEXT_TURN_NO):
+            kind, got, ctx = self._run(ans, ctx_extra={
+                "_suspend_asked": core.ASK_NEXT_TURN,
+                "_suspend_state": dict(self._CARRIED), "__decision__": ans})
+            self.assertEqual("result", kind, (ans, got))
+            self.assertIsNone(ctx.get("_suspend_asked"), (ans, ctx.get("_suspend_asked")))
+            self.assertIsNone(ctx.get("__decision__"), ans)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

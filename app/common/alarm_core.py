@@ -7347,6 +7347,80 @@ def guided_note(chosen: str, way: str, lang: str = "", reason: str = "",
                                          edit=edit)).strip()
 
 
+def events_sentences(*, draft: dict | None, text: str, lang: str, signals: dict,
+                     guided: str = "", nearest=(), gap: str = "", announced: str = "",
+                     slot_screen: bool = False, way_options=()) -> list[tuple[str, str]]:
+    """① 那一格要说的那几句 —— 唯一一处组装（12-13 R3）。
+
+    以前这些句子在两个地方各拼一次：`guided_parts` 拼「为什么设不了 + 按哪条起了草稿 +
+    还能改成什么」，`api/intent._note` 再拼「推断类 + 族话术 + 动作句」，中间靠
+    ``_said_it`` / ``guided_pushed`` / ``gap_said`` / ``head=not cav`` / ``_MISREAD_DROP``
+    五个开关避免同一层说两遍 —— 开关越多越容易漏配，12-11 那次「是不是硬套模板的」查出来的
+    三处毛病全是这么来的。现在判据只在这一处：
+
+    - 转写留痕那句（我方替客户起了写法）在追问那一屏不重复（逐格屏另有说法）；
+    - 泛化那句（按姿态/位置推断）与族话术各说各的层，同时命中才并成一段；
+    - 前面已有提醒时，族话术不再各领一次「不过要提醒一句」；
+    - 只有这一屏**真亮着说法那几条**时，才追加「点下面那条换掉」的动作句；
+    - 「按哪个说法设」那一问还挂着时，出路清单已在选项前面说过，这里只留泛化那句。
+
+    返回的是**成对的句子**：每条是（中文底稿, 那一屏语言），两版走同一套判据，
+    不会出现"气泡念一套、界面读另一套"。
+    """
+    cn = _events_sentences(draft=draft, text=text, lang="cn", signals=signals, guided=guided,
+                           nearest=nearest, gap=gap, announced=announced,
+                           slot_screen=slot_screen, way_options=way_options)
+    disp = _events_sentences(draft=draft, text=text, lang=lang, signals=signals, guided=guided,
+                             nearest=nearest, gap=gap, announced=announced,
+                             slot_screen=slot_screen, way_options=way_options)
+    return list(zip(cn, disp))
+
+
+def _events_sentences(*, draft: dict | None, text: str, lang: str, signals: dict,
+                      guided: str, nearest, gap: str, announced: str,
+                      slot_screen: bool, way_options) -> list[str]:
+    out: list[str] = []
+    d = draft or {}
+    labels = rule_labels(d.get("focus_events") or []) + rule_labels(d.get("mute_events") or [])
+    inferred = inferred_events(signals, labels)
+    cav = caveat_for_draft(d, lang, text, inferred)
+
+    # 转写留痕：问话里已经念过这条写法就不再重复「先按 X 设置」，只留出路清单那半句
+    if guided and not slot_screen:
+        said_it = bool(guided) and bool(announced) and guided in announced
+        sentence, _block = guided_parts({"nearest": list(nearest or []), "gap": gap},
+                                        guided, text, lang,
+                                        announce=not said_it, gap_said=bool(inferred))
+        if str(sentence or "").strip():
+            out.append(str(sentence).strip())
+
+    mis = misread_note(labels, text, lang, d.get("misread_hits"),
+                       head=not cav, word=str(d.get("change_said") or ""))
+    body = join_notes(cav, mis, lang)
+    # 动作句：这一屏必须真亮着**说法**那几条（区域/时段那排按钮不算 —— 12-13 照出来过）
+    words = {norm_label(str(x)) for x in (d.get("offered") or [])}
+    clickable = {norm_label(str(x or "")) for x in (way_options or [])}
+    if body and not slot_screen and (words & clickable):
+        body = body.rstrip("。") + ui_text("caveat_action", lang)
+    if mis and d.get("approximate") and not d.get("label_ok"):
+        # 「按哪个说法设」那一问还挂着：出路清单在选项前面已经说过，这里只留泛化那句
+        body = cav
+    body_ready = str(body or "").strip()
+    # 变化类降级那句（12-11 那句「不该是这样一下被拒了吧」）：上面任何一句已经说过
+    # "按哪条设的 + 差在哪一层"时不再挂第二遍 —— 这个判断以前在 `_note` 里靠
+    # ``guided_pushed`` 记号做，现在收在这唯一一处
+    # 变化类降级那句（12-11 那句「不该是这样一下被拒了吧」）：它要说的是「这条不是你原话，
+    # 我们按能判的那条设了」—— 转写留痕那句已经说过同一件事时不再挂第二遍，
+    # 但它必须排在泛化/族话术**之前**（先说"按哪条设的"，再说"这条会看错"）
+    chg = change_downgrade_note(d, lang)
+    said_it = bool(guided) and bool(announced) and guided in announced
+    if chg and not out and not said_it:
+        out.append(chg)
+    if body_ready:
+        out.append(body_ready)
+    return out
+
+
 def no_event_text(text: str = "", lang: str = "") -> str:
     """追问都答了还是落不到任何事件上：这句既要说清没认出来，也要把可挑的列出来。
 

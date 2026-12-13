@@ -681,8 +681,13 @@ async def understand(ctx: dict) -> StepResult:
         # 让它往下走到"没落到对象"那一问 —— 那一问问的正是「是样什么东西」
         # 泛指对象**不由代码列词判**：提示词第 6 条要求客户说「目标/那个」这类没点出东西时，
         # `subject` 留空 —— 空就是"这句还不知道要盯什么"，走问对象那一屏
-        _generic = not _subj
-        if _generic and core.adjacent_fallback(_dir):
+        # 泛指这一格由模型答（`subject_named`）：上一版只看 subject 是否为空，
+        # 实测同一句两次答案不同（一次留空、一次答「目标」）—— 靠字段留空当判据太脆
+        _generic = (not _subj) or (intent_v2.get("subject_named") is False)
+        # 模型答"这句没点出具体东西"(`subject_named=false`)时**一律先问对象**，
+        # 不看方向有没有算成 unknown —— 出处核对把方向降掉是另一回事，
+        # 而"没主体"这条判据已经由模型答在这一格里（不靠词表，也不靠字段留空）
+        if (intent_v2.get("subject_named") is False) or (_generic and core.adjacent_fallback(_dir)):
             # 「目标消失了」这种连"是什么东西"都没说：落任何写法都是替客户编一条。
             # 上一版让它往下走，结果装了模型给的「人员出现」—— 客户整句没提人，比空规则更坏。
             # 所以当场问清对象（那一问的判据与候选见 core.ask_options / no_event_text）

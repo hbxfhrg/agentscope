@@ -2255,6 +2255,9 @@ class SplitIntentCallsTest(unittest.IsolatedAsyncioTestCase):
                                  "openable": False, "end_topic": False,
                                  "evidence": {"subject": "快递", "direction": "被拿走",
                                               "place": "门口"}}}, ensure_ascii=False)
+    def setUp(self) -> None:
+        ac.LEGACY_FALLBACKS.clear()   # 兜底读数是模块级的，别拿上一条用例的账判这一条
+
     CFG = json.dumps({"understood": True, "supported": True, "scene": "商铺/门店",
                       "focus_events": ["快递不在"], "mute_events": [], "mute_abstract": False,
                       "time_range": None, "region": None, "summary": "快递被拿走提醒"},

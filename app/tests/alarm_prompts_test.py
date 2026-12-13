@@ -274,7 +274,7 @@ class PromptBaselineTest(_Clean):
         #   落进草稿走确认屏（上一版客户点那颗会被同一刀再拒一次，实测第二轮仍 unsupported）
         #   → 正文 11852 变 11953 字（上限 12000，余 47），拼装后 12173 变 12274。
         "intent.system": ("4b19c4360c47", 10365),   # B-2 之后这一格是段2（不含第 10 条 intent 格）
-        "semantic.system": ("b74c8a83156c", 1977),   # B-2 段1：对象清单 + 块名 + 第 10 条
+        "semantic.system": ("1b03e827522c", 2450),   # B-2 段1：对象清单 + 块名 + 第 10 条
         "semantic.user": ("f7f02204d0a9", 48),
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),

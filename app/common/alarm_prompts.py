@@ -165,17 +165,28 @@ SEMANTIC_HEADER = """你是智能摄像头 App 的告警配置助手。这一步
 画面里认得出的对象大致是这些：{events}
 {region_names}
 
-三条规矩：
+五条规矩：
 - `subject` / `evidence` 一律**照抄客户自己那几个字**，外文也照原字，不翻译、不归一、不换上位词；
+- `subject_named`：**客户有没有说出一个具体的东西名**。没有就填 false 并把 `subject` 留空，
+  程序会去问"是什么东西" —— 别拿泛指词当对象。
+  算 false 的（这些词只是"有个东西"，不是东西名）：「目标消失了」「那个不见了」
+  「它不在了」「有东西被移动」「看起来很可疑」；
+  算 true 的：「快递被拿走」「羊不见了」「增氧机停了」「门口那辆三轮车」「有没有人进来」；
+  判据是**这个词能不能画出一个框**，不是它出现在句子的哪个位置；
 - `direction` 只能填 present / absent / changed / count / unknown 这五个值，与语言无关；
-- 这句里找不到出处的判断，那一格改填 unknown —— 猜不得。"""
+- 这句里找不到出处的判断，那一格改填 unknown —— 猜不得；
+- `direction` 是 absent 或 changed 时，`events` **必须给 1~3 条这一帧看得见的结果状态写法**
+  （客户说的是原因，就写它导致的结果）：「快递被拿走」→「快递不在」、「增氧机停了」→
+  「增氧机停止运转」、「牛走出围栏」→「牛在围栏外」、「老人摔倒」→「老人倒地」；
+  主体一律用客户那个词，用这一屏的语言给。连对象都没说出来时才给空数组。"""
 
 #: 段1 的输出形状：只有 intent 与它给的写法。花括号照本文件的规矩双写（要给 str.format）。
 SEMANTIC_SCHEMA = """{{"intent": {{"subject": "", "subject_base": "人|车|宠|包裹|车牌|火焰|烟雾|无",
   "direction": "present|absent|changed|count|unknown", "place": "", "place_regions": [],
   "subject_scope": "single|all", "openable": false, "end_topic": false,
+  "subject_named": true,
   "evidence": {{"subject": "", "direction": "", "place": ""}}}},
- "events": ["按第 6 条给的结果状态写法，1~3 条，最贴这句的排第一"]}}"""
+ "events": ["这一帧看得见的结果状态写法，1~3 条，最贴这句的排第一"]}}"""
 
 
 SEMANTIC_USER = """用户这句话：{message}

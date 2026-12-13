@@ -206,8 +206,12 @@ class PromptProhibitionTest(unittest.TestCase):
         """段清单里的默认值就是模型吃到的那份，业务在编排台上改正文时看得见这一句。"""
         self.assertEqual(ap.default_body(ap.FLOW_RECOGNIZE, ap.NODE_PERCEIVE, "system"),
                          ap.PERCEIVE_SYSTEM)
+        # B-2：understand 节点的默认正文是**段2**（不含第 10 条 intent 格），
+        # 段1 在 semantic 节点上 —— 两段的默认值都得是业务在编排台上看得见的那份
         self.assertEqual(ap.default_body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "system"),
-                         ap.INTENT_SYSTEM)
+                         ap.config_system())
+        self.assertEqual(ap.default_body(ap.FLOW_CONFIG, ap.NODE_SEMANTIC, "system"),
+                         ap.semantic_system())
 
 
 class MarkdownLeakTest(unittest.TestCase):

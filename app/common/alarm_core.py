@@ -3973,8 +3973,8 @@ def _fact_line(sem: dict) -> str:
         parts.append("客户那句里的说法=「%s」" % clue)
     line = "（上一步已判定：" + "，".join(parts) + "。"
     if str(it.get("direction") or "") in ("absent", "changed"):
-        line += ("这句说的是原因或变化：`focus_events` 按第 6 条写成这一帧看得见的结果状态，"
-                 "不要写成出现类，也不要把动作原话当写法。")
+        line += ("这句说的是原因或变化：`focus_events` 写成这一帧看得见的结果状态"
+                 "（上一步给的写法优先），不要写成出现类，也不要把动作原话当写法。")
     return line + "）"
 
 
@@ -4031,6 +4031,14 @@ async def extract_intent(message: str, draft=None, pending=None, *,
                 # 不是把整轮打成失败；拿固定名单替它填才是我们否过的那条路（不分主体）。
                 last = None
             else:
+                # 段2 空手（没给出任何关注/勿扰写法）时，用段1 给的结果状态写法兜住 ——
+                # 名字仍来自模型，且与方向同一出处；不兜的话这轮会落到「这句没说要盯什么」
+                # （12-13 对拍照出来的 7 句回归：段1 答对了、段2 交白卷）
+                if not rule_labels(cand.get("focus_events")) and not rule_labels(cand.get("mute_events")):
+                    picked = [str(x or "").strip() for x in (sem.get("events") or []) if str(x or "").strip()]
+                    if picked:
+                        cand = {**cand, "focus_events": picked[:1], "approximate": picked[:1]}
+                        legacy_fallback("events_from_step_one")
                 if (sem.get("intent") or {}).get("subject") or (sem.get("intent") or {}).get("direction"):
                     cand = {**cand, "intent": sem["intent"]}
                 return cand
@@ -7048,7 +7056,7 @@ def sanitize_intent(ext: dict | None) -> dict:
     raw = (ext or {}).get("intent")
     out = {"subject": "", "subject_base": "", "direction": "unknown", "place": "",
            "place_regions": [], "subject_scope": "single", "openable": False,
-           "end_topic": False, "evidence": {}, "usable": False}
+           "end_topic": False, "subject_named": True, "evidence": {}, "usable": False}
     if not isinstance(raw, dict):
         return out
     direction = str(raw.get("direction") or "").strip().lower()
@@ -7078,7 +7086,9 @@ def sanitize_intent(ext: dict | None) -> dict:
         _ev_dir = re.sub(r"\s+", "", str(ev.get("direction") or ""))
         _open_said = bool(subject) and subject in OPEN_STATE_WORDS \
             and bool(_OPEN_STATE_RE.search(_ev_dir))
-    out.update({"subject": subject, "subject_base": base, "direction": direction,
+    named = raw.get("subject_named")
+    out.update({"subject_named": (True if named is None else bool(named)),
+                "subject": subject, "subject_base": base, "direction": direction,
                 "place": place, "place_regions": regions[:4],
                 "subject_scope": scope if scope in ("single", "all") else "single",
                 # 12-12：有没有「开着/关着」这两种可见状态，由模型判 ——
@@ -7188,6 +7198,12 @@ def intent_evidence_grounded(intent: dict | None, text: str) -> bool:
     ev = it.get("evidence") or {}
     src = re.sub(r"\s+", "", str(text or ""))
     for key in ("subject", "direction"):
+        # 主体留空是**合法答案**（客户没点出东西），不能拿"空 subject 对不上 evidence"
+        # 把整份方向降成 unknown —— 12-13 拆段后照出来：段1 答 subject="" +
+        # evidence.subject="目标"，方向被判成没出处，泛指那道闸因此不触发，
+        # 屏上落了「人员不在」这条没人能核对的空规则
+        if key == "subject" and not re.sub(r"\s+", "", str(it.get("subject") or "")):
+            continue
         got = re.sub(r"\s+", "", str(ev.get(key) or ""))
         if not _fragment_hits(got, src):
             return False

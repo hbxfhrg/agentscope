@@ -551,15 +551,15 @@ class LangApiTest(IsolatedAsyncioTestCase):
         """
         self.script(
             _intent_json(),
-            json.dumps({"reply": "你希望設置為：當天 22:00 至次日 08:00，重點關注：人員進入。",
+            json.dumps({"reply": "根據您的描述，我先幫您設置了「人員進入」規則，也就是畫面裡出現對應情況時就會觸發提醒。",
                         "confirm_text": "你希望設置為：當天 22:00 至次日 08:00，重點關注：人員進入。"},
                        ensure_ascii=False))
         data = (await self._intent("有人出現在門口就提醒我"))["data"]
         self.assertEqual(data["lang"], "cht", "这句是繁体汉字，生效语种就得是繁体")
         self.assertIn("設置", data.get("reply_display") or "",
                       f"客户读的那一格才是繁体才行：{data.get('reply_display')}")
-        self.assertIn("你希望设置为", data["reply"],
-                      "主格仍是中文底稿（12-03 那个方向：xxx=底稿、xxx_display=屏语言）")
+        self.assertIn("根据您的描述", data["reply"],
+                      "主格仍是中文底稿（正常确认气泡三段式；12-03 方向：xxx=底稿、xxx_display=屏语言）")
 
     async def test_lang_en_reaches_the_model_and_echoes_back(self) -> None:
         _, calls = self.script(_intent_json())

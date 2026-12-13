@@ -11,8 +11,8 @@
   策略还不一样，422 常被当特殊案例处理）。
 
 所以这一层只做一件事：把框架那份数组翻译成人能照着改的一句话，塞进同一个失败信封，
-状态码回 400。``code`` 一律 ``FIELD_MISSING`` —— 入参**超长**（如 ``message`` 超过
-200 字）也走这一格：同一句「这次请求没写对，改对了重推就好」，为它单开一行码等于让
+状态码回 400。``code`` 一律 ``FIELD_MISSING`` —— 入参**超长**（如 ``message`` 超了字数
+上限）也走这一格：同一句「这次请求没写对，改对了重推就好」，为它单开一行码等于让
 兜底表多一个和「缺字段」完全一样的分支；``RESULT_INVALID`` 说的是**模型**回的东西
 不合约定，拿它标注入参错会让排障方向跑偏。
 
@@ -157,7 +157,7 @@ def _describe(err: dict, en: bool = False) -> str:
     if t == _MISSING or str(err.get("msg", "")).lower().startswith("field required"):
         return _en("missing", name=name) if en else f"缺少必要字段 {name}"
     if t == _TOO_LONG:
-        # 框架那句是英文的 "String should have at most 200 characters"，直接抄进对客
+        # 框架那句是英文的 "String should have at most <N> characters"，直接抄进对客
         # 句子会让中文报文里冒出一句英文；上限和本次字数都报出来，改的人不用再数一遍。
         limit = ctx.get("max_length")
         if en:
@@ -167,7 +167,7 @@ def _describe(err: dict, en: bool = False) -> str:
         return f"字段 {name} 超过 {limit} 字上限{used}"
     if t == _TOO_SHORT:
         # 同上，框架那句是英文的 "String should have at least 1 character"。这一类现在只有
-        # 「必填格给了空串」用到（message、image_url 都只设 min_length=1），所以说人话：
+        # 「必填格给了空串」用到（message、image_url、tags 的 text 都只设 min_length=1），所以说人话：
         # 空串不是「短」，是根本没填 —— 报成「至少 1 个字符」对方会以为自己填了但不够长。
         low = ctx.get("min_length") or 1
         blank = not (isinstance(raw, str) and raw.strip())

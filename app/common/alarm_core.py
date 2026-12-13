@@ -1212,10 +1212,10 @@ UI_TEXTS = {
     # 「没能识别出时间段，按全天兜」那句：以前是硬编在步骤里的中文字面量（外语屏靠出口补翻，
     # 于是中文底稿那一格和屏上那句不同源）。12-03 起进表，两版同一处出。
     "time_unrecognized": {
-        # 「未能识别…已默认…」是系统日志的口气（12-09 UAT N-006/N-010 那一族）。
-        "zh": "这句的时间我们没听出是几点到几点，先按全天为您设置了；"
-              "要限定时间的话，直接说几点到几点就行",
-        "en": "No time window was recognised, so alerts run all day.",
+        # 「先按全天为您设置了」不进口播——默认全天只在确认屏「时间」格显示"每天·全天"（12-14 定）。
+        # 只留"没听出钟点 + 想限定时怎么说"，不声称替客户填了默认。
+        "zh": "这句的时间我们没听出是几点到几点；要限定时间的话，直接说几点到几点就行。",
+        "en": "No time window was recognised; to limit it, just tell me the hours.",
     },
     # 12-07 宏视 TC-CORP-046：客户在时段那一问里答的是**哪几天**（「全画面周末有人就提醒，
     # 确认保存」），钟点那一格抽不出来 —— 挂上面那句「未能识别」就把已经落好的周末说成没听见。
@@ -7651,8 +7651,10 @@ def _events_sentences(*, draft: dict | None, text: str, lang: str, signals: dict
     inferred = inferred_events(signals, labels)
     cav = caveat_for_draft(d, lang, text, inferred)
 
-    # 转写留痕：问话里已经念过这条写法就不再重复「先按 X 设置」，只留出路清单那半句
-    if guided and not slot_screen:
+    # 转写留痕：问话里已经念过这条写法就不再重复「先按 X 设置」，只留出路清单那半句。
+    # 收口（一事实一出处）：降级时 reply 已是 say_pending 那条「暂时按…确认保存」三段式，
+    # note 不再拼第二条同款「先按…确认保存」——change_said 在就交给气泡那一条。
+    if guided and not slot_screen and not str(d.get("change_said") or "").strip():
         said_it = bool(guided) and bool(announced) and guided in announced
         sentence, _block = guided_parts({"nearest": list(nearest or []), "gap": gap},
                                         guided, text, lang,
@@ -7664,10 +7666,12 @@ def _events_sentences(*, draft: dict | None, text: str, lang: str, signals: dict
     # 它挂了，「这条设的是结果状态」就是同一层的第二遍，族话术里那两格要排除
     chg = change_downgrade_note(d, lang)
     said_it = bool(guided) and bool(announced) and guided in announced
-    emit_chg = bool(chg) and not out and not said_it
+    # 降级那句已交给 reply（say_pending 那条带差异的三段式）——note 不再拼同一条（一事实一出处）。
+    # 于是 emit_chg 恒 False：不把 chg 追加进 note，也不借它去排除 misread 那两格（说明句可留）。
+    emit_chg = False
     mis = misread_note(labels, text, lang, d.get("misread_hits"),
                        head=not cav, word=str(d.get("change_said") or ""),
-                       exclude=("misread_state", "misread_absent") if emit_chg else ())
+                       exclude=())
     # 两层各说各的，**不合并也不二选一**（12-10 就为"命中表就替换泛化那句"红过一次：
     # 「独自」「正好」「姿态和位置」三处被顶没）：泛化那句说"这条是推断出来的"，
     # 族话术说"这一类具体为什么会看错"。要收的是重复的那一层 —— 由上面

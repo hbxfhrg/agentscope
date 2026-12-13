@@ -88,8 +88,11 @@ class SayConfirmShapeTest(unittest.TestCase):
         self.assertIn("Confirm & save", s)
         self.assertNotIn("closest", s.lower())
 
-    def test_empty_focus_no_sentence(self):
-        self.assertEqual("", core.say_confirm({"focus_events": []}, ""))
+    def test_empty_focus_falls_back_not_blank(self):
+        # 纯勿扰/无 focus：气泡不能空，退回结构化回显（含"勿扰"/"设置为"）
+        s = core.say_confirm({"focus_events": [], "mute_events": ["宠物出现"]}, "")
+        self.assertTrue(s.strip(), "不能是空气泡")
+        self.assertIn("勿扰", s)
 
 
 if __name__ == "__main__":

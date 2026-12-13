@@ -4469,7 +4469,8 @@ def say_confirm(draft: dict | None, lang: str = "") -> str:
     d = draft or {}
     focus = rule_labels(d.get("focus_events") or [])
     if not focus:
-        return ""
+        # 纯勿扰 / 没有关注事件那一屏：气泡不能空，退回结构化回显（confirm_text 自带勿扰/时间）
+        return confirm_text(d, lang)
     en = base_lang(lang_of(lang)) == "en"
     sep = ", " if en else "、"
     labels = sep.join((display_of(x, lang) if en else x) for x in focus)

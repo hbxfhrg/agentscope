@@ -3689,10 +3689,21 @@ def onesided_window(text: str) -> tuple[dict | None, str, str]:
     12 点跟着「晚上」（那是当天 0 点还是 24 点说不清）、句子里带排除线索。
     """
     body = str(text or "")
-    if any(w in body for w in _EXCLUDE_CLUES):
-        return None, "", ""
     m = _ONESIDED_RE.search(body)
     if not m:
+        return None, "", ""
+    # 排除线索只在**紧挨这段钟点**时才作数，不看整句任意位置（12-13 F-1）：
+    # 「晚上10点以后有人进入提醒我，宠物不要提醒」里那句「不要」管的是勿扰对象（宠物），
+    # 与这段钟点无关，旧写法一句「整句含『不要』就不填」会把客户说过的 22:00以后 整个吃掉。
+    # 三把尺子直接复用取反那一路的既有判据：前面「除了/除开…」、后面跟「以外/其他…」，
+    # 以及钟点后面那句否定到底落在通知词还是画面对象上（:_after_negation 自己分清）。
+    # 前面另补一条「否定直接打在钟点头上」——只认紧贴（rstrip 后 endswith），
+    # 「宠物不要提醒，晚上10点以后…」那截落在「醒」上不触发，「别人晚上…」同形不误伤。
+    _head = body[max(0, m.start() - 4):m.start()].rstrip("，,、的 ")
+    if (_excluded_before(body, m.start())
+            or any(_head.endswith(n) for n in _NEGATED_AFTER)
+            or _after_negation(body, m.end())
+            or _excluded_after(body, m.end())):
         return None, "", ""
     h = _cn_num(m.group("h"))
     if h is None:
@@ -8753,6 +8764,24 @@ _COUNT_HINT_RE = re.compile(
     r"(?:超过|多于|大于|至少|最少|不少于|以上)\s*[0-9〇一二两三四五六七八九十]+"
     r"|[0-9〇一二两三四五六七八九十]+\s*(?:个|辆|只|位|台|头|人)")
 
+#: 「超过 5 个 / 至少 3 辆」这种**写明了阈值**的说法：比较词 + 数字（+ 可选量词）。
+#: 比较词只取 _COUNT_HINT_RE 同一批（封闭值域，不新造词表），数字走 :func:`_cn_num`。
+#: **刻意不收裸一个「5个人」**（没有比较词）——那种形状和「四个画面」「第 3 个」这类
+#: 画面序号撞车，误挂会把帧序当成人数（[[word-list-rulers-backscan-adjacency]] 的教训）。
+#: 数量阈值那批比较词（封闭值域，与 _COUNT_HINT_RE 同源）：超过族 → mode「超过」，至少族 → 「至少」。
+_COUNT_COMPARATORS = (("超过", "超过"), ("多于", "超过"), ("大于", "超过"),
+                      ("至少", "至少"), ("最少", "至少"), ("不少于", "至少"), ("以上", "至少"))
+#: 比较词之后要找一个「数字(+个)(+名词)」——数字与比较词之间允许「来了/有」这类填充词
+#: （「至少来了3个人」），但**必须带个/量词/名词**才算数量，否则「至少2台设备」那种会误抓。
+#: 帧序「第N个画面」撞不上：那类句子没有比较词，进不到这里。
+_COUNT_NUM_TAIL_RE = re.compile(
+    r"(?<!第)(?<!幅)(?<!路)(?<!屏)(?<!格)"
+    r"([0-9〇一二两三四五六七八九十]+)\s*(个|辆|只|位|台|头)\s*"
+    r"(人|车辆|车|猫|狗|物|件)?")
+_COUNT_BASE_BY_NOUN = {"人": "人", "车辆": "车", "车": "车", "猫": "宠", "狗": "宠",
+                       "物": "包裹", "件": "包裹"}
+_COUNT_BASE_BY_CLASS = {"辆": "车", "只": "宠", "位": "人", "台": "车", "头": "宠"}
+
 
 #: 「第 N 个画面 / 第 N 路 / 第 N 格」这一类说法的形状。
 #: 只判形状，不判语义 —— 它要说的是「客户指到了画面序号这一层」，而我方到今天没有这一层
@@ -8957,6 +8986,86 @@ def count_slot(draft: dict | None, text: str = "") -> dict | None:
     return {"options": opts, "need": int(cur.get("need") or 0),
             "mode": str(cur.get("mode") or "至少"), "base": base,
             "unit": unit, "labels": [l for l in labels if l]}
+
+
+def explicit_count(text: str) -> dict | None:
+    """客户把数量说成了准数（「门口超过5个人」「至少来了3辆车」）→ ``{mode, need, base}``。
+
+    先找那批封闭值域的比较词（``_COUNT_COMPARATORS``，与 ``_COUNT_HINT_RE`` 同一批），
+    再在它后面找一个「数字+量词(+名词)」——比较词与数字之间允许「来了/有」这类填充词，
+    但**没有比较词就不算**（裸一个「3个人」会和「四个画面」「第 3 个」这类帧序撞车）。
+    量词/名词推出类别（人/车/宠/包裹…），推不出留空由事件主体补；
+    模式只落契约支持的两种（超过 / 至少），「少于/低于」不在值域里 → 当没给，不硬编。
+    """
+    s = str(text or "")
+    comp = mode = None
+    pos = len(s) + 1
+    for word, md in _COUNT_COMPARATORS:
+        p = s.find(word)
+        if p >= 0 and p < pos:
+            pos, comp, mode = p, word, md
+    if comp is None:
+        return None
+    m = _COUNT_NUM_TAIL_RE.search(s[pos + len(comp):])
+    if not m:
+        return None
+    need = _cn_num(m.group(1))
+    if not need or need <= 0:
+        return None
+    noun = m.group(3) or ""
+    base = _COUNT_BASE_BY_NOUN.get(noun) or _COUNT_BASE_BY_CLASS.get(m.group(2) or "", "")
+    return {"mode": mode, "need": need, "base": base}
+
+
+def attach_explicit_count(draft: dict | None, ec: dict | None) -> dict:
+    """把 :func:`explicit_count` 的阈值落到**主体对得上、且模型没自带 count** 的事件行上。
+
+    模型那一格优先：行里已有 ``count`` 就原样留（这是「读模型答案格」，程序只补它漏掉的准数）。
+    数量类别怎么定：客户写了名词（5个**人** / 3辆**车**）→ 只挂同名别的事件，「超过5个人」
+    绝不往「宠物」那行挂；只给了裸个数（「超过5个」推不出类别）时，**全表只有一个可挂事件**才挂，
+    否则宁可不挂，也不把同一个数喷到好几类对象上（[[word-list-rulers-backscan-adjacency]]）。
+    落出来的是 ``{"label":…,"count":{mode,need,base}}`` 这种带阈值行——契约 :class:`RuleCount`
+    早支持；``count_default_note`` 因此不再念「按 N 及以上算」，``confirm_text`` 里
+    :func:`count_part` 自动接上「（超过5人）」。
+    """
+    d = dict(draft or {})
+    if not (isinstance(ec, dict) and ec.get("need")):
+        return d
+    ec_base = str(ec.get("base") or "")
+
+    def _can_attach(item) -> bool:
+        if isinstance(item, dict) and (item.get("count") or {}):
+            return False                       # 模型已给阈值：不动
+        lab = norm_label(item.get("label") if isinstance(item, dict) else item)
+        base = target_base_of("", lab)[0]
+        if not lab or base == "无":
+            return False                       # 认不出对象类别：不硬挂
+        if ec_base and ec_base != base:
+            return False                       # 数量类别 ≠ 事件类别：不挂
+        return True
+
+    if not ec_base:
+        # 类别推不出：只有「全表就一条能挂」时才挂，否则这条准数谁都别安
+        n = sum(1 for k in ("focus_events", "mute_events")
+                for it in (d.get(k) or []) if _can_attach(it))
+        if n != 1:
+            return d
+    for key in ("focus_events", "mute_events"):
+        rows = []
+        for item in d.get(key) or []:
+            if not _can_attach(item):
+                rows.append(item)
+                continue
+            lab = norm_label(item.get("label") if isinstance(item, dict) else item)
+            base = target_base_of("", lab)[0]
+            row = {"label": lab,
+                   "count": {"mode": ec["mode"], "need": ec["need"], "base": base}}
+            regs = item.get("regions") if isinstance(item, dict) else None
+            if regs:
+                row["regions"] = list(regs)
+            rows.append(row)
+        d[key] = rows
+    return d
 
 
 def crowd_like_said(text: str) -> bool:

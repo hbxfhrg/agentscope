@@ -115,6 +115,12 @@ def _finalize_draft(draft: dict, text: str, landed: str = "", clue: str = "") ->
     if ways["values"]:
         draft = dict(draft, offered=list(dict.fromkeys(
             [*(draft.get("offered") or []), *ways["values"]])))
+    # 客户把数量说成了准数（「门口超过5个人」）：那个数必须落到规则里的 count 那一格，
+    # 否则屏上「超过5个」和实际判定用的闸门是两回事（12-13 F-3）。放在聚集兜底**之前**：
+    # 写明准数的先占住 count，:func:`core.apply_crowd_count` 只补没带阈值的那几条，不会盖掉它。
+    _ec = core.explicit_count(text)
+    if _ec:
+        draft = core.attach_explicit_count(draft, _ec)
     # 聚集那一类的记号要跨轮留着：写法会被洗成「门口人员出现」，第⑤格不能跟着消失
     # （判据与记法同 time_said / misread_hits，见 core.count_slot）
     draft = dict(draft, crowd_said=bool(draft.get("crowd_said")) or core.crowd_like_said(text))

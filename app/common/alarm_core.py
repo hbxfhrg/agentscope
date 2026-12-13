@@ -2883,6 +2883,9 @@ _PANEL_INTERNAL_KEYS = ("time_said", "slot_ok", "slot_choices", "said_text", "co
                         "offered", "replaced",
                         # 「按整张画面都算」这一格他答过一次就不再问；GO_DRAW 那条另记一格
                         "region_whole_ok", "region_draw_first",
+                        # 12-13 现场：对象没认出来时**屏上必须停在那一问**，这一格就是那个记号
+                        # （内部记账，不进对客 config、不进提示词；判据见 object_unresolved）
+                        "object_pending",
                         # 「这条按哪个说法设」那一问答过一次就不再问（12-09 新加的那一问）
                         "label_ok",
                         # 这句命中的「易漏/易错」族：答完追问往下走时，落库那一屏还要念这句，
@@ -2926,6 +2929,8 @@ def draft_default() -> dict:
             # 这台设备没圈过块时那一问的账：答过一次「整张画面都算」就不再问第二遍；
             # 答「我先去圈一块」则这一轮什么都不存。两格都不进对客 config、不进提示词。
             "region_whole_ok": False, "region_draw_first": False,
+            # 「这句还没认出要盯哪一类东西」：逐条确认只占对象那一格，不填兜底事件
+            "object_pending": False,
             # 「这条要盯的是不是X」那一问答过一次的账（12-09）：答完就往下走时段那一问，
             # 不记就会出现「他选了说法、下一屏又问一遍同一个说法」。同样不进对客 config。
             "label_ok": False,
@@ -5126,7 +5131,10 @@ def slot_prompt(kind: str, lang: str = "", draft: dict | None = None,
     q_kind = SLOT_QUESTION.get(kind, "")
     if not q_kind:
         return "", []
-    if kind == "object" and _only_when_or_area_said(draft, text):
+    # 12-13 现场那句「识别不出对象就让他补」：对象没认出来时**不给默认那条写法**
+    # （给了就等于屏上第一颗是「车辆出现（推荐）」，客户还没说盯什么就被替他定了）；
+    # 那份常见清单照旧留着 —— 它是"点一下就能补齐"的入口，不是替他做决定。
+    if kind == "object" and _only_when_or_area_said(draft, text)             and not (draft or {}).get("object_pending"):
         # 时段/位置都说清了、只缺对象：这一屏给一条默认并征询，不重念清单（文案见上面那一格）
         _cand = _assoc_choices(draft) or ["人员出现"]
         default = str(_cand[0])
@@ -5204,6 +5212,42 @@ def settled_lines(draft: dict | None) -> list[dict]:
     return out
 
 
+def object_unresolved(ext: dict | None, text: str = "") -> bool:
+    """这句的"要盯什么"到底定没定 —— 连**模型只兜出一条猜测写法**那种半识别一起算没定。
+
+    12-13 现场复现：H5「真实接口」输入「单双号轮流」，对象根本拆不出来，屏上却给了
+    「车辆出现（推荐）」，还把 ② 生效时间、③ 检测区域一起列进待确认。他的规则原话是
+    「识别不出对象就让他补」—— 对象没定，后面每一格都是在给一条没根的规则填参数。
+
+    三条判据都是形状，代码不认「单双号 / 动静 / 情况」这类词（那是要禁的语义词表）：
+    ① ``intent.subject_base`` 明确答「无」—— 那八类（人/车/宠/包裹/车牌/火焰/烟雾/无）是它自己
+       按画面挑的，挑不出就是这句没说出要盯哪一类。这一格没答（空串）时**不介入**：
+       没依据就不动客户的句子（上一版把空串也算"挑不出"，实跑直接把「白天所有事件都报」挡了）；
+    ② 它给出的每一条写法，剥掉数量与通用动词后的主体（:func:`subject_of`）与客户那句连一个字
+       都不重合 —— 「车辆出现」对着「单双号轮流」就是凭空补的。只要有一条挨着他说的字
+       （「有货物倒塌」→「货物」、「孩子在学习」→「学习」），就算他自己点了对象，放过；
+    ③ 三种让路：``subject_scope=all``（他要的是"哪些都报"，走扇出/追问那一档）、
+       ``openable``（灯/门/箱子那一族单帧判得出状态，12-12 定的能设）、这句指了一处
+       （原话里有「那块」那类指示词，或模型答了 ``place``）—— 那是区域那一问的活儿，
+       12-12 的次序是先把那一处落地再问对象。
+    """
+    it = (ext or {}).get("intent")
+    if not isinstance(it, dict):
+        return False
+    if str(it.get("subject_base") or "").strip() != "无":
+        return False
+    if it.get("openable") or str(it.get("subject_scope") or "").strip().lower() == "all":
+        return False
+    if str(it.get("place") or "").strip() or region_pointing(text):
+        return False
+    body = re.sub(r"\s+", "", str(text or ""))
+    for label in (rule_labels((ext or {}).get("focus_events"))
+                  + rule_labels((ext or {}).get("mute_events"))):
+        if any(c in body for c in subject_of(label)):
+            return False        # 写法挨着他说的字，不算我方凭空补
+    return True
+
+
 def unconfirmed_slots(draft: dict | None) -> list[str]:
     """还没跟客户确认过的类别（顺序固定 对象→时间→区域→勿扰）。
 
@@ -5212,6 +5256,10 @@ def unconfirmed_slots(draft: dict | None) -> list[str]:
     `unconfirmed_slots` 问的是「客户点过没有」——**后者才是逐条确认的依据**。
     """
     done = {str(x) for x in ((draft or {}).get(CONFIRMED) or [])}
+    if (draft or {}).get("object_pending"):
+        # 12-13 现场那句：「对象都拆不出来，为什么还在往后推进？」—— 对象没认出来时
+        # ②③ 一律不列（回包里只剩 object 这一格），既不推进也不给"三格一起交"留口子
+        return ["object"]
     return [k for k in CONFIRM_KINDS if k not in done]
 
 
@@ -5291,6 +5339,8 @@ def slots_to_confirm(draft: dict | None, text: str) -> list[str]:
     判据是「这句说没说」+「这一格有没有非默认值」——两样都没有的格子不占屏，
     它在确认屏那排标签里照样回显（同一事实仍只有一个出处）。
     """
+    if (draft or {}).get("object_pending"):
+        return ["events"]       # 同一件事的第二处出口（游标占屏）：也只占对象那一格
     return [slot for slot in SLOT_ORDER
             if slot_said(text, slot) or slot_filled(draft, slot)]
 
@@ -6187,8 +6237,11 @@ def ask_question(kind: str, lang: str = "", draft: dict | None = None,
     if kind == ASK_EVENTS and _only_when_or_area_said(draft, text):
         # 这句只缺对象（时段/位置都说了）：给一条默认再征询，不重念清单。
         # 线上那一档（五格同屏）走的是这一处，`slot_prompt` 里同一条判据管的是逐格那一档
-        _c = _assoc_choices(draft) or ["人员出现"]
-        return ui_text("ask_object_default", lang, default=str(_c[0]))
+        if (draft or {}).get("object_pending"):
+            pass          # 不补默认那条：落到下面那句「还没听出您想盯哪一类」+ 可点的清单
+        else:
+            _c = _assoc_choices(draft) or ["人员出现"]
+            return ui_text("ask_object_default", lang, default=str(_c[0]))
     names = {"events": supported_events(),
              "scenes": supported_scenes(),
              "places": place_words()}
@@ -6256,7 +6309,9 @@ def _recommend_option(scene: str) -> str:
 def ask_options(kind: str, draft: dict, text: str = "") -> list[str]:
     """候选答案，全是从清单/推荐表现出的原词 —— 下面的点选路径按同名精确落草稿。"""
     if kind == ASK_EVENTS:
-        if _only_when_or_area_said(draft, text):
+        # 对象没认出来时不兜那条默认（12-13 验收第二遍照出来的：问句已经不再「推荐按 X 设」，
+        # 候选却还塞着「人员出现」—— 问句与候选两份名单，客户对不上号）
+        if _only_when_or_area_said(draft, text)                 and not (draft or {}).get("object_pending"):
             # 与上面那句问话同一份名单：默认那条排第一，后面跟模型联想的两条
             _c = _assoc_choices(draft) or ["人员出现"]
             return _c[:3]

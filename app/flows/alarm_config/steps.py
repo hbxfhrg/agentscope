@@ -537,6 +537,20 @@ async def understand(ctx: dict) -> StepResult:
     # （实测「增氧机停了」走的追问出口就没带，对拍读不到 changed 那一族）。
     # 回包形状与此无关 —— 关着时这一格是 None，切行为前也只是给对拍/审计看。
     ctx["intent"] = intent_v2
+    # 12-13 现场复现（H5「AI 值守 · 真实接口」输入「单双号轮流」）：对象根本拆不出来，屏上却给了
+    # 「车辆出现（推荐）」，还把 ② 生效时间、③ 检测区域一起列进待确认。按他这条规则 ——
+    # **识别不出对象就让他补** —— 命中就把这份"半识别"摘回没识别的形状：凭空补的写法不落进答案，
+    # 后面那些格一格都不推进。判据三条都是形状、读的是模型答的那几格（见 core.object_unresolved），
+    # 代码不立「单双号 / 动静」那种语义词表。放在这里是因为再往下就有"补贴的候选""降级转写"
+    # 好几条路会把那条猜测写法又捡回来。
+    _pending_object = core.object_unresolved(ext, text)
+    if _pending_object:
+        ext = {**ext, "focus_events": [], "mute_events": [], "nearest": []}
+    # 记号写在 `base` 上：这一步有八九个出口（转写成功那一档、五格同屏那一档…）各自从 base
+    # 派生草稿，只在你最后那个 return 前写就会漏掉前面的出口 —— 12-13 验收第一遍就漏在这里：
+    # 「晚上有动静」走了转写那条早出口，标记没跟上，屏上照旧列 ②③ 并兜了一条「人员出现」。
+    # `merge_draft` 原样带住这个键（测线钉住），所以一处写、每条出口都有。
+    base = dict(base, object_pending=bool(_pending_object))
     # 正则兜底命中了几次（判据见 core.LEGACY_FALLBACKS）：只进内部读数，不上对客报文
     ctx["legacy_fallbacks"] = core.legacy_snapshot()
     # 12-12 刀 B：出路/降级那几条的**第一位**先用客户自己的词组一条。模型给的候选常是「人员出现」
@@ -986,6 +1000,9 @@ async def understand(ctx: dict) -> StepResult:
         #  而整格清掉会让「在②打了一句时间」这种改动把已经点过的①也退回去）
         draft = core.recheck_confirmed_vals(_marks0, _vals0, draft)
     draft = core.bind_panel(draft, text, core.labels_added(base_labels, draft))
+    # 这一格只在这一句里有效：每次 understand 现算，不无条件写就会留旧账（上一句没认出来、
+    # 这一句认出来了还挡着游标）。挂起续跑那一轮缓存不重跑，所以答同一问时标记仍在，不会跳格
+    draft = dict(draft, object_pending=bool(_pending_object))
     return StepResult.success({"draft": draft, "intent": intent_v2,
                                "summary": ext.get("summary", ""),
                                # 这一句新带进来的那几个写法：回答数量那一问时要摘的就是它们

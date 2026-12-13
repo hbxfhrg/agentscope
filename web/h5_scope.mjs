@@ -35,6 +35,10 @@ const GLOBALS = new Set([
   "rotate", "scale", "rgba", "rgb", "hsl", "cubic", "steps", "url", "linear", "radial",
 ]);
 
+/* 判「那句旧写法还留着没有」之前先把注释剥掉：新写的说明里会引用被撤掉的那一行原句，
+   不剥就会自己写的注释把自己判红（12-13 加 ⑬⑭ 时撞过一次）。 */
+const noComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*\/\/.*$/gm, "");
+
 const cases = [];
 const check = (name, fn) => {
   try { fn(); cases.push({ name, ok: true }); }
@@ -183,6 +187,78 @@ check("生效日这一行有渲染、有点击处理、也真进了 draft()", ()
     "draft() 没带 days：界面上勾了日子，发出去的配置里却没有这一格");
   assert.match(js, /S\.days = WEEK\.filter\(d => \(cfg\.days \|\| \[\]\)\.indexOf\(d\) >= 0\)/,
     "接口回来的 config.days 没同步回页面：下一句会把客户刚勾的日子顶掉");
+});
+
+// —— ⑬ 整图是独立状态：既不预勾，也不等于「把块全勾上」 ——
+check("开局五块都是候选，整图不靠预勾几块来表达（12-13 他这条）", () => {
+  const seed = js.match(/const DEVICES = \{[\s\S]*?\n\};/);
+  assert.ok(seed, "找不到 DEVICES 那份演示机位定义");
+  assert.doesNotMatch(seed[0], /on:\s*true/,
+    "种子块里出现 on:true = 客户一句没说的整图状态，落库份已经带着两块了");
+});
+check("亮哪几块由这条挂的块决定；一块都没挂就全灭（回到整图）", () => {
+  const fn = js.match(/function lightHit\(cfg\) \{[\s\S]*?\n\}/);
+  assert.ok(fn, "找不到 lightHit");
+  assert.match(fn[0], /r\.on = hit;/,
+    "lightHit 没做精确赋值：上一句的勾会留在图上，屏上写「整张画面」而 regions 还带着块");
+  assert.doesNotMatch(noComments(fn[0]), /if \(!used\.length\) return/,
+    "lightHit 在没挂块时早退：那正是「整图 ≠ 全勾」被写成「整图 = 保留旧勾」的地方");
+});
+
+// —— ⑭ 选定/取消要精确赋值，不许只加不减 ——
+check("勾某几块时没勾上的要灭（ASKS.region.commit 只做精确赋值）", () => {
+  const fn = js.match(/commit: \(picked, m\) => \{[\s\S]*?\n    \},/);
+  assert.ok(fn, "找不到 ASKS.region.commit");
+  assert.match(fn[0], /r\.on = picked\.indexOf\(r\.name\) >= 0;/,
+    "commit 没做精确赋值：从两块改成一块，图上还亮着三块");
+  assert.doesNotMatch(noComments(fn[0]), /if \(picked\.indexOf\(r\.name\) >= 0\) r\.on = true;/,
+    "commit 里留着「只加不减」那一句");
+});
+
+// —— ⑮ 双向同步：图上改勾 → 规则绑定与整屏读数跟着走 ——
+check("syncBlocks 把图上的勾刷进这条规则，并整屏重画", () => {
+  const fn = js.match(/function syncBlocks\(\) \{[\s\S]*?\n\}/);
+  assert.ok(fn, "syncBlocks 不见了：图上勾与文本要各写一份，迟早对不上");
+  assert.match(fn[0], /S\.regions\.filter\(r => r\.on\)\.map\(r => r\.name\)/,
+    "没从图上的勾取块名（勾着块 = 区域模式，一块都不勾 = 整图）");
+  assert.match(fn[0], /S\.evScope\[e\] = names\.slice\(\)/, "勾了块没写进这条规则的绑定");
+  assert.match(fn[0], /delete S\.evScope\[e\]/, "全不选时没把绑定摘掉 —— 整图要的是 regions 空，不是保留旧块");
+  assert.match(fn[0], /refreshAll\(\);/, "同步完没整屏重画：模板那句、状态条、落库预览停在旧的一份");
+});
+["renderRegionChips", "btnRegionNone", "btnRegionReset", "btnUndo"].forEach((where) => {
+  check(`改勾的出口都接上了 syncBlocks：${where}`, () => {
+    // 按钮的处理函数有的是单行箭头体，按「取那一句往后 420 字」取片段最稳（跨行正则会漏）
+    const blk = where === "renderRegionChips"
+      ? js.match(/function renderRegionChips\(\) \{[\s\S]*?\n\}/)
+      : (() => {
+          const i = js.indexOf(`$("` + where + `").addEventListener("click"`);
+          return i < 0 ? null : { 0: js.slice(i, i + 420) };
+        })();
+    assert.ok(blk, `找不到 ${where} 的点击处理`);
+    assert.match(blk[0], /syncBlocks\(\);/,
+      `${where} 只重画不同步：屏上亮了、文本与落库份不动（12-13 走查量的就是这一处）`);
+  });
+});
+check("画面上拉新框 / 点一下选中取消也接上 syncBlocks", () => {
+  const up = js.match(/shot\.addEventListener\("pointerup"[\s\S]*?\n  \}\);/);
+  assert.ok(up, "找不到画面 pointerup 处理");
+  assert.match(up[0], /syncBlocks\(\);/,
+    "图上的勾改完不同步 = 只有那一排 chip 会同步，两个入口两套结果");
+});
+
+// —— ⑯ 落库那份的 regions 就是屏上勾着的块 ——
+check("draft(true) 仍只交勾着的块（整图 ⇒ regions 空）", () => {
+  assert.match(js, /const drawn = onlyChosen \? S\.regions\.filter\(r => r\.on\) : S\.regions;/,
+    "draft(true) 不再按勾取块：整图与区域模式在落库份里又分不开了");
+});
+
+// —— ⑰ 重新开始回到整图 ——
+check("重新开始把勾与绑定一起清回整图", () => {
+  const btn = js.match(/\$\("btnClearChat"\)\.addEventListener\("click", async \(\) => \{[\s\S]*?\n\}\);/);
+  assert.ok(btn, "找不到「重新开始」的处理");
+  assert.match(btn[0], /S\.regions\.forEach\(r => \{ r\.on = false; \}\);/,
+    "重新开始没清勾：上一轮的块还亮着，屏上却写着整张画面");
+  assert.match(btn[0], /S\.evScope = \{\};/, "重新开始没清绑定");
 });
 
 const bad = cases.filter((c) => !c.ok);

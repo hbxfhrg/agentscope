@@ -5043,6 +5043,77 @@ def kept_own_state_word(text: str, label: str) -> bool:
     return all(ch in it for ch in one)
 
 
+#: S1 轴：配置侧所有话术/候选/降级按 ``(对象类型, 可观测方式)`` 取键，不再按中文词命中。
+#: 对象类型由**模型已经答的** ``intent.subject_base``（人/车/宠/包裹/车牌/火焰/烟雾，甲方画框在用）
+#: 派生，不新增一格、不建词表。认不出（空/「无」）→ ``unknown``，调用方回退旧词表（S4 收口）。
+INTENT_SUBJECT_KINDS = ("person", "vehicle", "animal", "object", "scene", "unknown")
+_SUBJECT_KIND_BY_BASE = {
+    "人": "person",
+    "车": "vehicle", "车牌": "vehicle",
+    "宠": "animal",
+    "包裹": "object",
+    "火焰": "scene", "烟雾": "scene",
+}
+#: 可观测方式：direct=这一帧就看得见（开合状态、照客户原词、物品/环境/车的在场状态）；
+#: inferred=靠外形/姿态推（人、动物）；process=要靠前后两帧才看得出那"一下"（只有它能挂"看不出来"）。
+INTENT_OBSERVABILITY = ("direct", "inferred", "process", "unknown")
+
+
+def subject_kind(intent: dict | None) -> str:
+    """对象类型（person/vehicle/animal/object/scene/unknown），从模型答的 ``subject_base`` 派生。"""
+    return _SUBJECT_KIND_BY_BASE.get(str((intent or {}).get("subject_base") or "").strip(), "unknown")
+
+
+def observability(intent: dict | None, text: str = "", landed: str = "", clue: str = "") -> str:
+    """这一格盯的事属 direct / inferred / process 哪一档 —— 降级那句能不能挂的唯一依据（R-10）。
+
+    只吃模型已给的语义格（subject_base/openable/direction）＋客户原话本身，不查状态词表：
+    openable → direct（开合是这一帧的状态）；照客户原词落（:func:`kept_own_state_word`）→ direct；
+    物品/环境/车 且 present/count → direct；absent/changed 且上面都不成立 → process（我方派生出新字）；
+    人 且 present/changed → inferred（按外形姿态推）。
+    """
+    it = intent or {}
+    kind = subject_kind(it)
+    direction = str(it.get("direction") or "")
+    if it.get("openable"):
+        return "direct"
+    if landed and kept_own_state_word(text, landed):
+        return "direct"
+    if kind in ("object", "scene", "vehicle") and direction in ("present", "count"):
+        return "direct"
+    if direction in ("absent", "changed"):
+        return "process"
+    if kind == "person" and direction in ("present", "changed"):
+        return "inferred"
+    return "unknown"
+
+
+#: ``(对象类型, 可观测方式) → 该用的话术模板 id``（空串=不挂那句）。S1 建表、只钉"归属"，
+#: 句子正文仍在 UI_TEXTS；S2 把确认/降级话术全量按此取键。降级那句「是个过程，看不出来」只许配 process。
+NOTE_KINDS: dict[tuple[str, str], str] = {
+    ("person", "process"): "change_downgrade",
+    ("animal", "process"): "change_downgrade",
+    ("object", "process"): "change_downgrade",
+    ("vehicle", "process"): "change_downgrade",
+    ("scene", "process"): "change_downgrade",
+    ("person", "inferred"): "event_caveat",
+    ("animal", "inferred"): "event_caveat",
+    ("object", "direct"): "",
+    ("vehicle", "direct"): "",
+    ("scene", "direct"): "",
+    ("person", "direct"): "",
+    # kind 认不出（subject_base 空/无）时仍按 observability 取键，别让整表对未知对象失效
+    ("unknown", "process"): "change_downgrade",
+    ("unknown", "inferred"): "event_caveat",
+    ("unknown", "direct"): "",
+}
+
+
+def note_template_id(intent: dict | None, text: str = "", landed: str = "", clue: str = "") -> str:
+    """按 ``(subject_kind, observability)`` 取降级/提示该用的模板 id（空=不挂）。"""
+    return NOTE_KINDS.get((subject_kind(intent), observability(intent, text, landed, clue)), "")
+
+
 def change_downgrade_note(draft: dict | None, lang: str = "cn") -> str:
     """变化类被降级成"看得见的那条"时要说破的那一句。
 

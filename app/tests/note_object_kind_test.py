@@ -1,0 +1,73 @@
+# -*- coding: utf-8 -*-
+"""S1 轴测线矩阵：subject_kind × observability → 该不该挂降级句 / 用哪个模板。
+
+钉四条硬规则（业务稿 §话术）：
+  贴对象（键是对象类型，不是句子里有没有某个中文词）
+  不矛盾（照原词/开合/物品在场的可见状态一律不挂「是个过程，看不出来」）
+  不跨域（direct → 不给 process/姿态模板）
+  process 只在真派生出新字时挂（摔倒→倒地、被拿走→不在、剐蹭、被遮挡）
+纯函数、不打模型；流程级落点在 intent_v2_flow_test。
+"""
+import os
+import sys
+import unittest
+
+_APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _APP not in sys.path:
+    sys.path.insert(0, _APP)
+
+from common import alarm_core as core  # noqa: E402
+
+
+def _intent(base, direction, subject, clue="", openable=False):
+    return {"subject": subject, "subject_base": base, "direction": direction,
+            "openable": openable, "evidence": {"subject": subject, "direction": clue}}
+
+
+class SubjectKindTest(unittest.TestCase):
+    def test_base_maps_to_kind(self):
+        cases = {"人": "person", "车": "vehicle", "车牌": "vehicle", "宠": "animal",
+                 "包裹": "object", "火焰": "scene", "烟雾": "scene", "无": "unknown", "": "unknown"}
+        for base, want in cases.items():
+            self.assertEqual(want, core.subject_kind(_intent(base, "present", "X")), base)
+
+
+class ObservabilityMatrixTest(unittest.TestCase):
+    # (说明, intent, 客户原句, 落下的写法, 期望档)
+    ROWS = [
+        ("货物倒塌·照原词落状态", _intent("包裹", "changed", "货物", "倒塌了"), "货物倒塌了提醒", "货物倒塌", "direct"),
+        ("消防栓·照原词落被挡住", _intent("无", "changed", "消防栓", "被东西挡住了"), "消防栓被东西挡住了提醒我", "消防栓被挡住", "direct"),
+        ("消防栓·漂成同义词遮挡", _intent("无", "changed", "消防栓", "被东西挡住了"), "消防栓被东西挡住了提醒我", "消防栓被遮挡", "process"),
+        ("卷帘门·开合状态", _intent("无", "changed", "卷帘门", "开启", openable=True), "卷帘门开启报警", "卷帘门开启", "direct"),
+        ("老人摔倒·真两帧派生倒地", _intent("人", "changed", "老人", "摔倒"), "老人摔倒提醒我", "老人倒地", "process"),
+        ("快递被拿走→不在", _intent("包裹", "absent", "快递", "被拿走"), "门口有快递被拿走提醒我", "快递不在", "process"),
+        ("车被剐蹭", _intent("车", "changed", "车", "被剐蹭"), "车被剐蹭了通知我", "车辆被剐蹭", "process"),
+        ("增氧机停→停止运转", _intent("无", "changed", "增氧机", "停了"), "增氧机停了告诉我", "增氧机停止运转", "process"),
+        ("门口有人·可见在场", _intent("人", "present", "人", "出现"), "门口有人时提醒我", "人员出现", "inferred"),
+        ("有车辆出现·在场直接看得见", _intent("车", "present", "车", "出现"), "有车开进来提醒我", "车辆出现", "direct"),
+        ("陌生人出现·身份推", _intent("人", "present", "人", "出现"), "陌生人出现在门口", "人员出现", "inferred"),
+    ]
+
+    def test_observability_per_case(self):
+        for label, it, text, landed, want in self.ROWS:
+            self.assertEqual(want, core.observability(it, text, landed), label)
+
+    def test_downgrade_only_on_process(self):
+        """不矛盾 + 不跨域：direct/inferred 一律不给 change_downgrade；process 才给。"""
+        for label, it, text, landed, want in self.ROWS:
+            tid = core.note_template_id(it, text, landed)
+            if want in ("direct", "inferred"):
+                self.assertNotEqual("change_downgrade", tid, f"{label}: 可见状态/推断不该挂过程句")
+            elif want == "process":
+                self.assertEqual("change_downgrade", tid, f"{label}: 真降级应挂结果态那句")
+
+    def test_kind_keyed_not_word_keyed(self):
+        """贴对象：同样 direction=changed，物品在场 vs 人摔倒，走的模板不同（靠 kind/base，不靠句中词）。"""
+        obj = core.note_template_id(_intent("包裹", "present", "货物", "在"), "货物在", "货物在场")
+        per = core.note_template_id(_intent("人", "changed", "老人", "摔倒"), "老人摔倒", "老人倒地")
+        self.assertEqual("", obj)                 # 物品在场 direct → 不挂
+        self.assertEqual("change_downgrade", per)  # 人摔倒 process → 挂
+
+
+if __name__ == "__main__":
+    unittest.main()

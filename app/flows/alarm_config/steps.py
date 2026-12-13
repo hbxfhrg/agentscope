@@ -52,7 +52,8 @@ def _dead_end(usage: dict, ext: dict, lang: str = "") -> dict:
                 if core.wants_display(lang) else "")}
 
 
-def _finalize_draft(draft: dict, text: str, landed: str = "", clue: str = "") -> dict:
+def _finalize_draft(draft: dict, text: str, landed: str = "", clue: str = "",
+                    intent: dict | None = None) -> dict:
     """草稿成形后的常规收尾：生效日兜底、判不准的否定摘窗、被明说"不要"的对象摘出关注。
 
     抽成一处是因为转写那一路也要过（12-07 复跑照出：「只在工作日早上」被转写之后
@@ -98,12 +99,14 @@ def _finalize_draft(draft: dict, text: str, landed: str = "", clue: str = "") ->
         key = "misread_absent" if core.negative_label(landed) else "misread_state"
         if key not in fresh:
             fresh = fresh + [key]
-        # 那句「是个过程，一张画面看不出来」只在**我方确实换了个说法**时才挂：客户已经说出
-        # 那个看得见的状态（「货物倒塌了」→「货物倒塌」，塌在地上这帧看得见），照他的词落就不是
-        # 降级，硬念「看不出来」是自相矛盾（判据见 core.kept_own_state_word）。
-        if clue and not core.kept_own_state_word(text, landed) \
-                and not str(draft.get("change_said") or ""):
-            draft = dict(draft, change_said=clue)
+        # 那句「是个过程，一张画面看不出来」只在 observability=process（我方确实派生出客户没写的字，
+        # 摔倒→倒地、被拿走→不在）时才挂；照客户原词落的状态（货物倒塌）、开合状态（卷帘门）、
+        # 物品/环境/车的在场状态都不算降级（判据见 core.observability）。有 intent 走轴，没有就退回旧判据。
+        if clue and not str(draft.get("change_said") or ""):
+            _obs = core.observability(intent, text, landed, clue) if intent else (
+                "direct" if core.kept_own_state_word(text, landed) else "process")
+            if _obs == "process":
+                draft = dict(draft, change_said=clue)
     _now = core.rule_labels(draft.get("focus_events") or []) + \
         core.rule_labels(draft.get("mute_events") or [])
     _was = [str(x or "") for x in (draft.get("misread_labels") or [])]
@@ -896,7 +899,7 @@ async def understand(ctx: dict) -> StepResult:
     # 同一道检查也管正常那一路：这句自己给出的写法没主体时，主体从上一份草稿带过来
     draft = _finalize_draft(core.reseat_count_subject(
         core.merge_draft(base, ext, text), base)[0], text,
-        landed=_landed_word, clue=_landed_clue)
+        landed=_landed_word, clue=_landed_clue, intent=intent_v2)
     # 「学习」那一族在程序侧换过去的那条也走这一格说破（上面 study_swap 那段设的 ``guided``）：
     # 出口那句「先按 X 设置了，还能改成 Y、Z」读的就是这里，不另起一句。
     guided_from = str(ext.get("guided") or "")

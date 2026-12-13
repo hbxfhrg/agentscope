@@ -223,7 +223,7 @@ class PromptBaselineTest(_Clean):
         #   只留「这一族必须给一条」+ 反例；出口不再回「可以先设成…」那一屏，而是把这条结果
         #   落进草稿走确认屏（上一版客户点那颗会被同一刀再拒一次，实测第二轮仍 unsupported）
         #   → 正文 11852 变 11953 字（上限 12000，余 47），拼装后 12173 变 12274。
-        "intent.system": ("e81e0d17aa87", 12234),
+        "intent.system": ("9547a292cb18", 12177),
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),
         "time.system": ("20ce388b723b", 205),

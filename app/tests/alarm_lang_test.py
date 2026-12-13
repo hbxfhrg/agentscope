@@ -195,7 +195,7 @@ class LangRulesTest(unittest.TestCase):
         # 12-12 再加一格 ``openable``（开合状态由模型判，物件词表退成回落路径）→ 同一处同步
         # 12-12 又加 ``intent_said``（先复述客户要什么）→ 与 alarm_prompts_test 同步到这一枚
         # 12-13 第 8 条④ 重写（原因→结果状态、这一族必须给一条），同日又把它提成第 6 条关键规则
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "e81e0d17aa87")
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "9547a292cb18")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")

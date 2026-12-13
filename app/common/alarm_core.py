@@ -2034,11 +2034,13 @@ REASON_TEXTS = {
         # 判别力没丢（还是要说"这条是推断的、会看错"），但不会再对动物/物件说不通的话。
         # 没走"按类别换措辞"那条路：那要靠词表判对象，而「吸烟出现」会被词根表判成烟雾类，
         # 错得更隐蔽。
+        # 12-13 去掉尾巴「建议当线索用，再人工看一眼」：前半句已经说了"一张画面可能看错"，
+        # 后半句是每屏都挂的通用指令（跨 46 条用例一字不差），客户读着就是套话，
+        # 而且"再人工看一眼"这件事在配置屏上他什么也做不了（要复核是在推送那一端）
         "zh": "「{labels}」这类不是直接认出的动作或物件，是按画面里的样子和所处位置推断出来的，"
-              "一张画面可能看错；建议当线索用，再人工看一眼",
+              "一张画面可能看错。",
         "en": "\"{labels}\" aren't directly observed actions or objects - they're inferred from how "
-              "things look and where they sit in the frame, and a single frame can misjudge them; "
-              "treat them as a lead and confirm manually before acting",
+              "things look and where they sit in the frame, and a single frame can misjudge them.",
     },
     "not_matched": {
         "zh": "未命中任何重点关注事件",

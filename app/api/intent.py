@@ -527,8 +527,15 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         # 这一屏下面正亮着可点的替代说法时，必须把动作一并说出来（没按钮就不加，
         # 免得接口二那种只有文字的归因里冒出一句「点下面一条」）。
         # 动作句只在这里加一次：先前加在 cav 上、又加在 body 上，mis 为空时同一句念两遍。
-        if (body and not slot_screen and not guided_pushed
-                and _guided_alternatives(result, lang, text)):
+        # 12-13 他这条：「点下面那条直接看得见的说法」跨 53 条用例一字不差，而那排按钮其实是
+        # 「不区分区域」「全天」—— 不是指空处，是**指错了东西**。改成只在这一屏真亮着
+        # **说法**那几条时才挂（判据 = 出路名单与草稿记过的 offered/approximate 有交集）。
+        _alts = _guided_alternatives(result, lang, text) or {}
+        _word_opts = {core.norm_label(str(x)) for x in
+                     [*(draft.get("offered") or []), *(draft.get("approximate") or [])]}
+        _alt_words = {core.norm_label(str(o.get("label") if isinstance(o, dict) else o))
+                      for o in (_alts.get("options") or [])}
+        if (body and not slot_screen and not guided_pushed and (_alt_words & _word_opts)):
             # 逐格那一屏不追加这句：那句动作（点下面一条换掉）已经写进上面的确认句里了，
             # 同一屏说两遍就是他又说的「太生硬」
             # `caveat_action` 自带一个领起的句号（12-09 为「…再定」那句没有句号才这么写的）；

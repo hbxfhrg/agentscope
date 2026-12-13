@@ -677,7 +677,7 @@ async def understand(ctx: dict) -> StepResult:
         # 泛指对象**不由代码列词判**：提示词第 6 条要求客户说「目标/那个」这类没点出东西时，
         # `subject` 留空 —— 空就是"这句还不知道要盯什么"，走问对象那一屏
         _generic = not _subj
-        if _generic and _dir in ("absent", "changed"):
+        if _generic and core.adjacent_fallback(_dir):
             # 「目标消失了」这种连"是什么东西"都没说：落任何写法都是替客户编一条。
             # 上一版让它往下走，结果装了模型给的「人员出现」—— 客户整句没提人，比空规则更坏。
             # 所以当场问清对象（那一问的判据与候选见 core.ask_options / no_event_text）
@@ -685,7 +685,7 @@ async def understand(ctx: dict) -> StepResult:
                               options=core.ask_options(core.ASK_EVENTS, core.draft_default(), text),
                               asked=core.ASK_EVENTS)
         if decision == "adjacent" and not _family_swapped and not _state_already \
-                and not _generic and _dir in ("absent", "changed"):
+                and not _generic and core.adjacent_fallback(_dir):
             # 12-13 他把这一条提成关键规则（提示词第 6 条）：客户说的是**原因**，落的是它导致的、
             # 这一帧看得见的**结果状态**（「快递被拿走」→「快递不在」、「增氧机停了」→
             # 「增氧机停止运转」），确认屏跟客户念的就是这个结果。
@@ -694,7 +694,7 @@ async def understand(ctx: dict) -> StepResult:
             # changed 与 absent 同一条口：实测模型对「增氧机停了」已经把结果态写进 focus_events
             # （`增氧机停止运转`、`车辆不在原位`），是代码只看 nearest 才把它丢掉的。
             _clue = str(((intent_v2.get("evidence") or {}).get("direction") or "")).strip()
-            _word = _clue or ("被拿走" if _dir == "absent" else "变了")
+            _word = _clue or core.direction_word(_dir)
 
             def _same_side(one):
                 s = str(one or "").strip()
@@ -737,7 +737,7 @@ async def understand(ctx: dict) -> StepResult:
                                   # 变化/缺失这两档**不拿「X出现」领排**：客户问的是"不在了/变了"，
                                   # 把主体出现放第一个就是把需求反过来设（12-13 他这条：
                                   # 「这明明是两个相反的事情，你不是在忽悠谁」）
-                                  label=("" if _dir in ("absent", "changed")
+                                  label=("" if core.adjacent_fallback(_dir)
                                          else core.intent_label(intent_v2)),
                                   direction=str(intent_v2.get("direction") or "changed"))
     if core.reset_requested(ext, text):

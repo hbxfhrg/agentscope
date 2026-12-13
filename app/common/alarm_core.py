@@ -6889,7 +6889,8 @@ CAPABILITY = {
     # 12-13 R4-2：`need` 清空。原来那句「要看到被拿走那一下，得对比前后两张画面」会被念上屏，
     # 而口径已经改成「这一族不许判做不到」—— 留着就是屏幕上自打脸。差在哪一层由
     # `misread_absent` / `misread_state` 那两句说（填的是客户自己那几个字）。
-    "absent": {"ready": False, "shape": "", "need": "", "adjacent": "absent_now"},
+    "absent": {"ready": False, "shape": "", "need": "", "adjacent": "absent_now",
+               "word": "被拿走"},
     # 缺失类落法那一行：写法「{subject}不在」是个**正经事件名**，识别侧报得出就算检测到，
     # 命中走那条统一的"标签在报出的事件里"判定，代码不取反
     "absent_now": {"ready": True, "shape": "{subject}不在", "need": "", "adjacent": ""},
@@ -6898,7 +6899,7 @@ CAPABILITY = {
     # （那等于把"出问题了"设成"来了就报"，方向反了）
     "changed": {"ready": False, "shape": "",
                 "need": "要看出它变了，得对比前后两张画面，一张画面看不出来",
-                "adjacent": "absent_now"},
+                "adjacent": "absent_now", "word": "变了"},
     # 12-12 补「开合」那一行（DEV S-085 一族）：`direction` 值域里没有它 —— 模型答的还是
     # changed，这一行说的是那一族的**等价落法**：物件有开着/关着两种看得见的状态时，
     # 单帧判得了的是状态（形状 `{subject}开着`，见 :func:`intent_open_state`），
@@ -6930,11 +6931,15 @@ def intent_decision(intent: dict | None, labels, text: str = "") -> str:
     it = intent or {}
     if str(it.get("subject_scope") or "") == "all":
         return "fanout"
-    direction = str(it.get("direction") or "")
-    if direction in ("absent", "changed"):
-        return "adjacent"
-    if direction in ("present", "count") and str(it.get("subject") or "").strip():
+    # 12-13 R2：这一格改成**读表**，不再写死方向名单。之前是 `if direction in
+    # ("absent", "changed")` —— 表里改了 `ready` 行为不变，等于两个出处（R5 那条棘轮
+    # 就是钉这个的）。现在：有判点且有主体 → as_is；表给了等价落法 → adjacent；
+    # 其余（unknown、没主体）→ ask。
+    cap = capability_of(str(it.get("direction") or ""))
+    if cap.get("ready") and str(it.get("subject") or "").strip():
         return "as_is"
+    if cap.get("adjacent"):
+        return "adjacent"
     return "ask"
 
 
@@ -7098,6 +7103,19 @@ def intent_evidence_grounded(intent: dict | None, text: str) -> bool:
     if place and not _fragment_hits(place, src):
         return False
     return True
+
+
+def adjacent_fallback(direction: str) -> str:
+    """这个方向有没有"退一步也判得出"的落法（表的 `adjacent` 那一格）。
+
+    路由处一律问这个函数：把方向名单再写一遍就是给同一件事开第二个出处（12-13 R2）。
+    """
+    return str(capability_of(direction).get("adjacent") or "")
+
+
+def direction_word(direction: str) -> str:
+    """那句「不是『X』那一下」里没拿到客户原词时的兜底词（表里给，不散在分支里）。"""
+    return str(capability_of(direction).get("word") or "变了")
 
 
 def capability_of(direction: str) -> dict:

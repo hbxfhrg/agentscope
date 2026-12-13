@@ -101,13 +101,16 @@ class OneSourceForDirectionTest(unittest.TestCase):
     表的 `ready` 没人读 —— 填错一格没人报红，方向相反的出路一路跑到客户屏上。
     """
 
-    PATTERN = re.compile('in [(]"absent"|"absent", "changed"|"changed", "absent"')
-    LIMIT = 5                       # 棘轮基线（core 2 处 + steps 3 处）；R2 之后应只剩表本身
+    # 只数**用 in + 名单判方向**的行：CAPABILITY 表本身的键、值域枚举不算
+    PATTERN = re.compile("in \([^\n]*?\"absent\"")
+    LIMIT = 0                       # R2 已收口（12-13）：方向名单只存在于 CAPABILITY 表
 
     def test_the_count_does_not_grow(self) -> None:
         total, where = 0, []
         for path, text in _sources().items():
-            n = len(self.PATTERN.findall(text))
+            # 注释里引用旧写法（"以前是 if direction in (...)"）不算出处 —— 只数代码行
+            code = NL.join(ln for ln in text.split(NL) if not ln.strip().startswith("#"))
+            n = len(self.PATTERN.findall(code))
             if n:
                 total += n
                 where.append("%s:%d" % (os.path.relpath(path, _APP), n))

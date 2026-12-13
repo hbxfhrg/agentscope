@@ -296,6 +296,12 @@ async def _pending_view(row) -> dict:
         out["note"] = packed["note"]
     if packed.get("note_display"):
         out["note_display"] = packed["note_display"]
+    # 按格归位那一份也要带上：H5 的 ①②③④ 每格读的是 `note_slots.<格>`，不读整句 note
+    # （12-11 他这句「中间不要出现事件的那个提醒呀，每屏不是该自己要提醒的东西」）。
+    # 只补 note 不补这一格，超时接回的那一屏就比正常回包少一句解释（12-13 台上照出来的）。
+    for key in ("note_slots", "note_slots_display"):
+        if packed.get(key):
+            out[key] = packed[key]
     ga = intent_api._guided_alternatives(result, lang)
     if ga:
         out["alternatives"] = ga

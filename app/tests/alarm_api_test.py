@@ -6477,5 +6477,45 @@ class NextTurnReplayTest(_AlarmBase):
         self.assertNotEqual(self.SID, moved["session_id"], "答「是」要换成新会话号")
 
 
+class PendingViewNoteSlotsTest(IsolatedAsyncioTestCase):
+    """「等人」那一屏接回来时也要带按格归位的那份提醒。
+
+    12-13 他在后台 sim 页照出来的：四格屏上一句提醒都没有。那一屏是超时后从任务详情
+    的 ``pending`` 取回来的，而这里原先只补了整句 ``note`` —— H5 的 ①②③④ 每格读的是
+    ``note_slots.<格>``，不读整句，所以慢的那一次就比正常回包少一句解释。
+    """
+
+    async def test_pending_view_passes_the_per_slot_note_through(self):
+        from api import tasks as tasks_api
+
+        row = SimpleNamespace(task_id="t-slots", suspend_step="clarify_time",
+                              input={"lang": "cn", "text": "增氧机停了告诉我"})
+        event = SimpleNamespace(status="awaiting", data={
+            "reason": "这条规则要限定在几点到几点吗？", "reason_display": "", "options": ["全天"]})
+        draft = {"focus_events": ["增氧机停止运转"], "mute_events": [], "time_ranges": [],
+                 "days": [], "regions": [], "region": None, "scene": "鱼塘",
+                 "misread_hits": ["misread_absent"], "misread_labels": ["增氧机停止运转"]}
+
+        async def fake_events(*_a, **_k):
+            return [event]
+
+        async def fake_step_full(*_a, **_k):
+            return {"draft": draft}
+
+        async def fake_suspended(*_a, **_k):
+            return {"understand": {"nearest": [], "gap": ""}}
+
+        packed = {"note": "整句提醒", "note_slots": {"events": "① 那一格的提醒"}}
+        from common import flow_runner
+        from api import intent as intent_api
+        with mock.patch.object(tasks_api.task_repo, "read_events", fake_events), \
+                mock.patch.object(tasks_api.task_repo, "step_full", fake_step_full), \
+                mock.patch.object(flow_runner, "suspended_steps", fake_suspended), \
+                mock.patch.object(intent_api, "_note", lambda *_a, **_k: packed):
+            out = await tasks_api._pending_view(row)
+        self.assertEqual("整句提醒", out.get("note"), out)
+        self.assertEqual({"events": "① 那一格的提醒"}, out.get("note_slots"), out)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

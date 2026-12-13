@@ -290,6 +290,28 @@ def _capability_answer(ctx: dict, lang: str, text: str, ext: dict | None = None)
                       if core.wants_display(lang) else "")
 
 
+def _capability_boundary(ctx: dict, lang: str, text: str, ext: dict | None) -> None:
+    """P4 能力边界（SET 句做不到、只给了替代）：说清做不到 + 候选只作可选项（选了才落）。
+
+    只吃 `supported=False + intent_kind=set + 有 nearest + 没落任何事件` 这一支：
+    既**不串**天气/预测/意图的 :func:`_capability_answer`（那是问句），也**不走**下面 guided
+    转写的「先按 X 列进规则」——因为那是"设不了"，不该显示成"已设了"。
+    「为什么做不到」复用模型这句的结构化 reason（单双号自带"读不了车牌/日期奇偶"），
+    不写死例子；无 reason 退中性句。全程无「提醒您 / 看不出来」。
+    """
+    cands = core.rule_labels((ext or {}).get("nearest") or [])[:3]
+    if not cands:
+        return
+    why = str((ext or {}).get("unsupported_reason") or "").strip()
+    tail_cn = core.ui_text("capability_boundary", "cn")
+    lead = ("%s %s" % (why, tail_cn)) if why else tail_cn
+    lead_disp = ""
+    if core.wants_display(lang):
+        rd = str((ext or {}).get("unsupported_reason_display") or why).strip()
+        lead_disp = ("%s %s" % (rd, core.ui_text("capability_boundary", lang)))
+    raise FlowSuspend(lead, options=cands, asked=core.ASK_EVENTS, display=lead_disp)
+
+
 def _ask_other_text(word: str, lang: str) -> str:
     """「这句不是在这里设规则」那一屏的正文。
 
@@ -790,6 +812,13 @@ async def understand(ctx: dict) -> StepResult:
         if out is not None:
             return out
     if not ext.get("understood") or not ext.get("supported"):
+        # P4：能力边界 SET 句（做不到、只有替代、没落事件）→ 说清做不到 + 候选作选项，
+        # 不走下面 guided 的「先按X列进规则」。判据只用现有结构化信号，不加词表、不改段1。
+        if (ext.get("supported") is False
+                and str(core.signals(ext).get("intent_kind") or "") == "set"
+                and not (ext.get("focus_events") or ext.get("mute_events"))
+                and (ext.get("nearest") or [])):
+            _capability_boundary(ctx, lang, text, ext)
         # 先试转写：这句做不到、但模型给了「改成什么就能设」，那就替客户起好草稿、
         # 进确认屏（12-07 他拍：能引导完成的就别当拒绝）。转写不了才回不支持。
         draft0 = core.merge_draft(base, ext, text)

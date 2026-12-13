@@ -168,5 +168,33 @@ class WordTableRatchetTest(unittest.TestCase):
                              % (total, self.LIMIT))
 
 
+class CapabilityBoundaryTest(unittest.TestCase):
+    """P4：单双号类 SET 能力边界句 → 说清做不到 + 候选只作选项，不再「先按X列进规则」。"""
+
+    def _fs(self):
+        from flows.alarm_config import steps
+        from flows.engine import FlowSuspend
+        ext = {"supported": False, "intent_kind": "set", "focus_events": [], "mute_events": [],
+               "nearest": ["车辆出现", "违停车辆出现"],
+               "unsupported_reason": "摄像头读不了车牌尾号，也判不了日期单双号"}
+        try:
+            steps._capability_boundary({}, "cn", "按单双号轮流停车提醒我", ext)
+        except FlowSuspend as fs:
+            return fs
+        self.fail("应挂起")
+
+    def test_options_are_nearest_and_no_prefill(self):
+        fs = self._fs()
+        self.assertEqual(["车辆出现", "违停车辆出现"], list(fs.options))
+        self.assertNotIn("列进", str(fs), "不能说已按X列进规则")
+        self.assertNotIn("提醒您", str(fs))
+        self.assertIn("读不了车牌", str(fs))   # 复用模型 reason 的结构化内容
+        self.assertIn("挑一个", str(fs))
+
+    def test_no_nearest_does_not_fire(self):
+        from flows.alarm_config import steps
+        steps._capability_boundary({}, "cn", "x", {"supported": False, "nearest": []})
+
+
 if __name__ == "__main__":
     unittest.main()

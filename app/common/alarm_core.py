@@ -1270,6 +1270,14 @@ UI_TEXTS = {
         "en": "This step only accepts confirm or reject. To change the rule, say the new "
               "requirement in one sentence and I will amend the current draft.",
     },
+    # P4 能力边界（SET 句、模型判做不到、只给了替代写法）：中性引导尾，具体"为什么做不到"
+    # 复用模型 reason 的结构化内容（单双号会自带"读不了车牌/日期奇偶"），此处不写死例子；
+    # 候选只作可点选项（选了才落），不说"已按 X 列进规则"。无「看错/提醒您」。
+    "capability_boundary": {
+        "zh": "这条先设不了。您可以从下面挑一个能设的，或者直接换一句画面里看得见的。",
+        "en": "That one can't be set. Pick one of the options below, or describe something "
+              "visible in the frame instead.",
+    },
     # 宏视 11-23 点出来的那类句子：「货架下面有人能看到吗」「全景里能看清脸吗」。以前这种
     # 会被当成需求存成规则（复述念出来是「已设置：货架下面有人能看到时提醒您」），现在只答
     # 能力、不存配置，并把「先不设」这一条候选一起给出去。

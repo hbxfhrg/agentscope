@@ -24,6 +24,29 @@ STAT = os.path.splitext(SRC)[0] + "_stat.json"
 OUT = os.environ.get("PENDING_OUT") or os.path.join(
     ROOT, "deliverables", "AI值守-待定口径与待标注清单-1213.html")
 
+# ---------------------------------------------------------------------------
+# 剔出统计那 4 行的归宿（12-13 定的两批）。一份出处：清单页与沟通件都读这两张表。
+# ---------------------------------------------------------------------------
+#: 这两行不用宏视补句子 —— 按**接口入参边界**收：空值、纯空格（含全角）、超过字数上限的，
+#: 都在入参校验那一层直接挡下（回 400），不进模型。现状出自 `app/api/intent.py`：
+#: `IntentRequest.message` 带 `min_length=1` + 先 `strip()` 再判空 + `max_length=MESSAGE_MAX_CHARS`。
+#: 上限那个数今天是 **200 字**（代码注释里的依据：dev 库 16 条真实需求最长 32 字、留六倍余量），
+#: 不是 300 —— 要按 300 对外报，得先改这一个常量。
+BOUNDARY = {
+    "TC-CORP-N-044": {"dim": "空值、纯空格（含全角空格）",
+                      "how": "入参校验先去掉首尾空白再判空，空句子直接回 400，不进模型"},
+    "TC-CORP-S-081": {"dim": "一长段描述（超过入参字数上限）",
+                      "how": "入参校验按字数上限直接回 400，不进模型（这道上限今天是 200 字）"},
+}
+#: 这两维只能靠真句子测，要宏视各补一句
+SENTENCE_ASKS = {
+    "TC-CORP-S-053": {"dim": "中英文混输",
+                      "ask": "你们表里已经有一句真混输（「门kou有人please马上alert我」），"
+                             "这条要么删掉，要么再给一句别的混输写法"},
+    "TC-CORP-S-062": {"dim": "未适配语种（丹麦语等）",
+                      "ask": "请给一句该语种的原文，我们按那句直接跑，看那一屏回的是哪种语言"},
+}
+
 STYLE = """
 body{font:14px/1.75 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:#1f2328;
 max-width:1080px;margin:32px auto;padding:0 20px}
@@ -103,6 +126,16 @@ def main():
                  if tag_of(r["用例"]) else '<span class="fill">待填</span>']
                 for r in bad]
     pseudo_lines = "、".join("「%s」" % r["输入文本"] for r in pseudo)
+    # 剔掉的 4 行分两批收：接口入参边界（我们自测）与要宏视补真句子
+    b_hits = [r for r in pseudo if r["用例"] in BOUNDARY]
+    a_hits = [r for r in pseudo if r["用例"] in SENTENCE_ASKS]
+    lost = [r["用例"] for r in pseudo if r["用例"] not in BOUNDARY and r["用例"] not in SENTENCE_ASKS]
+    if lost:
+        raise SystemExit("这 %d 行被剔出统计却没归类：%s" % (len(lost), "、".join(lost)))
+    boundary_tbl = rows_to_html([[r["用例"], r["输入文本"], BOUNDARY[r["用例"]]["dim"],
+                                  BOUNDARY[r["用例"]]["how"]] for r in b_hits])
+    ask_tbl = rows_to_html([[r["用例"], r["输入文本"], SENTENCE_ASKS[r["用例"]]["dim"],
+                             SENTENCE_ASKS[r["用例"]]["ask"]] for r in a_hits])
 
     body = """<h1>AI 值守 · 两处待定清单</h1>
 <p>配置接口 <code>POST /api/ai/intent</code>。样本取自 <b>%d</b> 句有效重跑表（屏上读数出自 12-12 那一次
@@ -131,10 +164,17 @@ def main():
 <p class="note">最后一列填四种之一即可：方向／范围／区域／该拦；填「不算差」也写一句理由，
 下次重跑时这一行就从名单里摘掉。%d 句都已挂了定性标签（%s），%s</p>
 
-<h2>三、这四行不在统计里：要测那一维请给一句真句子</h2>
+<h2>三、这 %d 行不在统计里：%d 行归接口入参边界，%d 行请补真句子</h2>
 <p>宏视表里这几行写在「输入」格子中的是这一条要测什么的说明，不是客户会打在对话框里的那句：
-%s。照字面发出去测的是「系统对这段说明怎么答」，与那一维无关，所以这四行不进一致率。
-要测<b>长文本 / 中英混输 / 小语种 / 空输入</b>这几维，请各给一句真会打出来的话。</p>
+%s。照字面发出去测的是「系统对这段说明怎么答」，与那一维无关，所以这几行不进一致率。</p>
+<p>其中 <b>%d</b> 行我们按<b>接口入参边界</b>收：空值、纯空格（含全角空格）、超过字数上限的句子，
+都在入参校验那一层直接挡下（回 400），不进模型、不占模型调用。这一类我们自己跑，不用你们补句子。</p>
+<table><thead><tr><th>用例</th><th>格子里现在写的</th><th>这一条要测什么</th><th>我们怎么落</th></tr></thead>
+<tbody>%s</tbody></table>
+<p>剩下 <b>%d</b> 行要测的是<b>%s</b> —— 这两维必须靠真句子才测得到，请各补一句：
+10~40 字、客户真会打进对话框的那种。</p>
+<table><thead><tr><th>用例</th><th>格子里现在写的</th><th>这一条要测什么</th><th>请你们补的</th></tr></thead>
+<tbody>%s</tbody></table>
 
 <div class="foot">读数以机器跑出的屏上结果为准，未加人工修饰；「宏视表里的期望」取自
 《AI值守-测试用例》DEV测试记录那一列。修正前 %s 行 / 一致 %s（%s%%）→ 修正后 %d 行 / 一致 %d（%.1f%%）。
@@ -147,7 +187,8 @@ def main():
        len(bad), "、".join(sorted({tag_of(r["用例"]) for r in bad})),
        "没有待填的行。" if all(tag_of(r["用例"]) for r in bad)
        else "还有 %d 句待填。" % sum(1 for r in bad if not tag_of(r["用例"])),
-       pseudo_lines,
+       len(pseudo), len(b_hits), len(a_hits), pseudo_lines, len(b_hits), boundary_tbl,
+       len(a_hits), "、".join(SENTENCE_ASKS[r["用例"]]["dim"] for r in a_hits), ask_tbl,
        before.get("行", "—"), before.get("一致", "—"), before.get("率", "—"),
        len(real), same_n, round(100.0 * same_n / len(real), 1))
 

@@ -18,7 +18,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from devcase_rerun import EXCLUDED, FIX_PREFIX  # noqa: E402
 from make_rerun_xlsx import FAMILY_RE  # noqa: E402
-from rerun_pending_list import act_of, written_cell  # noqa: E402
+from rerun_pending_list import (BOUNDARY, SENTENCE_ASKS, act_of,  # noqa: E402
+                                written_cell)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.environ.get("RERUN_SRC") or os.path.join(ROOT, "logs", "devcase_rerun_1213.csv")
@@ -64,20 +65,8 @@ QUESTIONS = [
      "像「有东西过来通知我」这种没说要盯人还是车的句子，你们要我们<b>列一批写法让对方点一个</b>，"
      "还是<b>按人员／车辆／宠物／包裹四类都设上</b>？"),
 ]
-#: 第三节的 4 行：格子里现在写的 / 这一条本来要测什么 / 要他们补的
-SENTENCE_ASKS = {
-    "TC-CORP-N-044": {"dim": "空输入（空字符串、纯空格）",
-                      "ask": "这条不用造句子：我们直接拿空字符串和纯空格调接口跑就行，"
-                             "把它挪到「接口入参边界」那一类，期望行为那格照旧写"},
-    "TC-CORP-S-053": {"dim": "中英文混输",
-                      "ask": "你们表里已经有一句真混输（「门kou有人please马上alert我」），"
-                             "这条要么删掉，要么再给一句别的混输写法"},
-    "TC-CORP-S-062": {"dim": "未适配语种（丹麦语等）",
-                      "ask": "请给一句该语种的原文，我们按那句直接跑，看那一屏回的是哪种语言"},
-    "TC-CORP-S-081": {"dim": "一长段描述里含多个事件",
-                      "ask": "请把那段描述原文整段放进「测试步骤/输入」那一格（两三百字没关系），"
-                             "我们现在收到的是「约 300 字的一长段描述」这句话本身"},
-}
+#: 第三节的 4 行分两批：`BOUNDARY` 那两行归我们（入参层挡、不进模型），`SENTENCE_ASKS`
+#: 那两行才要你们补真句子 —— 两份表都在 `rerun_pending_list.py`，清单页与这页共用。
 
 Q_FAMILY_SHORT = "离开那两句按哪种走（照原话装上，还是不产出规则）"
 Q_FAMILY = ("「人离开画面告诉我一声」「车辆离开告诉我」这两句，你们表里写的是<b>不产出规则</b>"
@@ -125,6 +114,11 @@ def main():
     fam_fixed = [r for r in fam if FIX_PREFIX in (r.get("期望结果") or "")]
     before = json.load(io.open(STAT, encoding="utf-8")).get("修正前", {}) if os.path.exists(STAT) else {}
 
+    b_hits = [r for r in pseudo if r["用例"] in BOUNDARY]
+    a_hits = [r for r in pseudo if r["用例"] in SENTENCE_ASKS]
+    lost = [r["用例"] for r in pseudo if r not in b_hits and r not in a_hits]
+    if lost:
+        raise SystemExit("这 %d 行剔出统计却没归类：%s" % (len(lost), "、".join(lost)))
     missing = [r["用例"] for r in bad if r["用例"] not in DISPOSITION]
     if missing:
         raise SystemExit("这几条不一致还没有处置：%s" % "、".join(missing))
@@ -139,7 +133,8 @@ def main():
            ["<b>问题%s</b>（管 %s）%s" % (CN[i + 1], "、".join(cases), short)
             for i, (cases, short, _) in enumerate(q_ask)] + \
            ["<b>补句子 %d 条</b>：表里有 %d 行写的不是客户会打的那句话，各补一句真句子"
-            % (len(pseudo), len(pseudo))]
+            "（另外 %d 行我们按接口入参边界自己收，不用你们补）"
+            % (len(a_hits), len(a_hits), len(b_hits))]
 
     fam_tbl = "\n".join(tr([r["用例"], r["输入文本"], written_cell(r),
                             ("你们原写「不能」，这一列已按标准事件重算" if FIX_PREFIX in (r.get("期望结果") or "")
@@ -150,8 +145,9 @@ def main():
                              DISPOSITION[r["用例"]]["who"], DISPOSITION[r["用例"]]["why"]])
                         for r in bad)
     sent_tbl = "\n".join(tr([r["用例"], r["输入文本"], SENTENCE_ASKS[r["用例"]]["dim"],
-                             SENTENCE_ASKS[r["用例"]]["ask"]])
-                        for r in pseudo if r["用例"] in SENTENCE_ASKS)
+                             SENTENCE_ASKS[r["用例"]]["ask"]]) for r in a_hits)
+    bound_tbl = "\n".join(tr([r["用例"], r["输入文本"], BOUNDARY[r["用例"]]["dim"],
+                              BOUNDARY[r["用例"]]["how"]]) for r in b_hits)
     q_boxes = "".join('<div class="ask"><span class="q">问题%s</span>（管 %s）<br>%s</div>'
                       % (CN[i + 1], "、".join(cases), full)
                       for i, (cases, _, full) in enumerate(q_ask))
@@ -182,10 +178,15 @@ def main():
 <th>归谁</th><th>依据</th></tr></thead><tbody>__DISPTBL__</tbody></table>
 __QLIST__
 
-<h2>三、表里 __PSN__ 行不是客户会打的那句话</h2>
+<h2>三、表里 __PSN__ 行不是客户会打的那句话：__BN__ 行我们自收，__AN__ 行请补一句</h2>
 <p>这几行写在「测试步骤/输入」那一格里的，是这一条要测什么的说明（例如「约 300 字的一长段描述」）。
-照字面发进接口，系统收到的是这段说明本身，跟要测的那一维没关系，所以这 __PSN__ 行我们先算在样本之外。
-要测那一维请按下面各补一句：句子要是客户真会打进对话框的那种，长度 10~40 字。</p>
+照字面发进接口，系统收到的是这段说明本身，跟要测的那一维没关系，所以这 __PSN__ 行我们先算在样本之外。</p>
+<p><b>其中 __BN__ 行归接口入参边界，我们自己收：</b>空值、纯空格（含全角空格）、超过字数上限的句子，
+都在入参校验那一层直接挡下（回 400），不进模型、不占模型调用。这一类不用你们造句子。</p>
+<table><thead><tr><th>用例</th><th>格子里现在写的</th><th>这一条要测什么</th><th>我们怎么落</th>
+</tr></thead><tbody>__BOUND__</tbody></table>
+<p><b>剩下 __AN__ 行要你们补：</b>要测的是 __ANDIMS__ —— 这两维只有拿到真句子才测得到。
+句子要是客户真会打进对话框的那种，长度 10~40 字。</p>
 <table><thead><tr><th>用例</th><th>格子里现在写的</th><th>这一条要测什么</th><th>请你们补的</th>
 </tr></thead><tbody>__SENTTBL__</tbody></table>
 
@@ -209,6 +210,9 @@ __QLIST__
             .replace("__THEIRS__", str(len(want))).replace("__DISPTBL__", disp_tbl)
             .replace("__QLIST__", q_boxes)
             .replace("__SENTTBL__", sent_tbl)
+            .replace("__BN__", str(len(b_hits))).replace("__AN__", str(len(a_hits)))
+            .replace("__ANDIMS__", "、".join(SENTENCE_ASKS[r["用例"]]["dim"] for r in a_hits))
+            .replace("__BOUND__", bound_tbl)
             .replace("__BEFORE__", "%s 句 / %s%%" % (before.get("行", "—"), before.get("率", "—"))))
     if re.search(r"__[A-Z]+__", page):
         raise SystemExit("页面上还有没替换掉的占位：%s" % set(re.findall(r"__[A-Z]+__", page)))

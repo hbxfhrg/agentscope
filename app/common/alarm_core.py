@@ -4715,11 +4715,31 @@ def reset_requested(ext: dict | None, text: str) -> bool:
     return _word_signal(ext, "intent_kind") == "reset"
 
 
+#: 正则兜底命中次数（12-13 A）：判据已经交给模型那一格之后，词表只在模型没答时补位。
+#: 这个数要能被读出来 —— 不然"悄悄退回词表"和"模型答上了"在报表上是同一个值。
+LEGACY_FALLBACKS: dict[str, int] = {}
+
+
+def legacy_fallback(name: str) -> None:
+    LEGACY_FALLBACKS[name] = LEGACY_FALLBACKS.get(name, 0) + 1
+
+
+def legacy_snapshot() -> dict:
+    return dict(LEGACY_FALLBACKS)
+
+
 def count_requested(ext: dict | None, text: str) -> bool:
-    """这句要的是「一个数」而不是「一个阈值」（跨帧累计那一类，出路话术跟着换）。"""
+    """这句要的是「一个数」而不是「一个阈值」（跨帧累计那一类，出路话术跟着换）。
+
+    12-13 A：先读模型那一格 `asks_count`；只有它没答，才让 `_COUNT_ASK_RE` 补位并记账。
+    """
+    model = _bool_signal(ext, "asks_count")
+    if model is not None:
+        return model
     if mentions_count_request(text):
+        legacy_fallback("asks_count")
         return True
-    return _bool_signal(ext, "asks_count") is True
+    return False
 
 
 def time_excluded(ext: dict | None, text: str) -> bool:
@@ -7130,14 +7150,20 @@ def negative_change_said(text: str) -> bool:
     return bool(_NEGATIVE_Said.search(str(text or "")))
 
 
-def label_polarity_ok(text: str, label: str) -> bool:
+def label_polarity_ok(text: str, label: str, direction: str = "") -> bool:
     """方向一致性校验：客户要"没了"，就不能拿"出现"那条顶替他。
 
     12-11 他这两句定的：「这个包裹出现，为啥不是快递出现」与「客户想监控的是快递离开
     指定区域吧，那你觉得包裹出现这个还合适吗？」—— 装上"包裹出现"的结果是**有人放快递时
     报警、快递真被拿走时不响**，比不装更糟。
     """
-    if not negative_change_said(text):
+    if direction:
+        # 方向由模型答、由 CAPABILITY 判（表里给了 adjacent 落法的就是"缺失/变化"那一侧）
+        neg = bool(adjacent_fallback(direction))
+    else:
+        neg = negative_change_said(text)
+        legacy_fallback("polarity")
+    if not neg:
         return True
     return not bool(_POSITIVE_LABEL.search(str(label or "")))
 

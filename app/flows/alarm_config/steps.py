@@ -537,6 +537,8 @@ async def understand(ctx: dict) -> StepResult:
     # （实测「增氧机停了」走的追问出口就没带，对拍读不到 changed 那一族）。
     # 回包形状与此无关 —— 关着时这一格是 None，切行为前也只是给对拍/审计看。
     ctx["intent"] = intent_v2
+    # 正则兜底命中了几次（判据见 core.LEGACY_FALLBACKS）：只进内部读数，不上对客报文
+    ctx["legacy_fallbacks"] = core.legacy_snapshot()
     # 12-12 刀 B：出路/降级那几条的**第一位**先用客户自己的词组一条。模型给的候选常是「人员出现」
     # 这种泛称，把他说过的「车间」「员工」「快递」洗掉了（224 句里 63 句缺这一条，且**不是选错、
     # 是压根没给过贴的**）。这里补一条，用的两格都过了出处核对；回空串就完全不介入。
@@ -701,7 +703,7 @@ async def understand(ctx: dict) -> StepResult:
 
             def _same_side(one):
                 s = str(one or "").strip()
-                if not s or not core.label_polarity_ok(text, s):
+                if not s or not core.label_polarity_ok(text, s, _dir):
                     return False      # 客户要"没了"就不能拿"出现"顶替他
                 # 照抄客户那句动作线索的（「门被打开」原样回来）不是结果状态，落下去是一条
                 # 永远不会命中的规则；模型真给出状态写法时不带那个尾巴

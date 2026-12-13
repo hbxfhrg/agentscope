@@ -300,5 +300,37 @@ class OpenCloseCapabilityRowTest(unittest.TestCase):
         self.assertEqual(cap, core.capability_of("open_close"))
 
 
+class LegacyFallbackTest(unittest.TestCase):
+    """A：语义判据交回模型之后，正则只剩兜底，而且兜了几次要看得见。
+
+    12-13 这两条是「该删的不删」的另一半：判据留着不是错，**悄悄生效**才是错 ——
+    模型答了 `asks_count=false` 却被「多少辆」抢掉，等于我方替客户判；
+    模型没答时词表补位可以，但要在内部读数里留一行，别让它和"没兜底"长得一样。
+    """
+
+    def setUp(self) -> None:
+        core.LEGACY_FALLBACKS.clear()
+
+    def test_the_model_cell_wins_over_the_regex(self) -> None:
+        self.assertFalse(core.count_requested({"asks_count": False}, "今天来了多少辆车"),
+                         "模型答了不要数，正则不许抢")
+        self.assertIsNone(core.LEGACY_FALLBACKS.get("asks_count"), "没兜底就不该记账")
+
+    def test_the_regex_only_fills_a_missing_cell_and_is_counted(self) -> None:
+        self.assertTrue(core.count_requested({}, "今天来了多少辆车"))
+        self.assertEqual(1, core.LEGACY_FALLBACKS.get("asks_count"),
+                         "兜底命中必须留下读数")
+
+    def test_direction_decides_polarity_without_the_sentence_ruler(self) -> None:
+        # 客户那句里一个"缺失词"都没有，只有方向格 —— 仍要拦住反向写法
+        self.assertFalse(core.label_polarity_ok("门口有东西提醒我", "门口出现人员", "absent"))
+        self.assertTrue(core.label_polarity_ok("门口有东西提醒我", "快递不在", "absent"))
+        self.assertIsNone(core.LEGACY_FALLBACKS.get("polarity"), "带方向时不该走正则")
+
+    def test_no_direction_still_falls_back(self) -> None:
+        self.assertFalse(core.label_polarity_ok("门口有快递被拿走", "门口出现人员"))
+        self.assertEqual(1, core.LEGACY_FALLBACKS.get("polarity"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

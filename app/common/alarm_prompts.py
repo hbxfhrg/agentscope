@@ -153,6 +153,55 @@ def intent_section(name: str) -> str:
     return _split_intent_sections()[names.index(name)]
 
 
+NL = chr(10)   # 分段拼接用的换行（正文里大量出现，写成常量免得每处再写转义）
+
+#: 段1 的固定开头：只问"客户那句说的是什么事实"，不碰配置字段。
+SEMANTIC_HEADER = """你是智能摄像头 App 的告警配置助手。这一步只做一件事：读客户那句需求，\
+说出他要盯的那个事实（对象、方向、地点），并按上面第 6 条给出这一帧看得见的结果状态写法。\
+不要输出场景、时段、区域、勿扰这些配置字段 —— 那是下一步的事。"""
+
+#: 段1 的输出形状：只有 intent 与它给的写法。花括号照本文件的规矩双写（要给 str.format）。
+SEMANTIC_SCHEMA = """{{"intent": {{"subject": "", "subject_base": "人|车|宠|包裹|车牌|火焰|烟雾|无",
+  "direction": "present|absent|changed|count|unknown", "place": "", "place_regions": [],
+  "subject_scope": "single|all", "openable": false, "end_topic": false,
+  "evidence": {{"subject": "", "direction": "", "place": ""}}}},
+ "events": ["按第 6 条给的结果状态写法，1~3 条，最贴这句的排第一"]}}"""
+
+
+def _intent_schema_field():
+    """今天那份 schema 里 `intent` 那一段（含首尾花括号），用于从段2 里摘掉它。"""
+    body = INTENT_SYSTEM
+    i = body.index(chr(34) + "intent" + chr(34) + ": {" + "{")
+    j = body.index("{" + "{", i)
+    depth, k = 0, j
+    while k < len(body):
+        if body[k] == "{":
+            depth += 1
+        elif body[k] == "}":
+            depth -= 1
+            if depth == 0:
+                break
+        k += 1
+    return body[i:k + 1]
+
+
+def semantic_system() -> str:
+    """段1：写法那组规矩（FACT）+ intent 那一格 + 只含 intent 的输出形状。"""
+    return NL.join([SEMANTIC_HEADER,
+                    intent_section("FACT"),
+                    intent_section("INTENT"),
+                    "【输出 JSON Schema】只输出 JSON：" + NL + SEMANTIC_SCHEMA])
+
+
+def config_system() -> str:
+    """段2：抽取、时段、区域、出路那些规矩；方向由段1 带进来，所以不再答 intent。"""
+    marker = NL + "6. focus_events / mute_events 直接按用户要盯的对象与事件写"
+    head = INTENT_SYSTEM.split(marker)[0]
+    tail = INTENT_SYSTEM[INTENT_SYSTEM.index(NL + "【当前会话状态】"):]
+    field = _intent_schema_field()
+    tail = tail.replace(field + ",", "").replace(field, "")
+    return NL.join([head, intent_section("SUMMARY"), intent_section("WAYOUT"), tail])
+
 PERCEIVE_SCHEMA = """{
   "scene": "从下方场景清单里选一个，认不出填其他",
   "has_valuable_target": true,

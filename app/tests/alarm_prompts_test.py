@@ -58,6 +58,33 @@ def _vl_json(**over) -> str:
     return json.dumps(base, ensure_ascii=False)
 
 
+class SplitSystemsTest(unittest.TestCase):
+    """B-2 前置：两段 system 造出来了，各自只管一件事（这一步还没接上调用）。
+
+    判据不是字数好看，是**边界不串**：段1 不该再要求模型输出时段/区域这些配置字段，
+    段2 不该再答 `intent` 那一格 —— 方向只有一个出处（R1 那条总则）。
+    """
+
+    def test_semantic_system_carries_only_the_fact_job(self) -> None:
+        sem = ap.semantic_system()
+        self.assertIn("subject_scope", sem)
+        self.assertIn("结果状态", sem)
+        self.assertNotIn('"mute_abstract"', sem, "段1 不该答配置字段")
+        self.assertNotIn('"region_scope"', sem, "段1 不该答区域绑定")
+
+    def test_config_system_no_longer_answers_the_intent_cell(self) -> None:
+        cfg = ap.config_system()
+        self.assertIn("time_ranges", cfg)
+        self.assertIn("region_scope", cfg)
+        self.assertNotIn("subject_scope", cfg, "方向只有一个出处：段2 不再答 intent")
+
+    def test_both_render_without_breaking_the_format_placeholders(self) -> None:
+        # 正文里的花括号是给 str.format 用的；拆段时若把双写切坏，这里当场 KeyError/ValueError
+        for fn in (ap.semantic_system, ap.config_system):
+            text = fn()
+            self.assertNotIn("{{", text.replace('{"', "").replace('"}', ""),
+                             "拼装后不该留下未处理的双花括号")
+
 class IntentSectionsTest(unittest.TestCase):
     """B-1：正文按职责切成六段，但**拼装结果逐字节不变**。
 

@@ -1624,6 +1624,32 @@ class OpenStateWayOutTest(unittest.TestCase):
             with self.subTest(text=t):
                 self.assertNotIn("misread_study", ac.misread_keys([], t), t)
 
+    def test_the_climb_family_needs_the_crossing_shape(self) -> None:
+        """翻墙那一族只认越界那个形状；裸「爬」不收。
+
+        12-13 现场：「蜗牛爬过来的时候通知我」落成的写法是「蜗牛出现」，句子里只有一个「爬」字，
+        屏上 ① 那一格却挂出了甲方写给翻墙族的那句「画面远或不清楚时可能看不准；翻墙和站在墙边
+        可能混」（真打两轮 2/2）—— 挂在蜗牛屏上就是胡说，与上面裸「作业」那条是同一把尺子。
+        代价写明白：「有人爬过来了」现在不挂那句，漏挂只是少一句提示，错挂是把别族话术端上来。
+        """
+        for t in ("有人翻墙进院子提醒我", "小孩爬墙进来通知我", "有人攀爬围栏提醒我",
+                  "有人从窗口爬进来提醒我", "someone climbing over the wall"):
+            with self.subTest(text=t):
+                self.assertIn("misread_climb", ac.misread_keys([], t), t)
+        for t, labels in (("蜗牛爬过来的时候通知我", ["蜗牛出现"]),
+                          ("蜗牛爬过来提醒我", ["蜗牛出现"]),
+                          ("猫爬到架子上提醒我", ["猫出现"]),
+                          ("有人爬过来了通知我", ["人员出现"]),
+                          ("爬虫类动物出现提醒我", ["爬虫出现"])):
+            with self.subTest(text=t):
+                self.assertNotIn("misread_climb", ac.misread_keys(labels, t), t)
+
+    def test_the_climb_caveat_is_the_clients_own_sentence(self) -> None:
+        """真属于这一族时，那句甲方原文照挂，一个字都不改写。"""
+        got = ac.misread_note(["人员翻越"], "有人翻墙进院子提醒我", "cn")
+        self.assertIn("翻墙和站在墙边可能混", got, got)
+        self.assertNotIn("蜗牛", got, got)
+
     def test_the_study_caveat_is_the_clients_own_sentence(self) -> None:
         """那句是甲方 DEV 原文，不许我方改写（「学习和玩手机等姿态接近，可能混淆，请留意」）。"""
         got = ac.misread_note(["儿童在书桌前学习"], "孩子在书桌前学习就提醒我", "cn")

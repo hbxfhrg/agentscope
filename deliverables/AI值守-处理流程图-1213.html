@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 值守 · 两个接口的分支流程图（12-13）</title>
+<style>
+  :root{--ink:#1c2024; --sub:#5a6470; --line:#d8dee6; --bg:#f6f7f9;
+        --model:#2f6fb5; --code:#2f7d5b; --word:#9a6b12; --zero:#6b5296; --out:#3a4148; --gap:#b4483f}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:14px/1.65 "Microsoft YaHei","PingFang SC","Noto Sans CJK SC",system-ui,sans-serif}
+  .wrap{max-width:1280px;margin:0 auto;padding:22px 20px 80px}
+  header{background:#fff;border:1px solid var(--line);border-radius:6px;padding:16px 18px}
+  h1{margin:0 0 6px;font-size:20px}
+  .meta{color:var(--sub);font-size:12.5px}
+  .meta b{color:var(--ink);font-weight:600}
+  .legend{display:flex;flex-wrap:wrap;gap:16px;margin-top:12px;padding-top:12px;
+    border-top:1px dashed var(--line);font-size:12.5px;color:var(--sub)}
+  .sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:1px}
+
+  .lane{margin-top:26px;background:#fff;border:1px solid var(--line);border-radius:6px;padding:16px 18px}
+  .lane h2{margin:0 0 4px;font-size:16.5px}
+  .lane h2 .no{color:#9aa6b4;font-weight:400;margin-right:8px}
+  .lane .lead{color:var(--sub);font-size:12.5px;margin:0 0 12px}
+  .canvas{overflow-x:auto;background:#fbfcfd;border:1px solid var(--line);border-radius:5px;padding:8px}
+  .flow-svg{display:block;min-width:1180px;width:100%;height:auto}
+  .flow-svg text{font-family:inherit}
+  .flow-svg .ntitle{font-size:13px;font-weight:600;fill:#1c2024}
+  .flow-svg .nbody{font-size:11.5px;fill:#5a6470}
+  .flow-svg .ntag{font-size:11px;font-weight:600}
+  .flow-svg .elabel{font-size:10.5px;fill:#8b96a2}
+  details{margin-top:14px;border:1px solid var(--line);border-radius:5px;background:#fff;padding:0 14px}
+  details > summary{cursor:pointer;font-size:13.5px;font-weight:600;padding:10px 0;color:var(--ink)}
+  details[open]{padding-bottom:8px}
+  section{margin-top:14px;border:none;background:transparent;padding:0}
+  .blk{border-top:1px solid var(--line);padding:12px 0 10px}
+  .blk > h3{margin:0 0 8px;font-size:13.5px;color:var(--ink)}
+  .blk > h3 small{font-weight:400;color:var(--sub);margin-left:8px}
+  ul.rows{list-style:none;margin:0;padding:0}
+  ul.rows li{display:grid;grid-template-columns:196px 1fr 118px;gap:10px;padding:6px 0;
+    border-bottom:1px dotted #e8ecf1;font-size:13px}
+  ul.rows li:last-child{border-bottom:none}
+  .br{font-weight:600}
+  .src{color:#8b96a2;font-size:11.5px;text-align:right;white-space:nowrap}
+  .out{color:var(--sub)}
+  .out em{font-style:normal;color:var(--ink);font-weight:600}
+  .pill{font-size:11px;padding:0 6px;border:1px solid var(--line);border-radius:3px;
+    color:var(--sub);margin-left:6px;white-space:nowrap}
+  .flow{margin:6px 0 2px;padding:10px 12px;background:#fbfcfd;border:1px solid var(--line);
+    border-radius:5px;font-size:12.5px;color:var(--sub)}
+  .flow b{color:var(--ink)}
+  .note{margin:10px 0 14px;padding:10px 12px;border-left:3px solid var(--word);background:#fdfaf3;
+    font-size:12.5px;color:#5f5236}
+  table.status{width:100%;border-collapse:collapse;margin:2px 0 14px;font-size:12.5px}
+  table.status th,table.status td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+  table.status th{background:#f3f5f8;font-weight:600}
+  .tag{display:inline-block;font-size:11.5px;padding:0 6px;border-radius:3px;
+    border:1px currentColor;margin-right:2px}
+  .tag.m{color:var(--model)} .tag.c{color:var(--code)} .tag.w{color:var(--word)} .tag.z{color:var(--zero)}
+  footer{margin-top:20px;color:#8b96a2;font-size:11.5px}
+  @media (max-width:900px){ul.rows li{grid-template-columns:1fr;gap:2px}.src{text-align:left}}
+  @media print{.canvas{overflow:visible} details{display:block} details > summary{display:none}}
+
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>AI 值守 · 两个接口的分支流程图</h1>
+  <div class="meta">
+    代码指纹 <b>221ea2355904</b>（已发 ECS）　提交 <b>b6985601</b>　提示词 <b>93b48d654ba2</b> · 12274 字　
+    开关 <b>ALARM_INTENT_V2=1</b> · <b>ALARM_SLOT_FLOW=0</b> · <b>ALARM_SAY_LLM=0</b>　出稿 <b>2026-12-13</b>
+  </div>
+  <div class="legend">
+    <span><span class="sw" style="background:var(--model)"></span>模 —— 模型答的那一格，代码只校验形状</span>
+    <span><span class="sw" style="background:var(--code)"></span>码 —— 代码算的（算术、几何、逐字比对）</span>
+    <span><span class="sw" style="background:var(--word)"></span>表 —— 字表命中（封闭词表，不做语义判断）</span>
+    <span><span class="sw" style="background:var(--zero)"></span>零 —— 不打模型的快速屏</span>
+    <span><span class="sw" style="background:var(--out)"></span>屏 —— 对外那一屏</span>
+    <span><span class="sw" style="background:var(--gap)"></span>缺 —— 现在还没接上的</span>
+    <span>虚线 = 这条今天不发生，标出来是为了别把它当成已接</span>
+  </div>
+</header>
+
+<div class="lane">
+  <h2><span class="no">图一</span>接口一：一句话进来，走到哪一屏</h2>
+  <p class="lead">竖着读是主干（① → ⑪），往右发散的是出口。框右上角那个字是这一格的判据落在谁身上。</p>
+  <div class="canvas"><svg viewBox="0 0 1552 818" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="接口一主干" class="flow-svg">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7a8492"/></marker></defs>
+<path d="M138,212 L138,230 L138,230 L138,248" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M138,316 L138,334 L138,334 L138,352" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M138,428 L138,442 L138,442 L138,456" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<text x="143" y="438" class="elabel">没命中</text>
+<path d="M250,494 L263,494 L263,490 L276,490" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<text x="267" y="489" class="elabel">没命中</text>
+<path d="M500,490 L513,490 L513,490 L526,490" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M750,490 L763,490 L763,390 L776,390" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M750,490 L763,490 L763,594 L776,594" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M1000,390 L1013,390 L1013,390 L1026,390" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M1000,594 L1013,594 L1013,598 L1026,598" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M888,628 L888,646 L888,646 L888,664" fill="none" stroke="#9aa6b4" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+<path d="M1138,560 L1138,494 L1138,494 L1138,428" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<text x="1143" y="490" class="elabel">问完</text>
+<path d="M1250,390 L1263,390 L1263,390 L1276,390" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M1138,352 L1138,282 L1138,282 L1138,212" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<text x="1143" y="278" class="elabel">挂起</text>
+<path d="M1388,352 L1388,282 L1388,282 L1388,212" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<text x="1393" y="278" class="elabel">挂起</text>
+<path d="M1388,428 L1388,442 L1388,442 L1388,456" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<text x="1393" y="438" class="elabel">跑完</text>
+<path d="M138,532 L138,598 L138,598 L138,664" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<text x="143" y="594" class="elabel">命中即回</text>
+<path d="M138,144 L138,126 L138,126 L138,108" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<text x="143" y="122" class="elabel">超时</text>
+<g class="node"><rect x="26" y="40" width="224" height="68" rx="5" fill="#fff" stroke="#3a4148" stroke-width="1.3"/>
+<rect x="26" y="40" width="4" height="68" fill="#3a4148"/>
+<text x="38" y="59" class="ntitle">running</text>
+<text x="224" y="59" class="ntag" fill="#3a4148">屏</text>
+<text x="38" y="76" class="nbody">wait_secs 到点转异步</text>
+<text x="38" y="90" class="nbody">带 task_id 与排队三格</text>
+<g class="node"><rect x="26" y="144" width="224" height="68" rx="5" fill="#fff" stroke="#6b5296" stroke-width="1.3"/>
+<rect x="26" y="144" width="4" height="68" fill="#6b5296"/>
+<text x="38" y="163" class="ntitle">① 入参 / 额度</text>
+<text x="224" y="163" class="ntag" fill="#6b5296">零</text>
+<text x="38" y="180" class="nbody">按家按分钟计</text>
+<text x="38" y="194" class="nbody">挡在登记之前</text>
+<g class="node"><rect x="26" y="248" width="224" height="68" rx="5" fill="#fff" stroke="#2f7d5b" stroke-width="1.3"/>
+<rect x="26" y="248" width="4" height="68" fill="#2f7d5b"/>
+<text x="38" y="267" class="ntitle">② 会话与语种</text>
+<text x="224" y="267" class="ntag" fill="#2f7d5b">码</text>
+<text x="38" y="284" class="nbody">取上一行、判 resume</text>
+<text x="38" y="298" class="nbody">lang 沿用链</text>
+<g class="node"><rect x="26" y="352" width="224" height="76" rx="5" fill="#fff" stroke="#6b5296" stroke-width="1.3"/>
+<rect x="26" y="352" width="4" height="76" fill="#6b5296"/>
+<text x="38" y="371" class="ntitle">③ 七类零调用屏</text>
+<text x="224" y="371" class="ntag" fill="#6b5296">零</text>
+<text x="38" y="388" class="nbody">重新开始 / 撤销 / 摘数量</text>
+<text x="38" y="402" class="nbody">改哪儿 / 三格点齐</text>
+<text x="38" y="416" class="nbody">已保存重放 / 逐格下一格</text>
+<g class="node"><rect x="26" y="456" width="224" height="76" rx="5" fill="#fff" stroke="#9a6b12" stroke-width="1.3"/>
+<rect x="26" y="456" width="4" height="76" fill="#9a6b12"/>
+<text x="38" y="475" class="ntitle">④ 打模型前的闸</text>
+<text x="224" y="475" class="ntag" fill="#9a6b12">表</text>
+<text x="38" y="492" class="nbody">空文本、换轮答案轮、轮次上限</text>
+<text x="38" y="506" class="nbody">法务、跨屏去重、无内容</text>
+<text x="38" y="520" class="nbody">操作类、问句只答不存</text>
+<g class="node"><rect x="26" y="664" width="224" height="68" rx="5" fill="#fff" stroke="#3a4148" stroke-width="1.3"/>
+<rect x="26" y="664" width="4" height="68" fill="#3a4148"/>
+<text x="38" y="683" class="ntitle">unsupported</text>
+<text x="224" y="683" class="ntag" fill="#3a4148">屏</text>
+<text x="38" y="700" class="nbody">做不到 + alternatives</text>
+<text x="38" y="714" class="nbody">config 沿用上一份不清空</text>
+<g class="node"><rect x="276" y="456" width="224" height="68" rx="5" fill="#fff" stroke="#2f6fb5" stroke-width="1.3"/>
+<rect x="276" y="456" width="4" height="68" fill="#2f6fb5"/>
+<text x="288" y="475" class="ntitle">⑤ 模型一次</text>
+<text x="474" y="475" class="ntag" fill="#2f6fb5">模</text>
+<text x="288" y="492" class="nbody">understand</text>
+<text x="288" y="506" class="nbody">结构化 + intent 那几格</text>
+<g class="node"><rect x="526" y="456" width="224" height="68" rx="5" fill="#fff" stroke="#2f7d5b" stroke-width="1.3"/>
+<rect x="526" y="456" width="4" height="68" fill="#2f7d5b"/>
+<text x="538" y="475" class="ntitle">⑥ 洗格子</text>
+<text x="724" y="475" class="ntag" fill="#2f7d5b">码</text>
+<text x="538" y="492" class="nbody">三个依据必须能在原话里</text>
+<text x="538" y="506" class="nbody">找到字面；对不上整份退 unknown</text>
+<g class="node"><rect x="776" y="352" width="224" height="76" rx="5" fill="#fff" stroke="#2f6fb5" stroke-width="1.3"/>
+<rect x="776" y="352" width="4" height="76" fill="#2f6fb5"/>
+<text x="788" y="371" class="ntitle">⑦ 族处理：落结果状态</text>
+<text x="974" y="371" class="ntag" fill="#2f6fb5">模</text>
+<text x="788" y="388" class="nbody">被推开 → 门开着</text>
+<text x="788" y="402" class="nbody">停了 → 停止运转</text>
+<text x="788" y="416" class="nbody">被拿走 → 不在（确认屏念它）</text>
+<g class="node"><rect x="776" y="560" width="224" height="68" rx="5" fill="#fff" stroke="#2f7d5b" stroke-width="1.3"/>
+<rect x="776" y="560" width="4" height="68" fill="#2f7d5b"/>
+<text x="788" y="579" class="ntitle">⑧ 方向路由</text>
+<text x="974" y="579" class="ntag" fill="#2f7d5b">码</text>
+<text x="788" y="596" class="nbody">intent_decision 查表</text>
+<text x="788" y="610" class="nbody">as_is / ask / adjacent / fanou</text>
+<text x="788" y="624" class="nbody">t</text>
+<g class="node"><rect x="776" y="664" width="224" height="68" rx="5" fill="#fff" stroke="#b4483f" stroke-width="1.3"/>
+<rect x="776" y="664" width="4" height="68" fill="#b4483f"/>
+<text x="788" y="683" class="ntitle">fanout 没有落点</text>
+<text x="974" y="683" class="ntag" fill="#b4483f">缺</text>
+<text x="788" y="700" class="nbody">档位算得出，流程里没人读</text>
+<text x="788" y="714" class="nbody">今天靠抽取那条规则兜</text>
+<g class="node"><rect x="1026" y="144" width="224" height="68" rx="5" fill="#fff" stroke="#3a4148" stroke-width="1.3"/>
+<rect x="1026" y="144" width="4" height="68" fill="#3a4148"/>
+<text x="1038" y="163" class="ntitle">clarify</text>
+<text x="1224" y="163" class="ntag" fill="#3a4148">屏</text>
+<text x="1038" y="180" class="nbody">追问屏：问句 + 可点那排</text>
+<text x="1038" y="194" class="nbody">+ 本屏语言那一版 display</text>
+<g class="node"><rect x="1026" y="352" width="224" height="76" rx="5" fill="#fff" stroke="#2f7d5b" stroke-width="1.3"/>
+<rect x="1026" y="352" width="4" height="76" fill="#2f7d5b"/>
+<text x="1038" y="371" class="ntitle">⑨ 还差哪一格</text>
+<text x="1224" y="371" class="ntag" fill="#2f7d5b">码</text>
+<text x="1038" y="388" class="nbody">一次只问一格：区域 › 对象</text>
+<text x="1038" y="402" class="nbody">› 写法 › 哪一块 › 数量</text>
+<g class="node"><rect x="1026" y="560" width="224" height="76" rx="5" fill="#fff" stroke="#9a6b12" stroke-width="1.3"/>
+<rect x="1026" y="560" width="4" height="76" fill="#9a6b12"/>
+<text x="1038" y="579" class="ntitle">⑩ 时段那一格</text>
+<text x="1224" y="579" class="ntag" fill="#9a6b12">表</text>
+<text x="1038" y="596" class="nbody">代称窗、否定代称填补集</text>
+<text x="1038" y="610" class="nbody">只说半边接当天边界</text>
+<text x="1038" y="624" class="nbody">「全天」存空表不存伪窗</text>
+<g class="node"><rect x="1276" y="144" width="224" height="68" rx="5" fill="#fff" stroke="#3a4148" stroke-width="1.3"/>
+<rect x="1276" y="144" width="4" height="68" fill="#3a4148"/>
+<text x="1288" y="163" class="ntitle">pending_confirm</text>
+<text x="1474" y="163" class="ntag" fill="#3a4148">屏</text>
+<text x="1288" y="180" class="nbody">复述五格 + 改哪儿三条</text>
+<g class="node"><rect x="1276" y="352" width="224" height="76" rx="5" fill="#fff" stroke="#2f7d5b" stroke-width="1.3"/>
+<rect x="1276" y="352" width="4" height="76" fill="#2f7d5b"/>
+<text x="1288" y="371" class="ntitle">⑪ 确认那一步</text>
+<text x="1474" y="371" class="ntag" fill="#2f7d5b">码</text>
+<text x="1288" y="388" class="nbody">确认 → 落库</text>
+<text x="1288" y="402" class="nbody">驳回 → CANCELED</text>
+<text x="1288" y="416" class="nbody">别的句子 → 重挂两选项</text>
+<g class="node"><rect x="1276" y="456" width="224" height="68" rx="5" fill="#fff" stroke="#3a4148" stroke-width="1.3"/>
+<rect x="1276" y="456" width="4" height="68" fill="#3a4148"/>
+<text x="1288" y="475" class="ntitle">saved</text>
+<text x="1474" y="475" class="ntag" fill="#3a4148">屏</text>
+<text x="1288" y="492" class="nbody">落库，映射清单只在这屏给</text>
+</svg></div>
+</div>
+
+<div class="lane">
+  <h2><span class="no">图二</span>换轮、重放与收口：会话这一圈怎么关</h2>
+  <p class="lead">「换个话题」和模型答的 end_topic 汇到同一把尺子上；答「不用」不发新屏，读的是上一屏存进任务行的那份。</p>
+  <div class="canvas"><svg viewBox="0 0 1552 610" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="换轮、重放与收口" class="flow-svg">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7a8492"/></marker></defs>
+<path d="M250,178 L263,178 L263,282 L276,282" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M250,386 L263,386 L263,282 L276,282" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M388,248 L388,178 L388,178 L388,108" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<text x="393" y="174" class="elabel">没有</text>
+<path d="M500,282 L513,282 L513,282 L526,282" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<text x="517" y="279" class="elabel">有</text>
+<path d="M750,282 L763,282 L763,74 L776,74" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<text x="767" y="175" class="elabel">是</text>
+<path d="M750,282 L763,282 L763,386 L776,386" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<text x="767" y="331" class="elabel">否</text>
+<path d="M750,282 L888,282 L888,282 L1026,282" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<text x="892" y="279" class="elabel">还没表态</text>
+<path d="M1138,316 L1138,386 L1138,386 L1138,456" fill="none" stroke="#9aa6b4" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+<path d="M1000,386 L1138,386 L1138,386 L1276,386" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<g class="node"><rect x="26" y="144" width="224" height="68" rx="5" fill="#fff" stroke="#9a6b12" stroke-width="1.3"/>
+<rect x="26" y="144" width="4" height="68" fill="#9a6b12"/>
+<text x="38" y="163" class="ntitle">这句说「换个话题」</text>
+<text x="224" y="163" class="ntag" fill="#9a6b12">表</text>
+<text x="38" y="180" class="nbody">中文尺子命中；外语那句</text>
+<text x="38" y="194" class="nbody">等模型那一格判</text>
+<g class="node"><rect x="26" y="352" width="224" height="68" rx="5" fill="#fff" stroke="#2f6fb5" stroke-width="1.3"/>
+<rect x="26" y="352" width="4" height="68" fill="#2f6fb5"/>
+<text x="38" y="371" class="ntitle">模型答 end_topic</text>
+<text x="224" y="371" class="ntag" fill="#2f6fb5">模</text>
+<text x="38" y="388" class="nbody">且这句没带新需求</text>
+<text x="38" y="402" class="nbody">（对着上一轮草稿比新增事件）</text>
+<g class="node"><rect x="276" y="40" width="224" height="68" rx="5" fill="#fff" stroke="#3a4148" stroke-width="1.3"/>
+<rect x="276" y="40" width="4" height="68" fill="#3a4148"/>
+<text x="288" y="59" class="ntitle">不问，按新需求走</text>
+<text x="474" y="59" class="ntag" fill="#3a4148">屏</text>
+<text x="288" y="76" class="nbody">这一会话本来就是空的</text>
+<g class="node"><rect x="276" y="248" width="224" height="68" rx="5" fill="#fff" stroke="#2f7d5b" stroke-width="1.3"/>
+<rect x="276" y="248" width="4" height="68" fill="#2f7d5b"/>
+<text x="288" y="267" class="ntitle">这一轮说过内容吗</text>
+<text x="474" y="267" class="ntag" fill="#2f7d5b">码</text>
+<text x="288" y="284" class="nbody">事件 / 区域 / 时段 / 生效日</text>
+<text x="288" y="298" class="nbody">任一非空</text>
+<g class="node"><rect x="526" y="248" width="224" height="68" rx="5" fill="#fff" stroke="#3a4148" stroke-width="1.3"/>
+<rect x="526" y="248" width="4" height="68" fill="#3a4148"/>
+<text x="538" y="267" class="ntitle">挂「要开始下一轮吗」</text>
+<text x="724" y="267" class="ntag" fill="#3a4148">屏</text>
+<text x="538" y="284" class="nbody">两个按钮，零调用</text>
+<g class="node"><rect x="776" y="40" width="224" height="68" rx="5" fill="#fff" stroke="#9a6b12" stroke-width="1.3"/>
+<rect x="776" y="40" width="4" height="68" fill="#9a6b12"/>
+<text x="788" y="59" class="ntitle">答「可以 / 开始下一轮」</text>
+<text x="974" y="59" class="ntag" fill="#9a6b12">表</text>
+<text x="788" y="76" class="nbody">换新会话号 + 空草稿</text>
+<text x="788" y="90" class="nbody">带「上一轮这条没保存」</text>
+<g class="node"><rect x="776" y="352" width="224" height="68" rx="5" fill="#fff" stroke="#6b5296" stroke-width="1.3"/>
+<rect x="776" y="352" width="4" height="68" fill="#6b5296"/>
+<text x="788" y="371" class="ntitle">答「不用 / 继续这条」</text>
+<text x="974" y="371" class="ntag" fill="#6b5296">零</text>
+<text x="788" y="388" class="nbody">读上一屏存进任务行的信封</text>
+<text x="788" y="402" class="nbody">原样回放，只换会话号与耗时</text>
+<g class="node"><rect x="1026" y="248" width="224" height="68" rx="5" fill="#fff" stroke="#2f7d5b" stroke-width="1.3"/>
+<rect x="1026" y="248" width="4" height="68" fill="#2f7d5b"/>
+<text x="1038" y="267" class="ntitle">问到第 8 轮还没齐</text>
+<text x="1224" y="267" class="ntag" fill="#2f7d5b">码</text>
+<text x="1038" y="284" class="nbody">按类别收口一句 NEED_MORE_INFO</text>
+<text x="1038" y="298" class="nbody">上限 0 = 不限</text>
+<g class="node"><rect x="1026" y="456" width="224" height="68" rx="5" fill="#fff" stroke="#2f7d5b" stroke-width="1.3"/>
+<rect x="1026" y="456" width="4" height="68" fill="#2f7d5b"/>
+<text x="1038" y="475" class="ntitle">挂起没人答</text>
+<text x="1224" y="475" class="ntag" fill="#2f7d5b">码</text>
+<text x="1038" y="492" class="nbody">后台按天关成 canceled</text>
+<text x="1038" y="506" class="nbody">关后再发就当新会话</text>
+<g class="node"><rect x="1276" y="352" width="224" height="68" rx="5" fill="#fff" stroke="#6b5296" stroke-width="1.3"/>
+<rect x="1276" y="352" width="4" height="68" fill="#6b5296"/>
+<text x="1288" y="371" class="ntitle">已保存的会话再点确认</text>
+<text x="1474" y="371" class="ntag" fill="#6b5296">零</text>
+<text x="1288" y="388" class="nbody">读 confirm_save 那份正文重发</text>
+<text x="1288" y="402" class="nbody">不重跑任何一步</text>
+</svg></div>
+</div>
+
+<div class="lane">
+  <h2><span class="no">图三</span>接口二：一帧报警图依次过哪几刀</h2>
+  <p class="lead">主干横着走；往下掉的是分支与今天还不发生的那两格。</p>
+  <div class="canvas"><svg viewBox="0 0 1802 610" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="接口二：一帧过哪几刀" class="flow-svg">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7a8492"/></marker></defs>
+<path d="M250,284 L263,284 L263,284 L276,284" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M388,248 L388,180 L388,180 L388,112" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M388,320 L388,388 L388,388 L388,456" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<text x="393" y="384" class="elabel">取不到</text>
+<path d="M500,284 L513,284 L513,284 L526,284" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M750,284 L763,284 L763,76 L776,76" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M750,284 L763,284 L763,284 L776,284" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M1000,284 L1013,284 L1013,286 L1026,286" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M1250,286 L1263,286 L1263,286 L1276,286" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M1388,248 L1388,180 L1388,180 L1388,112" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M1500,286 L1513,286 L1513,284 L1526,284" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M1638,320 L1638,388 L1638,388 L1638,456" fill="none" stroke="#9aa6b4" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M888,320 L888,388 L638,388 L638,456" fill="none" stroke="#9aa6b4" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+<g class="node"><rect x="276" y="40" width="224" height="72" rx="5" fill="#fff" stroke="#2f7d5b" stroke-width="1.3"/>
+<rect x="276" y="40" width="4" height="72" fill="#2f7d5b"/>
+<text x="288" y="59" class="ntitle">出站地址闸</text>
+<text x="474" y="59" class="ntag" fill="#2f7d5b">码</text>
+<text x="288" y="76" class="nbody">拒私网 / 回环 / 100.100/16</text>
+<text x="288" y="90" class="nbody">域名解析出的每个 IP 都判</text>
+<g class="node"><rect x="26" y="248" width="224" height="72" rx="5" fill="#fff" stroke="#6b5296" stroke-width="1.3"/>
+<rect x="26" y="248" width="4" height="72" fill="#6b5296"/>
+<text x="38" y="267" class="ntitle">① 收单</text>
+<text x="224" y="267" class="ntag" fill="#6b5296">零</text>
+<text x="38" y="284" class="nbody">event_id 作幂等键</text>
+<text x="38" y="298" class="nbody">带回调或 wait=0 只回回执</text>
+<g class="node"><rect x="276" y="248" width="224" height="72" rx="5" fill="#fff" stroke="#2f7d5b" stroke-width="1.3"/>
+<rect x="276" y="248" width="4" height="72" fill="#2f7d5b"/>
+<text x="288" y="267" class="ntitle">② 取图</text>
+<text x="474" y="267" class="ntag" fill="#2f7d5b">码</text>
+<text x="288" y="284" class="nbody">我方下载转 base64</text>
+<text x="288" y="298" class="nbody">不跟重定向、封顶 8MB</text>
+<g class="node"><rect x="276" y="456" width="224" height="72" rx="5" fill="#fff" stroke="#3a4148" stroke-width="1.3"/>
+<rect x="276" y="456" width="4" height="72" fill="#3a4148"/>
+<text x="288" y="475" class="ntitle">IMAGE_UNAVAILABLE</text>
+<text x="474" y="475" class="ntag" fill="#3a4148">屏</text>
+<text x="288" y="492" class="nbody">401/403/404/超时/空字节</text>
+<text x="288" y="506" class="nbody">各有各的句，不静默重试</text>
+<g class="node"><rect x="526" y="248" width="224" height="72" rx="5" fill="#fff" stroke="#2f6fb5" stroke-width="1.3"/>
+<rect x="526" y="248" width="4" height="72" fill="#2f6fb5"/>
+<text x="538" y="267" class="ntitle">③ 感知一次</text>
+<text x="724" y="267" class="ntag" fill="#2f6fb5">模</text>
+<text x="538" y="284" class="nbody">追加三段：规则命中</text>
+<text x="538" y="298" class="nbody">区域下标、点名坐标</text>
+<g class="node"><rect x="776" y="40" width="224" height="72" rx="5" fill="#fff" stroke="#2f7d5b" stroke-width="1.3"/>
+<rect x="776" y="40" width="4" height="72" fill="#2f7d5b"/>
+<text x="788" y="59" class="ntitle">非法输出回灌</text>
+<text x="974" y="59" class="ntag" fill="#2f7d5b">码</text>
+<text x="788" y="76" class="nbody">至多 3 遍，带上一遍原因</text>
+<text x="788" y="90" class="nbody">主档不通换备用档一次</text>
+<g class="node"><rect x="526" y="456" width="224" height="72" rx="5" fill="#fff" stroke="#b4483f" stroke-width="1.3"/>
+<rect x="526" y="456" width="4" height="72" fill="#b4483f"/>
+<text x="538" y="475" class="ntitle">双目四目：今天不切</text>
+<text x="724" y="475" class="ntag" fill="#b4483f">缺</text>
+<text x="538" y="492" class="nbody">frame_layout 照收照存</text>
+<text x="538" y="506" class="nbody">切片层在 tiles.py 没接回</text>
+<g class="node"><rect x="776" y="248" width="224" height="72" rx="5" fill="#fff" stroke="#2f7d5b" stroke-width="1.3"/>
+<rect x="776" y="248" width="4" height="72" fill="#2f7d5b"/>
+<text x="788" y="267" class="ntitle">④ 校验</text>
+<text x="974" y="267" class="ntag" fill="#2f7d5b">码</text>
+<text x="788" y="284" class="nbody">坐标只有 0~1，越界丢框</text>
+<text x="788" y="298" class="nbody">下标越界剔除</text>
+<g class="node"><rect x="1026" y="248" width="224" height="76" rx="5" fill="#fff" stroke="#2f7d5b" stroke-width="1.3"/>
+<rect x="1026" y="248" width="4" height="76" fill="#2f7d5b"/>
+<text x="1038" y="267" class="ntitle">⑤ 区域三去向</text>
+<text x="1224" y="267" class="ntag" fill="#2f7d5b">码</text>
+<text x="1038" y="284" class="nbody">中心点在块内 = in</text>
+<text x="1038" y="298" class="nbody">全在外 = outside</text>
+<text x="1038" y="312" class="nbody">没给下标 = 判不了</text>
+<g class="node"><rect x="1276" y="40" width="224" height="72" rx="5" fill="#fff" stroke="#2f7d5b" stroke-width="1.3"/>
+<rect x="1276" y="40" width="4" height="72" fill="#2f7d5b"/>
+<text x="1288" y="59" class="ntitle">⑥ 时段（全归代码）</text>
+<text x="1474" y="59" class="ntag" fill="#2f7d5b">码</text>
+<text x="1288" y="76" class="nbody">三态：判不了 ≠ 不命中</text>
+<text x="1288" y="90" class="nbody">跨天凌晨归窗起点那天</text>
+<g class="node"><rect x="1276" y="248" width="224" height="76" rx="5" fill="#fff" stroke="#2f6fb5" stroke-width="1.3"/>
+<rect x="1276" y="248" width="4" height="76" fill="#2f6fb5"/>
+<text x="1288" y="267" class="ntitle">⑦ 命中</text>
+<text x="1474" y="267" class="ntag" fill="#2f6fb5">模</text>
+<text x="1288" y="284" class="nbody">模型答过的按模型；依据不在</text>
+<text x="1288" y="298" class="nbody">报出的事件里就不命中</text>
+<text x="1288" y="312" class="nbody">「快递不在」当正经事件名</text>
+<g class="node"><rect x="1526" y="248" width="224" height="72" rx="5" fill="#fff" stroke="#2f7d5b" stroke-width="1.3"/>
+<rect x="1526" y="248" width="4" height="72" fill="#2f7d5b"/>
+<text x="1538" y="267" class="ntitle">⑧ 建议与风险句</text>
+<text x="1724" y="267" class="ntag" fill="#2f7d5b">码</text>
+<text x="1538" y="284" class="nbody">勿扰与时窗不压 focus 命中</text>
+<text x="1538" y="298" class="nbody">推断类 / 低置信 / 换词才挂句</text>
+<g class="node"><rect x="1526" y="456" width="224" height="76" rx="5" fill="#fff" stroke="#2f7d5b" stroke-width="1.3"/>
+<rect x="1526" y="456" width="4" height="76" fill="#2f7d5b"/>
+<text x="1538" y="475" class="ntitle">⑨ 投递与取消</text>
+<text x="1724" y="475" class="ntag" fill="#2f7d5b">码</text>
+<text x="1538" y="492" class="nbody">投之前再过一次出站闸</text>
+<text x="1538" y="506" class="nbody">HMAC 签名；投满只标投递失败</text>
+<text x="1538" y="520" class="nbody">取消是协作式（心跳续约）</text>
+</svg></div>
+</div>
+
+<div class="lane">
+<h2><span class="no">附录</span>逐分支清单（图上每个框展开）</h2>
+<p class="lead">每条带 file:line；判据标了是模型答的、代码算的还是字表命中。</p>
+<details>
+<summary>一接口一主干：一句话进来，到发出去为止</summary>
+
+  <p class="lead">六段。额度与快速屏接在登记任务之前，所以这六段里前五段都是零调用；真正打模型的只有 <b>understand</b> 那一次（外加时段那一问自由作答时的一次）。</p>
+
+  <div class="trunk">
+    <div class="stage"><h4>1 额度闸</h4><p>按家按分钟计，挡在登记之前 <span class="src">intent.py:1029</span></p></div>
+    <div class="stage"><h4>2 会话</h4><p>取上一行、判 resume、语种沿用链 <span class="src">intent.py:1035-1064</span></p></div>
+    <div class="stage"><h4>3 快速屏</h4><p>七类零调用屏依次截流，命中即回 <span class="src">intent.py:1066-1152</span></p></div>
+    <div class="stage"><h4>4 流程</h4><p>understand → clarify_time → clarify_scope → confirm_save <span class="src">steps.py</span></p></div>
+    <div class="stage"><h4>5 收口</h4><p>本地化 → 出口清洗 → 信封 <span class="src">intent.py:705-743</span></p></div>
+    <div class="stage"><h4>6 存屏</h4><p>挂起屏与终态屏都写进任务行 <span class="src">intent.py:1294-1301、1505-1509</span></p></div>
+  </div>
+
+  <div class="blk">
+    <h3>会话与语种 <small>决定这一句接到哪一轮上</small></h3>
+    <ul class="rows">
+      <li><span class="br">语种沿用</span><span class="out">本句带的 <b>lang</b> → 上一行存的 lang → 句子本身是什么文字 <span class="tag c">码</span>；不传按 cn，认不出的值按「没带」处理，生效值回在响应里</span><span class="src">intent.py:1060-1064</span></li>
+      <li><span class="br">续跑</span><span class="out">会话里有挂起行才算同一轮（<b>status=awaiting</b>）；挂起被后台关掉的，这一句当新会话</span><span class="src">intent.py:1040</span></li>
+      <li><span class="br">轮数</span><span class="out">会话内的任务行数 +1，带进步骤里对上限 <span class="tag c">码</span></span><span class="src">intent.py:1157-1248</span></li>
+      <li><span class="br">上一轮给过的出路</span><span class="out">从上一行草稿里捞 <b>offered</b> 带进来，客户回一句自己那句话时认得出「他就是在挑这条」 <span class="tag c">码</span></span><span class="src">intent.py:1173</span></li>
+    </ul>
+  </div>
+
+  <div class="blk">
+    <h3>七类零调用快速屏 <small>按代码里的先后顺序，先命中先回</small></h3>
+    <table class="status">
+      <tr><th style="width:132px">屏</th><th>触发判据</th><th style="width:250px">回什么</th></tr>
+      <tr><td>重新开始</td><td><b>action=reset</b>，或中文那句里出现「重新开始/重来」<span class="tag w">表</span>；外语的没有线索，等模型那一格判</td><td>换新会话号、当场取消旧挂起，已存规则不动</td></tr>
+      <tr><td>撤销某一格</td><td>「取消门口的勿扰」这一类 <span class="tag w">表</span>；撤什么由眼前那份配置定</td><td>摘掉那一格后重发确认屏，零调用</td></tr>
+      <tr><td>摘数量阈值</td><td>消息逐字等于那颗按钮的原文 <span class="tag c">码</span></td><td>改这一份，不重说需求</td></tr>
+      <tr><td>「改哪儿」三条</td><td>消息逐字 ∈ EDIT_ASKS <span class="tag w">表</span>，且现成那一问给得出候选</td><td>换成原处那一问，问句与选项同源</td></tr>
+      <tr><td>三格点齐落库</td><td><b>action=apply</b> 且带了 current 且事件非空 <span class="tag c">码</span></td><td>pending_confirm；三格都记为客户亲手选，不再追问</td></tr>
+      <tr><td>已保存再点确认</td><td>这句是「确认」而会话已无挂起行 <span class="tag c">码</span></td><td>读 confirm_save 那份正文原样重发</td></tr>
+      <tr><td>逐格确认下一格</td><td>逐格档里还有没确认的类 <span class="tag c">码</span></td><td>只问当前那一格；整步不走流程</td></tr>
+    </table>
+    <p class="flow">这七条都发生在<b>登记任务之前</b>，所以任务库里不会为一次点击多出流水行；<b>current</b> 缺省时从挂起屏的草稿现读，不重跑任何一步。</p>
+  </div>
+
+</details>
+<details>
+<summary>二understand：一次模型调用前后的分支，按代码顺序</summary>
+
+  <p class="lead">调用之前全是零判据闸（八条），调用之后先洗模型给的格子，再走族处理，最后才是方向那一刀。</p>
+
+  <div class="blk">
+    <h3>打模型之前就收口的 <small>命中即回，一次调用都不花</small></h3>
+    <ul class="rows">
+      <li><span class="br">空文本</span><span class="out"><em>FIELD_MISSING</em> 直接回 <span class="tag z">零</span></span><span class="src">steps.py:384</span></li>
+      <li><span class="br">换轮的答案轮</span><span class="out">答「不用」<span class="tag w">表</span> → 回上一轮那一屏（读存好的信封，<b>resend_last</b>）；答「可以/开始下一轮」 → 空草稿 + <b>reset</b>，并带「上一轮这条没保存」那句 <span class="tag z">零</span></span><span class="src">steps.py:392-414</span></li>
+      <li><span class="br">答案轮里说「驳回」</span><span class="out"><em>CANCELED</em>，只当问能力没存配置</span><span class="src">steps.py:420</span></li>
+      <li><span class="br">「换个话题」</span><span class="out">会话里确实有过内容（事件/区域/时段/生效日任一非空 <span class="tag c">码</span>）才挂「要开始下一轮吗」；会话是空的不问，直接往下走</span><span class="src">steps.py:426-438</span></li>
+      <li><span class="br">轮次上限</span><span class="out">超上限按类别收口一句 <em>NEED_MORE_INFO</em>；上限设 0 = 不限</span><span class="src">steps.py:148-165</span></li>
+      <li><span class="br">法规/合规请求</span><span class="out"><em>NOT_SUPPORTED</em>，排在「问能力」之前，免得被他问成「你们不支持」</span><span class="src">steps.py:443</span></li>
+      <li><span class="br">跨屏去重请求</span><span class="out"><em>NOT_SUPPORTED</em>（两处线索相邻才算命中，防止误收）</span><span class="src">steps.py:450</span></li>
+      <li><span class="br">整句没有可解析内容</span><span class="out">「1234567890」「？？？」这类 → <em>NEED_MORE_INFO</em> + 一句「像是一串没有内容的字」</span><span class="src">steps.py:456</span></li>
+      <li><span class="br">操作类：发图给我</span><span class="out">做不到 + 两条能做得动的出路</span><span class="src">steps.py:459</span></li>
+      <li><span class="br">操作类：圈块/上传</span><span class="out">「能，这么做」那一句，不存任何配置</span><span class="src">steps.py:466</span></li>
+      <li><span class="br">问句只答不存</span><span class="out">问天气、讲笑话这种别的业务 <span class="tag w">表</span> → 挂起只答：认得出话题就说破话题；模型 <b>nearest</b> <span class="tag m">模</span> 取到对象就答句 + 可点候选 ≤3；都给不出一律通用能力句；三式都带「不设了」</span><span class="src">steps.py:479、227-303</span></li>
+    </ul>
+  </div>
+
+  <div class="blk">
+    <h3>模型回来之后先洗的两格 <small>不合格不重试，整份退回</small></h3>
+    <ul class="rows">
+      <li><span class="br">intent 出处核对</span><span class="out">subject / direction / place 三个依据必须能在客户原话里找到字面 <span class="tag c">码</span>；对不上 → 整份退 unknown、usable=False，宁可多问一句不猜</span><span class="src">steps.py:520、core:6896</span></li>
+      <li><span class="br">距离尺 / 变化尺</span><span class="out">命中只置 <b>flagged</b>，<em>不当场拒</em> —— 等模型给得出出路就设，给不出才说做不到</span><span class="src">steps.py:489</span></li>
+      <li><span class="br">补一条候选</span><span class="out">intent 可用而模型没给贴的写法时，用主体那条补在 nearest 末位；区域猜对上圈好的块不闷声绑，留记号给区域那一问确认</span><span class="src">steps.py:531-546</span></li>
+    </ul>
+  </div>
+
+  <div class="blk">
+    <h3>族处理：写法由谁给、落到哪 <small>顺序即优先级，先换的族会关掉后面的方向那一刀</small></h3>
+    <ul class="rows">
+      <li><span class="br">可开合族</span><span class="out">「门被推开」→ 落「门开着」：物件与状态词由词表认 <span class="tag w">表</span>，词表认不出的（大门/栅栏/井盖）吃模型 <b>openable</b> <span class="tag m">模</span>；原话进 offered 可点回，approximate 留痕，置 label_ok 不再另问「按哪个说法设」</span><span class="src">steps.py:582-615</span></li>
+      <li><span class="br">学习族</span><span class="out">「孩子在书桌前学习」→ 默认那条换成判得了的（「儿童在书桌前」），其余几条（模型联想 + 客户原话）同屏可点</span><span class="src">steps.py:621-637</span></li>
+      <li><span class="br">原因族（absent 与 changed 同一条口）</span><span class="out">客户说的是原因，落的是它导致的、这一帧看得见的结果状态：「快递被拿走」→「快递不在」、「增氧机停了」→「增氧机停止运转」、「车被挪动过」→「车辆不在原位」。<b>模型给的那条直接落草稿</b>（第一条当默认，其余进 offered），approximate 留痕 + label_ok，接着走时段那一问，最终在<em>确认屏</em>上念「重点关注：快递不在」。<b>不再回「可以先设成…」那一屏</b> —— 那一屏不落草稿，客户点完下一轮又被同一刀拒回去（12-13 实测）</span><span class="src">steps.py:664-697</span></li>
+      <li><span class="br">同向的两道闸</span><span class="out">① 方向闸：客户要「没了」就不能拿「出现」顶替他 <span class="tag c">码</span>；② 照抄动作原话的不算结果（写法以 `evidence.direction` 那几个字结尾 → 落下去是一条永远不命中的规则）<span class="tag c">码</span>，比的是客户自己那几个字，不建状态词表</span><span class="src">core:7071、steps.py:673-683</span></li>
+      <li><span class="br">一条同向写法都没有</span><span class="out">模型 focus_events 与 nearest 都给不出同向写法（或只给了照抄动作那条）→ 照实说做不到，不给按钮，<b>也不许代码补一条「X不在」顶上</b></span><span class="src">steps.py:684-688</span></li>
+      <li><span class="br">征询式那一屏</span><span class="out">12-13 起<b>只在 ALARM_INTENT_V2 关着时走</b>（正则那一路，行为一字不变）；开着时 absent / changed 两档都已改成上面那条直接落，不再有「可以先设成…」这一屏</span><span class="src">steps.py:572、699-714</span></li>
+      <li><span class="br">泛指对象</span><span class="out">subject 为空且方向落在 absent/changed → 当场挂「要盯的是哪一类事件」，不编一条「目标不在」</span><span class="src">steps.py:652-663</span></li>
+      <li><span class="br">问识别结果</span><span class="out">「是货车还是叉车」：对象点得出 → 挂「点一条直接设」屏；一个都没点出 → 只给句子不摆清单</span><span class="src">steps.py:722-740</span></li>
+    </ul>
+    <div class="note">方向那一刀的判据是<b>查表算出来的</b>（intent_decision：unknown 或没主体 → ask；present/count → as_is；subject_scope=all → fanout；absent/changed → adjacent），只看模型答的那几格，不查词表、也不看写法字符串。落点写死在 steps 的上面这几条里，判点表 CAPABILITY 的 <b>ready</b> 目前只供路由算 adjacent 的目标行，没有第二个读者。</div>
+  </div>
+
+  <div class="blk">
+    <h3>模型判「不支持」时的四条出路 <small>顺序即优先级</small></h3>
+    <ul class="rows">
+      <li><span class="br">① 转写留痕</span><span class="out">能剥掉做不到的那半层就翻回「已理解」，进确认屏，note 说破按哪条设的、差在哪一层</span><span class="src">steps.py:748-790</span></li>
+      <li><span class="br">② 尺子命中但没出路</span><span class="out">距离族给距离句；变化族给「做不到 + 对象词出路」</span><span class="src">steps.py:791-810</span></li>
+      <li><span class="br">③ 句里还有别的要素</span><span class="out">区域指认 / 时段 / 勿扰 / 周期词 / 代称，七把尺子任一命中 → 翻回 understood 带空事件往下走，由追问去问对象，而不是回一句「做不到」</span><span class="src">steps.py:811-826</span></li>
+      <li><span class="br">④ 整句只有时间场景</span><span class="out"><em>NEED_MORE_INFO</em> + 一句「这句没说要盯什么，是人、车，还是包裹」并给一条例子</span><span class="src">steps.py:827</span></li>
+      <li><span class="br">死路兜底</span><span class="out">以上都不成立才 <em>NOT_SUPPORTED</em>，并把清洗前的 nearest / gap 存进内部格供排查</span><span class="src">steps.py:828-833</span></li>
+    </ul>
+  </div>
+
+  <div class="blk">
+    <h3>收口之前还要过的四刀 <small>都在同一个步骤里</small></h3>
+    <ul class="rows">
+      <li><span class="br">增量补抽</span><span class="out">草稿已有事件时再打一次「这句新提的是哪些事件」 <span class="tag m">模</span>；并集由代码做，不让模型重述整份</span><span class="src">steps.py:834-851</span></li>
+      <li><span class="br">区域两刀</span><span class="out">模型给的 region 不是客户原话说过或圈过的块名 → 摘掉（外语屏凭空反问「你说的这块」就是这么来的）；一个说法撞两块 → 把 region 退回客户原话、退掉模型挑的那块</span><span class="src">steps.py:852-858、211-224</span></li>
+      <li><span class="br">常规记账</span><span class="out">生效日取补、判不准的否定窗摘掉、说「全天」摘旧窗、勿扰冲突摘除、一句多时段溢出计数、易误读族的跨轮记账、聚集阈值、time_said 在摘窗之后才判</span><span class="src">steps.py:55-121、860</span></li>
+      <li><span class="br">格模式作废</span><span class="out">逐格档里客户改了值就作废该格的「已确认」，确认屏只认客户动作不认我方填的值</span><span class="src">steps.py:919-946</span></li>
+    </ul>
+  </div>
+
+</details>
+<details>
+<summary>三五格怎么问齐：一次运行最多问一格</summary>
+
+  <p class="lead">问哪一格由 <b>clarify_scope</b> 按草稿和原话现算（<b>ambiguity_kind</b>，纯代码判据 <span class="tag c">码</span>），优先级如下；答题那一轮不重算，认挂起时留的号牌。</p>
+
+  <div class="flow"><b>优先级：</b>没事件但指了一处位置 → 先问区域（有圈好的块问「是哪一块」，没块问「整张画面都算吗」）　›　没事件 → 问对象　›　我方起的写法还没表态 → 问按哪个说法　›　region 对不上认得出的位置 → 问区域　›　说法撞两块 → 问哪一块　›　数量没准数 → 问几个</div>
+
+  <div class="blk">
+    <h3>每格现在的处理</h3>
+    <ul class="rows">
+      <li><span class="br">事件（对象）</span><span class="out">问句不念清单，清单做成能点的按钮；答非候选的那句由模型照语义落，代码只核形状</span><span class="src">steps.py:992、core:5949</span></li>
+      <li><span class="br">写法（我方起的）</span><span class="out">已表态就不再顶回；打字回答也记 label_ok，同一屏不问第二遍</span><span class="src">steps.py:1049-1111</span></li>
+      <li><span class="br">区域</span><span class="out">客户点了「我先去圈一块」→ <em>这一轮什么都不存</em>，重挂圈块屏等他圈好再说一句；续跑那一轮会把已绑的块并进来，不整份丢</span><span class="src">steps.py:1022-1029</span></li>
+      <li><span class="br">数量</span><span class="out">答的数字进<b>那一条规则</b>的 count 格（主体取上一轮那条），而不是新加一条事件；没准数那几条先摘掉</span><span class="src">steps.py:1011-1020</span></li>
+      <li><span class="br">时段</span><span class="out">见下面那一组，八种说法各有落点</span><span class="src">steps.py:1116-1373</span></li>
+    </ul>
+  </div>
+
+  <div class="blk">
+    <h3>时段那一格：八种真实说法各自怎么落 <small>钟点一律归代码算，模型只答方向</small></h3>
+    <ul class="rows">
+      <li><span class="br">代称窗</span><span class="out">「打烊后/凌晨/上班时间」→ 查默认表填窗 + 当场说破填的是哪个窗；句里有真钟点时这张表一律不碰</span><span class="src">steps.py:1181</span></li>
+      <li><span class="br">中文尺查不到的外语代称</span><span class="out">「快打烊」这类先换成「您说个时间段」的问法；模型归出词根后钟点仍查表，带汉字的要拿原话核</span><span class="src">steps.py:1189-1202</span></li>
+      <li><span class="br">否定代称</span><span class="out">「白天不用管，其他时间都要报」→ 填<b>补集</b>窗并说破，覆盖先前填的正向窗</span><span class="src">steps.py:1203</span></li>
+      <li><span class="br">一句多个窗</span><span class="out">段数与钟点都从表出，存 ≤3 段；存满还更多就在出口说破第 4 段没收下</span><span class="src">steps.py:1218、55-121</span></li>
+      <li><span class="br">排除式</span><span class="out">外语「除了 8 到 10 点都要报」：方向由模型答，补集由代码查表算</span><span class="src">steps.py:1249</span></li>
+      <li><span class="br">只说半边</span><span class="out">「晚上十点以后」→ 另一端接当天边界，并挂那句说破 <span class="tag c">码</span></span><span class="src">steps.py:1268</span></li>
+      <li><span class="br">「全天/任何时间」</span><span class="out">存<b>空表</b>而不是伪窗 00:00~23:59 <span class="tag c">码</span>；顺手接住日子（「全天，周末也算」）</span><span class="src">steps.py:1299-1318</span></li>
+      <li><span class="br">自由文本作答</span><span class="out">走时段抽取 <span class="tag m">模</span>，并再打一次事件抽取，防止「有车辆也提醒」被当成时间答掉；句里先有星期就答「日子有了、钟点还没给」</span><span class="src">steps.py:1319-1373</span></li>
+    </ul>
+    <p class="flow"><b>跨天</b>没有单独追问：start&gt;end 即跨天，配置侧判据不变，只在念法上写「当天 22:00 至次日 08:00」<span class="tag c">码</span>。<b>生效日</b>（工作日/周末）这一维度接口还没这一格，所以确认屏当场说明这次真正落成的是哪几天。</p>
+  </div>
+
+</details>
+<details>
+<summary>四换轮、重放与收口</summary>
+
+  <table class="status">
+    <tr><th style="width:170px">情形</th><th>现在的处理</th><th style="width:120px">出处</th></tr>
+    <tr><td>客户说「换个话题」</td><td>会话有过内容才问「要开始下一轮吗」，两个按钮；会话是空的不问，直接按新需求走</td><td>steps.py:426</td></tr>
+    <tr><td>模型判 end_topic</td><td>那一格答 true 且这句没带新需求（对着上一轮草稿比新增事件）才问；带「再加一条」不触发</td><td>steps.py:554</td></tr>
+    <tr><td>答「可以 / 开始下一轮」</td><td>换新会话号 + 空草稿，并带「上一轮这条我们没保存」的名单，界面据此不留残屏</td><td>steps.py:392-414</td></tr>
+    <tr><td>答「不用 / 继续这条」</td><td>读上一屏<b>存下来的那份信封</b>原样回放，只换会话号与耗时；取不到才现拼一份待确认</td><td>intent.py:1304-1336</td></tr>
+    <tr><td>问到第 8 轮还没齐</td><td>按类别收口一句（NEED_MORE_INFO），不再无限追问；上限可在设置中心调，0 = 不限</td><td>steps.py:148</td></tr>
+    <tr><td>挂起没人答</td><td>后台按天关成 canceled（关状态不删行）；关之后再发就当新会话</td><td>retention / task_repo</td></tr>
+    <tr><td>确认屏既非确认也非驳回</td><td>不存，重挂「确认 / 驳回」两选项屏；这句当新一轮重跑意图</td><td>steps.py:1377-1415</td></tr>
+  </table>
+  <p class="flow"><b>为什么能回放：</b>挂起屏和终态屏都写进了任务行原本闲置的 result 列（<b>save_screen</b>），读的一侧是 <b>previous_by_session</b>。同一份屏只有一个出处，改屏不必再动回放那条路。</p>
+
+</details>
+<details>
+<summary>五对外那一屏怎么拼：四类出口 + 语种</summary>
+
+  <table class="status">
+    <tr><th style="width:150px">status</th><th>什么条件走到</th><th style="width:230px">这一屏给什么</th></tr>
+    <tr><td>clarify</td><td>挂起，且挂的不是确认那一步（事件、区域、时段、写法、数量、换轮、能力答句同一形状）</td><td>reply（+display）、options / options_display、note、config</td></tr>
+    <tr><td>pending_confirm</td><td>挂起于确认那一步；逐格档里还有没确认的类时不发这一屏，改回问下一格</td><td>confirm_text、count_slot、unconfirmed、settled、改哪儿三条</td></tr>
+    <tr><td>saved</td><td>流程跑完并出了 confirm_save 正文；映射清单只在这屏给</td><td>config（含按块绑的 regions）、mapping</td></tr>
+    <tr><td>unsupported</td><td>步骤 fail 出来的业务结论；顶层 code 分 NOT_SUPPORTED / NEED_MORE_INFO / 系统码，摘不出码兜 PROVIDER_ERROR</td><td>reply + alternatives（note / options / options_display），config 沿用上一份不清空</td></tr>
+    <tr><td>running</td><td>wait_secs 到点还没跑完，转异步回执</td><td>task_id + 排队三格</td></tr>
+  </table>
+
+  <div class="blk">
+    <h3>屏语言的三道门 <small>主格恒中文底稿，屏语言在带 _display 的那格</small></h3>
+    <ul class="rows">
+      <li><span class="br">要不要发本地化</span><span class="out">中文与英文不发（英文那几屏是校对过的常量），其余语种在收口处发一次轻档改写，校验钟点一致，不过就留底稿 <span class="tag c">码</span></span><span class="src">core:2207、intent.py:722</span></li>
+      <li><span class="br">带不带 _display</span><span class="out">非中文系或繁中才带；带的是 reply_display、question_display、confirm_text_display、note_display、options_display、display</span><span class="src">core:1070、intent.py:746</span></li>
+      <li><span class="br">表外语种码</span><span class="out">收口最前面（本地化之前）拼一句「这个语种我们还没接上，建议换一种」进 note，改写成功就跟着本屏语言</span><span class="src">intent.py:718</span></li>
+    </ul>
+    <p class="flow"><b>出口两道清洗</b>都在收口那一步：摘 [[占位符]] 这类我方内部记法、去掉成对星号（<b>scrub_outward</b>）；凭证与 PII 的遮罩不在这里，收在错误构造器、回调错误句、失败落库前那三处（<b>sanitize</b>）。</p>
+  </div>
+
+</details>
+<details>
+<summary>六接口二：一帧报警图进来，依次过哪几刀</summary>
+
+  <div class="trunk">
+    <div class="stage"><h4>1 幂等与回执</h4><p>event_id 作 dedupe_key，重复推送命中同一任务</p></div>
+    <div class="stage"><h4>2 取图</h4><p>我方下载转 base64 内联</p></div>
+    <div class="stage"><h4>3 感知</h4><p>一次调用，非法输出回灌至多 3 遍</p></div>
+    <div class="stage"><h4>4 校验与几何</h4><p>框只认 0~1，中心点判归属</p></div>
+    <div class="stage"><h4>5 命中与建议</h4><p>规则命中、时段、数量阈值</p></div>
+    <div class="stage"><h4>6 投递</h4><p>回调带签名与出站闸</p></div>
+  </div>
+
+  <div class="blk">
+    <h3>每一刀现在怎么处理</h3>
+    <ul class="rows">
+      <li><span class="br">入参</span><span class="out">image_url 与 image_file_id 二选一，都缺且无替身 → <em>FIELD_MISSING</em>；model_tier 不认识当场拒（回显先遮罩）</span><span class="src">rec steps.py:79-128</span></li>
+      <li><span class="br">出站地址闸</span><span class="out">抓图与回调共用一把：只放 http/https，拒私网/回环/链路本地/保留段与 100.100.0.0/16（CGNAT 其余放行，OSS 内网端点不受影响），带 userinfo 拒，域名解析出的<b>每个 IP</b> 都判；逃生口一张白名单（生产留空）</span><span class="src">outbound.py:69</span></li>
+      <li><span class="br">取图两刀</span><span class="out">不跟重定向、边读边封顶 8MB；401/403/404/超时/连不上/空字节分类各有各的句，统一 <em>IMAGE_UNAVAILABLE</em>，不静默重试</span><span class="src">uploads.py:101</span></li>
+      <li><span class="br">双目四目</span><span class="out"><b>今天不切</b>：frame_layout 照收照存，不参与处理也不拒（整张拼接图按一张算）；切图机制留在 tiles.py 没接回</span><span class="src">rec steps.py:17-23</span></li>
+      <li><span class="br">感知提示词</span><span class="out">按请求追加三段：规则命中（带客户原话，判定交模型）、带区域要「事件↔目标下标」、点名要坐标要「说法↔下标」</span><span class="src">core:7733</span></li>
+      <li><span class="br">非法输出</span><span class="out">回灌重试至多 3 遍，每遍把上一遍不合格的原因追加在后面；主档打不通换备用档一次，账按实际出结果那档记</span><span class="src">core:7768</span></li>
+      <li><span class="br">框与下标</span><span class="out">坐标只有 0~1 一种尺度，越界丢框不换算；watch 键逐字比；下标越界剔除 —— 方向是宁可不判，不给假结论</span><span class="src">core:7516</span></li>
+      <li><span class="br">缺失类事件</span><span class="out">「快递不在」当<b>正经事件名</b>：识别侧报出来就算检测到，命中仍是「标签在报出的事件里」那一条判定，代码不做取反；形状只用来决定屏显那句和挂不挂精度提示</span><span class="src">core:7437</span></li>
+      <li><span class="br">命中依据闸</span><span class="out">模型答过的按模型；没答的退回字符串比对；依据不在本帧报出的事件里 → 退回不命中、依据清空；重条、超 60 条、kind 认不出，整条丢掉</span><span class="src">core:7450、9047</span></li>
+      <li><span class="br">区域</span><span class="out">只报事实不过滤；归属看目标框中心点；三个去向 —— 任一下标在块内 = in，有下标全在外 = outside，一个下标都没给 = <em>判不了</em>（两个列表都不出现，不等于区域外）；规则按块绑时在算建议之前先摘掉块外命中</span><span class="src">core:8451、9578</span></li>
+      <li><span class="br">时段</span><span class="out">全归代码判（三态，判不了不等于不命中）；时刻用事件自带的那个串原样进原样回，跨天窗凌晨那段归<b>窗起点那天</b>；没配时段 = 全天，只判日子</span><span class="src">core:8323</span></li>
+      <li><span class="br">建议</span><span class="out">无有效目标不推；focus 命中就推（勿扰与时窗不压它，冲突写进归因由对方定夺）；不在窗不推；mute 命中不推；有配置没命中不推并点名差几个</span><span class="src">core:9520</span></li>
+      <li><span class="br">风险句</span><span class="out">推断类、置信度偏低且这帧有框、客户写的词与报告词不同（才补「依据：X」）三类各挂各的，同一层意思只留一条</span><span class="src">core:9641</span></li>
+      <li><span class="br">回调</span><span class="out">独立轮询投递，先领租约再投（防两条路重发）；<b>投之前再过一次出站闸</b>；带 HMAC 签名与任务号；重试按次退避，投满只标投递失败，不改任务状态</span><span class="src">callback.py:259</span></li>
+      <li><span class="br">取消</span><span class="out">终态不可取消；在跑的置 canceling 由 worker 协作退出（心跳对 canceling 续约，否则永卡）；租约过期的 canceling 由清扫兜底落 canceled</span><span class="src">task_repo.py:817</span></li>
+    </ul>
+    <p class="flow"><b>同步与异步</b>：带 callback_url 或 wait_secs=0 走登记即回；同步超时转异步回执，回执里带排队三格（积压/在跑/限流）。默认回调地址只在 wait_secs=0 那次补，已经同步拿到结果的不补发。</p>
+  </div>
+
+</details>
+<details>
+<summary>七图上画得出来的空白：现在还没接的三处</summary>
+
+  <ul class="rows">
+    <li><span class="br">扇出那一档</span><span class="out"><b>fanout</b>（subject_scope=all，「白天所有事件都报」）在判点表和路由函数里有定义，流程里<em>没有落点</em>：这一档今天走的是「把清单里那批事件都给出」那条抽取规则，不展开成多条规则。要收成独立出口需要先定口径</span><span class="src">core:6877</span></li>
+    <li><span class="br">判点表的 ready 格</span><span class="out">只有 adjacent 的目标行读它，路由本身仍是按方向写死的分支 —— 表改了不生效，这块在 12-13 那一刀之后仍未收口</span><span class="src">core:6867</span></li>
+    <li><span class="br">双目切图</span><span class="out">切片层在 flows/alarm_recognize/tiles.py，识别主链路今天不接（整张按一张算），格序还等与对方约定</span><span class="src">rec steps.py:17</span></li>
+  </ul>
+  <footer>
+    读法：每一行的判据标了是模型答的、代码算的还是字表命中 —— 语义判断一律落在模型那一格，代码只做形状、算术和逐字核对。<br>
+    出图依据：commit b6985601（876 条测线全绿），提示词基线 93b48d654ba2。
+  </footer>
+
+</details>
+</div>
+<footer>框与连线由 devtools/make_flow_svg.py 生成，改流程时改那个脚本再重跑，图不会和代码漂。</footer>
+</div>
+</body>
+</html>

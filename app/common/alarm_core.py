@@ -1330,6 +1330,12 @@ UI_TEXTS = {
         "en": "{word} is a process a single frame can't show; I'll set it as {keep} - "
               "you get alerted when {subject} is in that area.",
     },
+    # 12-13 light 档：运动词（飞过/掠过/经过/通过/路过）落成出现类事件时说破那一句。
+    # 与 change_downgrade 差在**不提两帧**（飞机/车辆单帧看得见），只讲「按哪条设 + 出现就提醒」。
+    "motion_appearance": {
+        "zh": "按「{keep}」设——画面里出现{subject}就提醒您。",
+        "en": "I'll set it as {keep} - you get alerted when {subject} appears in the frame.",
+    },
     # 12-12 补：这句**只说了时段或位置、没说对象**（「工作日早上」「我只想看这块」「看好那边那块」）。
     # 宏视 DEV 那一格对这三句写的是同一式：先给一条能设的默认、再问一句「可以吗」
     # （「工作日早上出现什么提醒您？先按照“人员在工作日早上出现”进行设置，可以吗？」），
@@ -4982,6 +4988,25 @@ def change_downgrade_note(draft: dict | None, lang: str = "cn") -> str:
                    subject=subject.replace("出现", "").replace("进入", "进来") or subject)
 
 
+def motion_appearance_note(draft: dict | None, lang: str = "cn") -> str:
+    """单帧可见的运动词被落成出现类事件时说破的那句**轻说明**（12-13 light 档）。
+
+    判据三条全中才挂：① 这句命中 ``_MOTION_APPEARANCE_RE`` 那族（``motion_said`` 记着词）；
+    ② 确实落成了一条出现/进入类写法；③ **没走两帧那条降级**（``change_said`` 空）——
+    走过/跑过/穿过那种仍由 :func:`change_downgrade_note` 管，这一句不抢，免得同一屏两套说法。
+    与 change_downgrade 差在**不提「两帧」**（飞机/车辆单帧就看得见），只说「按哪条设 + 出现就提醒」。
+    """
+    d = draft or {}
+    if not str(d.get("motion_said") or "") or str(d.get("change_said") or ""):
+        return ""
+    landed = next((w for w in rule_labels(d.get("focus_events") or [])
+                   if "出现" in w or "进入" in w), "")
+    if not landed:
+        return ""
+    subject = (landed.replace("出现", "").replace("进入", "") or landed)
+    return ui_text("motion_appearance", lang, keep=landed, subject=subject)
+
+
 def slot_value_text(draft: dict | None, kind: str, lang: str = "cn") -> str:
     """这一格里现在是什么（确认式那句要念的那两个字）。空 → 回空串，调用方退回问句。"""
     d = draft or {}
@@ -6756,6 +6781,21 @@ _CHANGE_RE = re.compile(
 # 偷那一族归"意图判断"而不是"变化"：「有人偷摘果实」要判的是"偷"这个意图，
 # 画面能看见的是"有人在摘" —— 宏视测试同学给的说法也正是「只能判断只要有人摘就算」。
 # 放在变化那一组还会撞进「偷懒」这种词里（12-07 实测撞上过）。
+#: 「单帧看得见、但我方把运动说法压成了出现类事件」那一族（12-13 用户拍板 light 档）：
+#: 飞过/掠过/经过/通过/路过 —— 画面里有没有这个主体就是依据，**不需要两帧**，所以绝不塞进上面
+#: 那张 `_CHANGE_RE`（那条会挂「单张画面看不出来，要前后两帧比」，对飞机/车辆是假事实）。
+#: 走到这里只挂一句**轻说明**（「按『X出现』设——画面里出现 X 就提醒您」），不说两帧。
+#: 走过/跑过/穿过（要轨迹那一族）留在 `_CHANGE_RE`，本表刻意不收，两条路各挂各的、互不覆盖。
+_MOTION_APPEARANCE_RE = re.compile(r"(飞过|掠过|经过|通过|路过)")
+
+
+def motion_appearance_said(text: str) -> str:
+    """这句里有没有「单帧可见的运动词」（飞过/掠过/经过/通过/路过）→ 命中的那个词，否则空串。
+    只认形状、不判语义 —— 判「要不要挂轻说明」由调用处看有没有落成出现类事件再定。"""
+    m = _MOTION_APPEARANCE_RE.search(str(text or ""))
+    return m.group(1) if m else ""
+
+
 _SUBJECTIVE_RE = re.compile(
     r"偷懒|摸鱼|困人|被困|吵架|打架|聊天|讨论|可疑|鬼鬼祟祟|形迹|故意|意图"
     # 「异常」单独说的时候没有画面标准（N-003 原话），跟着具体对象的（「水面漂浮物」）不受影响
@@ -7435,7 +7475,9 @@ def _events_sentences(*, draft: dict | None, text: str, lang: str, signals: dict
 
     # 转写留痕那句（「我们按能看到的那条 X 给您设上」）先定下来要不要挂 ——
     # 它挂了，「这条设的是结果状态」就是同一层的第二遍，族话术里那两格要排除
-    chg = change_downgrade_note(d, lang)
+    # 12-13 light 档：两帧那条（change_downgrade）与运动词那条（motion_appearance）互斥
+    # （前者要 change_said，后者要求 change_said 为空），谁命中挂谁，走过/飞过各走各的。
+    chg = change_downgrade_note(d, lang) or motion_appearance_note(d, lang)
     said_it = bool(guided) and bool(announced) and guided in announced
     emit_chg = bool(chg) and not out and not said_it
     mis = misread_note(labels, text, lang, d.get("misread_hits"),

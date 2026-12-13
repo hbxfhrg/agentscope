@@ -5182,9 +5182,15 @@ def slot_prompt(kind: str, lang: str = "", draft: dict | None = None,
     # 12-13 现场那句「识别不出对象就让他补」：对象没认出来时**不给默认那条写法**
     # （给了就等于屏上第一颗是「车辆出现（推荐）」，客户还没说盯什么就被替他定了）；
     # 那份常见清单照旧留着 —— 它是"点一下就能补齐"的入口，不是替他做决定。
-    if kind == "object" and _only_when_or_area_said(draft, text)             and not (draft or {}).get("object_pending"):
-        # 时段/位置都说清了、只缺对象：这一屏给一条默认并征询，不重念清单（文案见上面那一格）
-        _cand = _assoc_choices(draft) or ["人员出现"]
+    if (kind == "object" and _only_when_or_area_said(draft, text)
+            and _assoc_choices(draft)):
+        # 时段/位置都说清了、只缺对象：这一屏给一条默认并征询，不重念清单（文案见上面那一格）。
+        # 12-14 改：默认那条**只能来自模型的联想**（`slot_choices`）—— 原来后面挂着
+        # `or ["人员出现"]`，等于客户整句没提人时我方凭空兜一条人。真模型验收照出来的正是这一句：
+        # 「晚上有动静就提醒我」屏上出「先按『人员出现』给您设上」。
+        # 内部键 `object_pending` 不能当这里的依据：它出得了 steps，出不了 `outward_config`，
+        # 接口层重算这一屏时看不见（游标那一处已改成按事实判，这里同理）。
+        _cand = _assoc_choices(draft)
         default = str(_cand[0])
         return (ui_text("ask_object_default", lang, default=default),
                 [default] + [x for x in _cand[1:] if x != default][:2])
@@ -6325,10 +6331,9 @@ def ask_question(kind: str, lang: str = "", draft: dict | None = None,
     if kind == ASK_EVENTS and _only_when_or_area_said(draft, text):
         # 这句只缺对象（时段/位置都说了）：给一条默认再征询，不重念清单。
         # 线上那一档（五格同屏）走的是这一处，`slot_prompt` 里同一条判据管的是逐格那一档
-        if (draft or {}).get("object_pending"):
-            pass          # 不补默认那条：落到下面那句「还没听出您想盯哪一类」+ 可点的清单
-        else:
-            _c = _assoc_choices(draft) or ["人员出现"]
+        if _assoc_choices(draft):
+            # 同 slot_prompt 那一处：默认只能来自模型对这句的联想，没联想就不兜「人员出现」
+            _c = _assoc_choices(draft)
             return ui_text("ask_object_default", lang, default=str(_c[0]))
     names = {"events": supported_events(),
              "scenes": supported_scenes(),
@@ -6414,9 +6419,9 @@ def ask_options(kind: str, draft: dict, text: str = "") -> list[str]:
     if kind == ASK_EVENTS:
         # 对象没认出来时不兜那条默认（12-13 验收第二遍照出来的：问句已经不再「推荐按 X 设」，
         # 候选却还塞着「人员出现」—— 问句与候选两份名单，客户对不上号）
-        if _only_when_or_area_said(draft, text)                 and not (draft or {}).get("object_pending"):
+        if _only_when_or_area_said(draft, text) and _assoc_choices(draft):
             # 与上面那句问话同一份名单：默认那条排第一，后面跟模型联想的两条
-            _c = _assoc_choices(draft) or ["人员出现"]
+            _c = _assoc_choices(draft)
             return _c[:3]
         # 逐条确认那一屏（12-10 他定的「都占屏，候选改模型联想」）：这句本来没说清错，
         # 摆的该是**从他那句联想出来的几条**，不是常见清单 —— 清单不是取值域，

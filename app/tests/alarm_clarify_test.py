@@ -320,10 +320,23 @@ class CandidatesTest(_Clean):
         可以吗？」）。判据挂在**原话那两格**（``time_said`` / ``region``）上：预填或代称展开
         出来的窗、客户自己圈的块都不算 —— 那两类屏上另有各自的那一问，抢过来会把它们盖掉。
         """
+        # 12-14 改（待拍）：默认那条**只能来自模型对这句的联想**。上一式（凭空兜「人员出现」）
+        # 与现场那句「不默认填兜底事件（如『车辆出现』）」直接冲突，按新的这条走：
+        # 没联想 →  Plainly 问「说一下要盯什么」+ 摆那份清单让他点；有联想 → 仍按 12-12 那一式
         q = ac.ask_question(EVENTS, "", draft(focus_events=[], time_said=True), "工作日早上")
-        self.assertIn("先按「人员出现」给您设上，可以吗", q)
-        self.assertEqual(ac.ask_options(EVENTS, draft(focus_events=[], time_said=True),
-                                        "工作日早上"), ["人员出现"])
+        self.assertIn("说一下要盯什么", q)
+        self.assertNotIn("给您设上", q, "没联想时不许兜一条凭空的对象")
+        _o = ac.ask_options(EVENTS, draft(focus_events=[], time_said=True), "工作日早上")
+        self.assertNotEqual(_o, ["人员出现"], "不再是那一条凭空兜的默认")
+        self.assertGreaterEqual(len(_o), len(ac.supported_events()),
+                                "候选回落到那份清单（客户点一下就能把对象补上）")
+        for w in ("人员进入", "车辆出现", "包裹出现"):
+            self.assertIn(w, _o)
+        # 有联想时 12-12 那一式原样还在（这一条性质没被这次改动抹掉）
+        nod = draft(focus_events=[], time_said=True, slot_choices=["人员出现"])
+        self.assertIn("先按「人员出现」给您设上，可以吗",
+                      ac.ask_question(EVENTS, "", nod, "工作日早上"))
+        self.assertEqual(ac.ask_options(EVENTS, nod, "工作日早上"), ["人员出现"])
         # 只圈过块、这句没说位置 → 照旧问清单（那一屏不是这一档）
         self.assertEqual(ac.ask_options(EVENTS, draft(focus_events=[])),
                          ac.ask_options(EVENTS, draft(focus_events=[], days=["周一"])))

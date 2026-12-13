@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>对客屏上的通用句清单（12-13）</title>
+<style>
+ body{margin:0;background:#f6f7f9;color:#1c2024;font:14px/1.65 "Microsoft YaHei","PingFang SC",system-ui,sans-serif}
+ .wrap{max-width:1180px;margin:0 auto;padding:22px 20px 70px}
+ h1{font-size:20px;margin:0 0 6px}
+ .meta{color:#5a6470;font-size:12.5px;margin-bottom:14px}
+ .rule{background:#fff;border:1px solid #d8dee6;border-radius:6px;padding:12px 14px;font-size:12.5px;color:#5a6470;margin-bottom:16px}
+ .rule b{color:#1c2024}
+ table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #d8dee6;font-size:13px}
+ th,td{border-bottom:1px solid #e8ecf1;padding:8px 10px;text-align:left;vertical-align:top}
+ th{background:#f3f5f8;font-weight:600;white-space:nowrap}
+ td.num{text-align:center;font-variant-numeric:tabular-nums}
+ td.src{color:#8b96a2;font-size:11.5px;white-space:nowrap}
+ tr.hot td:first-child{border-left:3px solid #b4483f}
+ tr:not(.hot) td:first-child{border-left:3px solid #2f7d5b}
+ .k{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:1px}
+</style></head><body><div class="wrap">
+<h1>对客屏上的通用句清单</h1>
+<div class="meta">语料 224 行 DEV 用例（12-12 那一轮跑完的屏上文字）· 阈值：跨 6 条以上用例仍一字不差 · 命中 29 句，其中无填空的 27 句</div>
+<div class="rule">
+  <b>判据</b>：把每格屏上文字按句切开，统计「在不同用例里逐字相同」的句子。<br>
+  <span class="k" style="background:#b4483f"></span>红条 = 同骨架下<b>只有一种写法</b>（句中没有客户原词、也没有这一屏的具体值）—— 这就是套话，说什么都一样；<br>
+  <span class="k" style="background:#2f7d5b"></span>绿条 = 骨架相同但填了不同内容（他说的「被拿走」、落下去的「快递不在」），是带出处的说破句，不算套话。<br>
+  阈值以下（&lt;6 条）的句子没列进来：那些只在个别族里出现，属于话术而不是套话。
+</div>
+<table>
+<tr><th style="width:46%">屏上那句</th><th>跨用例数</th><th>出现在哪几格</th><th>同骨架变体</th><th>带原词/具体值</th><th>出处</th></tr>
+<tr class="hot"><td>您也可以先在画面上圈一块，圈好再说一句，我们就按您圈的那块来设置</td><td class="num">74</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_prompts.py</td></tr>
+<tr class="hot"><td>这台设备上还没圈过画面范围，您说的这一块暂时落不成具体范围</td><td class="num">74</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_prompts.py</td></tr>
+<tr class="hot"><td>这条先按整张画面都算，可以吗</td><td class="num">74</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_prompts.py</td></tr>
+<tr class="hot"><td>如果这不是您想要的，直接说一句要改哪里就行</td><td class="num">54</td><td>note</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_core.py</td></tr>
+<tr class="hot"><td>您选一个，或者直接说一句要盯什么</td><td class="num">53</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_prompts.py</td></tr>
+<tr class="hot"><td>想只收确定能认的，点下面那条直接看得见的说法换掉就行</td><td class="num">53</td><td>note</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_core.py</td></tr>
+<tr class="hot"><td>不想限定就说「全天」，那全天都算，可以吗</td><td class="num">49</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_core.py</td></tr>
+<tr class="hot"><td>您说一下时间段就行，比如「晚上10点到早上8点」</td><td class="num">49</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_core.py</td></tr>
+<tr class="hot"><td>这条规则要限定在几点到几点吗</td><td class="num">49</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_core.py</td></tr>
+<tr class="hot"><td>建议当线索用，再人工看一眼</td><td class="num">46</td><td>note</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_core.py</td></tr>
+<tr class="hot"><td>人出现、不区分区域（整个画面都管）、我先在画面上圈一块</td><td class="num">34</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src"></td></tr>
+<tr class=""><td>这句我们听出几种可能，先按「人员出现」列进这条规则了</td><td class="num">21</td><td>屏上追问</td><td class="num">20</td><td>是</td><td class="src"></td></tr>
+<tr class="hot"><td>不区分区域（整个画面都管）、我先在画面上圈一块</td><td class="num">16</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src"></td></tr>
+<tr class="hot"><td>也可以直接说一句要改成什么</td><td class="num">13</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_core.py</td></tr>
+<tr class="hot"><td>全天（每天24小时）</td><td class="num">13</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_core.py</td></tr>
+<tr class="hot"><td>点下面一条，那一处重新问一遍</td><td class="num">13</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_core.py</td></tr>
+<tr class="hot"><td>画面远或不清楚时可能看不准</td><td class="num">12</td><td>note、屏上追问</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_core.py</td></tr>
+<tr class="hot"><td>不想选就直接说一句要盯什么</td><td class="num">9</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_core.py</td></tr>
+<tr class="hot"><td>不过要提醒一句：全景画面远、边缘有拉伸，这一块可能看不准</td><td class="num">9</td><td>note、屏上追问</td><td class="num">1</td><td>否</td><td class="src"></td></tr>
+<tr class="hot"><td>夜里、离得远、目标太小就可能看不清，这种我会标一句这条是推测出来的</td><td class="num">9</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src"></td></tr>
+<tr class="hot"><td>您问的是看不看得到 —— 目标没被完全挡住就能认出来</td><td class="num">9</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_core.py</td></tr>
+<tr class="hot"><td>数法定了再说一句，就能只按那一路配</td><td class="num">9</td><td>note</td><td class="num">1</td><td>否</td><td class="src"></td></tr>
+<tr class="hot"><td>要设规则的话，点下面一个就行</td><td class="num">9</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_core.py</td></tr>
+<tr class="hot"><td>这次没给您设提醒，要设就说一句</td><td class="num">9</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_core.py</td></tr>
+<tr class="hot"><td>人出现、全天（每天24小时）</td><td class="num">8</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src"></td></tr>
+<tr class="hot"><td>换个时间段、改检测区域、换个事件说法</td><td class="num">8</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src"></td></tr>
+<tr class=""><td>这句我们听出几种可能，先按「门口出现人员」列进这条规则了</td><td class="num">8</td><td>屏上追问</td><td class="num">20</td><td>是</td><td class="src"></td></tr>
+<tr class="hot"><td>不过要提醒一句：人多、有遮挡时可能数不准</td><td class="num">7</td><td>note、屏上追问</td><td class="num">1</td><td>否</td><td class="src"></td></tr>
+<tr class="hot"><td>想设的话，说一下要盯什么就行，比如「有人进店里就提醒我」</td><td class="num">7</td><td>屏上追问</td><td class="num">1</td><td>否</td><td class="src">app/common/alarm_prompts.py</td></tr>
+</table>
+</div></body></html>

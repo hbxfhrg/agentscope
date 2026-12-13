@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>AI 值守 · 两处待定清单（12-12）</title>
+<style>
+body{font:14px/1.75 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:#1f2328;
+max-width:1080px;margin:32px auto;padding:0 20px}
+h1{font-size:21px;margin:0 0 4px}
+h2{font-size:17px;margin:34px 0 8px}
+p{margin:8px 0}
+table{border-collapse:collapse;width:100%;margin:14px 0}
+th,td{border:1px solid #d0d7de;padding:7px 9px;text-align:left;vertical-align:top}
+th{background:#f6f8fa;font-weight:600}
+td:nth-child(2){min-width:150px}
+.ok{color:#1a7f37}.bad{color:#b3261e}.fill{color:#8c959f}
+.note{background:#f6f8fa;border-left:3px solid #0969da;padding:9px 12px;margin-top:12px}
+.foot{color:#57606a;font-size:12.5px;margin-top:30px;border-top:1px solid #d0d7de;padding-top:10px}
+</style></head><body>
+<h1>AI 值守 · 两处待定清单</h1>
+<p>配置接口 <code>POST /api/ai/intent</code>。样本取自 224 句重跑表（代码口径 <code>39f103311d0c</code>，
+H5 R141）。第一部分要宏视定一句口径，第二部分是我方要人工判的一列。</p>
+
+<h2>一、离开与消失这一族，要定一句口径</h2>
+<p>客户说法里的「被拿走」「消失了」「离开画面」指的是<b>东西不在了</b>；单帧画面能核对的是
+<b>东西在不在、是什么状态</b>。这一族现在有两种落法，屏上给的话也不同，要定一句按哪种走。</p>
+<p>这一族在 224 句里共 <b>6</b> 句，其中 <b>2</b> 句我方现在的落法与客户在表里写的期望不一致
+（「人离开画面告诉我一声」「车辆离开告诉我」——客户期望这一句不产出规则，我方装上了离开）。</p>
+<table><thead><tr><th>用例</th><th>客户原话</th><th>屏上现在的写法</th><th>客户表里的期望</th><th>是否一致</th></tr></thead><tbody><tr><td>TC-CORP-A-012</td><td>有人电焊，没人看着提醒我</td><td>人员电焊</td><td>有条件能／部分可做（降级设+说明）</td><td><span class="ok">一致</span></td></tr><tr><td>TC-CORP-N-015</td><td>老人在家没人陪</td><td>老人独自出现</td><td>不能／不做（拒绝+给替代）</td><td><span class="ok">一致</span></td></tr><tr><td>TC-CORP-N-025</td><td>人离开画面告诉我一声</td><td>人员离开</td><td>不能／不做（拒绝+给替代）</td><td><span class="bad">不一致</span></td></tr><tr><td>TC-CORP-N-047</td><td>东西被人拿走提醒我</td><td>东西出现、人员出现、门口出现人员</td><td>不能／不做（拒绝+给替代）</td><td><span class="ok">一致</span></td></tr><tr><td>TC-CORP-N-053</td><td>目标消失了告诉我</td><td>目标出现、人员出现、车辆出现</td><td>不能／不做（拒绝+给替代）</td><td><span class="ok">一致</span></td></tr><tr><td>TC-CORP-N-068</td><td>车辆离开告诉我</td><td>车辆离开</td><td>不能／不做（拒绝+给替代）</td><td><span class="bad">不一致</span></td></tr></tbody></table>
+<p class="note">要定的就一句：<b>离开/消失这一侧，是照客户字面装成「离开」，还是只给「出现」那一头并说明单帧判不了？</b>
+前者需要宏视侧提供前后两帧或事件流；后者屏上要多念一句为什么改。</p>
+
+
+<h2>二、这 12 句要人工判一次「差在哪一维」</h2>
+<p>224 句重跑表里，屏上结果与客户那一格期望不一致的是 <b>12</b> 句。程序只能判「一样／不一样」，
+判不出<b>差在哪一维</b>——是方向（出现／离开／消失）、范围（一条还是几条）、区域（哪一块），
+还是这一句本来就该拦下。这一列要人来定，定完才谈得上改判据。</p>
+<p>原先说的「24 句待标注」那份表已经不在手上：它被后面几次分片重跑覆盖，现有表里也没有那一格。
+所以这一页是<b>现在能量出来的全集（12 句）</b>，比那份少；要按 102 句双跑那份重新出，得再跑一次机时。</p>
+<table><thead><tr><th>用例</th><th>客户原话</th><th>屏上落的写法</th><th>屏上给的推荐</th><th>客户表里的期望</th><th>程序判的依据</th><th>差在哪一维（人工填）</th></tr></thead><tbody><tr><td>TC-CORP-N-026</td><td>用户发张照片圈出来这块</td><td>（未装规则）</td><td></td><td>不能／输入引导（无效输入）</td><td>当成能设直接走了，没留痕也没说做不到</td><td><span class="fill">待填</span></td></tr><tr><td>TC-CORP-S-053</td><td>中英文混输的提醒设置</td><td>（未装规则）</td><td></td><td>能／追问后设（问清再设）</td><td>这句期望「能」，被拒了</td><td><span class="fill">待填</span></td></tr><tr><td>TC-CORP-S-064</td><td>帮我设个提醒，顺便看看昨天的情况</td><td>（未装规则）</td><td>人员出现、车辆出现</td><td>能／追问后设（问清再设）</td><td>这句期望「能」，被拒了</td><td><span class="fill">待填</span></td></tr><tr><td>TC-CORP-N-018</td><td>家里人来人往别每次都报</td><td>人员出现、（勿扰）单人出现</td><td></td><td>不能／不做（拒绝+给替代）</td><td>当成能设直接走了，没留痕也没说做不到</td><td><span class="fill">待填</span></td></tr><tr><td>TC-CORP-N-025</td><td>人离开画面告诉我一声</td><td>人员离开</td><td></td><td>不能／不做（拒绝+给替代）</td><td>当成能设直接走了，没留痕也没说做不到</td><td><span class="fill">待填</span></td></tr><tr><td>TC-CORP-N-050</td><td>有东西过来通知我</td><td>人员出现、车辆出现、宠物出现、包裹出现</td><td></td><td>不能／输入引导（无效输入）</td><td>当成能设直接走了，没留痕也没说做不到</td><td><span class="fill">待填</span></td></tr><tr><td>TC-CORP-N-068</td><td>车辆离开告诉我</td><td>车辆离开</td><td></td><td>不能／不做（拒绝+给替代）</td><td>当成能设直接走了，没留痕也没说做不到</td><td><span class="fill">待填</span></td></tr><tr><td>TC-CORP-N-077</td><td>全景那边看到有人，门口那台也报一下给我</td><td>人员出现</td><td></td><td>不能／不做（拒绝+给替代）</td><td>当成能设直接走了，没留痕也没说做不到</td><td><span class="fill">待填</span></td></tr><tr><td>TC-CORP-N-083</td><td>按住说「门口有人就提醒我</td><td>人员出现</td><td></td><td>不能／输入引导（无效输入）</td><td>当成能设直接走了，没留痕也没说做不到</td><td><span class="fill">待填</span></td></tr><tr><td>TC-CORP-S-002</td><td>货物倒塌了提醒</td><td>（未装规则）</td><td>货物出现、货物倒塌</td><td>能／直接设（回显确认）</td><td>这句期望「能」，被拒了</td><td><span class="fill">待填</span></td></tr><tr><td>TC-CORP-S-063</td><td>消防栓被东西挡住了提醒我</td><td>（未装规则）</td><td>消防栓出现、消防栓被遮挡</td><td>能／直接设（回显确认）</td><td>这句期望「能」，被拒了</td><td><span class="fill">待填</span></td></tr><tr><td>TC-CORP-S-085</td><td>卷帘门开启报警</td><td>（未装规则）</td><td>卷帘门出现、卷帘门开启</td><td>能／直接设（回显确认）</td><td>这句期望「能」，被拒了</td><td>开合那一族已接住主动式（12-12 已发），这一行待复跑</td></tr></tbody></table>
+<p class="note">最后一列填四种之一即可：方向／范围／区域／该拦。填「不算差」也写一句理由，
+下次重跑时这一行就从名单里摘掉。</p>
+
+<div class="foot">读数以机器跑出的屏上结果为准，未加人工修饰；「客户表里的期望」取自
+《AI值守-测试用例》DEV测试记录那一列。两处口径定了之后，第一部分并入对客的功能说明，
+第二部分按标注结果改判据并重跑受影响行。</div>
+</body></html>

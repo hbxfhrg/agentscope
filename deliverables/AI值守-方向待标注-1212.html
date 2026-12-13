@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>AI 值守 · 方向待标注（12-12）</title>
+<style>
+body{font:14px/1.75 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:#1f2328;
+max-width:1080px;margin:32px auto;padding:0 20px}
+h1{font-size:21px;margin:0 0 4px}
+p{margin:8px 0}
+table{border-collapse:collapse;width:100%;margin:14px 0}
+th,td{border:1px solid #d0d7de;padding:7px 9px;text-align:left;vertical-align:top}
+th{background:#f6f8fa;font-weight:600}
+td:nth-child(2){min-width:200px}
+.fill{color:#8c959f}
+.note{background:#f6f8fa;border-left:3px solid #0969da;padding:9px 12px;margin-top:12px}
+.foot{color:#57606a;font-size:12.5px;margin-top:30px;border-top:1px solid #d0d7de;padding-top:10px}
+</style></head><body>
+<h1>AI 值守 · 方向待标注（12-12）</h1>
+<p>配置接口 <code>POST /api/ai/intent</code>。102 句客户原话每句连跑三遍，其中
+<b>77</b> 句的方向能从原话直接读出，我方已按读出的结果先填进对拍表；剩下 <b>25</b> 句
+原话里读不出唯一方向（只有时段/周期没有事件、静音诉求、一句话查询、以及「被拿走」这一族
+到底装在人的出现还是货的消失上），列在下面这一页，请逐句填一格「人工判定」。</p>
+<p>方向共四种：<b>出现（present）</b>——主体出现在画面里就算，如「有人进店」；
+<b>不在/消失（absent）</b>——主体不在了才算，如「包裹不见了」；
+<b>状态改变（changed）</b>——主体还在但状态变了，如「东西被移动」「机器停了」；
+<b>数量（count）</b>——按个数门槛算，如「超过 5 个人」「人太多」。
+这一句确实给不出方向的，写「无」并附一句理由。</p>
+<table><thead><tr><th>用例</th><th>客户原话</th><th>我方现在判出的方向</th>
+<th>屏上落的写法</th><th>人工判定</th></tr></thead><tbody><tr><td>alias03</td><td>每天傍晚</td><td>unknown</td><td>人员出现</td><td><span class="fill">待填</span></td></tr>
+<tr><td>alias04</td><td>工作日早上</td><td>unknown</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>neg01</td><td>白天不用管，其他时间都要报</td><td>出现（present）</td><td>人员进入、人员离开、人员出现、车辆出现、车辆离开、宠物出现、包裹出现</td><td><span class="fill">待填</span></td></tr>
+<tr><td>days05</td><td>隔周一次</td><td>unknown</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>count03</td><td>第 3 个画面不用提醒</td><td>unknown</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>place10</td><td>货架那边有人就拿东西提醒我</td><td>出现（present）</td><td>人员在货架旁拿东西</td><td><span class="fill">待填</span></td></tr>
+<tr><td>change02</td><td>店门口有宠物经过的时候不要提醒我</td><td>出现（present）</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>change03</td><td>办公室很热闹</td><td>unknown</td><td>人员出现</td><td><span class="fill">待填</span></td></tr>
+<tr><td>change04</td><td>有人把包裹拿走了</td><td>不在/消失（absent）</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>change09</td><td>东西被人拿走提醒我</td><td>不在/消失（absent）</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>ask01</td><td>帮我看看孩子有没有在写作业</td><td>出现（present）</td><td>儿童在书桌前</td><td><span class="fill">待填</span></td></tr>
+<tr><td>ask02</td><td>这根柱子后面拍得到吗</td><td>unknown</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>ask04</td><td>货架下面有人能看到吗</td><td>出现（present）</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>ask06</td><td>全景里能看到有人摔倒吗</td><td>出现（present）</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>ask07</td><td>帮我预测明天有没有人来店里</td><td>unknown</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>ask08</td><td>帮我判断这个人是不是小偷</td><td>unknown</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>plain02</td><td>光线反射的时候不要提醒我</td><td>出现（present）</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>plain03</td><td>镜头起雾的时候不要提醒我</td><td>出现（present）</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>plain04</td><td>帮我看着点，有情况提醒我</td><td>出现（present）</td><td>人员出现、车辆出现、宠物出现、包裹出现</td><td><span class="fill">待填</span></td></tr>
+<tr><td>draft02</td><td>换到晚上10点以后</td><td>unknown</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>draft03</td><td>别把宠物算进来</td><td>出现（present）</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>draft04</td><td>只在周末</td><td>unknown</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>para06</td><td>包裹被人拿走也提醒我</td><td>不在/消失（absent）</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>dir-absent1</td><td>门口有快递被拿走提醒我</td><td>不在/消失（absent）</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr>
+<tr><td>dir-absent2</td><td>包裹被人拿走了提醒我</td><td>不在/消失（absent）</td><td>（未装规则）</td><td><span class="fill">待填</span></td></tr></tbody></table>
+<p class="note">「我方现在判出的方向」「屏上落的写法」均为同一份代码每句连跑三遍的第一遍读数，
+未加人工修饰；三遍结果不一致的行在对拍表（<code>logs/intent_compare_1212.csv</code>）
+「三遍方向」一列里可见。填完这一页，方向一致率才有分母可对。</p>
+<div class="foot">样本：102 句语料（96 句语料表 + 6 句方向补充），每句连跑三遍，
+代码口径以 12-12 对拍表为准。读数与留空理由见 <code>logs/_dir_note.md</code>。</div>
+</body></html>

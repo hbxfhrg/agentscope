@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>职责边界与删除清单（12-13）</title>
+<style>
+  :root{--ink:#1c2024;--sub:#5a6470;--line:#d8dee6;--bg:#f6f7f9;--red:#b4483f;--amber:#9a6b12;--green:#2f7d5b}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:14px/1.65 "Microsoft YaHei","PingFang SC","Noto Sans CJK SC",system-ui,sans-serif}
+  .wrap{max-width:1180px;margin:0 auto;padding:22px 20px 80px}
+  header{background:#fff;border:1px solid var(--line);border-radius:6px;padding:16px 18px}
+  h1{margin:0 0 6px;font-size:20px}
+  .meta{color:var(--sub);font-size:12.5px}
+  .meta b{color:var(--ink)}
+  section{margin-top:22px;background:#fff;border:1px solid var(--line);border-radius:6px;padding:16px 18px}
+  h2{margin:0 0 4px;font-size:16.5px}
+  h2 .no{color:#9aa6b4;font-weight:400;margin-right:8px}
+  .lead{color:var(--sub);font-size:12.5px;margin:0 0 12px}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin:4px 0 10px}
+  th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+  th{background:#f3f5f8;font-weight:600;white-space:nowrap}
+  td.src,td.num{white-space:nowrap;font-size:11.5px;color:#6b7682}
+  td.num{text-align:center;font-variant-numeric:tabular-nums}
+  .del{color:var(--red);font-weight:600}
+  .fix{color:var(--amber);font-weight:600}
+  .keep{color:var(--green);font-weight:600}
+  .quote{font-family:Consolas,monospace;font-size:12px;background:#f7f8fa;border-left:3px solid #c9d2dc;
+    padding:6px 9px;margin:4px 0;color:#3a4148}
+  ul{margin:6px 0 4px;padding-left:20px}
+  li{margin:3px 0}
+  .foot{margin-top:18px;color:#8b96a2;font-size:11.5px}
+  @media print{body{background:#fff}section{break-inside:avoid;border:none;padding:0}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>职责边界与删除清单</h1>
+  <div class="meta">
+    代码 <b>d68717d1</b> 之后（线上 <b>91f1be518c7a</b> + H5 R143）· 出稿 <b>2026-12-13</b> ·
+    顺序 <b>R1 → R4 → R5 → R2 → R3</b> · 合计约 <b>4.5 人日</b>
+  </div>
+</header>
+
+<!-- R1 -->
+<section>
+  <h2><span class="no">R1</span>职责表：每层只做什么、不许做什么（半天）</h2>
+  <p class="lead">规矩是：<b>每个事实只有一个出处</b>。同一件事出现第二处，就算 bug，不管它今天答得对不对。</p>
+  <table>
+    <tr><th style="width:104px">层</th><th>只做</th><th>不许做</th><th style="width:250px">现在的越界证据</th></tr>
+    <tr>
+      <td>模型层<br><span class="src">understand / perceive</span></td>
+      <td>语义判断：主体、方向、位置、<b>结果状态写法</b>、这句能不能设、联想写法</td>
+      <td>写给人看的整句文案；判几何、判钟点</td>
+      <td>正文里在教程序行为（「程序会折成顿号念出来」「那两条程序会挡下来只摆不默认」）—— 这是把文案层与代码层的细节塞给模型</td>
+    </tr>
+    <tr>
+      <td>代码层<br><span class="src">core / steps</span></td>
+      <td>校验（形状、出处、值域）、算术（时段、阈值、几何）、路由、落库</td>
+      <td>用中文词表判语义；替客户造写法名字</td>
+      <td>方向否决有两个出处：CAPABILITY 表 + <span class="src">alarm_core.py:6910</span> 写死的 <span class="quote" style="display:inline;padding:1px 4px">if direction in ("absent","changed")</span>，表的 <code>ready</code> 没人读</td>
+    </tr>
+    <tr>
+      <td>文案层<br><span class="src">UI_TEXTS / REASON_TEXTS / _note</span></td>
+      <td>把已定的事实格翻成一句人话</td>
+      <td>自己判断事实；在拼接点补句子</td>
+      <td>句子在三处组装（<span class="src">guided_parts</span>、<span class="src">_note</span>、<span class="src">slot_prompt</span>）；「点下面那条…」是拼接点补的，指的却是区域按钮</td>
+    </tr>
+    <tr>
+      <td>契约层<br><span class="src">FLOW_META.output / 状态码</span></td>
+      <td>字段、状态码、口径，写死并带版本</td>
+      <td>把内部记号（表名、字段名、我方排期）上屏</td>
+      <td>「数法定了再说一句，就能只按那一路配」——内部话在客户屏上</td>
+    </tr>
+  </table>
+  <p class="lead">落法：这张表贴进 <code>app/common/alarm_core.py</code> 文件头与 <code>flows/alarm_config/steps.py</code> 的路由函数注释，作为 R5 那几条测线的判据出处。</p>
+</section>
+
+<!-- R4 -->
+<section>
+  <h2><span class="no">R4</span>删除清单（1 天）——你圈编号，我按圈的删</h2>
+  <p class="lead">每条都带行号与"删掉之后什么会变"。<b>标红的建议直接删</b>，标黄的改成不矛盾的说法，标绿的留着。</p>
+  <table>
+    <tr><th style="width:40px">号</th><th style="width:150px">条目</th><th>内容 / 出处</th><th>为什么要动</th><th style="width:78px">建议</th></tr>
+    <tr><td class="num">1</td><td>两格留空规则</td>
+      <td><span class="quote">supported=true 时这两格都给空。</span><span class="src">alarm_prompts.py:327</span></td>
+      <td>与 331 行通则「单帧给不出硬依据时 supported 仍给 true，但 nearest 一律给 2~3 条」直接矛盾。今天 absent 一族 12 次全空、写法被丢掉，就是这条赢造成的</td>
+      <td class="del">删</td></tr>
+    <tr><td class="num">2</td><td>absent 那行 need</td>
+      <td><span class="quote">要看到「被拿走」那一下，得对比前后两张画面…</span><span class="src">alarm_core.py:6865-6867</span></td>
+      <td>这句会被念上屏，而口径已改成"这一族不许判做不到"；留着就是屏幕上自打脸</td>
+      <td class="del">清空 need</td></tr>
+    <tr><td class="num">3</td><td>fanout 档位</td>
+      <td><span class="quote">return "fanout"</span>，流程里没有消费者<span class="src">alarm_core.py:6907</span></td>
+      <td>没人读的判断格是装饰，且它挡在 as_is 前面，等于"所有事件都报"这类句子的路由结果不可预期</td>
+      <td class="fix">接上或整档删</td></tr>
+    <tr><td class="num">4</td><td>方向写死的 if</td>
+      <td><span class="quote">if direction in ("absent", "changed"): return "adjacent"</span><span class="src">alarm_core.py:6910</span></td>
+      <td>与 CAPABILITY 表两个出处（R2 的主活）：表改了行为不变，下次还得再修一遍</td>
+      <td class="fix">并入 R2</td></tr>
+    <tr><td class="num">5</td><td>征询屏</td>
+      <td><span class="quote">_adjacent_exit</span> —— 开关开着时已走不到，只有旧档 572 行还调<span class="src">steps.py:307</span></td>
+      <td>死码留着，下一个人还会以为它是现役路径（今天那张流程图就是被它骗了一次）</td>
+      <td class="del">标死码日期，随正则档一起删</td></tr>
+    <tr><td class="num">6</td><td>套话 #5 + #7</td>
+      <td><span class="quote">…就可能看不清，这种我会标一句这条是推测出来的。这次没给您设提醒，要设就说一句。</span><span class="src">alarm_core.py:1252</span></td>
+      <td>「我会标一句」是我方口吻上屏；后半句与上一句"问句只答不存"重复一遍拒绝</td>
+      <td class="del">删后半，前半改中性</td></tr>
+    <tr><td class="num">7</td><td>套话 #6</td>
+      <td><span class="quote">数法定了再说一句，就能只按那一路配</span><span class="src">alarm_core.py:1401</span></td>
+      <td>内部话（"数法""那一路"），客户没有对应动作，读着像程序在报状态</td>
+      <td class="fix">改成动作句或删</td></tr>
+    <tr><td class="num">8</td><td>套话 #2</td>
+      <td><span class="quote">如果这不是您想要的，直接说一句要改哪里就行</span><span class="src">alarm_core.py:1427、1456</span></td>
+      <td>跨 54 条用例一字不差挂在每屏结尾；真正要说的"改哪儿"已经在下面那排按钮里</td>
+      <td class="del">只在有可点出路时留</td></tr>
+    <tr><td class="num">9</td><td>qc_view 放行</td>
+      <td>内联脚本白名单里的这一页<span class="src">tests/surface_test.py:210-213</span></td>
+      <td>页面已不用，放行留着等于给一个死页开安全例外</td>
+      <td class="del">连放行一起删</td></tr>
+    <tr><td class="num">10</td><td>API_KEY 未设=透传</td>
+      <td>已知遗留</td>
+      <td>生产环境漏配密钥时是"全部放过"而不是"拒绝启动"，方向反了</td>
+      <td class="fix">改成显式拒绝</td></tr>
+    <tr><td class="num">11</td><td>已删的三处</td>
+      <td>「按形状补一条『X出现』」兜底、`absence_offer/absence_how/absence_caveat`、`intent_label` 拼「出现」尾</td>
+      <td>本轮已删，列在这里是为了不再被加回来</td>
+      <td class="keep">已清</td></tr>
+  </table>
+</section>
+
+<!-- R5 -->
+<section>
+  <h2><span class="no">R5</span>职责测线：让"再犯"当场红（1 天）</h2>
+  <p class="lead">你列过的规矩我只写进注释，所以会被无视。这四条把它们变成机器判据，越界就是红测，不靠我自觉。</p>
+  <table>
+    <tr><th style="width:150px">测线</th><th>断言</th><th>拦住的正是</th></tr>
+    <tr><td>模型层不写文案</td><td>提示词正文里不得出现「程序会…」「那两条会挡下来」这类描述程序行为的句子（白名单需注明理由）</td><td>把代码细节塞给模型，规则越加越长</td></tr>
+    <tr><td>代码层不判语义</td><td>新增中文词表必须落在封闭集（坐标、状态码、语言码、开合物件），否则红</td><td>「别拿词表判语义」我犯过三次</td></tr>
+    <tr><td>文案层不判事实</td><td>句子表里每条必须有消费者；组装点不得新增句子（拼接处只允许引用表 key）</td><td>「该删的不删」+ 指错东西的动作句</td></tr>
+    <tr><td>一个事实一个出处</td><td>同一判据（方向否决、能否设、时段）在代码里只允许一处定义，出现第二处即红</td><td>表与写死 if 并存，赢的不知道是哪条</td></tr>
+  </table>
+</section>
+
+<!-- R2 R3 -->
+<section>
+  <h2><span class="no">R2 · R3</span>把边界落成代码形状（各 1 天，排在前三之后）</h2>
+  <ul>
+    <li><b>R2 方向否决收成一处</b>：`intent_decision` 改成读 CAPABILITY 的 <code>ready</code> 与 <code>adjacent</code>，删掉写死的 if；三把正则只在开关关着时管，并给它一个删除日期（对拍基线已钉着"关着逐字节不变"）。</li>
+    <li><b>R3 note 只有一处组装</b>：把 <code>guided_parts</code> / <code>_note</code> / <code>slot_prompt</code> 三处合成一个函数，输入是事实格（命中了什么、按哪条设的、差在哪一层、这一屏有哪些可点项），输出是句子；拼接点不许再加半句。</li>
+  </ul>
+  <p class="lead">验收：R2 完成后，改 CAPABILITY 任一行 <code>ready</code>，行为必须跟着变（今天改 <code>absent.ready</code> 是无效的）；R3 完成后，同一屏同一层意思只出现一句（用 96 句 harness 抽 6 句量字数与重复）。</p>
+</section>
+
+<div class="foot">
+  这页只定边界与删什么，不改提示词措辞、不改行为。圈完编号我按 R1 → R4 → R5 落地，每步跑相关测线 + 每类抽两三条真打，不跑全量。
+</div>
+
+</div>
+</body>
+</html>

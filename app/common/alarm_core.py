@@ -7404,10 +7404,11 @@ def _events_sentences(*, draft: dict | None, text: str, lang: str, signals: dict
     mis = misread_note(labels, text, lang, d.get("misread_hits"),
                        head=not cav, word=str(d.get("change_said") or ""),
                        exclude=("misread_state", "misread_absent") if emit_chg else ())
-    # ① 那一格最多两句（12-13 他这句：「至于你能不能做到，一句话就可以解释了」）：
-    # 族话术说的是这一类**具体**为什么会看错（倒地/蹲坐易混），泛化那句是它的通用版 ——
-    # 二选一，不再上下并存。有具体原因时用具体的。
-    body = mis if str(mis or "").strip() else cav
+    # 两层各说各的，**不合并也不二选一**（12-10 就为"命中表就替换泛化那句"红过一次：
+    # 「独自」「正好」「姿态和位置」三处被顶没）：泛化那句说"这条是推断出来的"，
+    # 族话术说"这一类具体为什么会看错"。要收的是重复的那一层 —— 由上面
+    # `exclude=(misread_state, misread_absent)` 与动作句的 `not out` 判据负责
+    body = join_notes(cav, mis, lang)
     # 动作句：这一屏必须真亮着**说法**那几条（区域/时段那排按钮不算 —— 12-13 照出来过）
     words = {norm_label(str(x)) for x in (d.get("offered") or [])}
     clickable = {norm_label(str(x or "")) for x in (way_options or [])}

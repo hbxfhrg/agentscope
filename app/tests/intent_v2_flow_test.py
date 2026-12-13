@@ -200,6 +200,28 @@ class DirectionFromTableTest(_FlowBase):
         self.assertNotIn("什么样子", core.misread_note(["增氧机停止运转"], "", "cn",
                                                       ["misread_state"]))
 
+    def test_all_events_without_naming_them_asks_which_ones(self) -> None:
+        """「白天所有事件都报」= 哪些事件他没说，跟"没说"是同一件事 —— 问，不替他填。
+
+        12-13 他这条口径：时段是一条规则共享的、区域可以按事件分别挂，所以不需要拆成多条；
+        要定的只是"全部"到底指哪几类，那必须他自己说。
+        """
+        from flows.engine import FlowSuspend
+        # 替身按**模型真会给的形状**写：它把常见清单全填进 focus_events（这正是旧口径），
+        # 路由必须把这一档拦下来去问「是指哪几类」，而不是照单落库
+        all_of_it = _reply(["人员出现", "车辆出现"], dict(self._INTENT, subject="事件",
+                                                         subject_base="无", subject_scope="all",
+                                                         direction="present",
+                                                         evidence={"subject": "所有事件",
+                                                                   "direction": "出现",
+                                                                   "place": ""}),
+                           nearest=[])
+        with self.assertRaises(FlowSuspend) as cm:
+            self._run("白天所有事件都报", all_of_it, True)
+        self.assertTrue(str(cm.exception).strip(), "那一问得有给人读的一句")
+        self.assertEqual(core.ASK_EVENTS, getattr(cm.exception, "asked", None),
+                         "要问的是「盯哪一类事件」那一问")
+
     def test_the_absence_label_follows_the_object_kind(self) -> None:
         """缺失写法按对象分：**人说「无人」，物说「X不在」**；没点出东西就不给写法。
 

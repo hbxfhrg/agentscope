@@ -81,7 +81,7 @@ class PromptCarriesNoProgramNarrationTest(unittest.TestCase):
     """
 
     PATTERN = re.compile("程序会|程序拿|测线|DEV|[0-9][0-9]-[0-9][0-9]")
-    LIMIT = 12                      # 棘轮基线（12-13 实测：发给模型的正文里 12 处）
+    LIMIT = 0                       # R5 已清零（12-13）：程序叙述与来历不进提示词
 
     def test_the_count_does_not_grow(self) -> None:
         from common import alarm_prompts as ap

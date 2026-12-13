@@ -2250,8 +2250,9 @@ class AllEventsWordingTest(unittest.TestCase):
 
     def test_the_prompt_carries_the_all_events_rule(self) -> None:
         body = ac._intent_system(ac.merge_draft(ac.draft_default(), {}), None)
-        self.assertIn("别读成", body)
-        self.assertIn("客户**明确要全部**", body)
+        self.assertIn("却没点出是哪几类，等于没说", body, "「所有事件」要追问，不替他填")
+        self.assertIn("不要替他把常见清单全填上", body)
+        self.assertIn("填了就成了", body, "旧口径「替他填全部」必须已经换掉")
 
     def test_the_all_events_list_is_the_supported_events(self) -> None:
         """落的是清单那批（客户说了"所有"，这不是往上归）。"""

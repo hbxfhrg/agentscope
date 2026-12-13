@@ -662,10 +662,13 @@ async def understand(ctx: dict) -> StepResult:
         now = core.rule_labels(ext.get("focus_events"))
         decision = core.intent_decision(intent_v2, now, text)
         ctx["intent_decision"] = decision
-        # `fanout` 的落点：不落单条写法（上面刀 B 已跳过）、也不进方向否决那几刀 ——
-        # 「所有事件」是一批事件，不是一个主体；把它当一条写法存就是配了条没人要的规则
+        # `fanout` 的落点（12-13 他定的口径）：「所有事件都报」里**哪些事件他没说**，
+        # 这跟"没说"是同一件事 —— 所以不替他填常见清单，而是当场问「是指哪几类」。
+        # 时段本来就是一条规则共享、区域可按事件分别挂，所以不需要拆成多条规则。
         if decision == "fanout":
-            _family_swapped = True
+            raise FlowSuspend(core.ask_question(core.ASK_EVENTS, lang, core.draft_default(), text),
+                              options=core.ask_options(core.ASK_EVENTS, core.draft_default(), text),
+                              asked=core.ASK_EVENTS)
         # 写法本身已经是状态形式（「卷帘门开启」「门开着」）：那没有"要前后两帧"这件事可拒
         _state_already = any(
             core.open_state_wording(x)[1] and core.norm_label(core.open_state_wording(x)[1])

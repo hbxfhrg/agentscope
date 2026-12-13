@@ -392,6 +392,19 @@ def _ask_next_turn(ctx: dict, draft: dict, lang: str):
                                if core.wants_display(lang) else ""))
 
 
+def _object_stop(ext: dict, text: str, base: dict | None) -> bool:
+    """这句是不是「该停下问对象」：段1 说没说出东西名，**且这句是在开一条新规则**。
+
+    后半个条件不能省：客户回答时段那一问时回的是「晚上10点后」，段1 对这句当然答
+    "没说出东西名" —— 那时上一句立好的规则还在草稿里，照这个判据去清就等于**抹掉已有规则**。
+    """
+    if not core.object_unresolved(ext, text):
+        return False
+    d = base or {}
+    return not (core.rule_labels(d.get("focus_events"))
+                or core.rule_labels(d.get("mute_events")) or d.get("mute_abstract"))
+
+
 async def understand(ctx: dict) -> StepResult:
     text = (ctx.get("text") or "").strip()
     if not text:
@@ -537,6 +550,23 @@ async def understand(ctx: dict) -> StepResult:
     # （实测「增氧机停了」走的追问出口就没带，对拍读不到 changed 那一族）。
     # 回包形状与此无关 —— 关着时这一格是 None，切行为前也只是给对拍/审计看。
     ctx["intent"] = intent_v2
+    # 12-13 现场复现（H5「AI 值守 · 真实接口」输入「单双号轮流」）：对象根本拆不出来，屏上却给了
+    # 「车辆出现（推荐）」，还把 ② 生效时间、③ 检测区域一起列进待确认。按他这条规则 ——
+    # **识别不出对象就让他补** —— 命中就把这份"半识别"摘回没识别的形状：凭空补的写法不落进答案，
+    # 后面那些格一格都不推进。判据三条都是形状、读的是模型答的那几格（见 core.object_unresolved），
+    # 代码不立「单双号 / 动静」那种语义词表。放在这里是因为再往下就有"补贴的候选""降级转写"
+    # 好几条路会把那条猜测写法又捡回来。
+    # 只在**这句是在开一条新规则**时挡：草稿里已经有客户定过的对象（上一句立的规则、或
+    # 这一轮他只是在回答时段/区域那一问），就不能因为段1 对这句答"没说出东西名"而把已有
+    # 规则整条抹掉 —— 答题那一轮客户回的是「晚上10点后」，那本来就不是对象
+    _pending_object = _object_stop(ext, text, base)
+    if _pending_object:
+        ext = {**ext, "focus_events": [], "mute_events": [], "nearest": []}
+    # 记号写在 `base` 上：这一步有八九个出口（转写成功那一档、五格同屏那一档…）各自从 base
+    # 派生草稿，只在你最后那个 return 前写就会漏掉前面的出口 —— 12-13 验收第一遍就漏在这里：
+    # 「晚上有动静」走了转写那条早出口，标记没跟上，屏上照旧列 ②③ 并兜了一条「人员出现」。
+    # `merge_draft` 原样带住这个键（测线钉住），所以一处写、每条出口都有。
+    base = dict(base, object_pending=bool(_pending_object))
     # 正则兜底命中了几次（判据见 core.LEGACY_FALLBACKS）：只进内部读数，不上对客报文
     ctx["legacy_fallbacks"] = core.legacy_snapshot()
     # 12-12 刀 B：出路/降级那几条的**第一位**先用客户自己的词组一条。模型给的候选常是「人员出现」
@@ -691,8 +721,28 @@ async def understand(ctx: dict) -> StepResult:
             # 「目标消失了」这种连"是什么东西"都没说：落任何写法都是替客户编一条。
             # 上一版让它往下走，结果装了模型给的「人员出现」—— 客户整句没提人，比空规则更坏。
             # 所以当场问清对象（那一问的判据与候选见 core.ask_options / no_event_text）
-            raise FlowSuspend(core.ask_question(core.ASK_EVENTS, lang, core.draft_default(), text),
-                              options=core.ask_options(core.ASK_EVENTS, core.draft_default(), text),
+            # 这一屏要带着「对象没说出来」那个记号去算问句与候选：拿干净草稿算，`ask_options` 里
+            # 那道「不兜默认写法」的闸就不生效，屏上照样出「先按『人员出现』给您设上」+ 一颗
+            # 「人员出现」—— 12-13 现场那句问的就是这一处（对象都拆不出来，为什么还在往后推进）
+            # 记号要挂在**带得住的那份草稿上**：这一屏挂起时不带 `state`，回包里的
+            # `unconfirmed` 是从挂起前那份草稿算的（没有记号 → ②③ 照样列出来），
+            # 12-13 真模型验收第一遍就是这样未达标的。带上 `state=_stop` 之后
+            # 游标与"三格一起交"那颗都只剩对象这一格。
+            # 为什么用 `base` 而不是新草稿：答题那一轮（客户回「晚上10点后」）base 里
+            # 有上一句立好的规则，拿干净草稿覆盖就等于把已有规则抹了。
+            _has_rule = bool(core.rule_labels(base.get("focus_events"))
+                             or core.rule_labels(base.get("mute_events"))
+                             or base.get("mute_abstract"))
+            if _has_rule:
+                # 客户这是在**回答上一问**（回的是「晚上10点后」这种，段1 对它当然答
+                # "没说出东西名"）：此时对象早就定好了，记号一立就等于把游标永远卡在①，
+                # 所以这一轮只按今天的形状问一句候选，不改游标、也不动已有规则
+                _stop = dict(base)
+            else:
+                _stop = dict(base, object_pending=True, focus_events=[], mute_events=[])
+            raise FlowSuspend(core.ask_question(core.ASK_EVENTS, lang, _stop, text),
+                              options=core.ask_options(core.ASK_EVENTS, _stop, text),
+                              state=_stop,
                               asked=core.ASK_EVENTS)
         if decision == "adjacent" and not _family_swapped and not _state_already \
                 and not _generic and core.adjacent_fallback(_dir):
@@ -958,7 +1008,10 @@ async def understand(ctx: dict) -> StepResult:
     # 只绑**这句带来的**那几条规则（三条护栏与撤块时机见 core.bind_panel）
     # 逐条确认那一屏的候选来源（12-10 定的「候选改模型联想」）：`nearest` 只活在模型这一份
     # 输出里，追问那一步拿不到 —— 存进草稿（内部键，对客报文里不出现）才能被 `ask_options` 读到。
-    _sc = [str(x or "").strip() for x in (ext.get("nearest") or []) if str(x or "").strip()]
+    # 12-13：这一行以前直接抄模型原始 `nearest` —— 同一批标签在出路那一屏被拦、在这一屏成了
+    # 按钮（点一下还直接进 focus_events）。闸挪到写入这一处，四个读的人共用一份名单
+    # （判据见 :func:`common.alarm_core.slot_candidates`）
+    _sc = core.slot_candidates(ext.get("nearest"))
     if _sc:
         draft = dict(draft, slot_choices=_sc)
     # 位置对上了某一处块：记进草稿（内部键，对客报文里不出现）给区域那一问用 ——
@@ -966,6 +1019,17 @@ async def understand(ctx: dict) -> StepResult:
     _g = ctx.get("intent_guess") or {}
     if _g.get("regions"):
         draft = dict(draft, region_guess=_g["regions"], place_said=_g.get("place") or "")
+    # 12-13 缺口①要读的两格记账（都是内部键，不进对客 config、不进提示词）：
+    # - ``place_said`` 以前只在**对上某一块**时才记，可"他说了一处但对不上"与"一个地点都没说"
+    #   是两句不同的话 —— 问句要分清，措辞不能都写成「您说的那一块」；
+    # - ``region_hint`` 记段1 那一格的答案（``needs_region``），**只在这句真带进一条新规则时**记：
+    #   挂着「要不要几点到几点」时客户回一句「全天」，那一轮不该被劝去框区域。
+    #   每次现算、不无条件留旧账（缓存那一轮不重跑，挂起回来的那一屏仍带同一格）。
+    _it = intent_v2 or core.sanitize_intent(ext)
+    if _it.get("place") and not str(draft.get("place_said") or "").strip():
+        draft = dict(draft, place_said=str(_it["place"])[:24])
+    draft = dict(draft, region_hint=bool(_it.get("needs_region")
+                                         and core.labels_added(base_labels, draft)))
     # 原话存进草稿：游标和「这句提过哪几格」的判据必须看**客户那句**，不能看当轮 text
     # —— 答题那一轮 text 已是「全天」这种答案，数不出他提过事件和区域
     # （12-10 端到端实测：开关开着时第一问仍是 time，events/area 两格根本没问）
@@ -986,6 +1050,9 @@ async def understand(ctx: dict) -> StepResult:
         #  而整格清掉会让「在②打了一句时间」这种改动把已经点过的①也退回去）
         draft = core.recheck_confirmed_vals(_marks0, _vals0, draft)
     draft = core.bind_panel(draft, text, core.labels_added(base_labels, draft))
+    # 这一格只在这一句里有效：每次 understand 现算，不无条件写就会留旧账（上一句没认出来、
+    # 这一句认出来了还挡着游标）。挂起续跑那一轮缓存不重跑，所以答同一问时标记仍在，不会跳格
+    draft = dict(draft, object_pending=bool(_pending_object))
     return StepResult.success({"draft": draft, "intent": intent_v2,
                                "summary": ext.get("summary", ""),
                                # 这一句新带进来的那几个写法：回答数量那一问时要摘的就是它们

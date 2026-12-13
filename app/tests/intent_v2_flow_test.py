@@ -69,14 +69,11 @@ class DirectionFromTableTest(_FlowBase):
         self.assertFalse(on.ok, on.data)
         said = str(on.error or "")
         self.assertIn("被拿走", said, "那句念的必须是客户自己那几个字，不是字表命中")
-        self.assertIn("这一帧判得了", said, "说清差在哪一层：动作判不了，状态判得了")
-        self.assertIn("可以先设成「快递不在」", said, "给同侧的负向落法（这块看不到它）")
-        self.assertIn("只能当线索", said, "遮挡、抱出画面会误报，必须说破")
+        self.assertIn("一张画面看不出来", said, "一条同向写法都没有时才落到那句做不到")
         self.assertNotIn("快递出现", said, "屏上不许再出现那条反向写法")
         opts = [str(o.get("label") if isinstance(o, dict) else o)
                 for o in (((on.data or {}).get("alternatives") or {}).get("options") or [])]
-        self.assertIn("快递不在", opts, "可点那颗就是那条负向写法（点了才落库）")
-        self.assertNotIn("快递出现", opts, opts)
+        self.assertEqual([], opts, "反向那条不许顶着当出路")
         self.assertEqual("adjacent", self.ctx.get("intent_decision"))
 
     def test_a_model_supplied_marker_does_not_disable_the_guard(self) -> None:
@@ -87,7 +84,7 @@ class DirectionFromTableTest(_FlowBase):
         stub = _reply(["门口出现人员"], self._INTENT, label_ok=True)
         res = self._run(self.SAID, stub, True)
         self.assertFalse(res.ok, "模型自己填的记号不该把这一刀关掉")
-        self.assertIn("可以先设成「快递不在」", str(res.error or ""))
+        self.assertIn("一张画面看不出来", str(res.error or ""), "落到那条没出路的屏")
 
     def test_off_state_still_saves_today_exactly(self) -> None:
         """开关关着 = 今天：直接给写法那一种句子由那把正则管，行为不动。"""
@@ -101,19 +98,18 @@ class DirectionFromTableTest(_FlowBase):
                 for o in (((res.data or {}).get("alternatives") or {}).get("options") or [])]
         self.assertIn("门口出现人员", opts, opts)
 
-    def test_the_way_out_block_keeps_the_gap_from_the_table(self) -> None:
-        """``alternatives.gap`` 取自判点表那句，且必须是**给客户读的因果** ——
-        不是"缺哪个判点/等我们加"这种把我们排期端上屏的话（12-11 数出来 14 句这么写着）。"""
-        res = self._run(self.SAID, _reply(["门口出现人员"], self._INTENT), True)
-        # 12-12 改：absent 那一族不给反向出路，"差在哪一层"那句挪进主句说一次 ——
-        # 主句本来就要说"要对比前后两张画面"，gap 里再说一遍就是同一件事两个出处
+    def test_the_no_way_out_screen_keeps_internal_marks_off(self) -> None:
+        """一条同向写法都没有时那一屏：不给按钮、不带内部记号，念的是客户自己那几个字。
+        （12-13 之前这一族还有「可以先设成…」那一屏，现在写法直接落草稿走确认屏。）"""
+        res = self._run(self.SAID, _reply(["门口出现人员"], self._INTENT,
+                                          nearest=["门口出现人员"]), True)
         said = str(res.error or "")
-        self.assertEqual(1, said.count("前后两张画面"), said)
-        self.assertIn("您说的", said, "那句要先接住客户自己那几个字")
+        self.assertIn("被拿走", said, said[:120])
         self.assertNotIn("判点", said, "内部记号不许上屏")
-        gap = str(((res.data or {}).get("alternatives") or {}).get("gap") or "")
-        self.assertNotIn("判点", gap, "内部记号不许上屏")
-        self.assertEqual("absent", (res.data or {}).get("intent", {}).get("direction"))
+        self.assertNotIn("**", said, "对客句子不许带标记")
+        opts = [str(o.get("label") if isinstance(o, dict) else o)
+                for o in (((res.data or {}).get("alternatives") or {}).get("options") or [])]
+        self.assertEqual([], opts, "反向那条不该被摆成出路")
 
     def test_a_changed_sentence_without_a_way_out_is_not_invented(self) -> None:
         """「增氧机停了」这种：物件还在、变的是自身状态。
@@ -127,9 +123,37 @@ class DirectionFromTableTest(_FlowBase):
                          nearest=[])
         res = self._run("增氧机停了告诉我", stopped, True)
         said = str(res.error or "")
-        self.assertIn("增氧机停了告诉我"[:3], said, said[:80])
         self.assertNotIn("增氧机不在", said, "不许编一条「X不在」顶上")
+        self.assertNotIn("增氧机出现", said, "也不许编一条「X出现」顶上")
         self.assertNotIn("**", said, "对客句子不许带标记")
+        opts = [str(o.get("label") if isinstance(o, dict) else o)
+                for o in (((res.data or {}).get("alternatives") or {}).get("options") or [])]
+        self.assertEqual([], opts, "模型没给写法时这一屏不该有按钮")
+
+    def test_the_cause_lands_as_its_result_state(self) -> None:
+        """「门口有快递被拿走」→ 落「快递不在」并**往下走**：确认屏念的就是这个结果。
+
+        12-13 他把这一条提成关键规则（提示词第 6 条）。上一版这一屏回「可以先设成…」，
+        客户点那颗之后下一轮又被同一刀拒回去（实测第二轮仍是 unsupported），因为那一屏
+        不落草稿 —— `offered` 记不住，认不出"这句就是他挑的那条"。
+        """
+        res = self._run(self.SAID, _reply(["快递不在"], self._INTENT, nearest=[]), True)
+        self.assertTrue(res.ok, res.error)
+        draft = (res.data or {}).get("draft") or {}
+        self.assertEqual(["快递不在"], core.rule_labels(draft.get("focus_events")), draft)
+        self.assertEqual(["快递不在"], core.rule_labels(draft.get("approximate")),
+                         "这条不是客户原话，要按我方起的写法留痕")
+        self.assertIn("快递不在", core.rule_labels(draft.get("offered")),
+                      "客户要改回自己那句时那颗还在")
+        # 说破那句挂在确认屏 note 上（判据是写法形状，不建物件词表）
+        self.assertIn("misread_absent", core.misread_keys(["快递不在"], self.SAID))
+        self.assertNotIn("misread_absent", core.misread_keys(["人员出现"], "门口有人出现提醒我"))
+        # 这一条是**关键规则**，不是出路那一格的补充（判据在正文里钉住，挪走就报红）
+        self.assertIn("这一族**不许判做不到**", core._intent_system(None, None))
+        # 那一屏只说一次「差在哪一层」：落了结果状态就不该再念那句前后两帧
+        note, _blk = core.guided_parts({"nearest": [], "gap": ""}, "快递不在", self.SAID)
+        self.assertNotIn("前后两帧", note, note[:120])
+        self.assertIn("快递不在", note, note[:120])
 
     def test_the_absence_label_follows_the_object_kind(self) -> None:
         """缺失写法按对象分：**人说「无人」，物说「X不在」**；没点出东西就不给写法。
@@ -138,13 +162,16 @@ class DirectionFromTableTest(_FlowBase):
         12-13 追加：`subject` 为空（客户只说「目标」「那个」）时**不再编一条「目标不在」**——
         那是代码替客户补的对象。泛指由模型把 subject 留空来表达，程序据此去问"是什么东西"。
         """
-        for subject, want in (("人", "无人"), ("人员", "无人"), ("快递", "快递不在"),
-                              ("货物", "货物不在")):
-            with self.subTest(subject=subject):
-                res = self._run(self.SAID, _reply([], dict(self._INTENT, subject=subject)), True)
-                opts = [str(o.get("label") if isinstance(o, dict) else o)
-                        for o in (((res.data or {}).get("alternatives") or {}).get("options") or [])]
-                self.assertEqual([want], opts, (subject, opts))
+        # 写法来自模型，且**照它给的语言原样用**（12-13 他这句：「为啥还有拼『不在』这种做法，
+        # 不是由大模型给出？」——代码拼的必然要么方向不对、要么与那一屏语言打架）
+        # 第一条当默认落点，其余几条留在可点那一排
+        for given in (["无人"], ["快递不在", "门口看不到快递"], ["parcel missing"]):
+            with self.subTest(given=given[0]):
+                res = self._run(self.SAID, _reply([], self._INTENT, nearest=given), True)
+                self.assertTrue(res.ok, res.error)
+                draft = (res.data or {}).get("draft") or {}
+                self.assertEqual([given[0]], core.rule_labels(draft.get("focus_events")), draft)
+                self.assertEqual(given, core.rule_labels(draft.get("offered")), draft)
         # 空 subject（客户只说「目标」「那个」）：挂起问对象，而不是编一条「目标不在」
         from flows.engine import FlowSuspend
         with self.assertRaises(FlowSuspend) as cm:
@@ -278,15 +305,23 @@ class FallbackWayOutTest(_FlowBase):
     """A5：那句确实设不了时，屏上也要有一颗能点的东西（19 句里 8 句原本什么都没有）。"""
 
     def test_distance_gives_a_tappable_way_out(self) -> None:
-        payload = _reply([], {"subject": "人", "subject_base": "人", "direction": "present",
-                              "place": "货架", "subject_scope": "single",
-                              "evidence": {"subject": "人", "direction": "有人", "place": "货架"}},
-                         nearest=[], supported=False, unsupported_reason="要判距离")
-        res = self._run("离货架两米内有人就提醒", payload, True)
-        block = (res.data or {}).get("alternatives") or {}
+        intent = {"subject": "人", "subject_base": "人", "direction": "present",
+                  "place": "货架", "subject_scope": "single",
+                  "evidence": {"subject": "人", "direction": "有人", "place": "货架"}}
+        # 模型给了写法 → 那颗可点，且用的就是它给的那条
+        got = self._run("离货架两米内有人就提醒",
+                        _reply([], intent, nearest=["货架旁出现人员"], supported=False,
+                               unsupported_reason="要判距离"), True)
         opts = [str(o.get("label") if isinstance(o, dict) else o)
-                for o in (block.get("options") or [])]
-        self.assertIn("人出现", opts, opts)
+                for o in (((got.data or {}).get("alternatives") or {}).get("options") or [])]
+        self.assertIn("货架旁出现人员", opts, opts)
+        # 模型一条都没给 → 不拼「人出现」，照实说做不到
+        none = self._run("离货架两米内有人就提醒",
+                         _reply([], intent, nearest=[], supported=False,
+                                unsupported_reason="要判距离"), True)
+        opts2 = [str(o.get("label") if isinstance(o, dict) else o)
+                 for o in (((none.data or {}).get("alternatives") or {}).get("options") or [])]
+        self.assertNotIn("人出现", opts2, opts2)
 
     def test_model_candidates_come_first(self) -> None:
         """模型给了联想时它排第一 —— 模板那条（「人出现」）比它泛，抢第一颗等于盖掉更贴句子的。

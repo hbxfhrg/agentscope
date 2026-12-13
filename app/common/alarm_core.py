@@ -618,6 +618,10 @@ def misread_keys(labels, text: str = "") -> list[str]:
             or open_state_wording(str(text or ""))[0]:
         if "misread_open_state" not in keys:
             keys.append("misread_open_state")
+    # 缺失那一族：写法本身是结果状态（「快递不在」「门口无人」）就说那句（判据见 negative_label）
+    if any(negative_label(str(one or "")) for one in (labels or ())) \
+            and "misread_absent" not in keys:
+        keys.append("misread_absent")
     return keys
 
 
@@ -1269,20 +1273,11 @@ UI_TEXTS = {
     # 12-13 补：变化类里模型自己都没给出方向一致写法的那一种（「增氧机停了」「门被推开」
     # 但 nearest 为空）—— 照实说做不到，不编一条相反的顶上（提示词第 8 条④的口径）
     "change_no_way_out": {
-        "zh": "「{word}」这件事，一张画面看不出来 —— 要看出它变了，得对比前后两张画面。"
-              "这种我们设不了，也不给您设一条不像的顶着。您可以换说一件看得见的：比如"
-              "「增氧机旁边有人」「那块出现人员」，或者把这条先放着，等能判了再设。",
-        "en": "We can\'t tell \"{word}\" from one image - it needs a before/after comparison. "
+        "zh": "「{word}」这件事，一张画面看不出来。这种我们设不了，也不给您设一条不像的顶着。"
+              "您可以换说一件这帧里看得见的，比如「那块出现人员」；或者这条先不设。",
+        "en": "We can\'t tell \"{word}\" from one image. "
               "We won\'t set something that doesn\'t match. You could ask for what is visible "
-              "instead, e.g. \"someone near the aerator\".",
-    },
-    "absence_offer": {
-        "zh": "您说的「{word}」，要确认它变了没有得对比前后两张画面；但\"这一刻在不在\"，"
-              "这一帧判得了。可以先设成「{near}」—— {how}。{caveat}要这样吗？点一下那颗就行；"
-              "不想这样，说一句要改哪儿。",
-        "en": "About \"{word}\" - telling whether it *changed* needs two frames, but whether it "
-              "is here *now* comes from this frame. We can set \"{near}\" - {how}. {caveat} "
-              "Set it that way? Tap that option, or say what to change.",
+              "instead, e.g. \"a person appears in that area\".",
     },
     "adjacent_intent": {
         "zh": "您这句说的是：{said}。",
@@ -1769,6 +1764,14 @@ UI_TEXTS = {
         "en": "doors and roller shutters are read as a state within this frame (open or closed), "
               "not the moment they move; from far away or through glass glare they can be "
               "misread.",
+    },
+    # 缺失那一族（12-13 把「原因→结果状态」提成关键规则之后新增）：客户说的是「被拿走 / 不见了 /
+    # 空着」，屏上落的却是结果（「快递不在」）—— 那一层要当场说破，否则他以为设到了那一下动作。
+    # 判据按写法形状认（`negative_label`），不建物件词表（同可开合那一族的理由）。
+    "misread_absent": {
+        "zh": "这条看到的是结果——这一块还有没有它，不是中间那一下变化；被挡住或挪出画面也会报。",
+        "en": "this rule reads the result — whether it is still in that area, not the change in "
+              "between; a blocked view or one that leaves the frame also triggers it.",
     },
     # 那句 ⚠️ 之后的「还能改一下」那一排（12-10 他勾的前三条）。领起那句和指向区域那一排
     # 那句都是**动作**，不是新的风险话术：风险句在上面那几族里，这里只说点哪里。
@@ -6982,7 +6985,10 @@ def intent_label(intent: dict | None) -> str:
     # 模型有时直接把**整条写法**填进 subject（「门口出现人员」）—— 那是已经组好的，照用别再加尾
     if any(t in subject for t in ("出现", "进入", "离开", "靠近", "活动")):
         return subject
-    return "%s出现" % subject
+    # 12-13 删掉「%s出现」这条兜底：写法是**语义**，该由模型按那句需求和那一屏的语言给
+    # （它给空就是它认为没有方向一致的写法，程序补一个名字就是造一条没依据的按钮）。
+    # 主体本身已经是整条写法时上面已经返回了，这里只处理"只有一个对象词"的情况。
+    return ""
 
 
 def intent_open_state(intent: dict | None) -> tuple[str, str]:
@@ -7227,7 +7233,10 @@ def guided_parts(ext: dict, chosen: str, text: str, lang: str = "",
       最接近、而且能设上的有这几个：「人员出现」…」这种自我重复；
     * 按钮那份 ``options`` 仍然带着 ``chosen``：客户点自己那条也是一次正常的换说法。
     """
-    head = unreadable_head(text, lang, lead="")
+    # 落的是结果状态（「快递不在」）时不念那句「要看前后两帧」：这一屏后面挂的
+    # `misread_absent` 说的就是同一层（看到的是结果、不是那一下），两处并存既重复又把
+    # 一件判得了的事说成判不了（12-13 他这句：「为啥老说前后两帧这个事」）
+    head = "" if negative_label(chosen) else unreadable_head(text, lang, lead="")
     # ``gap_said``：这一屏后面还会挂那句「这类不是直接认出的动作或物件，是按画面里的样子
     # 和所处位置推断出来的」（`caveat_for_draft` 的泛化那句）。它和出路那句后面那个
     # 「（因为…是推断行为、单帧易误判）」是同一层意思 —— 12-12 量整屏字数时，
@@ -7433,7 +7442,7 @@ def negative_label(label: Any) -> str:
     因为那种逻辑客户读不懂（他这句：「门口无人」普通人看得懂，"人出现了但不在那块"是程序逻辑）。
     这一格只用来认形状：屏显那句要说"这块看不到它"、精度提示要挂那句。
     """
-    got = re.match(r"^(.+?)(?:不在|不见了|没出现|未出现)$",
+    got = re.match(r"^(.+?)(?:不在|不见了|没出现|未出现|无人|没有人)$",
                    norm_label(str(label or "").strip()))
     return got.group(1).strip() if got else ""
 

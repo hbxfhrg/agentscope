@@ -227,9 +227,8 @@ class MarkdownLeakTest(unittest.TestCase):
 
     def test_the_screen_sentence_itself_carries_no_marks(self):
         """那一屏的正文里本来就不该有星号（网是兜底，不是让文案随便写）。"""
-        self.assertNotIn("**", ac.ui_text("absence_offer", "cn", word="被拿走",
-                                            near="快递不在", how="这块看不到它就告诉您",
-                                            caveat=""))
+        self.assertNotIn("**", ac.ui_text("change_no_way_out", "cn", word="被拿走"))
+        self.assertNotIn("**", ac.ui_text("misread_absent", "cn"))
 
 
 

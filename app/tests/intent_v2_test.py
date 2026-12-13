@@ -168,17 +168,23 @@ class SanitizeScopeTest(unittest.TestCase):
 class IntentLabelTest(unittest.TestCase):
     """用客户自己的词组那条写法：形状闸三条，组不出就回空串（回空 = 不介入）。"""
 
-    def test_place_does_not_go_into_the_label(self) -> None:
-        """12-12 定案：对象进写法、地点进区域 —— 写法里不再拼「车间」「门口」。
+    def test_a_bare_object_word_invents_no_label(self) -> None:
+        """12-13 改的契约：**代码不再拼「X出现」**。
 
-        依据是对照实验的稳定性读数：写法写成「室内出现快递」时同一帧三遍 `[False,True,True]`；
-        绑到几何块后三遍一致。地点另有去处（`intent_region_bind`），不写进标签。
+        原来这条钉的是「对象进写法、地点进区域」（写法=「员工出现」）。但拼出来的东西只有两种
+        下场：要么方向不对（客户说"被拿走"，拼出「快递出现」），要么与那一屏的语言打架
+        （外语会话拼出「parcel出现」）。写法是语义，改由模型按第 8 条给；这里只留两条：
+        客户自己说的整条写法照用，裸对象词不介入。
         """
-        self.assertEqual("员工出现", core.intent_label({"subject": "员工", "place": "车间"}))
-        self.assertEqual("快递出现", core.intent_label({"subject": "快递", "place": "门口"}))
+        self.assertEqual("", core.intent_label({"subject": "员工", "place": "车间"}))
+        self.assertEqual("", core.intent_label({"subject": "快递", "place": "门口"}))
+        # 地点另有去处：绑几何块，不写进标签（12-12 那个稳定性依据没变）
+        self.assertEqual([], core.intent_region_bind({"place": "车间"}, {"regions": []}))
 
-    def test_without_place(self) -> None:
-        self.assertEqual("包裹出现", core.intent_label({"subject": "包裹", "place": ""}))
+    def test_a_whole_label_is_taken_as_is(self) -> None:
+        """模型把整条写法填进 subject 时照用，不再叠尾（那是已经组好的一条）。"""
+        self.assertEqual("门口出现人员", core.intent_label({"subject": "门口出现人员", "place": ""}))
+        self.assertEqual("", core.intent_label({"subject": "包裹", "place": ""}))
 
     def test_empty_or_too_long_subject_does_not_invent(self) -> None:
         self.assertEqual("", core.intent_label(None))

@@ -325,10 +325,8 @@ def _adjacent_exit(usage, lang, word, near, extra=(), intent=None, direction="ch
     # 标准事件那条（「{subject}出现」）排到**模型联想那几条之后**：12-12 他这句
     # 「先理解客户想设置啥，再推荐该如何说，不要局限于标准事件」—— 客户说的是「老人从屋里走出去」，
     # 第一颗该是贴他那句的「老人朝门口走」，而不是把动作丢掉、退成「老人出现」
-    if subject:
-        std = shape.format(subject=subject)
-        if std not in cands:
-            cands.append(std)
+    # 12-13 删掉按形状补一条（「{subject}出现」）的兜底：写法由模型给，
+    # 它给空就照实说做不到 —— 代码拼出来的必然要么方向不对、要么与那一屏的语言打架
     block = core.alternatives_block({"nearest": cands, "gap": gap}, "cn") or {}
     opts = [str(o.get("label") if isinstance(o, dict) else o).strip()
             for o in (block.get("options") or [])]
@@ -347,31 +345,11 @@ def _adjacent_exit(usage, lang, word, near, extra=(), intent=None, direction="ch
     return StepResult.fail(f"{ec.NOT_SUPPORTED}: " + sentence, valuetype="json", data=data)
 
 
-def _absent_exit(usage, lang, word, intent, subject, place):
-    """缺失那一族：给**同侧的落法**（这块看不到它了），不落默认、让他点。
-
-    12-12 改判两次：① 客户要的结果状态是"它不在了"，而"这一帧有没有报出那个对象"单帧判得了
-    —— 原来那屏回「设不了，要前后两帧」是把**看到被拿走这个动作**和**报它不在了**混成一件事；
-    ② 客户直接说状态（「门口没人」「车位空着」）时，连"那一下看不出来"都不必讲 —— 那句本来就是
-    状态说法，铺垫读着像我们在狡辩。分两式见 `action`。
-    仍**不替他落库**：这条写法是我方起的（把说法收成「X不在」），要他点头才算（同 ASK_LABEL 口径）。
-    """
-    # 12-12 他这条：「形状 {subject}不在 对物件行（快递不在、货物不在），对人不行」——
-    # 人说「无人」，物说「X不在」。一处小规则，不碰正文。
-    # 顺带把那句说法也按对象分：把人叫"它"（"这块看不到它就告诉您"）读不通
-    _sub = str(subject or "").strip()
-    if _sub in ("人", "人员", "有人", "无人"):
-        near, how, caveat = "无人", "这块没人就告诉您", "人在镜头外、或那块没拍到也会报，只能当线索。"
-    elif _sub:
-        near, how, caveat = f"{_sub}不在", "这块看不到它就告诉您", "被挡住、或被人抱出画面也会报，只能当线索。"
-    else:
-        near, how, caveat = "目标不在", "这块看不到它就告诉您", "被挡住、或在镜头外也会报，只能当线索。"
-    block = core.alternatives_block({"nearest": [near], "gap": ""}, "cn") or {}
-    data = {**billed(usage), "alternatives": block, "intent": intent}
+def _no_way_out(usage, lang, word, intent):
+    """模型一条写法都没给时那一屏：照实说做不到，不编名字、不给按钮。"""
     return StepResult.fail(
-        f"{ec.NOT_SUPPORTED}: " + core.ui_text(
-            "absence_offer", lang, word=word, near=near, how=how, caveat=caveat),
-        valuetype="json", data=data)
+        f"{ec.NOT_SUPPORTED}: " + core.ui_text("change_no_way_out", lang, word=word),
+        valuetype="json", data={**billed(usage), "intent": intent})
 
 
 def _way_out_block(intent_v2: dict | None, ext: dict) -> dict | None:
@@ -685,20 +663,39 @@ async def understand(ctx: dict) -> StepResult:
                               asked=core.ASK_EVENTS)
         if decision == "adjacent" and not _family_swapped and not _state_already \
                 and not _generic and _dir == "absent":
-            # 缺失那一侧（被拿走 / 消失了 / 被挪动）：给「X不在」这条同侧落法，
-            # 不给反向的「X出现」（判据见 :func:`_absent_exit`）
+            # 12-13 他把这一条提成关键规则（提示词第 6 条）：客户说的是**原因**，落的是它导致的、
+            # 这一帧看得见的**结果状态**（「快递被拿走」→「快递不在」）。上一版这里回的是
+            # 「可以先设成…」那一屏，客户点了那颗之后下一轮又被同一刀拒回去，原地打转
+            # （12-13 实测：第二轮还是 unsupported）—— 因为那一屏不落草稿，`offered` 记不住。
+            # 现在照开合族那条走：写法落进草稿、按"我方起的写法"留痕，确认屏念的就是这个结果。
+            # 落下去之后 `decision` 还是 adjacent，后面那两处降级出口靠 `_family_swapped` 跳过
             _word = str(((intent_v2.get("evidence") or {}).get("direction") or "")).strip() or "被拿走"
-            return _absent_exit(usage, lang, _word, intent_v2, _subj,
-                                str(intent_v2.get("place") or "").strip())
+            # **只认同向的写法**：客户要"没了"就不能拿"出现"那条顶替他（判据 = 现成那把
+            # 方向闸，外语写法也走得通；「门口出现人员」这种被它挡在门外）
+            _way = [x for x in now if core.label_polarity_ok(text, x)]
+            _way += [str(x or "").strip() for x in (ext.get("nearest") or [])
+                     if str(x or "").strip() not in _way
+                     and core.label_polarity_ok(text, str(x or "").strip())]
+            if not _way:
+                # 一条同向写法都没有：照实说做不到。**不能退回 `_adjacent_exit`** —— 那条会拿
+                # focus_events 里的「X出现」组一句"可以先设成…"，正是把相反的事包装成退一步方案
+                return _no_way_out(usage, lang, _word, intent_v2)
+            _family_swapped = True
+            # 第一条当默认落点，其余几条仍是可点的出路（同「联想那几条」的口径）
+            ext = dict(ext, focus_events=_way[:1],
+                       offered=list(dict.fromkeys([*(ext.get("offered") or []), *_way])),
+                       approximate=list(dict.fromkeys([*(ext.get("approximate") or []),
+                                                       _way[0]])),
+                       # ``label_ok``：这条写法不是凭空猜的，是客户那句的结果状态，
+                       # 不再另问一句「按哪个说法设」（多问一轮只把「几点到几点」往后推）
+                       label_ok=True)
         if decision == "adjacent" and not _family_swapped and not _state_already \
                 and not _generic and _dir == "changed" \
                 and not [str(x or "").strip() for x in (ext.get("nearest") or []) if str(x or "").strip()]:
             # 「增氧机停了」这种：物件还在、变的是自身状态。模型按第 8 条④给了空 nearest =
             # 它认为没有方向一致的写法，程序就照实说做不到，**不许自己造一条「X不在」顶上**
             _word = str(((intent_v2.get("evidence") or {}).get("direction") or "")).strip() or "变了"
-            return StepResult.fail(
-                f"{ec.NOT_SUPPORTED}: " + core.ui_text("change_no_way_out", lang, word=_word),
-                valuetype="json", data={**billed(usage), "intent": intent_v2})
+            return _no_way_out(usage, lang, _word, intent_v2)
         if decision == "adjacent" and not _family_swapped and not _state_already and not _generic:
             # 「差在哪一层」那句念的是**客户自己那几个字**（`evidence.direction` 是照抄原话、
             # 且过了出处核对的那格），不再由正则从字表里挑一个词

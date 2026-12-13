@@ -3977,7 +3977,7 @@ def _fact_line(sem: dict) -> str:
     if clue:
         parts.append("客户那句里的说法=「%s」" % clue)
     line = "（上一步已判定：" + "，".join(parts) + "。"
-    if str(it.get("direction") or "") in ("absent", "changed"):
+    if capability_of(str(it.get("direction") or "")).get("two_frame"):
         line += ("这句说的是原因或变化：`focus_events` 写成这一帧看得见的结果状态"
                  "（上一步给的写法优先），不要写成出现类，也不要把动作原话当写法。")
     return line + "）"
@@ -5213,38 +5213,33 @@ def settled_lines(draft: dict | None) -> list[dict]:
 
 
 def object_unresolved(ext: dict | None, text: str = "") -> bool:
-    """这句的"要盯什么"到底定没定 —— 连**模型只兜出一条猜测写法**那种半识别一起算没定。
+    """客户这句有没有说出"要盯哪个东西" —— 只认段1 那一格 `subject_named`。
 
-    12-13 现场复现：H5「真实接口」输入「单双号轮流」，对象根本拆不出来，屏上却给了
-    「车辆出现（推荐）」，还把 ② 生效时间、③ 检测区域一起列进待确认。他的规则原话是
-    「识别不出对象就让他补」—— 对象没定，后面每一格都是在给一条没根的规则填参数。
+    12-13 现场复现（H5「AI 值守 · 真实接口」输入「单双号轮流」）：对象拆不出来，回包却是
+    `focus_events=["车辆出现"]` + 问句「我推荐按「车辆出现」给您设上」，`unconfirmed` 还列着
+    生效时间 / 检测区域。用户的规则原话：「识别不出对象就让他补」——对象没定，后面每一格
+    都是在给一条没根的规则填参数。
 
-    三条判据都是形状，代码不认「单双号 / 动静 / 情况」这类词（那是要禁的语义词表）：
-    ① ``intent.subject_base`` 明确答「无」—— 那八类（人/车/宠/包裹/车牌/火焰/烟雾/无）是它自己
-       按画面挑的，挑不出就是这句没说出要盯哪一类。这一格没答（空串）时**不介入**：
-       没依据就不动客户的句子（上一版把空串也算"挑不出"，实跑直接把「白天所有事件都报」挡了）；
-    ② 它给出的每一条写法，剥掉数量与通用动词后的主体（:func:`subject_of`）与客户那句连一个字
-       都不重合 —— 「车辆出现」对着「单双号轮流」就是凭空补的。只要有一条挨着他说的字
-       （「有货物倒塌」→「货物」、「孩子在学习」→「学习」），就算他自己点了对象，放过；
-    ③ 三种让路：``subject_scope=all``（他要的是"哪些都报"，走扇出/追问那一档）、
-       ``openable``（灯/门/箱子那一族单帧判得出状态，12-12 定的能设）、这句指了一处
-       （原话里有「那块」那类指示词，或模型答了 ``place``）—— 那是区域那一问的活儿，
-       12-12 的次序是先把那一处落地再问对象。
+    为什么判据挂在 `subject_named` 而不是"写法与原话有没有字面重合"：后者在**外语屏上不成立**
+    （客户说英文、写法是中文规范值，永远零重合，12-13 复测第一版就把
+    「alert me when someone enters」误拦了）。`subject_named` 是段1 按"这个词能不能画出一个框"
+    给的判定，与语言无关，正是这件事该由模型判的那一格。
+    这一格**没答**（老覆盖、段1 漏答）时不介入 —— 没依据就不动客户的句子。
+
+    三条让路，都是"这一步还有别的活"而不是"这句没对象"：``subject_scope=all``（他要的是
+    "哪些都报"，走扇出/追问那一档）、``openable``（灯/门/箱子那一族单帧判得出状态，12-12 定的
+    能设）、这句指了一处（原话里有「那块」那类指示词，或模型答了 ``place``）—— 那是区域那一问
+    的活儿，12-12 的次序是先把那一处落地再问对象。
     """
     it = (ext or {}).get("intent")
     if not isinstance(it, dict):
         return False
-    if str(it.get("subject_base") or "").strip() != "无":
+    if it.get("subject_named") is not False:
         return False
     if it.get("openable") or str(it.get("subject_scope") or "").strip().lower() == "all":
         return False
     if str(it.get("place") or "").strip() or region_pointing(text):
         return False
-    body = re.sub(r"\s+", "", str(text or ""))
-    for label in (rule_labels((ext or {}).get("focus_events"))
-                  + rule_labels((ext or {}).get("mute_events"))):
-        if any(c in body for c in subject_of(label)):
-            return False        # 写法挨着他说的字，不算我方凭空补
     return True
 
 
@@ -7044,8 +7039,10 @@ CAPABILITY = {
     # 12-13 R4-2：`need` 清空。原来那句「要看到被拿走那一下，得对比前后两张画面」会被念上屏，
     # 而口径已经改成「这一族不许判做不到」—— 留着就是屏幕上自打脸。差在哪一层由
     # `misread_absent` / `misread_state` 那两句说（填的是客户自己那几个字）。
+    # `two_frame`：这一族要判的是"变化/被做掉"，一张画面给不出那一下 —— 段与段之间
+    # 靠它传话（见 :func:`_fact_line`），**方向名单只活在这张表里**（R2/R5 的口径）
     "absent": {"ready": False, "shape": "", "need": "", "adjacent": "absent_now",
-               "word": "被拿走"},
+               "word": "被拿走", "two_frame": True},
     # 缺失类落法那一行：写法「{subject}不在」是个**正经事件名**，识别侧报得出就算检测到，
     # 命中走那条统一的"标签在报出的事件里"判定，代码不取反
     "absent_now": {"ready": True, "shape": "{subject}不在", "need": "", "adjacent": ""},
@@ -7054,7 +7051,7 @@ CAPABILITY = {
     # （那等于把"出问题了"设成"来了就报"，方向反了）
     "changed": {"ready": False, "shape": "",
                 "need": "要看出它变了，得对比前后两张画面，一张画面看不出来",
-                "adjacent": "absent_now", "word": "变了"},
+                "adjacent": "absent_now", "word": "变了", "two_frame": True},
     # 12-12 补「开合」那一行（DEV S-085 一族）：`direction` 值域里没有它 —— 模型答的还是
     # changed，这一行说的是那一族的**等价落法**：物件有开着/关着两种看得见的状态时，
     # 单帧判得了的是状态（形状 `{subject}开着`，见 :func:`intent_open_state`），

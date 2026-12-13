@@ -392,6 +392,19 @@ def _ask_next_turn(ctx: dict, draft: dict, lang: str):
                                if core.wants_display(lang) else ""))
 
 
+def _object_stop(ext: dict, text: str, base: dict | None) -> bool:
+    """这句是不是「该停下问对象」：段1 说没说出东西名，**且这句是在开一条新规则**。
+
+    后半个条件不能省：客户回答时段那一问时回的是「晚上10点后」，段1 对这句当然答
+    "没说出东西名" —— 那时上一句立好的规则还在草稿里，照这个判据去清就等于**抹掉已有规则**。
+    """
+    if not core.object_unresolved(ext, text):
+        return False
+    d = base or {}
+    return not (core.rule_labels(d.get("focus_events"))
+                or core.rule_labels(d.get("mute_events")) or d.get("mute_abstract"))
+
+
 async def understand(ctx: dict) -> StepResult:
     text = (ctx.get("text") or "").strip()
     if not text:
@@ -543,7 +556,10 @@ async def understand(ctx: dict) -> StepResult:
     # 后面那些格一格都不推进。判据三条都是形状、读的是模型答的那几格（见 core.object_unresolved），
     # 代码不立「单双号 / 动静」那种语义词表。放在这里是因为再往下就有"补贴的候选""降级转写"
     # 好几条路会把那条猜测写法又捡回来。
-    _pending_object = core.object_unresolved(ext, text)
+    # 只在**这句是在开一条新规则**时挡：草稿里已经有客户定过的对象（上一句立的规则、或
+    # 这一轮他只是在回答时段/区域那一问），就不能因为段1 对这句答"没说出东西名"而把已有
+    # 规则整条抹掉 —— 答题那一轮客户回的是「晚上10点后」，那本来就不是对象
+    _pending_object = _object_stop(ext, text, base)
     if _pending_object:
         ext = {**ext, "focus_events": [], "mute_events": [], "nearest": []}
     # 记号写在 `base` 上：这一步有八九个出口（转写成功那一档、五格同屏那一档…）各自从 base
@@ -705,8 +721,12 @@ async def understand(ctx: dict) -> StepResult:
             # 「目标消失了」这种连"是什么东西"都没说：落任何写法都是替客户编一条。
             # 上一版让它往下走，结果装了模型给的「人员出现」—— 客户整句没提人，比空规则更坏。
             # 所以当场问清对象（那一问的判据与候选见 core.ask_options / no_event_text）
-            raise FlowSuspend(core.ask_question(core.ASK_EVENTS, lang, core.draft_default(), text),
-                              options=core.ask_options(core.ASK_EVENTS, core.draft_default(), text),
+            # 这一屏要带着「对象没说出来」那个记号去算问句与候选：拿干净草稿算，`ask_options` 里
+            # 那道「不兜默认写法」的闸就不生效，屏上照样出「先按『人员出现』给您设上」+ 一颗
+            # 「人员出现」—— 12-13 现场那句问的就是这一处（对象都拆不出来，为什么还在往后推进）
+            _stop = dict(core.draft_default(), object_pending=True)
+            raise FlowSuspend(core.ask_question(core.ASK_EVENTS, lang, _stop, text),
+                              options=core.ask_options(core.ASK_EVENTS, _stop, text),
                               asked=core.ASK_EVENTS)
         if decision == "adjacent" and not _family_swapped and not _state_already \
                 and not _generic and core.adjacent_fallback(_dir):

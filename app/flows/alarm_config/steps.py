@@ -701,7 +701,7 @@ async def understand(ctx: dict) -> StepResult:
                               options=core.ask_options(core.ASK_EVENTS, core.draft_default(), text),
                               asked=core.ASK_EVENTS)
         if decision == "adjacent" and not _family_swapped and not _state_already \
-                and not _generic and core.adjacent_fallback(_dir):
+                and not _generic and (core.adjacent_fallback(_dir) or now):
             # 12-13 他把这一条提成关键规则（提示词第 6 条）：客户说的是**原因**，落的是它导致的、
             # 这一帧看得见的**结果状态**（「快递被拿走」→「快递不在」、「增氧机停了」→
             # 「增氧机停止运转」），确认屏跟客户念的就是这个结果。

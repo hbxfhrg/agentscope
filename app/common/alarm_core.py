@@ -310,9 +310,6 @@ def caveat_for_draft(draft: dict | None, lang: str = "", text: str = "",
         for w in mine:
             if w not in show:
                 show.append(w)
-    # S4 收口（不依赖跨步骤带下来的键）：落点是客户自己那几个字（看得见、没换成别的说法）→
-    # 不配「可能看错/推断」这句。kept_own_state_word 只看原话+写法，任何路径都成立。
-    show = [w for w in show if not kept_own_state_word(text, w)]
     if not show:
         return ""
     return reason_text("event_caveat", lang, labels="、".join(show))
@@ -7185,6 +7182,10 @@ def intent_decision(intent: dict | None, labels, text: str = "") -> str:
     if cap.get("ready") and str(it.get("subject") or "").strip():
         return "as_is"
     if cap.get("adjacent"):
+        return "adjacent"
+    # 结果态优先（第2条）：direction 漏答，但模型已给出「带主体的可用写法」（如「增氧机停止运转」）
+    # → 走落点族，不再退回 ask 二次追问/落 unsupported。不查词表、不加映射类型。
+    if str(it.get("subject") or "").strip() and rule_labels(labels):
         return "adjacent"
     return "ask"
 

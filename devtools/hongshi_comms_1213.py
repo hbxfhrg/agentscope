@@ -175,8 +175,9 @@ def main():
 
 <h2>二、剩下 __BADN__ 句：我们的初标，和要你们定的 __QN__ 句</h2>
 <p>这 __BADN__ 句是屏上结果与你们表里那一格对不上的全部。程序只能判「一致／不一致」，判不出差在
-哪一维，下面每行是我们给的初标（方向／范围／区域／该拦）、归属和依据。<b>其中 __OURS__ 句归我们改，
-不用你们回；__THEIRS__ 句要你们定，收在下面 __QN__ 个问句里。</b></p>
+哪一维，下面每行是我们给的初标（方向／范围／区域／该拦）、归属和依据。<b>其中 __OURS__ 句归我们
+（__OURSFIX__ 句是我们改判点、__OURSRE__ 句只需把改过的重跑一遍），不用你们回；__THEIRS__ 句要你们定，
+收在下面 __QN__ 个问句里。</b></p>
 <table><thead><tr><th>用例</th><th>客户原话</th><th>屏上落的写法</th><th>我们判差在哪一维</th>
 <th>归谁</th><th>依据</th></tr></thead><tbody>__DISPTBL__</tbody></table>
 __QLIST__
@@ -201,6 +202,10 @@ __QLIST__
             .replace("__FAMTBL__", fam_tbl).replace("__QFAMILY__", Q_FAMILY)
             .replace("__QN__", str(len(q_ask)))
             .replace("__BADN__", str(len(bad))).replace("__OURS__", str(len(ours)))
+            .replace("__OURSFIX__", str(sum(1 for r in bad
+                                            if DISPOSITION[r["用例"]]["who"] == "我们改")))
+            .replace("__OURSRE__", str(sum(1 for r in bad
+                                           if DISPOSITION[r["用例"]]["who"] == "我们复跑")))
             .replace("__THEIRS__", str(len(want))).replace("__DISPTBL__", disp_tbl)
             .replace("__QLIST__", q_boxes)
             .replace("__SENTTBL__", sent_tbl)

@@ -992,7 +992,10 @@ async def understand(ctx: dict) -> StepResult:
     # 只绑**这句带来的**那几条规则（三条护栏与撤块时机见 core.bind_panel）
     # 逐条确认那一屏的候选来源（12-10 定的「候选改模型联想」）：`nearest` 只活在模型这一份
     # 输出里，追问那一步拿不到 —— 存进草稿（内部键，对客报文里不出现）才能被 `ask_options` 读到。
-    _sc = [str(x or "").strip() for x in (ext.get("nearest") or []) if str(x or "").strip()]
+    # 12-13：这一行以前直接抄模型原始 `nearest` —— 同一批标签在出路那一屏被拦、在这一屏成了
+    # 按钮（点一下还直接进 focus_events）。闸挪到写入这一处，四个读的人共用一份名单
+    # （判据见 :func:`common.alarm_core.slot_candidates`）
+    _sc = core.slot_candidates(ext.get("nearest"))
     if _sc:
         draft = dict(draft, slot_choices=_sc)
     # 位置对上了某一处块：记进草稿（内部键，对客报文里不出现）给区域那一问用 ——
@@ -1000,6 +1003,17 @@ async def understand(ctx: dict) -> StepResult:
     _g = ctx.get("intent_guess") or {}
     if _g.get("regions"):
         draft = dict(draft, region_guess=_g["regions"], place_said=_g.get("place") or "")
+    # 12-13 缺口①要读的两格记账（都是内部键，不进对客 config、不进提示词）：
+    # - ``place_said`` 以前只在**对上某一块**时才记，可"他说了一处但对不上"与"一个地点都没说"
+    #   是两句不同的话 —— 问句要分清，措辞不能都写成「您说的那一块」；
+    # - ``region_hint`` 记段1 那一格的答案（``needs_region``），**只在这句真带进一条新规则时**记：
+    #   挂着「要不要几点到几点」时客户回一句「全天」，那一轮不该被劝去框区域。
+    #   每次现算、不无条件留旧账（缓存那一轮不重跑，挂起回来的那一屏仍带同一格）。
+    _it = intent_v2 or core.sanitize_intent(ext)
+    if _it.get("place") and not str(draft.get("place_said") or "").strip():
+        draft = dict(draft, place_said=str(_it["place"])[:24])
+    draft = dict(draft, region_hint=bool(_it.get("needs_region")
+                                         and core.labels_added(base_labels, draft)))
     # 原话存进草稿：游标和「这句提过哪几格」的判据必须看**客户那句**，不能看当轮 text
     # —— 答题那一轮 text 已是「全天」这种答案，数不出他提过事件和区域
     # （12-10 端到端实测：开关开着时第一问仍是 time，events/area 两格根本没问）

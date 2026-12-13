@@ -1640,6 +1640,31 @@ UI_TEXTS = {
               "shows up inside that area, is that right? Tap an option below to cover the whole "
               "frame instead, or draw another area.",
     },
+    # 12-13 引导缺口①：客户这句**一个地点都没说**，但段1 那一格说这条最好限定在一处
+    # （判据与让路规则见 :func:`region_guide`）。以前这一问只在他主动说了位置时才出现，
+    # 于是「狗跑出院子了」「全景里有人就报」这类句子直接跳去问时段，没人告诉过他可以框一块。
+    # 两支分开写：有块可指就问是哪一块（候选就是他圈的那几块 +「不区分区域」），
+    # 一块都没圈就教他框 —— 说清在哪儿框、框好之后照着说一句什么。
+    "ask_region_box_hint": {
+        # 「点一块」是他真点得动的（候选就是那几块），「先在画面上框一块新的」是界面做得动的
+        # 那一步 —— 两句都留着，引导才不只是"我们没听懂"（尺子见 devtools/guidance.py 的 C 类）
+        "zh": "这条建议只盯一处更准，不然整张画面都算容易误报。您在这台画面上圈好的块有：{places}"
+              "——点一块，这条就只在那块里算；也可以先在画面上框一块新的，框好再说一句；"
+              "不想限定就回「不区分区域」，整张画面都算，可以吗？",
+        "en": "This rule is more accurate on one spot - across the whole frame it tends to "
+              "over-alert. The areas you already drew: {places}. Tap one to watch only that "
+              "area, or draw a new one on the picture and say it again; answer "
+              "\"ignore regions\" to cover the whole frame - is that okay?",
+    },
+    "ask_region_draw_hint": {
+        "zh": "这条建议只盯一处更准，不然整张画面都算容易误报。先在设备预览图上框出要盯的那一块，"
+              "框好再说一句「在那块里出现就提醒我」，我们就按您圈的那块设置；"
+              "不想框就回「不区分区域」，这条先按整张画面都算，可以吗？",
+        "en": "This rule is more accurate on one spot. Draw the area on the device preview, "
+              "then just say \"alert me when something shows up in that area\" and we'll use it. "
+              "Rather not draw one? Answer \"ignore regions\" and this rule covers the whole "
+              "frame - is that okay?",
+    },
     "change_adjacent_only": {
         "zh": "「{word}」要对比前后两张画面才看得出来，一张画面判不了。说一下您想盯的是哪个东西"
               "（比如「{subject}」），我就按「这块出现了才提醒」给您设上，可以吗？",
@@ -1871,6 +1896,19 @@ UI_TEXTS = {
               "我们就按这个数来设置，可以吗？",
         "en": "The count in this rule isn't set yet. How many should trigger it? "
               "Just say it in one sentence, e.g. \"alert me when more than 5\".",
+    },
+    # 12-13 引导缺口②：客户给的是**一个区间**（「3-5 个人」「5、6 只羊」）而不是一个数。
+    # 一条规则只有一个阈值，按下限设就是"3 个就报"、按上限设就是"5 个才报"，两句都不是
+    # 他说的范围（宏视那条期望写的就是「需要拆成两条规则才准」）。以前这一屏只问「按几{unit}算」
+    # —— 说出了"是个范围"，却没说下一步做什么。问句里念的两个数就是下面按钮上那两个
+    # （11-26 区域那一问照出来的老规矩：问话与候选不是同一份东西，客户读到的是两句不同的话）。
+    "ask_count_split": {
+        "zh": "您说的 {low} 到 {high} {unit}是个范围，而一条规则只按一个数判，所以拆成两条更准："
+              "头一条按 {low} {unit}算、第二条按 {high} {unit}算。"
+              "可以点下面一个先设头一条，也可以直接回一句按另一个数设，我们接着配，可以吗？",
+        "en": "\"{low}-{high}\" is a range, but one rule watches a single number, so set it as "
+              "two rules: one at {low}, one at {high}. Pick one below to set the first, or just "
+              "say the other number and we'll add it - is that okay?",
     },
     # 撤销某一格（12-07 DEV 测试记录：「取消门口的勿扰」被回成「还没听出你要盯哪一类事件」）。
     "retract_done": {
@@ -2883,6 +2921,9 @@ _PANEL_INTERNAL_KEYS = ("time_said", "slot_ok", "slot_choices", "said_text", "co
                         "offered", "replaced",
                         # 「按整张画面都算」这一格他答过一次就不再问；GO_DRAW 那条另记一格
                         "region_whole_ok", "region_draw_first",
+                        # 12-13：段1 说「这条最好只盯一处」的记号，加上位置那两格记账 ——
+                        # 都是我方内部读数，宏视读 config 时不该看见（与 region_whole_ok 同取舍）
+                        "region_hint", "region_guess", "place_said",
                         # 12-13 现场：对象没认出来时**屏上必须停在那一问**，这一格就是那个记号
                         # （内部记账，不进对客 config、不进提示词；判据见 object_unresolved）
                         "object_pending",
@@ -2929,6 +2970,9 @@ def draft_default() -> dict:
             # 这台设备没圈过块时那一问的账：答过一次「整张画面都算」就不再问第二遍；
             # 答「我先去圈一块」则这一轮什么都不存。两格都不进对客 config、不进提示词。
             "region_whole_ok": False, "region_draw_first": False,
+            # 「段1 建议这条只盯一处」（12-13 缺口①）：只在**这句真带进一条新规则**时由
+            # understand 写，答过「整张画面都算」或已落到某一块上就不再劝第二遍
+            "region_hint": False,
             # 「这句还没认出要盯哪一类东西」：逐条确认只占对象那一格，不填兜底事件
             "object_pending": False,
             # 「这条要盯的是不是X」那一问答过一次的账（12-09）：答完就往下走时段那一问，
@@ -6134,6 +6178,35 @@ def _spoken_region_collides(ext: dict, draft: dict) -> bool:
                               for p in _region_parts(said))
 
 
+def region_guide(draft: dict | None, text: str = "") -> str:
+    """段1 建议「这条只盯一处更准」时，这一屏该给哪一支引导。
+
+    回 ``"box"``（这台圈过块 —— 把那几块指给他问是哪一块）/ ``"draw"``（一块都没圈 —— 教他先框
+    一块）/ ``""``（不引导）。12-13 缺口①：以前这一问只在**客户自己说了位置**时才出现，于是
+    「狗跑出院子了」「全景里有人就报」这类句子直接跳去问时段，客户拿到的是「按整张画面设的」，
+    没人告诉过他可以框一块。
+
+    四条判据没有一条是猜客户说了什么：
+    ① 「该不该限定在一处」由**模型答**（段1 的 ``needs_region``，过 :func:`sanitize_intent`
+       的值域闸，只有真 ``true`` 才算），代码不认「全景 / 院子 / 货架前」这些字；
+    ② 这句已经落成某一处时让路：``region`` 有值、``region_guess`` 有值、或这句本来就点了一处
+       （``place_said`` / 原话里的「那块」那类指示词）—— 那是「是不是这块」与「落不成范围」
+       那几问的活儿，同一件事不问两遍；
+    ③ 他答过「整张画面都算」或「我先去圈一块」后不再劝（与 12-08 那条同一口径）；
+    ④ 这句**得真带进一条要盯的规则**：光设时段、光答上一问的那种句子，劝他框区域是不相关的一步。
+    """
+    d = draft or {}
+    if not d.get("region_hint") or d.get("region_whole_ok") or d.get("region_draw_first"):
+        return ""
+    if str(d.get("region") or "").strip() or d.get("region_guess"):
+        return ""
+    if str(d.get("place_said") or "").strip() or region_pointing(str(text or "")):
+        return ""
+    if not rule_labels(d.get("focus_events")):
+        return ""
+    return "box" if drawn_region_names(d) else "draw"
+
+
 def ambiguity_kind(draft: dict, text: str = "", place: str = "") -> str:
     """下一个该追问的歧义类；空串表示没有歧义（或该问的已经问完）。
 
@@ -6191,6 +6264,15 @@ def ambiguity_kind(draft: dict, text: str = "", place: str = "") -> str:
     if (not region and text and (region_pointing(text) or place)
             and not drawn_region_names(draft) and not draft.get("region_whole_ok")):
         return ASK_REGION_WHOLE
+    # 客户一个地点都没说、而段1 那一格说这条最好限定在一处（12-13 缺口①）：有块可指就问是哪一块，
+    # 一块都没圈就教他先框一块。两支都**复用现成的那一问**（候选与点选落草稿的通道一字不动），
+    # 只有措辞分开 —— 他没说过位置，就不能问「您说的那一块」。判据与让路见 :func:`region_guide`；
+    # 这里不 return 空串，答完这一问该问数量照旧要问（12-08 那条「链式追问要 fall through」）。
+    _guide = region_guide(draft, text)
+    if _guide == "box":
+        return ASK_REGION
+    if _guide == "draw":
+        return ASK_REGION_WHOLE
     # 一句说法同时挨上客户自己圈的两块（「通道」撞上「广场步行通道」和「货运通道」）：
     # 这不是认不出，是认得出好几个 —— 问一句「画面里这几块你指哪一块」，
     # 框本来就在图上标着名字，客户点一下就完事，比让他把全名说全讲道理
@@ -6243,8 +6325,14 @@ def ask_question(kind: str, lang: str = "", draft: dict | None = None,
     label_tail = ""
     if kind == ASK_COUNT:
         what, unit = count_subject(text, draft)
-        return ui_text("ask_count" if count_options(text, draft) else "ask_count_manual",
-                       lang, what=what, unit=unit)
+        opts = count_options(text, draft)
+        pair = count_range_pair(text, draft) if opts else []
+        if pair:
+            # 缺口②：给的是区间而不是一个数 —— 这一屏不再问「按几{unit}算」，而是把那两条
+            # 念给他并让他点一条先设头一条（候选没被设置中心关掉时才走这支，判据见
+            # :func:`count_range_pair` 与 UI_TEXTS["ask_count_split"] 那两段注释）
+            return ui_text("ask_count_split", lang, low=pair[0], high=pair[1], unit=unit)
+        return ui_text("ask_count" if opts else "ask_count_manual", lang, what=what, unit=unit)
     if kind == ASK_LABEL:
         # 问话里念的那条写法必须就是下面那排按钮里的那几条：两份名单并排客户对不上号
         # （11-26 区域那一问照出来的同一条毛病）。
@@ -6277,9 +6365,18 @@ def ask_question(kind: str, lang: str = "", draft: dict | None = None,
             # 只差有没有块可指，所以两支都用问句，不用各自的规则。
             place = str((draft or {}).get("place_said") or "").strip() or guess[0]
             return ui_text("ask_region_guess", lang, place=place, name="、".join(guess))
+        if boxes and region_guide(draft, text) == "box":
+            # 缺口①那一支：客户这句没点位置，是段1 建议限定在一处。老那句「您说的这一块，
+            # 在您圈好的这几块里对不上是哪一块」在这里是**说错话** —— 他没说过位置，
+            # 也没什么对不上；候选仍是那几块 +「不区分区域」（见 ask_options）。
+            return ui_text("ask_region_box_hint", lang, places="、".join(boxes))
         if boxes:
             kind = ASK_REGION_BLOCKS
             names["places"] = boxes
+    if kind == ASK_REGION_WHOLE and region_guide(draft, text) == "draw":
+        # 同一支的另一头：一块都没圈 → 这一屏教的是「先框一块、框好再说一句什么」，
+        # 而不是「您说的这一块落不成范围」（他没说过这一块）
+        return ui_text("ask_region_draw_hint", lang)
     values = _ask_values(lang, names)
     # 拼法与 :func:`api.intent._note` 里那几段同一口径：句子之间一个空格
     # （英文那句不带这个空格就成了 "words.One more thing"）。
@@ -6634,15 +6731,8 @@ def _nearest_way_out(ext: dict, lang: str = "", *, with_gap: bool = True,
     回 ``(标签列表, 那句话)`` 两段而不是一段：调用方要拿标签去比模型自己那句理由里提过哪些，
     提过的就不再挂一遍。
     """
-    raw = ext.get("nearest")
-    if isinstance(raw, str):
-        raw = [raw]
-    labels: list[str] = []
-    for one in raw if isinstance(raw, list) else []:
-        s = norm_label(one)
-        if s and s not in labels and way_out_candidate(s):
-            labels.append(s)
-    labels = labels[:NEAREST_MAX]
+    # 过闸这一刀收在 :func:`slot_candidates` 里（与逐条确认那一屏共用同一把尺子）
+    labels = slot_candidates(ext.get("nearest"))[:NEAREST_MAX]
     if not labels:
         return [], ""
     said = [x for x in labels if x != str(skip or "").strip()]
@@ -6924,6 +7014,30 @@ def process_label(text) -> bool:
     return bool(_PROCESS_LABEL_RE.search(str(text or "")))
 
 
+def slot_candidates(nearest: Any) -> list[str]:
+    """模型 ``nearest`` 那几条联想写法里，**能摆给客户点**的那几份名单（一把尺子一处收口）。
+
+    12-13 补：``slot_choices`` 以前直接抄模型原始 ``nearest``（steps 那一行），于是同一批标签
+    两种命运 —— 在「做不到 + 出路」那一屏被 :func:`way_out_candidate` 拦掉，在逐条确认那一屏
+    却成了按钮，客户点一下还直接落进 ``focus_events``（实测名单
+    ``["人员徘徊","门被打开","离货架两米","门口出现人员"]``：屏上摆出「人员徘徊」「离货架两米」
+    两颗）。**同一事实两个出处，一边拦一边放**，拦那一处就白拦。
+
+    闸收在**写入这一处**：四个读 ``slot_choices`` 的地方（逐条确认的候选、「这句只缺对象」那一屏
+    的默认那条、点选落草稿、② 栏那排）自动吃同一份名单，不在读侧各补一遍 —— 筛在两处正是
+    「note 念的与按钮摆的不是同一份」那个老毛病的来路。
+    这道闸只管**我方推荐**的写法，不碰客户自己那条规则（它在 ``focus_events`` 里，
+    取舍仍归 :func:`suspicious_labels` 那一路）。
+    """
+    raw = nearest if isinstance(nearest, list) else ([nearest] if isinstance(nearest, str) else [])
+    out: list[str] = []
+    for one in raw:
+        s = norm_label(one)
+        if s and s not in out and way_out_candidate(s):
+            out.append(s)
+    return out
+
+
 def way_out_candidate(label: str) -> bool:
     """这条写法能不能当我方给客户的出路：四把尺子一把都不许命中。
 
@@ -7108,7 +7222,8 @@ def sanitize_intent(ext: dict | None) -> dict:
     raw = (ext or {}).get("intent")
     out = {"subject": "", "subject_base": "", "direction": "unknown", "place": "",
            "place_regions": [], "subject_scope": "single", "openable": False,
-           "end_topic": False, "subject_named": True, "evidence": {}, "usable": False}
+           "end_topic": False, "subject_named": True, "needs_region": False,
+           "evidence": {}, "usable": False}
     if not isinstance(raw, dict):
         return out
     direction = str(raw.get("direction") or "").strip().lower()
@@ -7138,6 +7253,10 @@ def sanitize_intent(ext: dict | None) -> dict:
         _ev_dir = re.sub(r"\s+", "", str(ev.get("direction") or ""))
         _open_said = bool(subject) and subject in OPEN_STATE_WORDS \
             and bool(_OPEN_STATE_RE.search(_ev_dir))
+    # 12-13 缺口①：这条要不要限定在画面里的一处 —— 由段1 答（`needs_region`），
+    # 代码只认 `true` 这一个"给了"的形状：答成字符串 "true"、答在别处、没答，一律当没给
+    # （不拿它猜，也不拿地点词表补判）。
+    out["needs_region"] = raw.get("needs_region") is True
     named = raw.get("subject_named")
     out.update({"subject_named": (True if named is None else bool(named)),
                 "subject": subject, "subject_base": base, "direction": direction,
@@ -8902,23 +9021,31 @@ _FRAME_ORDER_RE = re.compile(
     r"第\s*([0-9〇一二两三四五六七八九十]+)\s*"
     r"(?:路|屏|画面|镜头|通道|格|个\s*(?:画面|镜头|通道|格))")
 
-#: 数量区间那一档的形状（「3到5个人」「两三个」这种两头都写了数）。
-#: 宏视语料 #20 的期望是「有条件能·追问后设（区间要拆成两条规则）」—— 我方不拆、也不新加一问
-#: （一次运行只问一个歧义是 11-26 定的），落下来按下限判，但把这一跳跳给了哪一头说出来。
-_RANGE_COUNT_RE = re.compile(
-    r"[0-9〇一二两三四五六七八九十]+\s*(?:到|至|~|-|—|以上|以内)\s*[0-9〇一二两三四五六七八九十]+")
+#: 数量区间那一档的**同一条形状**，三份尺子共用（判定 / 紧跟量词 / 取两头）：各写一份
+#: 分隔符表迟早漂出一个洞 —— 12-07 那条「问了却没有候选」就是两份不一致照出来的。
+#: 宏视语料 #20 的期望是「有条件能·追问后设（区间要拆成两条规则）」。**12-13 改了做法**：
+#: 以前不拆、只按下限落一个阈值；现在仍只占「数量」那一问，但问句改成教他拆成两条
+#: （判据见 :func:`count_range_pair` 与 UI_TEXTS["ask_count_split"]）。
+#: 顿号那一族（「5、6 只羊」）是 12-13 补的第二个形状：两头都写了数、中间只一个顿号。
+_COUNT_SPAN = (r"[0-9〇一二两三四五六七八九十]+\s*(?:到|至|~|-|—|以上|以内|、)\s*"
+               r"[0-9〇一二两三四五六七八九十]+")
+#: 量词后面紧跟时长单位的让路：「停了 2、3 个月」「隔 3-5 天」说的是多久，不是数了几只
+#: （与 12-07 那条「量词必须紧贴区间、跨词边界会误收」同族教训）。
+_NOT_DURATION = r"(?!\s*(?:月|年|周|天|小时|分钟|秒))"
+
+_RANGE_COUNT_RE = re.compile(_COUNT_SPAN)
 
 #: 区间**紧跟**量词的那种（「3到5个人」「三至五人」）：这才是一个没给准数的数量。
 #: 不能再退一步写成"句中有区间 + 句中有量词"——「有人进店提醒我，8-10不要提醒」
 #: 两头各自命中，时段被读成人数，凭空多问一句「按几个算」（12-07 全量照出来的）。
-_RANGE_UNIT_RE = re.compile(_RANGE_COUNT_RE.pattern + r"\s*[人个辆只位头台]")
+_RANGE_UNIT_RE = re.compile(_COUNT_SPAN + r"\s*[人个辆只位头台]" + _NOT_DURATION)
 
 #: 与上面那把尺子**同一个形状**，只是把两头括起来好取数（候选阈值从原话里推，见
 #: :func:`count_numbers`）。两份形状必须一致，测线拿同一批句子对着判（不一致就是
 #: 「问了却没有候选」或「没问却摆了按钮」那种对不上的洞）。
 _RANGE_UNIT_PAIR_RE = re.compile(
-    r"([0-9〇一二两三四五六七八九十]+)\s*(?:到|至|~|-|—)\s*"
-    r"([0-9〇一二两三四五六七八九十]+)\s*[人个辆只位头台]")
+    r"([0-9〇一二两三四五六七八九十]+)\s*(?:到|至|~|-|—|以上|以内|、)\s*"
+    r"([0-9〇一二两三四五六七八九十]+)\s*[人个辆只位头台]" + _NOT_DURATION)
 
 #: 「五六个人」「三四辆车」那种两个中文数字连写、中间没有分隔符的
 _CN_RUN_RE = re.compile(r"[〇一二两三四五六七八九十]{2}")
@@ -8990,7 +9117,6 @@ _VAGUE_COUNT_RE = re.compile(
     r"(?:几|若干|一些|好几个|很多|大量)\s*[个人]"
     # 区间必须紧跟量词：不带量词的「22:00~08:00」「12~13」是时段写法，
     # 当成"没给准数的数量"会凭空多问一句，客户刚说清时间就被问「按几个算」
-    r"|(?:\d+|[一二两三四五六七八九十])\s*[-~至到]\s*(?:\d+|[一二两三四五六七八九十])\s*[人个辆只位头台]"
     # 「五六个人」「三四辆车」：两个中文数字连着写，没有分隔符，同样没给准数
     r"|[一二两三四五六七八九十]{2}\s*(?=[人个辆只位头台])"
     # 「人群」「成群」「一群人」：说的是"很多"，一个准数都没给 —— DEV 清单 TC-INT-053
@@ -9010,7 +9136,7 @@ _VAGUE_COUNT_RE = re.compile(
     # 标签那一头：模型把「人多」写成「多人出现」「多辆车」里的「多人」「多车」（多在先）。
     # 「多辆」「多个」仍在上面那支的排除里，量词不是数量本身。
     r"|(?:多[人车狗猫鱼客])"
-    r"|(?:人挤人|挤满|拥挤)")
+    r"|(?:人挤人|挤满|拥挤)"+ r"|" + _COUNT_SPAN + r"\s*[人个辆只位头台]" + _NOT_DURATION)
 
 
 #: 聚集那一类说法（12-10 他定的交付方式：走第⑤格，不走追问）。
@@ -9297,6 +9423,36 @@ def apply_count_answer(draft: dict, answer: str, old_rules=None) -> dict:
                                                  "base": target_base_of("", subject)[0]}})
         out[key] = rows
     return out
+
+
+def count_range_pair(text: str = "", draft: dict | None = None) -> list[int]:
+    """这句（或草稿里那条写法）给的是**两头都写了数的区间**时，回那两条阈值。
+
+    取数只走**已经在跑的那把数字形状尺子**（:data:`_RANGE_UNIT_PAIR_RE` 与
+    :func:`count_numbers`），不立语义表。三种不收的形状：
+    - 一个数（「超过 5 个」）：已经有准数，问「拆两条」是答不上的；
+    - 三个数并排（「3、4、5 个人」）：不猜他要拆成哪两条 —— 挨在顿号后面的那种一并拒掉；
+    - 跨了两件事（「2-3 个人、4-5 辆车」）：同样不猜。
+    时段与时长不吃这一支：那把尺子要求区间**紧跟量词**、且量词后面不接时长单位。
+    回 ``[]`` = 不是可拆的区间；顺序按数值升序。
+    """
+    body = str(text or "")
+    if not body.strip():
+        body = " ".join(rule_labels((draft or {}).get("focus_events"))
+                        + rule_labels((draft or {}).get("mute_events")))
+    s = _to_ascii_digits(body)
+    hits = list(_RANGE_UNIT_PAIR_RE.finditer(s))
+    if hits:
+        m = hits[0]
+        if len(hits) != 1 or (m.start() and s[m.start() - 1] in "、，,"):
+            return []
+        low, high = _cn_num(m.group(1)), _cn_num(m.group(2))
+        if not low or not high or low == high or not 0 < low <= 999 or not 0 < high <= 999:
+            return []
+        return sorted([low, high])
+    # 「五六只羊」那种两个汉字数字连写、连分隔符都没有的：同一族，走取数那一支
+    nums = count_numbers(body)
+    return nums if len(nums) == 2 else []
 
 
 def count_options(text: str = "", draft: dict | None = None) -> list[str]:

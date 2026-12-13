@@ -174,6 +174,8 @@ SEMANTIC_HEADER = """你是智能摄像头 App 的告警配置助手。这一步
   算 true 的：「快递被拿走」「羊不见了」「增氧机停了」「门口那辆三轮车」「有没有人进来」；
   判据是**这个词能不能画出一个框**，不是它出现在句子的哪个位置；
 - `direction` 只能填 present / absent / changed / count / unknown 这五个值，与语言无关；
+- `needs_region`：这条按整张画面算会误报、只盯画面一角更准时填 `true`（客户没说地点也照判），
+  这条本来就管整张画面填 `false`；
 - 这句里找不到出处的判断，那一格改填 unknown —— 猜不得；
 - `direction` 是 absent 或 changed 时，`events` **必须给 1~3 条这一帧看得见的结果状态写法**
   （客户说的是原因，就写它导致的结果）：「快递被拿走」→「快递不在」、「增氧机停了」→
@@ -184,7 +186,7 @@ SEMANTIC_HEADER = """你是智能摄像头 App 的告警配置助手。这一步
 SEMANTIC_SCHEMA = """{{"intent": {{"subject": "", "subject_base": "人|车|宠|包裹|车牌|火焰|烟雾|无",
   "direction": "present|absent|changed|count|unknown", "place": "", "place_regions": [],
   "subject_scope": "single|all", "openable": false, "end_topic": false,
-  "subject_named": true,
+  "subject_named": true, "needs_region": false,
   "evidence": {{"subject": "", "direction": "", "place": ""}}}},
  "events": ["这一帧看得见的结果状态写法，1~3 条，最贴这句的排第一"]}}"""
 
@@ -753,6 +755,8 @@ TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
                   semantic_system(), whole=True, max_chars=6000,
                   placeholders=("events", "region_names"),
                   hint="B-2 拆出来的第一段：只答\"客户这句说的是什么事实\"——对象、方向、"
+                       "12-13 起还答 `needs_region`（这条该不该建议只盯一处）：删掉那一行不报错，"
+                       "但客户没说地点时再也不会被引导去框范围（判据见 core.region_guide）。"
                        "地点，以及按第 6 条给的结果状态写法。它不答时段/区域/勿扰，"
                        "第二段也不再答这一格（方向只有一个出处）。"
                        "要输出字面花括号写两个。"),

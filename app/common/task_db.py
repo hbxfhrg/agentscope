@@ -817,6 +817,47 @@ class FlowTestCorpusRow(Base):
     )
 
 
+class FlowAlarmRuleRow(Base):
+    """AI 值守已保存的规则：一行 = 客户点下一次「保存设置」存进去的那份配置。
+
+    为什么要有这张表：配置今天只有**过程**没有**结果**。自然语言那一路把客户确认下来的
+    那份配置写在 ``flow_task_steps`` 的 ``confirm_save`` 步骤正文里 —— 它是「这条流程跑到
+    哪一步」的账，不是「这家客户有哪几条规则」的账：按会话查要先把任务行找出来再挑步骤，
+    后台清任务（保留窗口按时间清）就把客户配好的规则一起清掉了，而 H5 那一路（客户在界面上
+    逐项点齐再保存）连任务行都没有，原先只弹一层「模拟保存」。这一张表把「已保存」这一件事
+    单独落一行，两个入口共用同一次写入。
+
+    ``config_json`` 存的是 :func:`common.alarm_core.outward_config` 出来的那一份 —— 也就是
+    对客契约字段（scene / focus_events / mute_events / mute_abstract / time_ranges / days /
+    region / regions），与接口一回包里的 ``config`` 同一把尺子、同一个出处，不留第二种形状。
+    我方内部的记账（``time_said``、``label_ok``、确认状态那些）不落库：库里一套、对客一套，
+    早晚漂。
+
+    一条规则改了再存 = 新的一行，不做原地更新：这一张表要回答的是「客户什么时候存过什么」，
+    读侧按 ``created_at`` 取最新一条就是现在生效的那份，省掉「当前行 vs 历史行」两种查法。
+    """
+
+    __tablename__ = "flow_alarm_rules"
+
+    rule_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment="规则号")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, comment="保存时间")
+    tenant_id: Mapped[str | None] = mapped_column(String(32), comment="归属租户")
+    session_id: Mapped[str | None] = mapped_column(String(32), comment="会话ID")
+    task_id: Mapped[str | None] = mapped_column(String(32), comment="任务ID")
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="h5",
+                                        comment="保存入口")
+    scene: Mapped[str | None] = mapped_column(String(16), comment="场景")
+    lang: Mapped[str | None] = mapped_column(String(8), comment="屏面语言")
+    config_json: Mapped[str] = mapped_column(Text, comment="落库的配置")
+    confirm_text: Mapped[str | None] = mapped_column(Text, comment="复述句")
+
+    __table_args__ = (
+        Index("ix_alarm_rules_session_time", "session_id", "created_at"),
+        Index("ix_alarm_rules_tenant_time", "tenant_id", "created_at"),
+        {"comment": "AI 值守已保存规则表"},
+    )
+
+
 # ---------------------------------------------------------------------------
 # 合规数字员工（PIA 预审）知识底座
 # ---------------------------------------------------------------------------

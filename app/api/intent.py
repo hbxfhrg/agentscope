@@ -123,7 +123,7 @@ class CurrentConfig(AlarmConfig):
         default=None, max_length=2,
         description="界面上那张抓图的像素尺寸 ``[宽, 高]``；用来把「第3格」这种说法换算成"
                     "整图上的那一路。推不出等分布局（单画面、非整除）时这一格等于没给")
-from common import task_db, task_repo, test_corpus
+from common import alarm_rules, task_db, task_repo, test_corpus
 from common.flow_runner import FlowTimeout, run_flow
 
 from ._auth import require_feature, tenant_id_of
@@ -1501,6 +1501,16 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         return _env
 
     final = result.get("confirm_save") or {}
+    if final.get("saved"):
+        # 对话这一路存下来的那一条，也进 H5 那颗按钮写的同一张表（见 common/alarm_rules）：
+        # 两个入口做的是同一件事，规则账只有一个出处，后台/门户按一家查「存了哪几条」才查得全。
+        # 写不上不影响这一屏 —— 步骤正文里已经存了一份，这一行是那份的账外账。
+        try:
+            await alarm_rules.save(
+                final.get("config") or {}, session_id=sid, tenant_id=who,
+                task_id=str(result.get("_fid") or ""), source="dialog", lang=lang or "")
+        except Exception as e:  # noqa: BLE001  回包已经要说「已保存」，不能在这一格把请求搞崩
+            print(f"[intent] 规则账没记上（步骤正文里那份照旧）: {e}", flush=True)
     saved_opts = core.turn_options(final.get("config") or core.draft_default(), req.message)
     payload = {
         "session_id": sid, "task_id": result.get("_fid"), "status": "saved",

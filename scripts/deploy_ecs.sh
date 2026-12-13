@@ -227,9 +227,11 @@ if [ "$MODE" = "deploy" ] && [ "$NO_SMOKE" != "1" ]; then
   "$SSH" -i "$KEY" -o BatchMode=yes "$HOST" 'sh -s' > /tmp/ecs_smoke.out 2>&1 <<'SMOKE'
 cd /opt/hongshiai || exit 1
 K=$(grep '^API_KEY' .env | cut -d= -f2- | tr -d "\"' ")
+# 会话号每次发布换一个新的：固定号会一直往同一轮会话里灌，发到第四五轮就撞上
+# 「聊到第 N 轮还是没把握设成规则」那条收口 —— 12-13 台上代码正常，却被判成冒烟没过。
 curl -s -m 120 -X POST http://127.0.0.1:8000/api/ai/intent \
   -H "Content-Type: application/json" -H "X-API-Key: $K" \
-  -d '{"message":"门口有人出现提醒我","wait_secs":90,"session_id":"deploy-smoke"}' \
+  -d "{\"message\":\"门口有人出现提醒我\",\"wait_secs\":90,\"session_id\":\"deploy-smoke-$(date +%s)\"}" \
   | /opt/hongshiai/venv/bin/python -c 'import json,sys
 d=json.load(sys.stdin); x=d.get("data") or {}
 code, st = d.get("code"), x.get("status")

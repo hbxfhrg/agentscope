@@ -4494,6 +4494,19 @@ def say_confirm(draft: dict | None, lang: str = "") -> str:
             + ui_text("confirm_set_tail", lang))
 
 
+def say_pending(draft: dict | None, lang: str = "") -> str:
+    """确认屏气泡唯一那条三段式：降级屏念「暂按…与原描述有出入…确认保存」，正常命中念 say_confirm。
+
+    两者都只出现**一条**（不再 reply 一条、note 再一条），也不含「提醒您 / 一张画面看不出来」。
+    判据就是草稿里有没有 change_said（observability=process 才会置上）。
+    """
+    d = draft or {}
+    down = change_downgrade_note(d, lang)
+    if str(d.get("change_said") or "").strip() and down:
+        return down
+    return say_confirm(d, lang)
+
+
 # ---------------------------------------------------------------------------
 # 歧义追问（文档 3.3.2.2 C 类：属于支持范围，但信息不完整或有歧义 —— 追问或推荐修改）
 # ---------------------------------------------------------------------------

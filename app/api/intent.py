@@ -856,7 +856,7 @@ async def _apply_screen(sid: str, cur: dict | None, text: str, start: float,
         "session_id": sid, "task_id": None,
         "elapsed_ms": int((time.time() - start) * 1000),
         "status": "pending_confirm",
-        "reply": core.say_confirm(draft, "cn"),
+        "reply": core.say_pending(draft, "cn"),
         "config": core.outward_config(draft),
         "clarify": None,
         "confirm_text": core.confirm_text(draft, "cn"),
@@ -877,7 +877,7 @@ async def _apply_screen(sid: str, cur: dict | None, text: str, start: float,
         payload["clarify"] = {"question": head,
                               "options": opts,
                               "options_display": _options_display(opts, lang)}
-    _disps(payload, lang, reply=core.say_confirm(draft, lang),
+    _disps(payload, lang, reply=core.say_pending(draft, lang),
            confirm_text=core.confirm_text(draft, lang))
     return await _ok(payload, lang)
 
@@ -1426,7 +1426,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 else list(dict.fromkeys([*cond_opts, *core.turn_options(cfg, req.message)]))
             payload = {
                 "status": "pending_confirm",
-                "reply": core.say_confirm(cfg, "cn"),
+                "reply": core.say_pending(cfg, "cn"),
                 "config": core.outward_config(cfg),
                 # 推断类那句：确认屏没有别的问题要问，可点的降级写法就进同一格 clarify.options
                 "clarify": ({"question": _turn_question(cfg, req.message,
@@ -1451,7 +1451,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 **_note(result, lang, dups, cfg, req.message),
             }
             _disps(payload, lang,
-                   reply=core.say_confirm(cfg, lang),
+                   reply=core.say_pending(cfg, lang),
                    confirm_text=core.confirm_text(cfg, lang))
         _env = await _ok({
             "session_id": sid, "task_id": result.get("_fid"),

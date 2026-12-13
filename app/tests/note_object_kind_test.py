@@ -95,8 +95,30 @@ class SayConfirmShapeTest(unittest.TestCase):
         self.assertIn("勿扰", s)
 
 
-class CaveatAxisTest(unittest.TestCase):
-    """S4：话术按轴取键，新对象不靠中文词表也能贴对象；direct 不误挂"推断/看错"。"""
+class SayPendingTest(unittest.TestCase):
+    """收口：确认屏只出**一条**三段式——降级=带差异说明，正常=say_confirm。"""
+
+    def test_downgrade_shows_difference_line_not_normal(self):
+        d = {"focus_events": ["老人倒地"], "change_said": "摔倒", "time_ranges": []}
+        s = core.say_pending(d, "")
+        self.assertIn("有些出入", s)          # 带差异说明那条
+        self.assertIn("暂时按", s)
+        self.assertNotIn("根据您的描述", s)   # 不再叠正常确认那条
+        self.assertNotIn("提醒您", s)
+        self.assertNotIn("一张画面看不出来", s)
+
+    def test_normal_uses_say_confirm(self):
+        d = {"focus_events": ["人员出现"], "time_ranges": []}   # 无 change_said
+        s = core.say_pending(d, "")
+        self.assertIn("根据您的描述", s)
+        self.assertNotIn("有些出入", s)
+
+    def test_single_three_part_not_two(self):
+        # 降级只出一条三段式：带差异、且不叠正常那条（"根据您的描述"不出现）
+        d = {"focus_events": ["增氧机停止运转"], "change_said": "停了", "time_ranges": []}
+        s = core.say_pending(d, "")
+        self.assertIn("有些出入", s)
+        self.assertNotIn("根据您的描述", s)
 
     def test_direct_known_object_no_false_caveat(self):
         d = {"focus_events": ["货物倒塌"], "_subject_kind": "object", "_observability": "direct",

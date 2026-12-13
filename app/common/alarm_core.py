@@ -659,7 +659,7 @@ _MISREAD_DROP = {"misread_fume": ("misread_fire_smoke",),
 
 
 def misread_note(labels, text: str = "", lang: str = "", hits=(),
-                 head: bool = True, word: str = "") -> str:
+                 head: bool = True, word: str = "", exclude=()) -> str:
     """那句「⚠️ 提示」：本轮扫出来的族 + 这一路会话里记下的族（``hits``）。
 
     挂点由用户这条链定（12-09）：有异议、下面摆 1~3 条可点写法的那一排，**选项前面**要有这句；
@@ -674,6 +674,8 @@ def misread_note(labels, text: str = "", lang: str = "", hits=(),
     # 要填客户原词的那两句：填不出就不挂 —— 没有他那几个字，剩下的就是一句无主语的套话
     word = str(word or "").strip()
     keys = [k for k in keys if "{word}" not in (UI_TEXTS[k].get("zh") or "") or word]
+    if exclude:
+        keys = [k for k in keys if k not in set(exclude)]
     if not keys:
         return ""
     # 一句「提醒一句」领起，族与族之间直接接下去（每族各领一次就成了三句一样的开头）
@@ -7394,30 +7396,35 @@ def _events_sentences(*, draft: dict | None, text: str, lang: str, signals: dict
         if str(sentence or "").strip():
             out.append(str(sentence).strip())
 
+    # 转写留痕那句（「我们按能看到的那条 X 给您设上」）先定下来要不要挂 ——
+    # 它挂了，「这条设的是结果状态」就是同一层的第二遍，族话术里那两格要排除
+    chg = change_downgrade_note(d, lang)
+    said_it = bool(guided) and bool(announced) and guided in announced
+    emit_chg = bool(chg) and not out and not said_it
     mis = misread_note(labels, text, lang, d.get("misread_hits"),
-                       head=not cav, word=str(d.get("change_said") or ""))
-    body = join_notes(cav, mis, lang)
+                       head=not cav, word=str(d.get("change_said") or ""),
+                       exclude=("misread_state", "misread_absent") if emit_chg else ())
+    # ① 那一格最多两句（12-13 他这句：「至于你能不能做到，一句话就可以解释了」）：
+    # 族话术说的是这一类**具体**为什么会看错（倒地/蹲坐易混），泛化那句是它的通用版 ——
+    # 二选一，不再上下并存。有具体原因时用具体的。
+    body = mis if str(mis or "").strip() else cav
     # 动作句：这一屏必须真亮着**说法**那几条（区域/时段那排按钮不算 —— 12-13 照出来过）
     words = {norm_label(str(x)) for x in (d.get("offered") or [])}
     clickable = {norm_label(str(x or "")) for x in (way_options or [])}
-    if body and not slot_screen and (words & clickable):
+    # 只在① 这一格还**只有一句**时追加动作句 —— 前面已经有「按哪条给您设上了」，
+    # 再接一句「点下面那条换掉」就是第三句（12-13 他这句：「看着也头疼」）
+    if body and not slot_screen and not out and not emit_chg and (words & clickable):
         body = body.rstrip("。") + ui_text("caveat_action", lang)
     if mis and d.get("approximate") and not d.get("label_ok"):
         # 「按哪个说法设」那一问还挂着：出路清单在选项前面已经说过，这里只留泛化那句
         body = cav
-    body_ready = str(body or "").strip()
     # 变化类降级那句（12-11 那句「不该是这样一下被拒了吧」）：上面任何一句已经说过
     # "按哪条设的 + 差在哪一层"时不再挂第二遍 —— 这个判断以前在 `_note` 里靠
     # ``guided_pushed`` 记号做，现在收在这唯一一处
-    # 变化类降级那句（12-11 那句「不该是这样一下被拒了吧」）：它要说的是「这条不是你原话，
-    # 我们按能判的那条设了」—— 转写留痕那句已经说过同一件事时不再挂第二遍，
-    # 但它必须排在泛化/族话术**之前**（先说"按哪条设的"，再说"这条会看错"）
-    chg = change_downgrade_note(d, lang)
-    said_it = bool(guided) and bool(announced) and guided in announced
-    if chg and not out and not said_it:
+    if emit_chg:
         out.append(chg)
-    if body_ready:
-        out.append(body_ready)
+    if str(body or "").strip():
+        out.append(str(body).strip())
     return out
 
 

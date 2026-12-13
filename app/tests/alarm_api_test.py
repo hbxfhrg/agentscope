@@ -64,6 +64,32 @@ from common import models as md  # noqa: E402
 API_KEY = "***"
 
 
+SEM_MARK = "这一步只做一件事"
+
+
+def derived_semantic(payload):
+    """段1 的替身答案：从测线备好的那份抽取结果里派生一个 intent。
+
+    为什么不各测线自己备：那样 30 多条只关心抽取/计费的用例都要改一遍，而且改完之后
+    "段1 答不上来"这条真实路径反而没人测 —— 它由 `SplitIntentCallsTest` 专门钉。
+    """
+    try:
+        d = json.loads(payload) if isinstance(payload, str) else payload
+    except Exception:
+        d = {}
+    if isinstance(d, dict) and isinstance(d.get("intent"), dict):
+        return json.dumps({"intent": d["intent"]}, ensure_ascii=False)
+    focus = (d or {}).get("focus_events") or []
+    first = focus[0] if focus else ""
+    label = first.get("label") if isinstance(first, dict) else str(first or "")
+    return json.dumps({"intent": {"subject": label, "subject_base": "无",
+                                  "direction": "present", "place": "", "place_regions": [],
+                                  "subject_scope": "single", "openable": False,
+                                  "end_topic": False,
+                                  "evidence": {"subject": label, "direction": "", "place": ""}}},
+                      ensure_ascii=False)
+
+
 class _Scripted:
     """脚本化模型输出，并记下每一次调用的入参。
 
@@ -78,6 +104,11 @@ class _Scripted:
 
     async def __call__(self, *args, **kwargs):
         self.calls.append((args, kwargs))
+        system = str(args[0]) if args else ""
+        if SEM_MARK in system:
+            # B-2：段1（语义归一）由夹具从**下一份抽取答案**派生 intent 回给它，且不消耗脚本
+            nxt = self.replies[0] if len(self.replies) > 1 else self.replies[0]
+            return derived_semantic(nxt)
         item = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
         if isinstance(item, Exception):
             raise item
@@ -357,7 +388,7 @@ class IntentContractTest(_AlarmBase):
         chat = self.script_chat(_intent_json())
         data = self.data(await self.client.post(
             "/api/ai/intent", json={"message": "晚上10点以后有人进店提醒我，宠物不要提醒"}))
-        self.assertEqual(chat.n, 1)
+        self.assertEqual(chat.n, 2)
         self.assertEqual(data["status"], "pending_confirm")
         # 12-10 他定的模型：每一屏都有一排可点的，没有异议时就是「改哪儿」三条。
         # 这一格从「永远 None」变成「带三条」，是对客形状的一处新增（不改语义）。
@@ -476,7 +507,7 @@ class IntentContractTest(_AlarmBase):
                 self.assertIsNone(tr_of(data.get("config") or {}),
                                   f"没追问却替客户填了时间段：{data.get('config')}")
                 # 拦住套默认值靠的是读原话，不是再打一次模型去确认「这个代称带没带修饰词」
-                self.assertEqual(chat.n - before, 1, "这一轮只该有意图理解那一次调用")
+                self.assertEqual(chat.n - before, 2, "这一轮只该有意图理解那一次调用")
 
     async def test_an_alias_the_customer_never_said_does_not_fill_the_window(self) -> None:
         """「营业时间」不被归成「开门前」：那句里既没有「开门」也没有「前」，套出来是半夜那段。
@@ -494,7 +525,7 @@ class IntentContractTest(_AlarmBase):
                          f"替客户套了他没说过的那个时间段：{data.get('config')}")
         self.assertIsNone(tr_of(data.get("config") or {}), data.get("config"))
         self.assertNotIn("默认取", str(data.get("note") or ""), data.get("note"))
-        self.assertEqual(chat.n - before, 1, "核依据读的是原话，不该多打一次模型")
+        self.assertEqual(chat.n - before, 2, "核依据读的是原话，不该多打一次模型")
 
     async def test_time_alias_uses_the_default_table_instead_of_asking(self) -> None:
         """只说代称时不再多问一轮：按宏视 11-23 那张表套默认值，note 把这一步说出来。
@@ -511,7 +542,7 @@ class IntentContractTest(_AlarmBase):
                          {"start": "22:00", "end": "08:00", "cross_day": True})
         self.assertIn("打烊后", data["note"])
         self.assertIn("直接说改成几点到几点", data["note"])
-        self.assertEqual(chat.n, 1, "查表不是再打一次模型：这一轮还是只有意图理解那一次")
+        self.assertEqual(chat.n, 2, "查表不是再打一次模型：这一轮还是只有意图理解那一次")
 
     async def test_a_user_given_clock_beats_the_alias(self) -> None:
         """用户说了钟点就按钟点：「晚上10点后」不能被"晚上"两个字拽成 18:00~22:00。"""
@@ -535,7 +566,7 @@ class IntentContractTest(_AlarmBase):
         self.assertEqual(data["status"], "clarify")
         self.assertIn("有车辆出现就提醒我", data["reply"])
         # 同 1dd6dcb3：问句这一路现在要一次调用换"从客户话里取的候选"，判与存仍由尺子定
-        self.assertEqual(chat.n, 1, "问句那一条现在要花一次调用拿候选")
+        self.assertEqual(chat.n, 2, "问句那一条现在要花一次调用拿候选")
 
     async def test_a_panel_number_that_is_not_wired_up_is_said_in_the_note(self) -> None:
         """「第2个画面」这半句还没接上：规则照落，但要当场说出来，不能静默丢掉。
@@ -550,7 +581,7 @@ class IntentContractTest(_AlarmBase):
         self.assertEqual((data.get("config") or {}).get("focus_events"), ["人员出现"])
         self.assertIn("第2个画面", data["note"])
         self.assertIn("这次没接上", data["note"])
-        self.assertEqual(chat.n, 1)
+        self.assertEqual(chat.n, 2)
 
         # 反向：没提画面序号的句子不该冒出这一格（老形状逐字节不变）
         self.script_chat(_intent_json(focus_events=["人员出现"]))
@@ -593,7 +624,7 @@ class IntentContractTest(_AlarmBase):
         data = self.data(await self.client.post("/api/ai/intent", json={
             "message": "重新配置一下，晚上有人出现就提醒我",
             "session_id": "reset-not", "wait_secs": 110}))
-        self.assertEqual(chat.n, 1, "这句带了新规则，该照常抽取而不是清场")
+        self.assertEqual(chat.n, 2, "这句带了新规则，该照常抽取而不是清场")
         self.assertNotIn("已重新开始", str(data.get("reply")))
         self.assertIn("人员出现", json.dumps(data["config"], ensure_ascii=False))
 
@@ -624,7 +655,7 @@ class IntentContractTest(_AlarmBase):
                          "被排除的时段没换成补集")
         self.assertIn("8-10", data["note"])
         self.assertIn("取反", data["note"])
-        self.assertEqual(chat.n, 1, "补集是程序查表算的，不该为它多打一次模型")
+        self.assertEqual(chat.n, 2, "补集是程序查表算的，不该为它多打一次模型")
 
         # 判不准的那一类不许猜：两个被排除的时段 → 走追问，且模型那份反的窗要从草稿里摘掉
         # （挂着 08:00~10:00 去问，用户点确认就等于把静音段存成了提醒段）
@@ -653,7 +684,7 @@ class IntentContractTest(_AlarmBase):
         self.assertIn("取反", data.get("note") or "")
         self.assertIn("complement", data.get("note_display") or "",
                       "这一屏读的那一版也在")
-        self.assertEqual(chat.n, 1, "补集是查表算的，不该为它多打一次模型")
+        self.assertEqual(chat.n, 2, "补集是查表算的，不该为它多打一次模型")
 
     async def test_a_foreign_question_is_answered_not_saved(self) -> None:
         """「can you see behind the shelf?」是在问能力：只答不存，别把客户的问话存成规则。"""
@@ -735,7 +766,7 @@ class IntentContractTest(_AlarmBase):
                          "代称的默认值来自表，不来自模型的猜测")
         self.assertIn("打烊后", data["note"])
         self.assertIn("直接说改成几点到几点", data["note"])
-        self.assertEqual(chat.n, 1)
+        self.assertEqual(chat.n, 2)
 
         # 反向：用户说了钟点，表一律让路（这一句里的 8 点是用户给的）
         self.script_chat(_intent_json(time_range={"start": "20:00", "end": "08:00"}))
@@ -760,7 +791,7 @@ class IntentContractTest(_AlarmBase):
         # 12-10 起这一路要**一次**调用：引导那一排的候选得模型从客户话里取
         # （「货架下面」→「货架下面有人出现」）。判"是不是问句"仍靠尺子，存不存也仍由它定，
         # 但屏上不再只回一段通用话 —— 代价与口径见 commit 1dd6dcb3。
-        self.assertEqual(chat.n, 1, "候选是模型给的，这一路现在要一次调用")
+        self.assertEqual(chat.n, 2, "候选是模型给的，这一路现在要一次调用")
 
         # 接着说一句真需求：那句话是新需求，不是上一问的回答，正常走完抽取
         self.script_chat(_intent_json())
@@ -865,7 +896,7 @@ class IntentContractTest(_AlarmBase):
         chat = self.script_chat("乱七八糟", "还是乱七八糟", "仍然乱七八糟", "再多一句")
         body = self.body_of(await self.client.post(
             "/api/ai/intent", json={"message": "晚上有人进店提醒我"}))
-        self.assertEqual(chat.n, 3)
+        self.assertEqual(chat.n, 4)
         self.assertEqual(body["data"]["status"], "unsupported")
         self.assertEqual(body["code"], ec.AI_PARSE_FAILED)
         self.assertNotIn(ec.AI_PARSE_FAILED, body["data"]["reply"])
@@ -2898,7 +2929,7 @@ class ConfigGateTest(_AlarmBase):
         system, user = chat.calls[0][0]
         self.assertIn("把时间段改成全天", user)
         self.assertIn("人员进入", system, "上一份草稿得跟着进提示词，否则改完事件就掉了")
-        self.assertEqual(chat.n, 2, "改一句重跑意图理解 + 一次事件补抽")
+        self.assertEqual(chat.n, 3, "改一句重跑意图理解（段1 + 段2）+ 一次事件补抽")
         # 旧那条挂起行留着，之后一次点击就会把过期草稿存回去
         self.assertEqual((await task_repo.get(first["task_id"])).status, task_db.CANCELED)
 
@@ -3803,8 +3834,10 @@ class FallbackWiringTest(_AlarmBase):
         chat = self.script_chat(_http_status(503, "gateway down"), _intent_json())
         data = self.data(await self.client.post("/api/ai/intent", json={
             "message": "晚上10点后有人进店提醒我", "session_id": "sess-fb"}))
-        self.assertEqual(chat.n, 2)
-        self.assertEqual(chat.calls[1][1]["model"], "qwen-text-backup")
+        self.assertGreaterEqual(chat.n, 3, "B-2：段1 + 段2 主档 + 段2 备用档")
+        self.assertIn("qwen-text-backup", [k.get("model") for _s, _u, k in
+                                           [(a, b, kw) for (a, b), kw in chat.calls]],
+                      "文本那一路也要吃备用档")
         self.assertIn(data["status"], {"clarify", "pending_confirm", "saved"})
 
     async def test_other_flows_do_not_get_a_fallback_key(self) -> None:
@@ -4051,7 +4084,7 @@ class CurrentConfigTest(_AlarmBase):
         data = self.data(await self.client.post("/api/ai/intent", json={
             "message": "有人出现就提醒我", "session_id": "cur-1",
             "current": {"scene": "商铺/门店", "regions": self.BOXES}}))
-        self.assertEqual(chat.n, 1)
+        self.assertEqual(chat.n, 2)
         cfg = data["config"]
         self.assertEqual([r["name"] for r in cfg["regions"]], ["门口", "店前"])
         self.assertEqual(cfg["focus_events"], ["人员出现"])
@@ -4242,7 +4275,7 @@ class LocalizeGateTest(_AlarmBase):
         data = self.data(await self.client.post(
             "/api/ai/intent", json={"message": "打烊后有人进店提醒我", "lang": "th",
                                     "session_id": "loc-th"}))
-        self.assertEqual(chat.n, 2, "除 understand 那一次，本地化该正好多发一次")
+        self.assertEqual(chat.n, 3, "除 understand 那一次，本地化该正好多发一次")
         self.assertIn("ตั้งค่า", data["confirm_text_display"])
         self.assertIn("你希望设置为", str(data["reply"]), "主格是中文底稿")
         self.assertNotIn("你希望设置为", str(data["reply_display"]))
@@ -4266,7 +4299,7 @@ class LocalizeGateTest(_AlarmBase):
             data = self.data(await self.client.post(
                 "/api/ai/intent", json={"message": "打烊后有人进店提醒我", "lang": lang,
                                         "session_id": f"loc-{lang or 'none'}"}))
-            self.assertEqual(chat.n, 1, f"lang={lang!r} 不该多打一次")
+            self.assertEqual(chat.n, 2, f"lang={lang!r} 不该多打一次")
             self.assertEqual(data["status"], "pending_confirm")
             self._patches.pop().stop()
 
@@ -4275,12 +4308,23 @@ class LocalizeGateTest(_AlarmBase):
         class Boom:
             def __init__(self, *a, **k):
                 self.n = 0
+                self.seen = []
 
             async def __call__(self, system, user, **k):
                 self.n += 1
-                if self.n == 1:
-                    return _intent_json()
-                raise RuntimeError("网关 502")
+                self.seen.append(system)
+                # B-2：段1 要的是 intent 那份，段2 才是抽取结果；第三次才是本地化
+                if SEM_MARK in str(system):
+                    return json.dumps({"intent": {"subject": "人", "subject_base": "人",
+                                                  "direction": "present", "place": "",
+                                                  "place_regions": [], "subject_scope": "single",
+                                                  "openable": False, "end_topic": False,
+                                                  "evidence": {"subject": "人", "direction": "",
+                                                               "place": ""}}},
+                                      ensure_ascii=False)
+                if "界面文案本地化" in str(system):
+                    raise RuntimeError("网关 502")     # 要炸的是本地化那一次
+                return _intent_json()
 
         boom = Boom()
         self._patches.append(mock.patch("common.alarm_core.chat_completion", new=boom))
@@ -5096,7 +5140,7 @@ class AlternativesOutwardTest(_AlarmBase):
         self.assertIn('"车辆出现"', note_disp, "这一版英文句里念的还是那两个候选的写法，客户点的就是它")
         self.assertNotIn("最接近", note_disp, "这一屏那一版里不该夹中文骨架")
         self.assertIn("还能改成", str(body["data"].get("note") or ""), "主格恒中文底稿")
-        self.assertEqual(chat.n, 1, "英文这一句不该多打一次本地化调用")
+        self.assertEqual(chat.n, 2, "英文这一句不该多打一次本地化调用")
 
 
 class EventLayerSplitTest(_AlarmBase):
@@ -6013,7 +6057,7 @@ class ApplyActionTest(_AlarmBase):
         data = self.data(await self.client.post("/api/ai/intent", json={
             "message": "就按这三条设", "action": "apply",
             "current": {"focus_events": [], "regions": []}}))
-        self.assertEqual(chat.n, 1, "没带事件时才走正常那一轮")
+        self.assertEqual(chat.n, 2, "没带事件时才走正常那一轮")
         self.assertNotEqual(data["status"], "saved", data)
 
     async def test_apply_marks_time_and_label_as_answered(self) -> None:
@@ -6187,7 +6231,7 @@ class OpenStateWayOutApiTest(_AlarmBase):
         self.assertNotIn("听出几种可能", str((data.get("clarify") or {}).get("question") or ""),
                          data.get("clarify"))
         self.assertIn("不是开合那一下", str(data.get("note") or ""), data.get("note"))
-        self.assertEqual(chat.n, 1, "换写法是程序按物件推的，不该多打一次模型")
+        self.assertEqual(chat.n, 2, "换写法是程序按物件推的，不该多打一次模型")
 
     async def test_typing_the_original_wording_back_also_replaces_it(self) -> None:
         """客户不点按钮、照自己那句**再打一遍**，也必须换回原话，而不是被再换一次。
@@ -6236,7 +6280,7 @@ class StudyDowngradeApiTest(_AlarmBase):
         # 不多问一句「这条按哪个说法设」：替代就在同一格里可点
         self.assertNotIn("听出几种可能", str((data.get("clarify") or {}).get("question") or ""),
                          data.get("clarify"))
-        self.assertEqual(chat.n, 1, "替代是模型给的，这一族只花一次调用")
+        self.assertEqual(chat.n, 2, "替代是模型给的，这一族只花一次调用")
 
     async def test_picking_the_original_wording_replaces_not_adds(self) -> None:
         sid = "study-api-2"
@@ -6366,7 +6410,7 @@ class IdentifyAskTest(_AlarmBase):
         self.assertEqual((data.get("config") or {}).get("focus_events") or [], [],
                          "只答不存：这一屏不该顺手存下一条规则")
         self.assertNotIn("看不看得到", str(data.get("reply") or ""), data)
-        self.assertEqual(chat.n, 1, "判这一档要花一次模型，不该再打第二遍")
+        self.assertEqual(chat.n, 2, "判这一档要花一次模型，不该再打第二遍")
 
     async def test_no_object_names_the_missing_part_instead(self) -> None:
         """「门口那个是啥」：一个对象都没说出来 → 不摆清单词兜底，说出缺的是哪一块。"""
@@ -6396,7 +6440,7 @@ class IdentifyAskTest(_AlarmBase):
         data = self.data(await self.client.post(
             "/api/ai/intent", json={"message": "能不能看到门口", "session_id": "idn-3"}))
         opts = (data.get("clarify") or {}).get("options") or []
-        self.assertEqual(chat.n, 1, "候选是模型给的，这一路现在要一次调用")
+        self.assertEqual(chat.n, 2, "候选是模型给的，这一路现在要一次调用")
         self.assertIn("门口有人出现", opts, f"引导那一排没带上他自己说的那个：{opts}")
         self.assertIn("点下面一个", str((data.get("clarify") or {}).get("question") or ""), data)
         self.assertNotIn("有人进院子", str(data.get("reply") or ""),

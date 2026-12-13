@@ -18,6 +18,7 @@
    没有地方记「刚问过哪类」，重算判据得到的是同一类，所以也不存在问回同一条的死循环。
 """
 import asyncio
+import json
 import os
 import sys
 import unittest
@@ -2239,6 +2240,58 @@ class StudyDowngradeTest(unittest.TestCase):
         self.assertTrue(ac.study_said("小孩在写作业"))
         self.assertFalse(ac.study_said("孩子在玩手机"))
         self.assertFalse(ac.study_said("孩子在看书"))
+
+
+class SplitIntentCallsTest(unittest.IsolatedAsyncioTestCase):
+    """B-2 拆成两次调用之后，要钉住三件事：段1 的结果进了段2、账记两次、段1 挂了不拦这轮。
+
+    方向只有一个出处是这次拆分的目的；如果段2 还在自己答 intent，或者段1 的判定没送过去，
+    拆分就只是多花一次钱 —— 这三条测线就是防这个。
+    """
+
+    SEM = json.dumps({"intent": {"subject": "快递", "subject_base": "包裹",
+                                 "direction": "absent", "place": "门口",
+                                 "place_regions": [], "subject_scope": "single",
+                                 "openable": False, "end_topic": False,
+                                 "evidence": {"subject": "快递", "direction": "被拿走",
+                                              "place": "门口"}}}, ensure_ascii=False)
+    CFG = json.dumps({"understood": True, "supported": True, "scene": "商铺/门店",
+                      "focus_events": ["快递不在"], "mute_events": [], "mute_abstract": False,
+                      "time_range": None, "region": None, "summary": "快递被拿走提醒"},
+                     ensure_ascii=False)
+
+    async def _run(self, replies):
+        seen = []
+
+        async def fake(system, user, **kw):
+            seen.append((system, user))
+            return replies[len(seen) - 1]
+
+        with mock.patch.object(ac, "chat_completion", fake):
+            out = await ac.extract_intent("门口有快递被拿走提醒我")
+        return seen, out
+
+    async def test_direction_from_step_one_reaches_step_two(self) -> None:
+        seen, out = await self._run([self.SEM, self.CFG])
+        self.assertEqual(2, len(seen), "两段各打一次")
+        self.assertIn("方向=absent", seen[1][1], seen[1][1][-200:])
+        self.assertIn("被拿走", seen[1][1], "客户那句里的说法也要带过去")
+        self.assertEqual("absent", (out.get("intent") or {}).get("direction"))
+
+    async def test_step_two_no_longer_answers_the_intent_cell(self) -> None:
+        seen, _out = await self._run([self.SEM, self.CFG])
+        self.assertNotIn("subject_scope", seen[1][0], "段2 的正文里不该再有 intent 那一格")
+        self.assertIn("subject_scope", seen[0][0], "段1 必须有")
+
+    async def test_a_broken_step_one_does_not_fail_the_turn(self) -> None:
+        """段1 两次都不合规 → 记一次数，段2 照跑；没有方向时结果是多问一句，不是装错规则。"""
+        bad = json.dumps({"intent": "不是对象"}, ensure_ascii=False)
+        seen, out = await self._run([bad, bad, self.CFG])
+        # 段1 两遍 + 段2 一遍 = 三次；段1 不许无限重试
+        self.assertEqual(3, len(seen), [s[:24] for s, _ in seen])
+        self.assertTrue(out.get("understood"))
+        self.assertEqual(1, ac.LEGACY_FALLBACKS.get("semantic_missing"),
+                         "兜底必须留下读数（不许悄悄退回单段）")
 
 
 class AllEventsWordingTest(unittest.TestCase):

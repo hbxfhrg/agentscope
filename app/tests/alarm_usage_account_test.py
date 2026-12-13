@@ -50,6 +50,29 @@ from tests.alarm_api_test import (  # noqa: E402
 _CONFIG_FLOW = "alarm_config"
 
 
+SEM_MARK = "这一步只做一件事"
+SEM_PROMPT, SEM_COMPLETION = 300, 30   # 段1 那一小笔账（正文比段2 小得多）
+
+
+def derived_semantic(payload):
+    """段1 的替身答案：从测线备好的那份抽取结果里派生 intent（不占脚本序号）。"""
+    try:
+        d = json.loads(payload) if isinstance(payload, str) else payload
+    except Exception:
+        d = {}
+    if isinstance(d, dict) and isinstance(d.get("intent"), dict):
+        return json.dumps({"intent": d["intent"]}, ensure_ascii=False)
+    focus = (d or {}).get("focus_events") or []
+    first = focus[0] if focus else ""
+    label = first.get("label") if isinstance(first, dict) else str(first or "")
+    return json.dumps({"intent": {"subject": label, "subject_base": "无",
+                                  "direction": "present", "place": "", "place_regions": [],
+                                  "subject_scope": "single", "openable": False,
+                                  "end_topic": False,
+                                  "evidence": {"subject": label, "direction": "", "place": ""}}},
+                      ensure_ascii=False)
+
+
 class _BillingChat:
     """会记账的文本替身：照 :class:`tests.alarm_api_test._BillingVl` 那套，只是换文本接口。
 
@@ -60,17 +83,31 @@ class _BillingChat:
         self.replies = list(replies) or [_intent_json()]
         self.prompt, self.completion = prompt, completion
         self.calls: list = []
+        self.taken = 0        # 已经"吃掉"的脚本条数（段1 不占，见 __call__）
 
     async def __call__(self, system, user, *, temperature=None, model=None,  # noqa: ARG002
                        enable_thinking=None, usage_out=None):
         self.calls.append((model, user))
         n = len(self.calls)
+        if SEM_MARK in str(system):
+            # 派生用的是"下一次抽取会给的那份"，不是按总次数取 —— 否则第二段拿到的是下一轮的答案
+            # B-2：段1（语义归一）**照旧记账**（它真花一次调用），只是不占脚本序号 ——
+            # 答案由夹具从下一份抽取结果派生。所以一轮 understand = 两笔账，
+            # 下面每条断言的数都是按这个算的（藏账就等于把成本改动说成没发生）
+            llm_client.add_usage(usage_out, {
+                "model": model or "stub-chat",
+                "usage": {"prompt_tokens": self.prompt // 3,
+                          "completion_tokens": self.completion // 4,
+                          "total_tokens": self.prompt // 3 + self.completion // 4}})
+            return derived_semantic(self.replies[min(self.taken, len(self.replies) - 1)])
+        k = self.taken + 1          # 抽取的第几遍（段1 不算在内）
         llm_client.add_usage(usage_out, {
             "model": model or "stub-chat",
-            "usage": {"prompt_tokens": self.prompt * n,
-                      "completion_tokens": self.completion * n,
-                      "total_tokens": (self.prompt + self.completion) * n}})
-        reply = self.replies[min(n - 1, len(self.replies) - 1)]
+            "usage": {"prompt_tokens": self.prompt * k,
+                      "completion_tokens": self.completion * k,
+                      "total_tokens": (self.prompt + self.completion) * k}})
+        reply = self.replies[min(self.taken, len(self.replies) - 1)]
+        self.taken += 1
         if isinstance(reply, Exception):
             raise reply
         return reply
@@ -116,11 +153,12 @@ class ConfigFlowUsageTest(_AlarmBase, _ChatBilling):
         chat = self._billing_chat(_intent_json())
         data = await self._intent("晚上10点到早上8点，有人进店提醒我", "sess-bill-1")
         self.assertEqual(data["status"], "pending_confirm", data)
-        self.assertEqual(chat.n, 1)
+        self.assertEqual(chat.n, 2, "B-2：一轮 understand = 段1 + 段2")
         full = await task_repo.step_full(data["task_id"], "understand")
         u = full["data"]["usage"]
+        # 段1 一小笔（正文只有段2 的三分之一）+ 段2 一遍：calls 从 1 变 2 是 B-2 的代价
         self.assertEqual((u["prompt"], u["completion"], u["calls"]),
-                         (900, 120, 1), u)
+                         (900 + SEM_PROMPT, 120 + SEM_COMPLETION, 2), u)
 
     async def test_time_already_said_bills_zero_calls(self) -> None:
         """第一句就说了时间：``clarify_time`` 没惊动模型，记 0 次而不是不给这格。
@@ -144,7 +182,7 @@ class ConfigFlowUsageTest(_AlarmBase, _ChatBilling):
         # 12-09 文案那一族只留「全天」那颗（写死的夜间选项撤了），点选不花钱这条改钉这一颗
         second = await self._intent(core.TIME_ASK_ALL_DAY, "sess-bill-opt")
         self.assertIn(second["status"], {"pending_confirm", "saved"}, second)
-        self.assertEqual(chat.n, 1, "第二轮吃的是选项原文，不该再打模型")
+        self.assertEqual(chat.n, 2, "第二轮吃的是选项原文，不该再打模型（第一轮两段 = 2）")
         u = (await task_repo.step_full(second["task_id"],
                                        "clarify_time"))["data"]["usage"]
         self.assertEqual(u, {"calls": 0}, u)
@@ -163,10 +201,10 @@ class ConfigFlowUsageTest(_AlarmBase, _ChatBilling):
         chat = self._billing_chat(_intent_json(time_range=None), _time_json_ok())
         first = await self._intent("有人进店提醒我", "sess-bill-3")
         self.assertEqual(first["status"], "clarify", first)
-        self.assertEqual(chat.n, 1)
+        self.assertEqual(chat.n, 2, "B-2：一轮 understand = 段1 + 段2")
         second = await self._intent("晚上11点到早上7点", "sess-bill-3")
         self.assertIn(second["status"], {"pending_confirm", "saved"}, second)
-        self.assertEqual(chat.n, 3)
+        self.assertEqual(chat.n, 4, "B-2：两轮各两段 = 4（第二轮自由文本还要多打一遍补抽）")
         # 这两次吃的都是用户的回答原文，不是第一句需求
         self.assertIn("晚上11点到早上7点", chat.last_user())
         u = (await task_repo.step_full(second["task_id"],
@@ -185,12 +223,12 @@ class ConfigFlowUsageTest(_AlarmBase, _ChatBilling):
                                               unsupported_reason="现在只支持商铺/门店"))
         data = await self._intent("帮我识别SmokeDetector", "sess-bill-4")
         self.assertEqual(data["status"], "unsupported", data)
-        self.assertEqual(chat.n, 1)
+        self.assertEqual(chat.n, 2, "B-2：段1 + 段2")
         row = await task_repo.latest_by_session("sess-bill-4", _CONFIG_FLOW)
         item = [t for t in (row.trace or []) if t.get("step") == "understand"][0]
         self.assertEqual(item["status"], "failed")
-        self.assertEqual(item["failed_data"]["usage"]["calls"], 1)
-        self.assertEqual(item["failed_data"]["usage"]["prompt"], 900)
+        self.assertEqual(item["failed_data"]["usage"]["calls"], 2, "B-2：段1 + 段2")
+        self.assertEqual(item["failed_data"]["usage"]["prompt"], 900 + SEM_PROMPT)
 
     async def test_three_bad_answers_bill_all_three(self) -> None:
         """Schema 回灌三遍都没答对：码归「无法解析」，账记三遍，而不是记最后一遍。"""
@@ -200,11 +238,12 @@ class ConfigFlowUsageTest(_AlarmBase, _ChatBilling):
                                     "session_id": "sess-bill-5"}))
         self.assertEqual(body["data"]["status"], "unsupported", body)
         self.assertEqual(body["code"], ec.AI_PARSE_FAILED, body)
-        self.assertEqual(chat.n, 3)
+        self.assertEqual(chat.n, 4, "B-2：段1 一遍 + 段2 三遍")
         row = await task_repo.latest_by_session("sess-bill-5", _CONFIG_FLOW)
         item = [t for t in (row.trace or []) if t.get("step") == "understand"][0]
-        self.assertEqual(item["failed_data"]["usage"]["calls"], 3)
-        self.assertEqual(item["failed_data"]["usage"]["prompt"], 900 * 6)  # 900+1800+2700
+        self.assertEqual(item["failed_data"]["usage"]["calls"], 4)
+        # 段2 三遍 900+1800+2700，段1 一小笔
+        self.assertEqual(item["failed_data"]["usage"]["prompt"], 900 * 6 + SEM_PROMPT)
 
 
 def _time_json_ok(start="22:00", end="08:00") -> str:
@@ -479,10 +518,10 @@ class TaskUsageColumnTest(_AlarmBase, _ChatBilling):
         data = self.data(await self.client.post("/api/ai/intent", json={
             "message": "有人进店提醒我", "session_id": "sess-row-await"}))
         self.assertEqual(data["status"], "clarify", data)
-        self.assertEqual(chat.n, 1)
+        self.assertEqual(chat.n, 2, "B-2：段1 + 段2")
         row = await self._row(data["task_id"])
         self.assertEqual((row.status, row.usage_calls, row.usage_prompt_tokens),
-                         (task_db.AWAITING, 1, 900), (row.status, row.usage_calls))
+                         (task_db.AWAITING, 2, 900 + SEM_PROMPT), (row.status, row.usage_calls))
 
     async def test_a_task_that_never_reached_the_model_reads_zero(self) -> None:
         """一次模型都没打的那条：四格读回来是 0，不是 None。

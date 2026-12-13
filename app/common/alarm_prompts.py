@@ -34,6 +34,7 @@ from common import prompt_template as pt
 FLOW_RECOGNIZE = "alarm_recognize"
 FLOW_CONFIG = "alarm_config"
 NODE_PERCEIVE = "perceive_image"
+NODE_SEMANTIC = "semantic"      # B-2：段1 语义归一（只答 intent 与它给的结果状态写法）
 NODE_UNDERSTAND = "understand"
 NODE_CLARIFY_TIME = "clarify_time"
 
@@ -157,8 +158,17 @@ NL = chr(10)   # 分段拼接用的换行（正文里大量出现，写成常量
 
 #: 段1 的固定开头：只问"客户那句说的是什么事实"，不碰配置字段。
 SEMANTIC_HEADER = """你是智能摄像头 App 的告警配置助手。这一步只做一件事：读客户那句需求，\
-说出他要盯的那个事实（对象、方向、地点），并按上面第 6 条给出这一帧看得见的结果状态写法。\
-不要输出场景、时段、区域、勿扰这些配置字段 —— 那是下一步的事。"""
+说出他要盯的那个事实是什么 —— 对象、方向（有没有 / 在不在 / 变没变 / 几个）、地点，
+以及每个判断的出处是哪几个字。不要输出场景、时段、区域、勿扰这些配置字段，
+也不要挑事件标签的写法 —— 那是下一步的事。
+
+画面里认得出的对象大致是这些：{events}
+{region_names}
+
+三条规矩：
+- `subject` / `evidence` 一律**照抄客户自己那几个字**，外文也照原字，不翻译、不归一、不换上位词；
+- `direction` 只能填 present / absent / changed / count / unknown 这五个值，与语言无关；
+- 这句里找不到出处的判断，那一格改填 unknown —— 猜不得。"""
 
 #: 段1 的输出形状：只有 intent 与它给的写法。花括号照本文件的规矩双写（要给 str.format）。
 SEMANTIC_SCHEMA = """{{"intent": {{"subject": "", "subject_base": "人|车|宠|包裹|车牌|火焰|烟雾|无",
@@ -166,6 +176,11 @@ SEMANTIC_SCHEMA = """{{"intent": {{"subject": "", "subject_base": "人|车|宠|�
   "subject_scope": "single|all", "openable": false, "end_topic": false,
   "evidence": {{"subject": "", "direction": "", "place": ""}}}},
  "events": ["按第 6 条给的结果状态写法，1~3 条，最贴这句的排第一"]}}"""
+
+
+SEMANTIC_USER = """用户这句话：{message}
+
+当前草稿里已有的关注事件（用来判断这句是新增还是改口）：{draft_focus}"""
 
 
 def _intent_schema_field():
@@ -187,8 +202,9 @@ def _intent_schema_field():
 
 def semantic_system() -> str:
     """段1：写法那组规矩（FACT）+ intent 那一格 + 只含 intent 的输出形状。"""
+    # 只带第 10 条那一格。第 6 条讲的是"标签怎么写"，属于写字段的那一步（段2）：
+    # 挪过来会让段2 丢掉「对象原样保留」「写法不带数字」「行为别抹平成出现」这些规矩
     return NL.join([SEMANTIC_HEADER,
-                    intent_section("FACT"),
                     intent_section("INTENT"),
                     "【输出 JSON Schema】只输出 JSON：" + NL + SEMANTIC_SCHEMA])
 
@@ -200,7 +216,8 @@ def config_system() -> str:
     tail = INTENT_SYSTEM[INTENT_SYSTEM.index(NL + "【当前会话状态】"):]
     field = _intent_schema_field()
     tail = tail.replace(field + ",", "").replace(field, "")
-    return NL.join([head, intent_section("SUMMARY"), intent_section("WAYOUT"), tail])
+    return NL.join([head + intent_section("FACT") + intent_section("SUMMARY")
+                    + intent_section("WAYOUT"), tail])
 
 PERCEIVE_SCHEMA = """{
   "scene": "从下方场景清单里选一个，认不出填其他",
@@ -720,9 +737,23 @@ _TEMPLATE = "template"  # 先填流程变量，再按花括号填程序槽位
 
 TEXT_PARTS: dict[str, dict[str, list[dict[str, Any]]]] = {
     FLOW_CONFIG: {
+        NODE_SEMANTIC: [
+            _part("system", "语义归一正文（整份 system）", _TEMPLATE, "system",
+                  semantic_system(), whole=True, max_chars=6000,
+                  placeholders=("events", "region_names"),
+                  hint="B-2 拆出来的第一段：只答\"客户这句说的是什么事实\"——对象、方向、"
+                       "地点，以及按第 6 条给的结果状态写法。它不答时段/区域/勿扰，"
+                       "第二段也不再答这一格（方向只有一个出处）。"
+                       "要输出字面花括号写两个。"),
+            _part("user", "语义归一的用户消息（整份）", _TEMPLATE, "user",
+                  SEMANTIC_USER, whole=True, max_chars=1200,
+                  placeholders=("message", "draft_focus"),
+                  hint="{message} 填客户那句原话，{draft_focus} 填草稿里已有的关注事件"
+                       "（段1 要靠它判这句是新增还是改口）。"),
+        ],
         NODE_UNDERSTAND: [
-            _part("system", "意图理解正文（整份 system）", _TEMPLATE, "system",
-                  INTENT_SYSTEM, whole=True, max_chars=12000,
+            _part("system", "配置抽取正文（整份 system）", _TEMPLATE, "system",
+                  config_system(), whole=True, max_chars=12000,
                   placeholders=("scenes", "events", "unsupported",
                                 "scene_enum", "draft", "pending", "label_shape",
                                 "region_names", "region_pick"),

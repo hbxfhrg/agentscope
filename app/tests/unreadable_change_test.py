@@ -467,7 +467,7 @@ class ChangeApiTest(_AlarmBase):
         self.assertEqual(asked, ["人员出现", "物品出现"], "出路没并进这一问的候选：客户点不到")
         self.assertNotIn("alternatives", d,
                          f"同一份出路挂了两处（候选里有了顶层又来一遍）：{d.get('alternatives')}")
-        self.assertEqual(chat.n, 1, "出路是模型给的，这一族到这里只花一次调用")
+        self.assertEqual(chat.n, 2, "出路是模型给的，这一族只花一轮（段1 + 段2）")
         self.assertNotIn("货架物品被移动", str(d.get("config") or {}),
                          "旧的判不了标签要摘掉，不能和新那条并存成两条规则")
         self.assertIn("前后两帧", str(d.get("note") or ""), "没说清这句为什么设不了")
@@ -479,7 +479,7 @@ class ChangeApiTest(_AlarmBase):
         self.assertEqual((cfg2.get("focus_events") or [])[:1], ["物品出现"],
                          f"点的那条没落进草稿：{cfg2}")
         self.assertNotIn("货架物品被移动", str(cfg2), "点选之后仍不能留那条判不了的")
-        self.assertEqual(chat.n, 1, "点选走代码那条，不该再打一次模型")
+        self.assertEqual(chat.n, 2, "点选走代码那条，不再新增调用（2 = 第一轮的段1 + 段2）")
         note = str(d2.get("note") or "")
         # 钉的是那两件事，不是那串字：① 说得出「这条不是你的原话」② 给得出改回的说法
         #（12-09 文案那一族把「不是你要的就直接说」写成整句，见 N-007 那条骨架）
@@ -558,7 +558,7 @@ class ChangeApiTest(_AlarmBase):
                          "判不了那条要摘掉，不能并存两条")
         self.assertIn("「人员出现」", _screen(d),
                       "起草的那条要在这一屏念到 —— A1 之后它可能落在问话里，不在 note 里")
-        self.assertEqual(chat.n, 1, "出路是模型给的，这一族一次调用")
+        self.assertEqual(chat.n, 2, "出路是模型给的，这一族一轮（段1 + 段2）")
 
         d2 = self.data(await self.client.post("/api/ai/intent", json={
             "message": "人员进入", "wait_secs": 60, "session_id": "sess-chg-pass"}))
@@ -567,7 +567,7 @@ class ChangeApiTest(_AlarmBase):
         self.assertEqual(cfg.get("focus_events"), ["人员进入"], f"点的那条没落进草稿：{cfg}")
         self.assertEqual(cfg.get("approximate") or [], [],
                          "他已经点定了这条写法，就不该再标成我方替他起的近似说法")
-        self.assertEqual(chat.n, 1, "点选走代码那条，不该再打一次模型")
+        self.assertEqual(chat.n, 2, "点选走代码那条，不再新增调用（2 = 第一轮的段1 + 段2）")
 
     async def test_clicking_another_way_out_replaces_it(self) -> None:
         """点出路那排里的另一条 = 换说法，不是再加一条。

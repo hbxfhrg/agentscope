@@ -273,7 +273,9 @@ class PromptBaselineTest(_Clean):
         #   只留「这一族必须给一条」+ 反例；出口不再回「可以先设成…」那一屏，而是把这条结果
         #   落进草稿走确认屏（上一版客户点那颗会被同一刀再拒一次，实测第二轮仍 unsupported）
         #   → 正文 11852 变 11953 字（上限 12000，余 47），拼装后 12173 变 12274。
-        "intent.system": ("31df660aab4b", 11883),
+        "intent.system": ("4b19c4360c47", 10365),   # B-2 之后这一格是段2（不含第 10 条 intent 格）
+        "semantic.system": ("b74c8a83156c", 1977),   # B-2 段1：对象清单 + 块名 + 第 10 条
+        "semantic.user": ("f7f02204d0a9", 48),
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),
         "time.system": ("20ce388b723b", 205),
@@ -313,6 +315,8 @@ class PromptBaselineTest(_Clean):
         b = ap.body
         return {
             "intent.system": ac._intent_system(None, None),
+            "semantic.system": ac._semantic_system(None),
+            "semantic.user": ac._semantic_user(MSG, None),
             "intent.user.1": b(C, U_NODE, "user", message=MSG),
             "intent.user.2": b(C, U_NODE, "user",
                                message=MSG + "\n\n" + b(C, U_NODE, "retry")),
@@ -679,9 +683,12 @@ class ReachesTheRequestTest(_Clean):
             self.put(C, U_NODE, "system", "帮 {门店名} 判一句话：{scenes} 是场景。")
             self.param(C, "门店名", "南门店")
             asyncio.run(ac.extract_intent(MSG))
-        self.assertEqual(seen[0][0], "帮 南门店 判一句话：家庭、商铺/门店、门口/入口、"
+        # B-2：覆盖的是 understand（抽取那一段）；第一次调用是段1，不能拿它比
+        cfg = [c for c in seen if "判一句话" in c[0]]
+        self.assertTrue(cfg, "覆盖没送到抽取那一段")
+        self.assertEqual(cfg[0][0], "帮 南门店 判一句话：家庭、商铺/门店、门口/入口、"
                                     "院子/庭院、道路、办公室、停车场、仓库、农场/牧区、鱼塘 是场景。")
-        self.assertEqual(seen[0][1], "用户输入：" + MSG)
+        self.assertIn("用户输入：" + MSG, cfg[0][1])
 
     def test_time_clarification_reads_its_own_box(self):
         import asyncio
@@ -722,7 +729,10 @@ class PreviewTest(_Clean):
                 mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": "k"}):
             asyncio.run(ac.extract_intent(ac.preview_body(C, U_NODE)[1]
                                           .split("用户输入：", 1)[1]))
-        self.assertEqual(seen[0], pv)
+        # B-2：一轮里第一次调用是段1（语义归一）；预览比的是**抽取那一段**
+        cfg = [c for c in seen if "负责把用户的自然语言告警需求" in c[0]]
+        self.assertTrue(cfg, seen[:1])
+        self.assertEqual(cfg[0], pv)
 
     def test_module_preview_envelope_carries_bodies_and_fingerprint(self):
         from flows.alarm_recognize import prompt_parts as rmod

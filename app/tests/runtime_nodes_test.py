@@ -405,7 +405,7 @@ class OtherFlowsDeclarationTest(unittest.TestCase):
 
     def test_alarm_config_declares_the_two_llm_steps(self):
         self.assertEqual({n["node"] for n in alarm_pp.nodes()},
-                         {"llm.*", "understand", "clarify_time"})
+                         {"llm.*", "semantic", "understand", "clarify_time"})
 
     def test_flow_type_matches_the_package_name(self):
         """flow_type 就是表里的 flow_type 列，写错了覆盖行永远读不到（静默失效）。"""

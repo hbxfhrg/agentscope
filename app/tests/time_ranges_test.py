@@ -257,7 +257,8 @@ class WindowsApiTest(_AlarmBase):
                     "message": answer, "wait_secs": 60, "session_id": sid}))
                 self.assertEqual((got.get("config") or {}).get("time_ranges"), [], got)
                 self.assertNotIn("未能识别", str(got.get("note") or ""), got)
-                self.assertEqual(chat.n, 1, f"认得的答法还打了模型：{answer}")
+                # 2 = 第一轮那两段（B-2）；答「全天」这一轮必须**不再新增**调用
+                self.assertEqual(chat.n, 2, f"认得的答法还打了模型：{answer}")
 
     async def test_all_day_answer_carrying_days_is_not_dropped(self) -> None:
         """短路那一刀不能把客户顺手说的日子一起丢掉（半边钟点同族的错）。"""

@@ -1164,7 +1164,7 @@ class ApiTest(IsolatedAsyncioTestCase):
 
         flows = (await self.get("/api/flow/config/flows"))["data"]["flows"]
         for type_, expect_nodes in (
-                ("alarm_config", {"llm.*", "understand", "clarify_time"}),
+                ("alarm_config", {"llm.*", "semantic", "understand", "clarify_time"}),
                 ("alarm_recognize", {"vl.*", "perceive_image"})):
             out = await self.get(f"/api/flow/config/nodes?type={type_}")
             self.assertTrue(out["ok"], type_ + ": " + str(out.get("error")))

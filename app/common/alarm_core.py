@@ -3913,6 +3913,71 @@ def _way_out_missing(message: str, cand: dict) -> bool:
                for l in labels)
 
 
+def _semantic_system(draft: dict | None = None) -> str:
+    """段1 的正文（编排台上可编辑，默认见 alarm_prompts.semantic_system）。
+
+    `{events}` 与 `{region_names}` 填的是**同一份**清单与块名（和段2 同一个函数出的），
+    否则段1 认对象、段2 认对象用的是两份名单 —— 又是一个事实两个出处。
+    """
+    return ap.body(ap.FLOW_CONFIG, ap.NODE_SEMANTIC, "system",
+                   events="、".join(supported_events()),
+                   region_names=_region_pick_rule(draft or draft_default()))
+
+
+def _semantic_user(message: str, draft: dict | None) -> str:
+    focus = "、".join(rule_labels((draft or {}).get("focus_events") or [])) or "（空）"
+    return ap.body(ap.FLOW_CONFIG, ap.NODE_SEMANTIC, "user",
+                   message=message, draft_focus=focus)
+
+
+async def extract_semantic(message: str, draft=None, *, model=None,
+                           enable_thinking=None, fallback=None, usage_out=None) -> dict:
+    """段1：只问"这句说的是什么事实"。拿不到就回空 dict 并记账，不把这轮打成失败。
+
+    失败时段2 照跑，只是没有方向可依 —— 结果是多问一句而不是装一条方向相反的规则
+    （判据见 :func:`intent_decision`：没方向 = `ask`）。
+    """
+    last: Exception | None = None
+    for _attempt in range(2):
+        try:
+            raw, _used = await with_fallback(
+                lambda model: chat_completion(_semantic_system(draft), _semantic_user(message, draft),
+                                              temperature=0.1, model=model,
+                                          enable_thinking=enable_thinking,
+                                          usage_out=usage_out),
+                model=model, backup=fallback)
+            cand = _safe_json(raw)
+        except Exception as exc:                      # 打不通也不拦住段2
+            last = exc
+            continue
+        if isinstance(cand, dict) and isinstance(cand.get("intent"), dict):
+            return cand
+        last = ValueError("段1 没答出 intent")
+    legacy_fallback("semantic_missing")
+    return {}
+
+
+def _fact_line(sem: dict) -> str:
+    """把段1 的判定作为一行事实带进段2 —— 方向只有一个出处，段2 照着写标签。"""
+    it = (sem or {}).get("intent") or {}
+    if not it.get("subject") and not it.get("direction"):
+        return ""
+    parts = []
+    for key, label in (("subject", "对象"), ("direction", "方向"), ("place", "地点")):
+        val = str(it.get(key) or "").strip()
+        if val:
+            parts.append("%s=%s" % (label, val))
+    ev = it.get("evidence") if isinstance(it.get("evidence"), dict) else {}
+    clue = str(ev.get("direction") or "").strip()
+    if clue:
+        parts.append("客户那句里的说法=「%s」" % clue)
+    line = "（上一步已判定：" + "，".join(parts) + "。"
+    if str(it.get("direction") or "") in ("absent", "changed"):
+        line += ("这句说的是原因或变化：`focus_events` 按第 6 条写成这一帧看得见的结果状态，"
+                 "不要写成出现类，也不要把动作原话当写法。")
+    return line + "）"
+
+
 async def extract_intent(message: str, draft=None, pending=None, *,
                          model: str | None = None,
                          enable_thinking: bool | None = None,
@@ -3938,8 +4003,11 @@ async def extract_intent(message: str, draft=None, pending=None, *,
     一遍就各记各的、当场散掉。判定 dict 里不掺记账键 —— 那份 dict 的键集是抽取规则约定的，
     账由流程写进步骤正文（``flows/alarm_config/steps.py``），同步接口不传就不记账。
     """
+    # B-2：两段串行。段1 只答"这句说的是什么事实"，段2 拿它给的方向写配置字段
+    sem = await extract_semantic(message, draft, model=model, fallback=fallback,
+                                 enable_thinking=enable_thinking, usage_out=usage_out)
     system = _intent_system(draft, pending, lang=lang)
-    msg = message
+    msg = message + _fact_line(sem)
     last: ec.AlarmError | None = None
     for attempt in range(3):
         # 每一遍现拼：回灌那句要追加在**用户原话后面**，再由「用户消息」那一格整体包壳，
@@ -3963,6 +4031,8 @@ async def extract_intent(message: str, draft=None, pending=None, *,
                 # 不是把整轮打成失败；拿固定名单替它填才是我们否过的那条路（不分主体）。
                 last = None
             else:
+                if (sem.get("intent") or {}).get("subject") or (sem.get("intent") or {}).get("direction"):
+                    cand = {**cand, "intent": sem["intent"]}
                 return cand
         hint = ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "retry")
         if hint:

@@ -377,7 +377,7 @@
 
       <!-- 全页就留这一句，而且放在最底下：上面每一屏显示的都是接口真回的东西，
            不需要一段前言告诉客户「这是什么」；要看细节有右上角「说明」。 -->
-      <p class="footnote" style="text-align:center;margin:2px 0 10px">本页不写库、不下发设备；保存动作只展示将写入的契约字段。</p>
+      <p class="footnote" style="text-align:center;margin:2px 0 10px">点「保存设置」确认后的那一份会写进本服务的规则表（刷新、重开都还查得到）；下发到设备那一步不在本页。</p>
     </div>
 
     <!-- 说这句话的格子钉在屏幕下沿：这一屏的第一件事是「说一句」，不该先滚多远去找输入框。
@@ -479,7 +479,7 @@
         <div class="divider"></div>
         <div class="kv"><b>哪些是模拟</b></div>
         <p class="kv">默认图上<b>图是真的宏视抓图，识别也是真打模型</b>；只有上面那几个候选框是手工标的演示值 —— 要模型给的框请点「上传图片」走一次「识别候选区域」。</p>
-        <p class="kv">「保存」只展示将要写入的契约字段，不写库：配置写库接口在文档 §7.1 的嵌入表格里，尚未拿到。</p>
+        <p class="kv">「保存设置」那一颗真写库：确认后发 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">POST /api/ai/rules</code>，界面这份配置进服务的 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">flow_alarm_rules</code> 表（一行 = 一次保存，带会话号、规则号、保存时间），重载后按会话号从 <code style="background:var(--slate-soft);border-radius:4px;padding:0 4px">GET /api/ai/rules</code> 读回来，底部那一行就把库里已存的条数念出来。写进我方库里 ≠ 下发到设备：同步到摄像机那一步在宏视 App 侧。</p>
         <!-- 例句那一排从对话屏挪进这里（12-09 他问「这两个每次带上干啥用」）：走查时点一句对结果有用，
              客户正经录规则时它每屏都挂在对话下面，占半屏还抢注意力。 -->
         <div class="divider"></div>
@@ -546,6 +546,7 @@ const S = {
   justHit: [], addRow: null,   // 刚被这句话点亮的块 / 从「新增一块」等出来的那次拉框
   regionDecided: false,      // 这一次对话里区域那一格是否已定（改别的格不该回头重问）
   savedSig: "",              // 对话里刚存过的那一份：底部「保存设置」据此决定还要不要再亮着
+  savedRules: [],            // 这个会话在服务库里已存下的规则（开页按 session_id 读回来）
   scene: "未提及",
   ev: {}, evScope: {}, abstract: false, allDay: true, wins: [],
   /* 数量阈值那一格（写法 -> {mode, need, base}）：回包里有就得在界面留着 ——
@@ -1727,7 +1728,32 @@ function renderSaveBar() {
   $("saveSum").innerHTML = "关注 <b>" + d.focus_events.length + "</b> · 勿扰 <b>" + d.mute_events.length + "</b>"
     + (d.mute_abstract ? " · 环境干扰不提醒" : "") + "<br>" + esc(t)
     + (d.days && d.days.length ? " · " + esc(d.days.join("、")) : "")
-    + " · " + (bound.length ? esc(bound.join("、")) : "整张画面");
+    + " · " + (bound.length ? esc(bound.join("、")) : "整张画面")
+    + savedLedger();
+}
+/* 「存过了」这一句只念服务说的那一份：开页时按会话号从 flow_alarm_rules 读回来（见 loadSavedRules），
+   所以刷新之后这行还在。以前这一格只有内存里的一个签名，重载就没了 —— 客户问的
+   「我刚才那条存哪儿了」当时在屏上无处可查。一条都没存过时整段不给，不占位置。 */
+function savedLedger() {
+  const n = (S.savedRules || []).length;
+  if (!n) return "";
+  const top = S.savedRules[0] || {};
+  return "<br>库里已存 <b>" + n + "</b> 条 · 最新 " + esc(String(top.rule_id || "").slice(0, 8))
+    + "… · " + esc(savedAtText(top.saved_at)) + (n > 1 ? "（点保存设置可看这一条的完整配置）" : "");
+}
+/* 开页那一趟去库里按会话号读一次：这一格判的是「服务上有没有」，不是「这台浏览器记不记得」，
+   所以换台电脑、清过缓存，只要会话号还在 sessionStorage 里就念得出来；离线打开（S.live 假）
+   根本没有服务可问，整段跳过而不是报一次错。读失败留空 —— 底部那行宁可不出现，
+   也不能在没查到的情况下说「已存」。 */
+async function loadSavedRules() {
+  if (!S.live || !S.session) { S.savedRules = []; return; }
+  try {
+    const d = await api("api/ai/rules?session_id=" + encodeURIComponent(S.session) + "&limit=5",
+                        {headers: authHdr()});
+    S.savedRules = (d && Array.isArray(d.rules)) ? d.rules : [];
+  } catch (e) {
+    S.savedRules = [];
+  }
 }
 /* 这份配置能不能算「保存」只在这一处判：勾了关注或勿扰、或打开了环境类干扰，三选一。
    同一条判据要挡三个入口——点「保存」、「确认保存」（隐藏层里的按钮被脚本点到时照样跑得动），
@@ -1747,11 +1773,31 @@ $("btnSave").addEventListener("click", () => {
   $("layerSaved").querySelector("header b").textContent = "已保存";
   $("saveRestate").textContent = restate(d);
   $("saveJson").textContent = JSON.stringify(d, null, 2);
-  $("saveNote").textContent = "模拟保存：配置写库接口在需求文档 §7.1 的嵌入表格中，尚未拿到；此处只展示将写入的契约字段（scene / focus_events / mute_events / mute_abstract / time_ranges / region / regions）。time_ranges 是最多三段要提醒的时间，每段只填 start / end 两个钟点，且两位小时、两位分钟都要写满（跨天由「起点晚于终点」表示，我方在返回里按段补一格 cross_day 供界面直接渲染，APP 不必填、回传了也不参与判定）；只有一段时也可以继续用老字段 time_range，两个都给以 time_ranges 为准。region 与 regions 是同一件事的两种写法：前者是一句话提示，后者是勾选区域的几何框（bbox = [x1,y1,x2,y2]，按拼接整图 0~1 归一化，最多 8 块）；regions 只用来告诉我们每个目标落在哪块区域里，不参与任何过滤，是否推送由宏视规则引擎判断。";
+  $("saveNote").textContent = "确认保存后，这一份原样发给 POST /api/ai/rules 写进服务的规则表"
+    + "（flow_alarm_rules：一行 = 一次保存，带会话号、规则号、保存时间），刷新或重开这个标签页都还查得到。"
+    + "形状闸门与配置对话那一路同一把尺子：scene / focus_events / mute_events / mute_abstract / "
+    + "time_ranges / days / region / regions。time_ranges 是最多三段要提醒的时间，每段只填 start / end "
+    + "两个钟点，且两位小时、两位分钟都要写满（跨天由「起点晚于终点」表示，返回里按段补一格 cross_day "
+    + "供界面渲染，不必填、回传了也不参与判定）；只有一段时也可以继续用老字段 time_range，两个都给以 "
+    + "time_ranges 为准。region 与 regions 是同一件事的两种写法：前者是一句话提示，后者是勾选区域的几何框"
+    + "（bbox = [x1,y1,x2,y2]，按拼接整图 0~1 归一化，最多 8 块）；regions 只用来告诉我们每个目标落在哪块"
+    + "区域里，不参与任何过滤，是否推送由宏视规则引擎判断。写进我方库里 ≠ 下发到设备：同步到摄像机那一步"
+    + "仍在贵方 App 侧。";
   openLayer("layerSave");
 });
-$("btnConfirmSave").addEventListener("click", () => {
-  const d = draft(true);   // 逐项屏这条路没有「一句话」点亮，落库只认客户真勾着的块
+/* 库里那一行的保存时间是 UTC 刻度（库里全工程统一），屏上换成这台机器的钟点：
+   给客户看「13:04」而他自己刚点下按钮是下午九点零四分，读着就像存到了过去。 */
+function savedAtText(iso) {
+  if (!iso) return "刚刚";
+  const t = new Date(iso);
+  return isNaN(t.getTime()) ? String(iso) : t.toLocaleString();
+}
+/* 那颗「确认保存」真正做的事：把界面这份配置交给后端写库，回库里那一行再念到屏上。
+   为什么不在点「保存设置」那一趟就写：那一颗只是把「将写入的契约字段」摊给他看，
+   客户看完还可能点「返回修改」—— 改过再存就成了两条规则。写库只跟着「确认」这一下。 */
+$("btnConfirmSave").addEventListener("click", () => saveForReal());
+async function saveForReal() {
+  const btn = $("btnConfirmSave"), d = draft(true);   // 逐项屏这条路没有「一句话」点亮，落库只认客户真勾着的块
   if (saveBlocked(d)) {
     closeLayer("layerSave");
     $("layerSaved").querySelector("header b").textContent = "还差一步";
@@ -1760,12 +1806,51 @@ $("btnConfirmSave").addEventListener("click", () => {
     openLayer("layerSaved");
     return;
   }
-  closeLayer("layerSave");
-  $("savedMsg").textContent = "已保存（模拟，未写库、未下发设备）。真实链路里这一步由宏视 App 侧落库并同步到设备；本页到展示契约字段为止。";
-  $("savedJson").textContent = JSON.stringify(d, null, 2);
-  postHost("saved", {config: d});
-  openLayer("layerSaved");
-});
+  if (!S.live) {
+    // 值域都还是代码默认那一屏，服务根本没连上：这时候不假装存过，说清去哪一步能存
+    closeLayer("layerSave");
+    $("layerSaved").querySelector("header b").textContent = "没存上";
+    $("savedMsg").textContent = "这台页面连不上服务（开页时读 /api/ai/sim/scripts 就没通），"
+      + "所以这一份只停在浏览器里，库里没有它。从服务地址打开这一屏（http://<服务>/h5/）再点一次保存。";
+    $("savedJson").textContent = JSON.stringify(d, null, 2);
+    openLayer("layerSaved");
+    return;
+  }
+  const label = btn ? btn.textContent : "确认保存";
+  if (btn) { btn.disabled = true; btn.textContent = "正在保存…"; }
+  const body = {config: d, source: "h5"};
+  if (S.session) body.session_id = S.session;
+  if (S.lang) body.lang = S.lang;
+  try {
+    const row = await api("api/ai/rules", {
+      method: "POST",
+      headers: Object.assign({"Content-Type": "application/json"}, authHdr()),
+      body: JSON.stringify(body)});
+    S.savedRules = [row].concat((S.savedRules || []).filter(r => r.rule_id !== row.rule_id));
+    S.savedSig = JSON.stringify(draft(true));   // 这一份刚存过：底下那颗按钮据此标一下
+    closeLayer("layerSave");
+    $("layerSaved").querySelector("header b").textContent = "已保存";
+    $("savedMsg").textContent = "已写进服务数据库（表 flow_alarm_rules）· 规则号 " + row.rule_id
+      + " · 保存时间 " + savedAtText(row.saved_at)
+      + "。刷新或重开这个标签页，下面那一行还会把它念出来（按会话号 " + (row.session_id || "未带") + " 查回）。"
+      + "下发到设备那一步在贵方 App 侧，这一格只说明我方库里存下了这一条。";
+    // 念的是**库里读回的那一份**（后端洗过形状），不是界面那份原样贴回去：
+    // 两处各念一套的话，客户照着屏上那份对接，库里却是另一套
+    $("savedJson").textContent = JSON.stringify(row.config, null, 2);
+    postHost("saved", {config: d, rule_id: row.rule_id});
+    openLayer("layerSaved");
+    renderSaveBar();
+  } catch (e) {
+    closeLayer("layerSave");
+    $("layerSaved").querySelector("header b").textContent = "没存上";
+    $("savedMsg").textContent = "库里没有这一条：" + ((e && e.message) || "接口没回话")
+      + "。屏上这份配置没动，改完可以直接再点一次确认保存。";
+    $("savedJson").textContent = JSON.stringify(d, null, 2);
+    openLayer("layerSaved");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+  }
+}
 
 /* ---------- 能力边界 / 说明 ---------- */
 function renderBoundary() {
@@ -2233,14 +2318,14 @@ function renderChat() {
             /* 三格那一屏不收「保存设置」：那颗是 apply 之后才出现的动作，同屏摆两颗
                （确认 + 保存）客户要先猜哪颗是往下走。 */
             + (m.slotsFirst ? "" : '<div class="optrow"><button class="btn sm" data-save="' + i + '"'
-            + ' title="把这一条存下来（本页只展示将写入的契约字段，不写库）">保存设置</button></div>');
+            + ' title="把这一条存进服务的规则表（写库后刷新也还在，下发到设备那一步在贵方 App 侧）">保存设置</button></div>');
         }
       }
       if (m.finalPage && !m.slotsFirst) {
         /* 完整的一页：一行复述（按本地这份现算，含刚点的检测区域）+ 一颗「保存设置」。
            保存由客户手工点，我方不替他按。 */
         html += '<div class="optrow"><button class="btn sm" data-save="' + i + '"'
-          + ' title="把这一条存下来（本页只展示将写入的契约字段，不写库）">保存设置</button></div>';
+          + ' title="把这一条存进服务的规则表（写库后刷新也还在，下发到设备那一步在贵方 App 侧）">保存设置</button></div>';
       }
       if (st === "running" && m.task_id) {
         html += '<div class="cfgline"><span class="tg m">task_id ' + esc(m.task_id) + "</span></div>"
@@ -2751,7 +2836,12 @@ async function sendLive(text, cfgHint, action, onlyChosen, slot) {
     if (d.config) S.nlCfg = JSON.parse(JSON.stringify(d.config));
     if (d.session_id) postHost("session", {session: d.session_id});
     if (d.status === "saved" && d.config) postHost("saved", {config: d.config});
-    if (d.status === "saved") S.savedSig = JSON.stringify(draft(true));
+    if (d.status === "saved") {
+      S.savedSig = JSON.stringify(draft(true));
+      /* 对话那一路存下来的那一条也进同一张表（api/intent 在 saved 那一格写库），
+         所以这里去服务端重读一次，而不是在页面上自己拼一份 —— 两处各记一份迟早对不上。 */
+      loadSavedRules().then(renderSaveBar);
+    }
     /* 这句话点到哪几块，由后端那份 config 说了算（模型挑块名、代码验名字存在）；
        页面只负责把它亮出来。一句都没点到就一块都不亮 —— 那就是「没命中则不高亮」。 */
     lightHit(d.config);
@@ -2908,6 +2998,8 @@ $("btnClearChat").addEventListener("click", async () => {
   S.wins = []; S.allDay = false; S.days = [];
   renderChat();
   ssWriteSession("");         // 本地这一格先清掉：新号由服务端那趟 reset 带回来
+  S.savedRules = [];          // 新会话一条都没存：那一行不跟着上一轮留在这儿（旧那条规则本身不动）
+  renderSaveBar();
   await sendLive("重新开始", null, "reset");
 });
 $("btnKeySave").addEventListener("click", saveKey);
@@ -2963,6 +3055,7 @@ async function boot() {
   }
   // renderShot 也要在这一趟里跑一次：清单是 await 回来的，默认那一张的 URL 到这一步才换好，
   // 不重渲染就还停在代码里那份字面量（离线打开时那份才是唯一来源，在线时以服务说的为准）
+  await loadSavedRules();       // 这个标签页重载前存过的规则，按会话号从库里读回来（读不到就当没有）
   renderShot();
   renderTpl(); renderSaveBar();
   /* 开屏不预设任何一问：这一屏等的是客户先说一句，抽取到就直接落标。

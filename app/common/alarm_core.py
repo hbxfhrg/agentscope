@@ -3336,6 +3336,11 @@ def reconcile_days(draft: dict, text: str) -> dict:
     cur = [str(d) for d in ((draft or {}).get("days") or [])]
     if not cur:
         fell = days_from_text(text)
+        # 模型这一格没答、由中文尺子补上：记一笔（口径同 `asks_count` / `polarity`，
+        # 只进内部读数 `ctx["legacy_fallbacks"]`，不上对客报文）。不记账的话，
+        # 「模型答上了」与「悄悄退回词表」在报表上是同一个值。
+        if fell:
+            legacy_fallback("days")
         return dict(draft, days=fell) if fell != cur else draft
     if len(gone) >= len(WEEK_DAYS):
         return dict(draft, days=[])
@@ -3621,24 +3626,42 @@ def _after_negation(s: str, end: int,
     return False
 
 
+def _alias_hits(text: str) -> list[tuple[dict, bool]]:
+    """这句里出现过的表内代称，按表序回 ``[(表项, 那个代称在这句里是不是被排除)]``。
+
+    C 组那 10 条合并来的一处扫描（12-13 正则清理）：原先「命中哪个代称」与「它是不是被
+    否定」在 :func:`alias_tr` 与 :func:`alias_windows_from_text` 各写一遍，两个出口迟早漂
+    （同一段否定线索，一处整条让路、一处只跳那一段）。扫描只算一次，两个出口各取自己那一档：
+    ``alias_tr`` 要**第一个**命中（被否定就整条不填），``alias_windows_from_text`` 要**全部**
+    range 类命中（逐个跳过被否定的那段）。
+
+    这一档留代码的理由写在 :func:`alias_windows_from_text`：代称表是甲方给的默认值表
+    （封闭值域），段数与钟点一律从表出；「这句算不算代称」的外语那一半归模型
+    （:func:`alias_from_model`），中文尺子只在模型没答时补位。
+    """
+    body = str(text or "")
+    if clock_said(body):
+        return []     # 客户自己写了钟点（8点、19:30）：代称那套全部让路
+    return [(item, _alias_is_negated(body, item["word"]))
+            for item in TIME_ALIASES if item["word"] in body]
+
+
 def alias_tr(text: str) -> tuple[dict | None, str, str]:
     """从一句话里找时间代称，返回 ``(默认时段, 命中的代称, 备注)``；套不出来给 ``(None, "", "")``。
 
-    四种套不出来的情况：句子里已经有钟点（用户的说法优先）、提到的是「周末/工作日」这种
-    星期几（``time_range`` 只有两个钟点，装不下周期）、代称被否定跟着（``_alias_is_negated``）、
-    根本没提到代称。
+    四种套不出来的情况：句子里已经有钟点（用户的说法优先）、提到的第一个代称被否定跟着
+    （``_alias_is_negated``）、根本没提到代称。不是 range 的那种（「周末/工作日」，
+    ``time_range`` 只有两个钟点装不下周期）只回词与备注、不回时段。
+
+    命中与否定判定不在这里写，见 :func:`_alias_hits`（与 :func:`alias_windows_from_text` 同一处）。
     """
-    s = str(text or "")
-    if _CLOCK_RE.search(s):
-        return None, "", ""
-    for item in TIME_ALIASES:
-        if item["word"] in s:
-            if _alias_is_negated(s, item["word"]):
-                return None, "", ""
-            if item.get("kind") != "range":
-                return None, item["word"], item.get("note", "")
-            return ({"start": item["start"], "end": item["end"]},
-                    item["word"], item.get("note", ""))
+    for item, negated in _alias_hits(text):
+        if negated:
+            return None, "", ""
+        if item.get("kind") != "range":
+            return None, item["word"], item.get("note", "")
+        return ({"start": item["start"], "end": item["end"]},
+                item["word"], item.get("note", ""))
     return None, "", ""
 
 
@@ -5290,20 +5313,16 @@ def alias_windows_from_text(text: str, room: int = 3) -> list[tuple[str, dict]]:
 
     让路规则三条：句中有钟点（客户说的优先）、那个代称在句中被否定（走
     :func:`negated_alias_fill` 的补集那条路）、表里不是 range 类（周末/工作日归生效日）。
+    命中与否定判定与 :func:`alias_tr` 同一处（:func:`_alias_hits`），这里只管取哪几段。
     """
-    body = str(text or "")
-    if clock_said(body):
-        return []
     out: list[tuple[str, dict]] = []
-    for item in TIME_ALIASES:
+    for item, negated in _alias_hits(text):
         if len(out) >= max(0, int(room)):
             break
+        if item.get("kind") != "range" or negated:
+            continue
         word = item["word"]
-        if item.get("kind") != "range" or word not in body:
-            continue
         if any(word in w or w in word for w, _t in out):   # 「晚上」「夜里」互相包含只算一段
-            continue
-        if _alias_is_negated(body, word) or _excluded_before(body, body.find(word)):
             continue
         out.append((word, {"start": item["start"], "end": item["end"]}))
     return out
@@ -5355,19 +5374,6 @@ def negated_alias_fill(sig: dict | None, text: str) -> tuple[dict | None, str]:
         return None, ""
     comp = complement_tr({"start": item["start"], "end": item["end"]})
     return (comp, word) if comp else (None, "")
-
-
-def excluded_window(sig: dict | None, given: dict | None) -> tuple[dict | None, str]:
-    """模型说「用户给的那段是**不要提醒**的时间」时，补集由代码算。
-
-    只判方向、不算术：模型给的 ``time_range`` 就是用户说的那一段，取反这一步走
-    :func:`complement_tr`（跨天、24 点这类减法模型一会儿对一会儿错，且错在屏上看不出来）。
-    取不出补集（全天、两钟点相同）时回 ``None``，交回追问，不替用户猜。
-    """
-    if _word_signal(sig, "time_scope") != "exclude" or not given:
-        return None, ""
-    comp = complement_tr(given)
-    return (comp, tr_text(given)) if comp else (None, "")
 
 
 def excluded_windows(sig: dict | None, windows: list | None) -> tuple[list[dict], str]:

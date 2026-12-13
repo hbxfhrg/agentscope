@@ -18,7 +18,7 @@
 from typing import Optional
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from common import outward, runtime, task_repo
 from common.flow_runner import FlowTimeout, run_flow
@@ -33,7 +33,14 @@ _FLOW_KEY = "tag_extract"
 
 
 class TagsRequest(BaseModel):
-    text: str = Field(description="整段销售对话文本（含「客户：」「员工：」这类说话人标签最好）")
+    # min_length=1 + 先 strip：空串以前照常登记，worker 跑到第一步才由 ``receive_dialogue``
+    # 报「对话文本为空」—— 提交那一口回的是 200 + status=queued，查结果才是 failed，
+    # 任务行、队列位、一次 SSE 订阅都花掉了，而这一眼就该拒。模型确实没被打（第一步就 fail），
+    # 但调用方按 200 + code 缺失的成功分支走，等于把一个入参错当成业务失败。
+    # 上限不放在这一格：它是业务结论（一段 19 分钟的门店对话约 1.9 万字），走设置中心
+    # ``TAG_INPUT_MAX_CHARS``（默认 60000）由流程那一步报「请按时间段分段提交」。
+    text: str = Field(min_length=1,
+                      description="整段销售对话文本（含「客户：」「员工：」这类说话人标签最好），不能为空")
     wait_secs: float = Field(default=0.0, ge=0, le=300,
                              description="同步等待秒数；0 = 提交即返回，超时也返回 task_id")
     biz_key: Optional[str] = Field(default=None, description="业务键：同一条对话重复提交会接上同一个任务")
@@ -44,6 +51,16 @@ class TagsRequest(BaseModel):
         default=None,
         description="本次覆盖的流程预设变量（如 {\"品牌名\": \"腾势D9\"}）；没传的键用参数页上的预设值",
     )
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def _strip_the_blank(cls, v: object) -> object:
+        """首尾空白先去掉，再让 ``min_length`` 判空（与接口一 ``message`` 同一把尺子）。
+
+        ``min_length=1`` 只堵得住 ``""``：``"   "`` 长度是 3、``"　 "``（全角空格）是 2，
+        都过得去。去掉空白对模型也是更好的输入，流程内部本来就 ``strip()`` 之后再算字数。
+        """
+        return v.strip() if isinstance(v, str) else v
 
 
 def _queued(row, note: str = "") -> dict:

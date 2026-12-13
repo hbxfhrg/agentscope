@@ -1621,24 +1621,27 @@ class RecognizeContractTest(_AlarmBase):
         self.assertNotIn("usage", callback.build_payload(other, result={}))
 
     async def test_message_over_the_limit_is_refused_before_any_call(self) -> None:
-        """``message`` 超 200 字：400 + FIELD_MISSING，一次模型都不打。
+        """``message`` 超上限：400 + FIELD_MISSING，一次模型都不打。
 
-        上限来自 dev 库 16 条真实需求（最长 32 字）留的六倍余量。这一格必须拦在登记
-        之前：整段对话记录粘进来照样回 200，钱是真花掉的，而它描述不出一条规则。
-        超长不算新的异常类，和「缺字段」同一句「这次请求没写对，改对了重推」。
+        上限只有一个出处（:data:`api.intent.MESSAGE_MAX_CHARS`，12-13 由 200 放到 300，
+        依据写在那一行旁边），这条测线现读它 —— 数字再动不必回来改两个字符串。
+        这一格必须拦在登记之前：整段对话记录粘进来照样回 200，钱是真花掉的，而它描述不出
+        一条规则。超长不算新的异常类，和「缺字段」同一句「这次请求没写对，改对了重推」。
         """
+        from api.intent import MESSAGE_MAX_CHARS as LIM
+
         chat = self.script_chat(_intent_json())
         resp = await self.client.post("/api/ai/intent",
-                                      json={"message": "晚" * 201})
+                                      json={"message": "晚" * (LIM + 1)})
         self.assertEqual(resp.status_code, 400, resp.text)
         body = resp.json()
         self.assertEqual(body["code"], ec.FIELD_MISSING)
-        self.assertIn("超过 200 字上限（本次 201 字）", body["error"])
+        self.assertIn(f"超过 {LIM} 字上限（本次 {LIM + 1} 字）", body["error"])
         self.assertNotIn("at most", body["error"], "框架那句英文不该出现在对客报文里")
         self.assertEqual(chat.n, 0, "拦在登记之前，一次模型都不该打")
 
-        # 正好 200 字放行：上限是「不超过」，别让边界值成为一个说不清的拒绝
-        ok = await self.client.post("/api/ai/intent", json={"message": "晚" * 200})
+        # 正好在上限放行：上限是「不超过」，别让边界值成为一个说不清的拒绝
+        ok = await self.client.post("/api/ai/intent", json={"message": "晚" * LIM})
         self.assertEqual(ok.status_code, 200, ok.text)
         self.assertEqual(ok.json()["code"], ec.SUCCESS)
 
@@ -1652,7 +1655,7 @@ class RecognizeContractTest(_AlarmBase):
         greater than or equal to 0"；``model_tier`` 给 medium → 直接把我们的正则吐出去。
         整份报文是中文的，中间夹一句英文等于让对方猜我们的元字符。
 
-        反向也要钉住：我方自定义校验那句中文里带着**规则本身**（HH:MM、x1<x2、200 字上限），
+        反向也要钉住：我方自定义校验那句中文里带着**规则本身**（HH:MM、x1<x2、字数上限），
         本地化不能把它换成「本次给的是文本」—— 那是把规则删了只剩类型。
         """
         english = ("Input should", "should have", "unable to parse", "instance of",
@@ -2841,7 +2844,7 @@ class ConfigGateTest(_AlarmBase):
         self.assertEqual(set(zh), set(en))
 
         # 英文句子没带 lang：与业务屏同一把尺子，看这句话本身写的是什么文字。
-        # 这里用「超 200 字」那一种错，是因为它两种语言都要报同一句话（message 本身是合法的）。
+        # 这里用「超字数上限」那一种错，是因为它两种语言都要报同一句话（message 本身是合法的）。
         long_en = {"message": "alert me when a person enters the shop " * 8,
                    "session_id": "sess-lang-text"}
         got = (await self.client.post("/api/ai/intent", json=long_en)).json()

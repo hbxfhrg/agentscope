@@ -7409,6 +7409,11 @@ def _events_sentences(*, draft: dict | None, text: str, lang: str, signals: dict
     # 族话术说"这一类具体为什么会看错"。要收的是重复的那一层 —— 由上面
     # `exclude=(misread_state, misread_absent)` 与动作句的 `not out` 判据负责
     body = join_notes(cav, mis, lang)
+    # 转写留痕那句已经说了「这一格出现 X 就提醒您」，泛化那句的「这类是推断出来的、
+    # 会看错」就是它的第二遍 —— 这时只留**具体**那条族话术（倒地/蹲坐易混），
+    # ① 那一格仍是两句（12-13 他这句：「我从第一句就明白是咋回事了」）
+    if emit_chg and str(mis or "").strip():
+        body = mis
     # 动作句：这一屏必须真亮着**说法**那几条（区域/时段那排按钮不算 —— 12-13 照出来过）
     words = {norm_label(str(x)) for x in (d.get("offered") or [])}
     clickable = {norm_label(str(x or "")) for x in (way_options or [])}

@@ -847,17 +847,18 @@ class ModelSignalTest(unittest.TestCase):
         foreign = "no alerts between 9 and 18, notify me otherwise"
         # 中文尺子在这句上量不出任何东西（回落路径本身没得判）
         self.assertIsNone(core.negated_window(foreign)[0])
+        # 单数那份 `excluded_window` 是名单外的死代码（除本测线外零调用，12-13 正则清理删掉），
+        # 现役只有复数这一份 —— 判据一条不少：方向读模型那一格、补集仍由代码算、念的是用户那段。
+        one = [{"start": "09:00", "end": "18:00"}]
         sig = core.signals({"time_scope": "exclude"})
-        comp, word = core.excluded_window(sig, {"start": "09:00", "end": "18:00"})
-        self.assertEqual(comp, {"start": "18:00", "end": "09:00"}, "补集仍由代码算")
+        comps, word = core.excluded_windows(sig, one)
+        self.assertEqual(comps, [{"start": "18:00", "end": "09:00"}], "补集仍由代码算")
         self.assertEqual(word, "09:00~18:00", "note 里念的是用户说的那一段")
         # include / 没给 / 给了个表外词：一律不翻面
-        self.assertEqual(core.excluded_window(core.signals({"time_scope": "include"}),
-                                              {"start": "09:00", "end": "18:00"}),
-                         (None, ""))
-        self.assertEqual(core.excluded_window({}, {"start": "09:00", "end": "18:00"}), (None, ""))
-        self.assertEqual(core.excluded_window({"time_scope": "maybe"},
-                                              {"start": "09:00", "end": "18:00"}), (None, ""))
+        self.assertEqual(core.excluded_windows(core.signals({"time_scope": "include"}), one),
+                         ([], ""))
+        self.assertEqual(core.excluded_windows({}, one), ([], ""))
+        self.assertEqual(core.excluded_windows({"time_scope": "maybe"}, one), ([], ""))
 
     def test_chinese_cue_still_wins_and_model_adds_nothing(self) -> None:
         """中文那句今天就能算出来，加了信号也不会算两遍。"""

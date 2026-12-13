@@ -162,7 +162,8 @@ def main():
 <th>宏视表里的期望</th><th>程序判的依据</th><th>差在哪一维</th></tr></thead>
 <tbody>%s</tbody></table>
 <p class="note">最后一列填四种之一即可：方向／范围／区域／该拦；填「不算差」也写一句理由，
-下次重跑时这一行就从名单里摘掉。%d 句都已挂了定性标签（%s），%s</p>
+下次重跑时这一行就从名单里摘掉。名单里 <b>%d</b> 句在 12-13 的真模型实测里已按语义推导落成结果态，
+下一批重跑就从这张表里收掉；%d 句都已挂了定性标签（%s），%s</p>
 
 <h2>三、这 %d 行不在统计里：%d 行归接口入参边界，%d 行请补真句子</h2>
 <p>宏视表里这几行写在「输入」格子中的是这一条要测什么的说明，不是客户会打在对话框里的那句：
@@ -184,6 +185,7 @@ def main():
        rows_to_html(fam_rows), len(fixed),
        "、".join("「%s」" % r["输入文本"] for r in fixed),
        len(bad), len(bad), rows_to_html(bad_rows),
+       sum(1 for r in bad if BAD_TAGS.get(r["用例"]) == "已按结果态生效"),
        len(bad), "、".join(sorted({tag_of(r["用例"]) for r in bad})),
        "没有待填的行。" if all(tag_of(r["用例"]) for r in bad)
        else "还有 %d 句待填。" % sum(1 for r in bad if not tag_of(r["用例"])),

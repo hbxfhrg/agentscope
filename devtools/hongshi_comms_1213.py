@@ -29,7 +29,9 @@ OUT = os.environ.get("COMMS_OUT") or os.path.join(
 #: 问句编号：顶部索引与各节框子共用同一个号，别在两处各排一次
 CN = "一二三四五六七八九十"
 
-#: 每条不一致的处置。`mark`：差在哪一维（方向／范围／区域／该拦）；`who`：我们改／你们定／我们复跑
+#: 每条不一致的处置。`mark`：差在哪一维（方向／范围／区域／该拦）；
+#: `who` 三种取值 —— 已生效（12-13 实测落定，等下一批重跑从名单里收掉）／我们改／你们定。
+#: 第二节导语里三组的句数都按这个取值现算，改归属不用动正文。
 DISPOSITION = {
     "TC-CORP-N-018": {"mark": "该拦", "who": "我们改",
                       "why": "屏上第一句就问时段，全程没提「画面里认不出谁是家里人」，也没给你们写的"
@@ -46,17 +48,16 @@ DISPOSITION = {
     "TC-CORP-N-083": {"mark": "该拦", "who": "我们改",
                       "why": "句首「按住说」和没闭合的引号是语音输入带出来的形状，我们照普通打字句"
                              "设上了，没引导改成打字"},
-    "TC-CORP-S-002": {"mark": "方向", "who": "我们改",
-                      "why": "屏上这句还按「倒塌要对比前后两张画面」拒着、没落规则，而结果态写法"
-                             "「货物倒塌」已经出现在出路按钮里 —— 按定过的过程说法落结果状态这条，"
-                             "这句该直接落成可见结果态（如「货物散落在地」）并设上"},
-    "TC-CORP-S-063": {"mark": "方向", "who": "我们改",
-                      "why": "同「货物倒塌」那句：屏上拒装，出路按钮里却有「消防栓被遮挡」这个结果态写法 "
-                             "—— 按同一条规则落成「消防栓被遮挡」并设上，不再当判不了"},
-    "TC-CORP-S-085": {"mark": "方向", "who": "我们复跑",
+    "TC-CORP-S-002": {"mark": "方向", "who": "已生效",
+                      "why": "这一批屏上按「倒塌要对比前后两张画面」拒装、只把「货物倒塌」放在出路按钮里；"
+                             "按语义推导结果态那条，12 月 13 日真模型实测（每句两轮、另跑三遍同态底噪）"
+                             "这句已直接落「货物倒塌」成规则，不再判不了"},
+    "TC-CORP-S-063": {"mark": "方向", "who": "已生效",
+                      "why": "同「货物倒塌」那句：这一批屏上拒装、结果态写法只在出路按钮里；12 月 13 日"
+                             "实测已直接落「消防栓被遮挡」成规则"},
+    "TC-CORP-S-085": {"mark": "方向", "who": "已生效",
                       "why": "开合这一族按结果态走（同一批里「柜门开了」落成「柜门开着」、「门被打开」"
-                             "落成「门开着」），这一行的读数还是改之前跑的；复跑那一句看落点，归我们，"
-                             "不用你们回"},
+                             "落成「门开着」）；这一句 12 月 13 日实测已直接落「卷帘门开启」成规则"},
 }
 #: 要他们回的问句：`short` 进顶部索引，`full` 在第二节那个框里出现一次（可直接复制）
 #: 「货物倒塌 / 消防栓被挡住」不在这里 —— 那两条按已定的结果态规则归我们改（见 `DISPOSITION`）
@@ -169,11 +170,12 @@ def main():
 <th>是否一致</th></tr></thead><tbody>__FAMTBL__</tbody></table>
 <div class="ask"><span class="q">问题一</span>（管 __FAMFIXCASE__）<br>__QFAMILY__</div>
 
-<h2>二、剩下 __BADN__ 句：我们的初标，和要你们定的 __QN__ 句</h2>
-<p>这 __BADN__ 句是屏上结果与你们表里那一格对不上的全部。程序只能判「一致／不一致」，判不出差在
-哪一维，下面每行是我们给的初标（方向／范围／区域／该拦）、归属和依据。<b>其中 __OURS__ 句归我们
-（__OURSFIX__ 句是我们改判点、__OURSRE__ 句只需把改过的重跑一遍），不用你们回；__THEIRS__ 句要你们定，
-收在下面 __QN__ 个问句里。</b></p>
+<h2>二、剩下 __BADN__ 句：我们的初标，和要你们定的 __THEIRS__ 句</h2>
+<p>这 __BADN__ 句是屏上结果与你们表里那一格对不上的全部（屏上读数出自 12 月 12 日那一次整批重跑）。
+程序只能判「一致／不一致」，判不出差在哪一维，下面每行是我们给的初标（方向／范围／区域／该拦）、
+归属和依据。<b>其中 __OURS__ 句归我们：__OURSLIVE__ 句在 12 月 13 日的真模型实测里已按语义推导落成
+结果态（这几行下一批重跑就从这份名单里收掉），__OURSFIX__ 句是我们改判点 —— 这些都不用你们回。
+剩下 __THEIRS__ 句要你们定一句，就是下面 __QN__ 个问句。</b></p>
 <table><thead><tr><th>用例</th><th>客户原话</th><th>屏上落的写法</th><th>我们判差在哪一维</th>
 <th>归谁</th><th>依据</th></tr></thead><tbody>__DISPTBL__</tbody></table>
 __QLIST__
@@ -205,8 +207,8 @@ __QLIST__
             .replace("__BADN__", str(len(bad))).replace("__OURS__", str(len(ours)))
             .replace("__OURSFIX__", str(sum(1 for r in bad
                                             if DISPOSITION[r["用例"]]["who"] == "我们改")))
-            .replace("__OURSRE__", str(sum(1 for r in bad
-                                           if DISPOSITION[r["用例"]]["who"] == "我们复跑")))
+            .replace("__OURSLIVE__", str(sum(1 for r in bad
+                                            if DISPOSITION[r["用例"]]["who"] == "已生效")))
             .replace("__THEIRS__", str(len(want))).replace("__DISPTBL__", disp_tbl)
             .replace("__QLIST__", q_boxes)
             .replace("__SENTTBL__", sent_tbl)
@@ -223,9 +225,9 @@ __QLIST__
                 "<body>\n%s\n</body></html>\n" % (STYLE, page))
     print("已写出：", OUT)
     print("要回的项目 %d 项（口径确认 1 + 问句 %d + 补句子 1）" % (len(asks), len(q_ask)))
-    print("8 句处置分布：我们改 %d ＋ 我们复跑 %d ＝ 归我们 %d ｜ 要你们定 %d"
-          % (sum(1 for r in bad if DISPOSITION[r["用例"]]["who"] == "我们改"),
-             sum(1 for r in bad if DISPOSITION[r["用例"]]["who"] == "我们复跑"),
+    print("8 句处置分布：已按结果态生效 %d ＋ 我们改 %d ＝ 归我们 %d ｜ 要你们定 %d"
+          % (sum(1 for r in bad if DISPOSITION[r["用例"]]["who"] == "已生效"),
+             sum(1 for r in bad if DISPOSITION[r["用例"]]["who"] == "我们改"),
              len(ours), len(want)))
     print("初标分布：方向 %d ｜ 范围 %d ｜ 区域 %d ｜ 该拦 %d"
           % tuple(sum(1 for r in bad if DISPOSITION[r["用例"]]["mark"] == k)

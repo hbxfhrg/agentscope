@@ -69,5 +69,28 @@ class ObservabilityMatrixTest(unittest.TestCase):
         self.assertEqual("change_downgrade", per)  # 人摔倒 process → 挂
 
 
+class SayConfirmShapeTest(unittest.TestCase):
+    """S2 正常确认气泡三段式（函数已落、接线待 localize）：口吻齐、无"最接近"、无"默认全天"。"""
+
+    def test_zh_three_part_no_overclaim(self):
+        d = {"focus_events": ["人员进入"], "mute_events": ["宠物出现"], "time_ranges": []}
+        s = core.say_confirm(d, "")
+        self.assertIn("根据您的描述", s)
+        self.assertIn("人员进入", s)
+        self.assertIn("确认并保存", s)
+        self.assertNotIn("最接近", s)                 # 正常命中不硬说"最接近"
+        self.assertNotIn("默认", s)                   # 默认全天交给时间格，不写进话术
+        self.assertNotIn("提醒您", s)                 # 无承诺口气
+
+    def test_en_same_tone(self):
+        s = core.say_confirm({"focus_events": ["人员进入"]}, "en")
+        self.assertIn("Based on what you described", s)
+        self.assertIn("Confirm & save", s)
+        self.assertNotIn("closest", s.lower())
+
+    def test_empty_focus_no_sentence(self):
+        self.assertEqual("", core.say_confirm({"focus_events": []}, ""))
+
+
 if __name__ == "__main__":
     unittest.main()

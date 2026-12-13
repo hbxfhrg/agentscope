@@ -1324,11 +1324,16 @@ UI_TEXTS = {
     },
     # 变化类降级那句（12-11 他这句：「不该是这样一下被拒了吧」）：
     # 先说这句要靠两帧，再说我们按哪条设、那一帧能看到什么
+    # 变化类降级那句（12-13 语气定稿：三段式，去「提醒您」承诺口气，差异用客户听得懂的话）：
+    # ① 先说暂按哪条设了 + 与原描述有出入；② 说这条是画面里直接看得见的；③ 收尾不用重录/可确认
     "change_downgrade": {
-        "zh": "「{word}」是个过程，一张画面看不出来；我们按画面里能看到的那条"
-              "「{keep}」给您设上——也就是这一格里出现{subject}就提醒您。",
-        "en": "{word} is a process a single frame can't show; I'll set it as {keep} - "
-              "you get alerted when {subject} is in that area.",
+        "zh": "这条规则我暂时按「{keep}」为您设置了，和您原本说的情况有些出入——它看的是"
+              "画面里能直接看到的样子，出现{subject}时就会触发提醒。\n\n"
+              "如果不是您想要的，直接告诉我怎么调整即可，不用重新输入；符合的话点击「确认」保存。",
+        "en": "For now I've set this rule as \"{keep}\" - it's a bit different from what you "
+              "described; this one reads what you can see directly in the frame, and you'll be "
+              "alerted when {subject} shows up.\n\nIf this isn't what you want, just tell me how "
+              "to adjust - no need to retype; if it works, tap \"Confirm\" to save.",
     },
     # 12-12 补：这句**只说了时段或位置、没说对象**（「工作日早上」「我只想看这块」「看好那边那块」）。
     # 宏视 DEV 那一格对这三句写的是同一式：先给一条能设的默认、再问一句「可以吗」
@@ -4432,6 +4437,45 @@ def confirm_text(draft: dict, lang: str = "") -> str:
     region = f"，检测区域：{_join_area_names(names, lang)}" if names else ""
     return (f"你希望设置为：{t}{days_part(draft, lang)}，" + "；".join(parts) + region
             + area_qualifier(draft, lang) + "。" + note)
+
+
+def say_confirm(draft: dict | None, lang: str = "") -> str:  # noqa: F811 — S2 正常确认气泡三段式，接线待 localize（见交付说明）
+    """正常识别、直接设成功那一屏的口语版（三段式语气）——给 ``reply`` 气泡用。
+
+    与 :func:`confirm_text` 的分工：``confirm_text`` 仍是结构化的「你希望设置为：…」回显（回包字段，
+    宏视按格解析、测线也钉它），**不动**；这一句是给客户读的气泡：① 讲清按描述设了哪条 + 一句大白话
+    口径；② 有勿扰/区域带一句；③ 收尾"可调整、不用重输、确认即存"。**不在话里重复"默认全天"**——
+    时间由确认屏的「时间」格显示（空 = 每天·全天）。正常命中不写"最接近"，避免自相矛盾。
+
+    S2 未完接线：直接顶替 ``reply`` 会撞 ``localize_screen`` 对繁体/外语屏 ``reply_display`` 的改写
+    （本轮 alarm_lang/alarm_api 两条本地化测线因此红），故先落函数 + 单测，接线留到 localize 适配后。
+    """
+    d = draft or {}
+    focus = rule_labels(d.get("focus_events") or [])
+    if not focus:
+        return ""
+    en = base_lang(lang_of(lang)) == "en"
+    sep = ", " if en else "、"
+    labels = sep.join((display_of(x, lang) if en else x) for x in focus)
+    mute = rule_labels(d.get("mute_events") or [])
+    tail_scope = ""
+    if mute or d.get("mute_abstract"):
+        if en:
+            tail_scope = " (ignored: " + sep.join(display_of(m, lang) for m in mute) + ")" if mute \
+                else " (pure environmental noise such as fog or glare won't alert)"
+        else:
+            tail_scope = "（不提醒：" + sep.join(mute) + "）" if mute else "（画面只有起雾/反光这类干扰时不提醒）"
+    if en:
+        body = (f"Based on what you described, I've set the \"{labels}\" rule — you'll be "
+                f"alerted when it shows up on screen{tail_scope}.")
+        tail = ("If this isn't what you want, just tell me how to adjust — no need to retype. "
+                "If it looks right, tap \"Confirm & save\".")
+        return body + "\n\n" + tail
+    body = (f"根据您的描述，我先帮您设置了「{labels}」规则，也就是画面里出现对应情况时就会"
+            f"触发提醒{tail_scope}。")
+    tail = ("如果不是您想要的效果，可以直接告诉我需要怎么调整，不用重新输入。"
+            "如果符合您的需求，点击「确认并保存」即可。")
+    return body + "\n\n" + tail
 
 
 # ---------------------------------------------------------------------------

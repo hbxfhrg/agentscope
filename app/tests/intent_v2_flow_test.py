@@ -202,7 +202,7 @@ class DirectionFromTableTest(_FlowBase):
         self.assertEqual([], opts, res.data)
 
     def test_a_really_derived_change_still_says_it_needs_two_frames(self) -> None:
-        """控制组反证：我方**确实换了个说法**（被拿走→不在）时那句「看不出来」必须留着。
+        """控制组反证：我方**确实换了个说法**（被拿走→不在）时降级那句必须留着（三段式说"有出入"）。
 
         这道闸只摘「照抄客户自己那几个字」那种（货物倒塌）；真正降级出来的一条（「快递不在」不在
         客户那句原话里）仍要说破"设的是结果、不是被拿走那一下"，否则又回到"配了条看不见的规则"。
@@ -217,8 +217,11 @@ class DirectionFromTableTest(_FlowBase):
         draft = (res.data or {}).get("draft") or {}
         self.assertEqual(["快递不在"], core.rule_labels(draft.get("focus_events")), draft)
         self.assertEqual("被拿走", draft.get("change_said"), "真降级那条仍要记账这句")
-        self.assertIn("一张画面看不出来", core.change_downgrade_note(draft),
-                      core.change_downgrade_note(draft))
+        # 降级三段式（S2 语气）：仍说得出"与原描述有出入"，且不再有"提醒您"承诺口气
+        note = core.change_downgrade_note(draft)
+        self.assertIn("有些出入", note, note)
+        self.assertIn("暂时按「快递不在」", note, note)
+        self.assertNotIn("提醒您", note, "R-11 改中性")
 
     def test_blocked_object_lands_own_word_and_skips_the_note(self) -> None:
         """TC-CORP-S-063「消防栓被东西挡住了提醒我」：照客户词落「消防栓被挡住」→ 不挂那句。

@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 值守 · 配置对话规则总表（逐项确认稿 12-13）</title>
+<style>
+  :root{--bg:#f6f7f9;--fg:#1f2733;--mut:#5b6675;--line:#d9dee6;--ok:#1a7f4b;--okbg:#e8f5ee;
+        --tbd:#b4670a;--tbdbg:#fbf1e2;--head:#eef1f6;--code:#eef0f4;--accent:#2a5fd6}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+    font:15px/1.6 -apple-system,"Segoe UI","Noto Sans SC","Microsoft YaHei",sans-serif}
+  .wrap{max-width:1180px;margin:0 auto;padding:28px 20px 80px}
+  h1{font-size:23px;margin:0 0 4px}
+  h2{font-size:18px;margin:34px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--line)}
+  h3{font-size:15px;margin:20px 0 8px;color:var(--mut)}
+  .sub{color:var(--mut);font-size:13.5px;margin-bottom:14px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:12px 0}
+  table{border-collapse:collapse;width:100%;background:#fff;font-size:13.5px}
+  th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+  th{background:var(--head);font-weight:600;position:sticky;top:0}
+  td.id{white-space:nowrap;font-weight:700}
+  .tag{display:inline-block;padding:1px 7px;border-radius:20px;font-size:12px;font-weight:600}
+  .ok{background:var(--okbg);color:var(--ok)} .tbd{background:var(--tbdbg);color:var(--tbd)}
+  .flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+  .step{background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:13.5px}
+  .step b{color:var(--accent)}
+  .arrow{color:var(--mut)}
+  code{background:var(--code);border-radius:4px;padding:0 4px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+  .src{color:var(--mut);font-size:12px}
+  .chk{width:26px;text-align:center}
+  .chk input{width:15px;height:15px}
+  .legend{font-size:12.5px;color:var(--mut);margin:6px 0}
+  details{margin:4px 0}
+  .note{background:#fff8ec;border-left:3px solid var(--tbd);padding:8px 12px;border-radius:4px;font-size:13.5px;margin:10px 0}
+  ol.tight{margin:6px 0;padding-left:20px} ol.tight li{margin:3px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>配置对话 · 规则总表（逐项确认稿）</h1>
+<div class="sub">智流 · AI 值守（<code>resultstate-1213</code>）｜12-13｜<b>状态：已确认（2026-12-13，全按推荐）</b>——P1–P10、R-08/R-11/R-13 及各分类新增项全部按推荐定稿，13 条已定全部闭环。<b>S2 追加（12-13 客户语气样板）：</b>确认屏与降级/替代提示统一改三段式语气（先说暂按哪条设 / 列最接近可设项 / 收尾不用重输），并去掉"差在主观模糊表达这一层"等内部术语——见下条 S2 话术模板。</div>
+
+<div class="note">读法：下面 §1 是<b>样式判定路由器</b>——任何一句话先过这 5 步分类，落到某个 <code>(对象类型, 可观测, 句类, 对象有无)</code> 组合；§2 规则表就是按这些组合取动作，<b>没有一条规则按具体句子写死</b>。§3 用 10 句样例验证覆盖，§4 是待你拍的口径。</div>
+
+<h2>1. 样式判定路由器（先分类，后套规则）</h2>
+<div class="card">
+  <div class="flow">
+    <div class="step"><b>D1</b> 句类<br>问句 / 陈述·祈使</div>
+    <span class="arrow">→</span>
+    <div class="step"><b>D2</b> 对象有无<br>明确 / 含糊(目标·那个·它) / 无</div>
+    <span class="arrow">→</span>
+    <div class="step"><b>D3</b> 对象类型 <code>subject_kind</code><br>人(含穿戴属性)·动物·车·物品·环境/状态·未知</div>
+    <span class="arrow">→</span>
+    <div class="step"><b>D4</b> 谓词类<br>状态 / 过程·动作 / 数量 / 身份·意图 / 时段</div>
+    <span class="arrow">→</span>
+    <div class="step"><b>D5</b> 单帧可见性 <code>observability</code><br>direct / inferred / process</div>
+  </div>
+  <table>
+    <thead><tr><th style="width:90px">维度</th><th>取值</th><th style="width:330px">怎么判（来源）</th></tr></thead>
+    <tbody>
+      <tr><td>D1 句类</td><td>问句（能力/在不在/是什么） · 设规则（陈述·祈使）</td><td>模型 <code>intent_kind</code>=ask/set/identify（<code>alarm_core.py:4631</code>）；中文尺子 <code>_CAN_OBSERVE_RE:4487</code> 只兜底</td></tr>
+      <tr><td>D2 对象</td><td>明确 · 含糊 · 无</td><td>模型 <code>intent.subject</code> 留空即无/含糊（提示第6条 :360）</td></tr>
+      <tr><td>D3 类型</td><td>人 / 车 / 动物 / 物品 / 环境 / 未知</td><td>由 <code>subject_base</code>（人·车·宠·包裹·车牌·火焰·烟雾）派生（<code>alarm_prompts.py:164,487</code>）— <b>待定 P2 是否单开一格</b></td></tr>
+      <tr><td>D4 谓词</td><td>状态 / 过程 / 数量 / 身份 / 时段</td><td>模型 <code>direction</code>+ <code>openable</code> + <code>count</code>（<code>sanitize_intent:6988</code>）</td></tr>
+      <tr><td>D5 可见性</td><td>direct · inferred · process</td><td><b>待定 P1</b>：用「openable / 照原词 / present / 派生新字」推，还是模型再答一格</td></tr>
+    </tbody>
+  </table>
+  <div class="legend">校验思路：规则命中只看这 5 个分类值，<b>不看句子里有没有某个中文词</b>。中文词表（MISREAD_WORDS / CAVEAT_EVENTS / OPEN_STATE_WORDS）全部退成 <code>subject_kind=未知</code> 时的兜底，并计数可见（R 表 §2、待拍 P10）。</div>
+</div>
+
+<h2>2. 规则总表（按固定列；每行可勾选确认）</h2>
+<p class="legend">「处理动作」列依次写：落什么事件 / 问什么 / 候选怎么给 / 提示怎么生成 / 降级怎么给 / 是否落库 / 要不要进模型。</p>
+<table>
+<thead><tr>
+  <th class="chk">✓</th><th style="width:52px">编号</th><th style="width:150px">触发条件（样式组合）</th>
+  <th>处理动作</th><th style="width:64px">状态</th><th style="width:180px">依据（拍板 / 代码）</th>
+  <th style="width:120px">样例句</th><th style="width:120px">测线</th>
+</tr></thead>
+<tbody>
+
+<tr><td class="chk"><input type="checkbox"></td><td class="id">R-01</td>
+<td>D1=任意；入参越界（空/纯空格/超 300 字/坏框/标签>12字/>8块）</td>
+<td>400 直拒 → 不抽事件、不问、不给候选、不落库、<b>不进模型</b>。句里点出"要几条/超了几条"。</td>
+<td><span class="tag ok">已定</span></td>
+<td>11-23 规则闸门；<code>api/intent.py:180</code>；S-081/N-044 归入参边界（重跑表）</td>
+<td>纯空格 / 301 字需求</td><td>入参边界测线（alarm_api）</td></tr>
+
+<tr><td class="chk"><input type="checkbox"></td><td class="id">R-02</td>
+<td>D1=设规则；对象明确</td>
+<td>落 <code>focus/mute_events</code>=模型按画面语义自拟的 4~12 字写法（<b>不设事件值域</b>）；不问、候选空；命中后续按语义判。<b>落库</b>；进模型。</td>
+<td><span class="tag ok">已定</span></td>
+<td>11-23「事件开放」；11-24「命中判定交模型」；<code>alarm_prompts.py:73-79</code></td>
+<td>「有陌生人靠近就报」→ 落该写法</td><td>alarm_api / intent_v2</td></tr>
+
+<tr><td class="chk"><input type="checkbox"></td><td class="id">R-03</td>
+<td>D1=问句（能力/在不在/是什么）</td>
+<td><b>只答不存</b>：答能不能看到/是不是，并按第9条给"现在就能设"的引导候选（从他的话里取），<b>不落库</b>；进模型。</td>
+<td><span class="tag ok">已定</span></td>
+<td>11-24「问句只答不存」；<code>alarm_core.py:1266,1383,4476</code></td>
+<td>「货架下面能看到人吗」→ 答+给「货架下有人出现」</td><td>alarm_clarify</td></tr>
+
+<tr><td class="chk"><input type="checkbox"></td><td class="id">R-04</td>
+<td>D1=设规则；D2=无/含糊（"目标/那个/它"，或什么都没点出）</td>
+<td>不落空规则；<b>问"是样什么东西 / 是哪一块"</b>（别要求说全名、拿不准反问哪一块）；候选只摆撞上的；<b>不落库</b>。</td>
+<td><span class="tag ok">已定</span></td>
+<td>12-08/12-09；<code>steps.py:680-691</code>（intent 留空去问）；「拿不准就反问」记忆条</td>
+<td>「目标消失了提醒我」「有东西过来通知我」</td><td>intent_v2_flow</td></tr>
+
+<tr><td class="chk"><input type="checkbox"></td><td class="id">R-05</td>
+<td>D1=设规则；D2=对象含糊但能从话里联想（D3 认得出类别、D5=inferred）</td>
+<td>落<b>事件说法</b>当默认（不是光对象名）；<code>supported</code> 照甲方给 true；候选给 <b>2~3 条联想</b>（最贴的排第一，含地点+主体）；提示贴原句；<b>落库</b>；进模型。</td>
+<td><span class="tag ok">已定</span></td>
+<td>12-10 深夜通则（「让大模型联想，错了也无所谓，不选就完事」）；<code>alarm_prompts.py:411-420</code></td>
+<td>「孩子在书桌前学习」→「儿童在书桌前/玩手机/看书」</td><td>conditional_options / alarm_clarify</td></tr>
+
+<tr><td class="chk"><input type="checkbox"></td><td class="id">R-06</td>
+<td>D1=设规则；D4=过程/原因；D5=process（摔倒·被拿走·走出·停·被挪动）</td>
+<td>落<b>这一帧看得见的结果态</b>（倒地/不在/在围栏外/停止运转）；回显念结果态；候选同族可点回原话；提示念"设的是结果不是那一下"；<b>落库</b>；默认换默认。</td>
+<td><span class="tag ok">已定</span></td>
+<td>12-13 第6条关键规则；<code>alarm_prompts.py:366</code>、<code>steps.py:692-731</code>；改前0/12→12/12</td>
+<td>「老人摔倒」「门口快递被拿走」「牛走出围栏」</td><td>intent_v2_flow（结果态落点）</td></tr>
+
+<tr><td class="chk"><input type="checkbox"></td><td class="id">R-07</td>
+<td>D1=设规则；D3=物品/环境/车辆；D4=状态；D5=direct（塌了/被挡住/开着/空着）</td>
+<td>照客户<b>原词落状态</b>（present/状态）；<b>不挂</b>"是个过程，一张画面看不出来"；候选同族；<b>落库</b>；进模型。</td>
+<td><span class="tag ok">已确认 12-13</span></td>
+<td>2026-12-13 客户确认；commit <code>76917e17</code>/<code>98f0b3e8</code>；<code>kept_own_state_word</code>、<code>change_downgrade_note</code>、<code>steps.py</code> 落点闸</td>
+<td>「货物倒塌」「消防栓被东西挡住」「卷帘门开启」</td><td>intent_v2_flow（新增 3 条）</td></tr>
+
+<tr><td class="chk"><input type="checkbox"></td><td class="id">R-08</td>
+<td>D1=设规则；生成提示句时（任意 kind）</td>
+<td>提示<b>主语贴对象类型</b>：物品不写"人的姿态"、车不写"蹲坐易混"；跨域模板丢弃或改用该 kind 那句。句源交模型组织、代码核（见 P6）。</td>
+<td><span class="tag tbd">待定</span></td>
+<td>12-11「拼接套话/别逐字写死」、12-13 R3 一处组装；<b>按 kind 取模板未全量落地</b>（审计 S2）</td>
+<td>「飞机飞过」「蜗牛爬过来」现被套"按姿态推断"通用句</td><td>待建 note_object_kind 矩阵</td></tr>
+
+<tr><td class="chk"><input type="checkbox"></td><td class="id">R-09</td>
+<td>候选生成（R-05/R-06 及能力问句）</td>
+<td>每条候选须<b>含客户主体+地点+属性</b>；丢属性/换泛词（"人员出现"顶"未穿反光衣"）/给要轨迹计时的写法 → <b>整条丢弃</b>，不摆上屏。</td>
+<td><span class="tag ok">已定</span></td>
+<td>第8条①②③④；<code>risk_ways:831</code>、<code>way_out_candidate:6819</code>；<b>代码侧全量校验待 S3</b></td>
+<td>「没穿反光衣」候选不得给"人员出现"</td><td>alarm_clarify（候选同族）</td></tr>
+
+<tr><td class="chk"><input type="checkbox"></td><td class="id">R-10</td>
+<td>任意屏</td>
+<td><b>不得自相矛盾</b>：落下的写法单帧可见（R-07）却仍念"看不出来" = 错；同层意思一屏只说一次（转写留痕/降级/族话术不二述）。</td>
+<td><span class="tag ok">已确认 12-13</span></td>
+<td>12-11 一处组装、2026-12-13 客户确认；<code>_events_sentences</code></td>
+<td>「货物倒塌」句已修</td><td>intent_v2_flow</td></tr>
+
+<tr><td class="chk"><input type="checkbox"></td><td class="id">R-11</td>
+<td>D1=设规则；落库前确认屏/末屏</td>
+<td>确认屏只念<b>结果</b>（"重点关注：X"）；不带无主承诺（"会出现就提醒您"这类只在真会触发时进降级句，不进确认结果句）；逐格屏每屏只说自己那格；不给新信息的中间步骤=删。</td>
+<td><span class="tag tbd">待定</span></td>
+<td>12-11「一屏一问」「界面只说点下去会发生什么」；<b>现 change_downgrade 句尾仍写"就提醒您"</b>（<code>:1329</code>）→ 需你定去留</td>
+<td>「增氧机停了」回显</td><td>alarm_api</td></tr>
+
+<tr><td class="chk"><input type="checkbox"></td><td class="id">R-12</td>
+<td>D4=数量（至少N/超过N/正好N/聚集）</td>
+<td><b>个数归代码数</b>：模型只标类别+给 count，不自己数；阈值写进 <code>count</code> 格（<code>ALARM_CROWD_MIN</code>）；"不数个数"走动作句（零调用通道），不并进规则；等值/唯一性也能设。</td>
+<td><span class="tag ok">已定</span></td>
+<td>12-10「个数归代码数」；<code>apply_crowd_count</code>、<code>strip_counts:808</code>、<code>:8676</code></td>
+<td>「超过3个人」「正好两只猫」</td><td>count 相关套线</td></tr>
+
+<tr><td class="chk"><input type="checkbox"></td><td class="id">R-13</td>
+<td>D3=车；D4=规则口径（单双号、尾号、限行）</td>
+<td>这是<b>读数字+按日期奇偶</b>的能力/口径，不是"看错"也不是普通事件 → <b>见 P4 归类未定</b>。</td>
+<td><span class="tag tbd">待定</span></td>
+<td>无既有拍板；词表/模板均无此项（审计 §3 标 G）</td>
+<td>「按单双号轮流提醒」</td><td>待建</td></tr>
+
+<tr><td class="chk"><input type="checkbox"></td><td class="id">R-14</td>
+<td>D3=环境/画面质量（起雾·反光·光影·天气·风吹）</td>
+<td>走<b>勿扰第二类</b>（环境/画面质量），不当"目标被挪动"、不当能力拒绝；判据在 ABSTRACT 名单（<code>:128</code>）。</td>
+<td><span class="tag ok">已定</span></td>
+<td>12-10 S-079「光影变化不用报=能」；<code>ABSTRACT_MUTE_KEYWORDS:128</code></td>
+<td>「起雾别报」「光影变化不用管」</td><td>alarm_clarify</td></tr>
+
+<tr><td class="chk"><input type="checkbox"></td><td class="id">R-15</td>
+<td>D3=人；D4=穿戴/身份属性（反光衣·工服·安全帽·口罩·制服·陌生人）；D5=inferred</td>
+<td><b>默认留客户原话</b>那条（"人员未穿反光衣"），<b>不换默认</b>；候选给 2~3 条同族联想（同族更确定的+更宽兜底）；提示贴"穿戴/身份"那句（非"姿态"泛句）；落库。</td>
+<td><span class="tag ok">已定</span></td>
+<td>12-10 通则另一半；<code>alarm_prompts.py:414-420</code>；<b>贴题句文案按 kind 选待 S2</b></td>
+<td>「没穿反光衣」「陌生人靠近」</td><td>conditional_options / alarm_clarify</td></tr>
+
+<tr><td class="chk"><input type="checkbox"></td><td class="id">R-16</td>
+<td>D4=时段/频次（工作日·周末·隔周·单双号日期）</td>
+<td>时段≤3 段、空表=全天；"任何时间/随时"=全天但给具体时段让路；判得出"哪几天"才落，落不成（"隔周/调休/节假日"）→ 走对应说破/问；<b>时段规则与对象规则正交，各管各格</b>。</td>
+<td><span class="tag ok">已定</span></td>
+<td>12-08 多时段、12-11 入口=出口同尺、12-09 代称窗三闸；<code>CYCLE_WORDS</code>、<code>reconcile_days</code></td>
+<td>「白天所有事件都报」「隔周一次」</td><td>alarm_api / clarify</td></tr>
+
+</tbody></table>
+
+<h2>3. 样式校验覆盖标注（10 句 + 若干样例）</h2>
+<p class="legend">每句：先过 §1 分类 → 命中哪条 R → 现状对不对。目标 = 没有任何一句需要"按句写死"的分支。</p>
+<table>
+<thead><tr><th style="width:150px">样例句</th><th>D1/D2</th><th>D3 类型</th><th>D4 谓词</th><th>D5 可见性</th><th>命中规则</th><th style="width:120px">现状</th></tr></thead>
+<tbody>
+<tr><td>货物倒塌了提醒</td><td>设/明确</td><td>物品</td><td>过程→状态</td><td>direct</td><td>R-07 → R-10</td><td><span class="tag ok">对</span>（本轮修）</td></tr>
+<tr><td>消防栓被东西挡住</td><td>设/明确</td><td>物品</td><td>状态</td><td>direct</td><td>R-07</td><td><span class="tag ok">对</span>（漂成"遮挡"时按 R-06 说破，见 P1）</td></tr>
+<tr><td>卷帘门开启报警</td><td>设/明确</td><td>物品(开合)</td><td>状态</td><td>direct</td><td>R-07 / R-02</td><td><span class="tag ok">对</span>（不回归）</td></tr>
+<tr><td>老人摔倒提醒我</td><td>设/明确</td><td>人</td><td>过程</td><td>process</td><td>R-06</td><td><span class="tag ok">对</span></td></tr>
+<tr><td>牛走出围栏就告诉我</td><td>设/明确</td><td>动物</td><td>过程</td><td>process(→direct)</td><td>R-06</td><td><span class="tag ok">对</span></td></tr>
+<tr><td>增氧机停了告诉我</td><td>设/明确</td><td>物品</td><td>过程</td><td>process</td><td>R-06 → R-11(措辞)</td><td><span class="tag tbd">看 R-11</span></td></tr>
+<tr><td>有人走过门口</td><td>设/明确</td><td>人</td><td>过程(走过)</td><td>process</td><td>R-06（裸"经过/通过"另算能设）</td><td><span class="tag ok">对</span></td></tr>
+<tr><td>飞机飞过</td><td>设/明确</td><td>环境?/未知</td><td>动作·轨迹</td><td>inferred?</td><td>R-08 待建 + <b>P3 归类</b></td><td><span class="tag tbd">话术错配</span></td></tr>
+<tr><td>蜗牛爬过来</td><td>设/明确</td><td>动物</td><td>动作</td><td>direct(看得见)</td><td>R-08 待建（别套"推断"）</td><td><span class="tag tbd">话术错配</span></td></tr>
+<tr><td>没穿反光衣/工服</td><td>设/明确</td><td>人-穿戴</td><td>属性</td><td>inferred</td><td>R-15 + R-09</td><td><span class="tag tbd">候选异族风险</span></td></tr>
+<tr><td>晚上有陌生人靠近</td><td>设/明确</td><td>人-身份</td><td>身份</td><td>inferred/能力</td><td>R-15 + <b>P7</b></td><td><span class="tag tbd">归类待定</span></td></tr>
+<tr><td>按单双号轮流提醒</td><td>设/明确</td><td>车</td><td>口径(数+奇偶)</td><td>—</td><td><b>P4</b>（非看错非事件）</td><td><span class="tag tbd">归类待定</span></td></tr>
+<tr><td>门口有快递被拿走</td><td>设/明确</td><td>物品</td><td>过程</td><td>process</td><td>R-06</td><td><span class="tag ok">对</span></td></tr>
+<tr><td>羊不见了告诉我</td><td>设/明确</td><td>动物</td><td>过程(缺失)</td><td>process</td><td>R-06</td><td><span class="tag ok">对</span></td></tr>
+<tr><td>白天所有事件都报</td><td>设/含糊(范围)</td><td>—</td><td>扇出</td><td>—</td><td>R-04(fanout→问哪几类)</td><td><span class="tag ok">对</span></td></tr>
+<tr><td>能看到的门口有人吗</td><td>问/明确</td><td>人</td><td>能力</td><td>—</td><td>R-03</td><td><span class="tag ok">对</span></td></tr>
+<tr><td>纯空格 / 301字</td><td>—</td><td>—</td><td>—</td><td>—</td><td>R-01</td><td><span class="tag ok">对</span></td></tr>
+</tbody></table>
+<div class="note">覆盖结论：对得上的 12 句全部落在 R-01/03/04/06/07/08/15/16 的<b>样式组合</b>上，无一需要专门分支。剩下 5 句（飞机/蜗牛/工服/陌生人/单双号）不是"再补一句"，是 <b>P1/P3/P4/P7</b> 四条口径没定 → 定完由 R-08/R-15 自动接住。</div>
+
+<h2>4. 待拍区（一条一句，说清要你选什么）</h2>
+<table>
+<thead><tr><th style="width:56px">编号</th><th>要你定的（二选一/多选一）</th><th style="width:90px">关联规则</th><th class="chk">选择</th></tr></thead>
+<tbody>
+<tr><td class="id">P1</td><td><code>observability</code>（direct/process/inferred）用「openable + 照原词 + present + 派生新字」<b>代码推导</b>（S1 草案，零新增模型格），还是让<b>模型再答一格</b> observability（更贴但要多跑验证稳定性）？</td><td>R-06/07</td><td class="chk">☐</td></tr>
+<tr><td class="id">P2</td><td><code>subject_kind</code> 直接<b>复用 subject_base 派生</b>（人/车/宠/包裹/火焰/烟雾，甲方在用），还是为话术单开一更细枚举（含"环境状态""穿戴属性"）？</td><td>D3 / R-08</td><td class="chk">☐</td></tr>
+<tr><td class="id">P3</td><td>"飞机飞过"这类<b>空中/背景里出现的物体</b>归：物品 / 动物 / 环境 / 新类？决定它套哪句提示（R-08）。</td><td>R-08</td><td class="chk">☐</td></tr>
+<tr><td class="id">P4</td><td>"单双号/尾号限行"归：<b>能力话术</b>（要读数字+规则，我方判不了日期奇偶则说破）/ 当普通事件 / 直接不支持？</td><td>R-13</td><td class="chk">☐</td></tr>
+<tr><td class="id">P5</td><td>环境/画面质量类（起雾/反光/天气）在<b>设置侧</b>统一走勿扰（R-14），还是允许某些被当普通关注事件？</td><td>R-14</td><td class="chk">☐</td></tr>
+<tr><td class="id">P6</td><td>提示句：全量交<b>模型按 kind 写一句、代码校验</b>（同识别侧 risk_note 范式，稳定但要多测），还是保留<b>按 (kind,observability) 取有限套话骨架</b>（确定但仍是模板）？</td><td>R-08/10/15</td><td class="chk">☐</td></tr>
+<tr><td class="id">P7</td><td>"陌生人"（身份未知）当 person+inferred（看得见是人），还是独立"身份"档=要名单才判（多半 process/能力）？影响默认落"人员出现"还是先说破"是不是熟人判不了"。</td><td>R-15</td><td class="chk">☐</td></tr>
+<tr><td class="id">P8</td><td>对象全无且无法联想（"能看到吗"）：只问对象，还是<b>一次把对象/时段/区域按缺口顺序问</b>？现 ASK_EVENTS 先问对象。</td><td>R-04</td><td class="chk">☐</td></tr>
+<tr><td class="id">P9</td><td>需轨迹/时长类（离群、徘徊N分钟、走过）：默认落"出现"这条兜底 + 说破，还是直接判做不到？（现:轨迹/计时的候选被丢）</td><td>R-06/09</td><td class="chk">☐</td></tr>
+<tr><td class="id">P10</td><td>三张中文词表退兜底的优先级：一律"先 kind、kind=未知才碰词表"，还是词表仍可先命中覆盖 kind？（后者留按句写死的后门，建议禁）</td><td>R-08 全局</td><td class="chk">☐</td></tr>
+</tbody></table>
+
+<h2>5. 确认后下一步（供你排期，本页不做）</h2>
+<div class="card">
+  <ol class="tight">
+    <li>你逐行勾「确认/打回」并把 P1–P10 的选择回填。</li>
+    <li>按已确认规则，把审计 §4.2 的改动面重排成切片（S1 轴+取键骨架 → S2 提示贴对象 → S3 候选同族 → S4 词表退兜底+棘轮 → S5 清理对拍），每片自带本页样式矩阵对应格测线。</li>
+    <li>并行分支的飞机/蜗牛/工服两处当 §3 的 <code>subject_kind</code> 样本，合并按本表"生成维度"版为准，不各修各句。</li>
+  </ol>
+  <div class="legend">本轮未落代码、未碰主树、未推未合；分支仍在 <code>9559b558</code>。</div>
+</div>
+
+</div>
+</body>
+</html>

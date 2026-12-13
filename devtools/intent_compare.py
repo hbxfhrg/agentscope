@@ -122,19 +122,31 @@ async def run_rows(rows, model, think, delay):
 
 
 async def run_drift(rows, model, think, repeat, delay):
-    """同句连跑 repeat 遍（同态），数落库写法有几种 —— 这才是真漂移。"""
+    """同句连跑 repeat 遍（单态），数落库写法有几种，并逐遍记下 intent —— 这才是真漂移。
+
+    12-12 增补：每遍的 intent 也留着，方向三遍是否一致直接从这份读数里数，
+    主表（含期望方向空列）复用第一遍的结果，不必再单跑一遍单态对拍。
+    """
     table = []
     for r in rows:
         runs = []
+        firsts = None
+        ints = []
         for _ in range(repeat):
-            code, labels, _i, _s = await one(r["text"], model, think)
+            code, labels, intent, _s = await one(r["text"], model, think)
             runs.append("%s|%s" % (code, "、".join(labels)))
+            ints.append(intent or {})
+            if firsts is None:
+                firsts = (code, labels)
             if delay:
                 await asyncio.sleep(delay)
         kinds = len(set(runs))
-        table.append({"row": r, "runs": runs, "kinds": kinds})
-        print("  %-13s %s | %d 遍出了 %d 种：%s" % (
-            r.get("id", ""), r["text"][:20], repeat, kinds, " / ".join(runs)))
+        dirs = [it.get("direction", "") or "-" for it in ints]
+        table.append({"row": r, "runs": runs, "kinds": kinds,
+                      "first": firsts, "ints": ints, "dirs": dirs})
+        print("  %-13s %s | %d 遍出了 %d 种：%s | 方向 %s" % (
+            r.get("id", ""), r["text"][:20], repeat, kinds, " / ".join(runs),
+            ">".join(dirs)))
     return table
 
 
@@ -224,14 +236,44 @@ async def main():
         print("[漂移] %d 句 × 同态 %d 遍 · 模型 %s" % (len(rows), args.repeat, model))
         table = await run_drift(rows, model, False, args.repeat, args.delay)
         loose = [x["row"].get("id", "") for x in table if x["kinds"] > 1]
+        dir_loose = [x["row"].get("id", "") for x in table if len(set(x["dirs"])) > 1]
         print("\n[漂移] 同态就不稳：%d/%d %s" % (len(loose), len(table), "、".join(loose)))
+        print("[漂移] 方向三遍不一致：%d/%d %s" % (
+            len(dir_loose), len(table), "、".join(dir_loose)))
         print("[漂移] 共 %d 次调用 / %.0f 秒；表已写出：%s" % (CALLS, time.time() - t_all, OUT_NOISE))
         with open(OUT_NOISE, "w", encoding="utf-8-sig", newline="") as f:
             w = csv.writer(f)
-            w.writerow(["id", "客户那句", "几种结果", "各遍读数"])
+            w.writerow(["id", "客户那句", "几种结果", "各遍读数", "各遍方向"])
             for x in table:
                 w.writerow([x["row"].get("id", ""), x["row"]["text"], x["kinds"],
-                            " ／ ".join(x["runs"])])
+                            " ／ ".join(x["runs"]), " > ".join(x["dirs"])])
+        # 主表复用第一遍的 intent：列与单态对拍一致，尾部加三遍方向与期望方向空列
+        with open(OUT, "w", encoding="utf-8-sig", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["id", "客户那句", "旧链结论", "旧链落库写法", "intent.主体", "intent.基础类",
+                        "intent.方向", "intent.范围", "intent.依据原话", "intent.位置", "intent.块名",
+                        "intent.可用", "切行为后会怎么变", "三遍方向", "期望方向"])
+            for x in table:
+                it = x["ints"][0]
+                code, labels = x["first"]
+                decision = core.intent_decision(it, labels, x["row"]["text"])
+                rejected = code != "落草稿"
+                if decision == "adjacent" and not rejected:
+                    flip = "切后不再装这条（走相邻出路）"
+                elif decision == "ask" and not rejected:
+                    flip = "切后改成追问"
+                elif decision == "as_is" and rejected:
+                    flip = "切后放开（旧链当场拒）"
+                else:
+                    flip = "不变（%s）" % decision
+                w.writerow([x["row"].get("id", ""), x["row"]["text"], code,
+                            "、".join(labels), it.get("subject", ""), it.get("subject_base", ""),
+                            it.get("direction", ""), it.get("subject_scope", ""),
+                            "／".join("%s=%s" % (k, v) for k, v in (it.get("evidence") or {}).items()),
+                            it.get("place", ""),
+                            "、".join(str(one) for one in (it.get("place_regions") or [])),
+                            it.get("usable", False), flip, ">".join(x["dirs"]), ""])
+        print("[漂移] 主表已写出：%s" % OUT)
         return 0
 
     print("[对拍] %d 句 · 模型 %s · 关思考 · v2 开（落库判据未切，一次调用出两份读数）" % (len(rows), model))

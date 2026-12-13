@@ -953,7 +953,14 @@ async def understand(ctx: dict) -> StepResult:
     # 只绑**这句带来的**那几条规则（三条护栏与撤块时机见 core.bind_panel）
     # 逐条确认那一屏的候选来源（12-10 定的「候选改模型联想」）：`nearest` 只活在模型这一份
     # 输出里，追问那一步拿不到 —— 存进草稿（内部键，对客报文里不出现）才能被 `ask_options` 读到。
-    _sc = [str(x or "").strip() for x in (ext.get("nearest") or []) if str(x or "").strip()]
+    # 「第N格」那一屏的候选来源（12-10 定的「候选改模型联想」）。这里补一把同族尺子：
+    # 这句落成的写法带「没穿/未戴」那层限定时，把丢了那层限定的候选挡掉 ——
+    # 现场 12-13：「没穿反光衣/工服通知我」屏上给了「人员出现」当降级候选，
+    # 点上去 = 任何人出现都报，客户要的那条反而没了（判据见 core.drops_attribute）。
+    _landed = (core.rule_labels(ext.get("focus_events"))
+               + core.rule_labels(ext.get("mute_events")))
+    _sc = [str(x or "").strip() for x in (ext.get("nearest") or []) if str(x or "").strip()
+           and not core.drops_attribute(str(x or "").strip(), _landed)]
     if _sc:
         draft = dict(draft, slot_choices=_sc)
     # 位置对上了某一处块：记进草稿（内部键，对客报文里不出现）给区域那一问用 ——

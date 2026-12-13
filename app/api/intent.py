@@ -571,8 +571,11 @@ def _conditional_options(result: dict, draft: dict | None, lang: str) -> dict | 
     if not core.inferred_events(u.get("signals") or {}, labels) \
             and not (ours & {core.norm_label(x) for x in labels}):
         return None
+    # ``origins``：这一屏已经落进规则的那几条写法。模型给的第一条出路常常是**丢掉限定**的
+    # 那条（「未穿反光衣人员出现」→「人员出现」），点上去等于换了个报警 —— 挡在同族之外
+    # （判据见 :func:`common.alarm_core.drops_attribute`）。
     return core.alternatives_block({"nearest": u.get("nearest") or [],
-                                   "gap": u.get("gap") or ""}, "cn")
+                                   "gap": u.get("gap") or ""}, "cn", origins=labels)
 
 
 def _drop_settled(block: dict | None, draft: dict | None) -> dict | None:
@@ -611,8 +614,11 @@ def _guided_alternatives(result: dict, lang: str, text: str = "") -> dict | None
         # 屏上却一个都点不到，等于我方念了一遍就替客户定了。
         # 12-09 起走 core.guided_parts 同一处：出路那句要摘掉已存的那条、已说过的层不再挂，
         # 气泡与 note 两格才是同一份字。
+        _d0 = u.get("draft") or {}
         _sentence, alt = core.guided_parts({"nearest": u.get("nearest") or [],
-                                           "gap": u.get("gap") or ""},
+                                           "gap": u.get("gap") or "",
+                                           "focus_events": core.rule_labels(
+                                               _d0.get("focus_events") or [])},
                                           str(u.get("guided") or ""), text, "cn")
     if not isinstance(alt, dict) or not alt.get("options"):
         # 12-09 UAT N-010 第 3 点 + 他拍的口径：「直接删，没依据就不给按钮」。

@@ -2073,10 +2073,16 @@ REASON_TEXTS = {
         # 12-13 去掉尾巴「建议当线索用，再人工看一眼」：前半句已经说了"一张画面可能看错"，
         # 后半句是每屏都挂的通用指令（跨 46 条用例一字不差），客户读着就是套话，
         # 而且"再人工看一眼"这件事在配置屏上他什么也做不了（要复核是在推送那一端）
-        "zh": "「{labels}」这类不是直接认出的动作或物件，是按画面里的样子和所处位置推断出来的，"
-              "一张画面可能看错。",
-        "en": "\"{labels}\" aren't directly observed actions or objects - they're inferred from how "
-              "things look and where they sit in the frame, and a single frame can misjudge them.",
+        # 12-13 第二轮（现场：「没穿反光衣/工服通知我」）：原句写「不是直接认出的**动作或物件**」
+        # —— 那条规则的对象是**人**，把他说的目标称作"物件"读着就是胡说；而「这类不是…」
+        # 与同屏那颗「（推荐）」并排，客户读成"你推荐了又说认不出"。改成只说**这一条靠什么判**：
+        # 照目标外形直接认 vs 要看画面里的样子和位置 —— 对人、对动物、对物件状态都成立，
+        # 仍然不点对象类别（不回到 12-11 撤掉的那条词表路）。
+        "zh": "「{labels}」这一条不是照目标外形直接认出来的，是按画面里的样子和所处位置"
+              "推断出来的，一张画面可能看错。",
+        "en": "\"{labels}\" aren't read straight off the target itself - they're inferred from "
+              "how things look and where they sit in the frame, and a single frame can misjudge "
+              "them.",
     },
     "not_matched": {
         "zh": "未命中任何重点关注事件",
@@ -6489,7 +6495,7 @@ def region_is_the_users_own_words(region, text, boxes=None) -> bool:
 
 
 def _nearest_way_out(ext: dict, lang: str = "", *, with_gap: bool = True,
-                     skip: str = "") -> tuple[list[str], str]:
+                     skip: str = "", origins: list | tuple | None = None) -> tuple[list[str], str]:
     """把模型给的出路两格洗成一句可直接发给客户的话；形状不对就当没给（回空）。
 
     三道闸，前两道只看形状、第三道只看「这条能不能实现」，语义仍归模型 ——
@@ -6520,9 +6526,12 @@ def _nearest_way_out(ext: dict, lang: str = "", *, with_gap: bool = True,
     if isinstance(raw, str):
         raw = [raw]
     labels: list[str] = []
+    # ``origins`` = 这一轮已经落进规则的那几条写法。给了就多看一把尺子：候选把原写法里
+    # 「没穿/未戴」那层限定丢了，就不算同族出路（判据见 :func:`drops_attribute`）。
+    origin_list = list(origins or []) or [str(x or "") for x in (ext.get("focus_events") or [])]
     for one in raw if isinstance(raw, list) else []:
         s = norm_label(one)
-        if s and s not in labels and way_out_candidate(s):
+        if s and s not in labels and way_out_candidate(s) and not drops_attribute(s, origin_list):
             labels.append(s)
     labels = labels[:NEAREST_MAX]
     if not labels:
@@ -6580,7 +6589,8 @@ def intent_said(ext: dict | None, text: str = "") -> str:
 
 
 def alternatives_block(ext: dict, lang: str = "", *, skip: str = "",
-                       with_gap: bool = True) -> dict | None:
+                       with_gap: bool = True,
+                       origins: list | tuple | None = None) -> dict | None:
     """「这句做不到」时那 1~3 个能设上的近似说法，从给人念的那一句里拆成**可点的一份**。
 
     宏视 11-30 确认的接口变更：近似说法与「差在哪一层」以前只活在 ``reply`` 那句话里
@@ -6600,7 +6610,7 @@ def alternatives_block(ext: dict, lang: str = "", *, skip: str = "",
     ``skip`` 与 ``with_gap`` 是给转写那屏的（气泡里已经念过「这句我按X设的」，那一格只补
     **其余**几条），``options`` 不受 ``skip`` 影响 —— 按钮带上那一条，客户点它也是一次正常换说法。
     """
-    labels, way = _nearest_way_out(ext, lang, with_gap=with_gap, skip=skip)
+    labels, way = _nearest_way_out(ext, lang, with_gap=with_gap, skip=skip, origins=origins)
     if not labels:
         return None
     return {"note": way, "options": labels}
@@ -6816,6 +6826,46 @@ def way_out_candidate(label: str) -> bool:
     """
     return not (distance_said(label) or unreadable_change(label)[0]
                 or is_vague_count(label) or process_label(label))
+
+
+#: 「没穿/未戴」那层限定的形状：否定字后面（最多隔一个字）跟着穿戴那类字。
+#: 用字表 + 相邻判，不用 `re.compile` —— R5 那条棘轮钉的是「中文正则尺子只减不增」
+#: （`tests/responsibility_test.py`，基线 48），这一族要收的是**同一形状的判定**，
+#: 与该文件里既有的 :data:`_ATTR_SUBJECT`（孩子/老人那族属性线索）是同一类东西。
+_ATTR_NEG = ("未", "没", "不", "无")
+_ATTR_WEAR = ("穿", "戴", "带", "佩", "披", "套", "系", "着")
+
+
+def attribute_limited(label: str) -> bool:
+    """这条写法带不带穿着/佩戴那层限定（「未穿反光衣人员出现」「人员未戴安全帽」都算）。"""
+    body = str(label or "")
+    for i, ch in enumerate(body):
+        if ch in _ATTR_NEG and any(c in _ATTR_WEAR for c in body[i + 1:i + 3]):
+            return True
+    return False
+
+
+def wear_word(label: str) -> bool:
+    """这条写法还沾着穿着/佩戴那根**属性轴**（不分极性：戴 / 未戴都算还在轴上）。"""
+    return any(ch in str(label or "") for ch in _ATTR_WEAR)
+
+
+def drops_attribute(alt: str, origins: list | tuple | None) -> bool:
+    """候选把原写法那根属性轴整个丢掉 → 那是**换了报警**，不是同族出路。
+
+    现场（12-13 :8072 真打两轮 2/2）：「没穿反光衣/工服通知我」落成「未穿反光衣人员出现」，
+    模型 ``nearest`` 第一条是「人员出现」，屏上 ① 那一格把它摆成可点的降级候选 ——
+    点上去变成"任何人出现都报"，客户要的那条反而没了（12-11 那条「降级要同向、主体不换词」
+    管的是换主体，这一条管的是**丢属性轴**：主体还是人，报警换了）。
+    判据只看形状：原写法带那层否定限定、候选连那根轴都不沾 → 挡。
+    同族的另一件衣服（「未穿工衣人员出现」）与**换极性**那条（「戴安全帽的人员出现」）照过 ——
+    12-10 那条定案要的是「默认留客户原话，旁边有得挑」，只挡退成泛化条那一种；
+    这一条被既有测线（InferredWayOutChoicesTest）当场抓出来过：按「候选是否也带否定字」判
+    会把换极性那条一起挡掉，联想排就空了。
+    """
+    if wear_word(alt):
+        return False
+    return any(attribute_limited(str(o or "")) for o in (origins or ()))
 
 #: 12-09 UAT N-010 第 3 点之后，这里**没有**「能设上的说法」那对写死的名单了：出路只吃模型给的
 #: ``nearest``（判据见 :func:`guided_downgrade`、:func:`change_unsupported`），模型没给就不给按钮。

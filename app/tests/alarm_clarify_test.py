@@ -1624,6 +1624,49 @@ class OpenStateWayOutTest(unittest.TestCase):
             with self.subTest(text=t):
                 self.assertNotIn("misread_study", ac.misread_keys([], t), t)
 
+    def test_the_inferred_caveat_never_calls_the_target_an_object(self) -> None:
+        """推断类那句只说「这一条靠什么判」，不许给客户的对象冠名，也不与那颗推荐自相矛盾。
+
+        12-13 现场：「没穿反光衣/工服通知我」落成「未穿反光衣人员出现」，屏上 ① 挂的是
+        「这类不是直接认出的**动作或物件**」—— 那条规则的对象是人；而「这类不是…」与同屏
+        那颗「（推荐）」并排，客户读成"你推荐了又说认不出"。12-11 刀二定的是**不点对象类别**
+        （不回到按词表分流那条路），这一笔照旧不分类，只是不再给对象冠名：改说这一条
+        不是照外形直接认出来的、要看画面里的样子与位置才能判。
+        底稿钉死（配置屏与识别侧同一份，两处各写迟早漂）：
+        """
+        row = ac.REASON_TEXTS["event_caveat"]["zh"]
+        for word in ("动作或物件", "物件", "动作", "这类不是"):
+            self.assertNotIn(word, row, (word, row))
+        self.assertIn("样子", row, row)
+        self.assertIn("一张画面可能看错", row, row)
+        # inferred = 模型自己标的那份「这些事件是按样子/位置推断的」（提示词第 9 条）：
+        # 现场那句就是从这一路挂上来的，穿着那族不在中文词表里
+        got = ac.caveat_for_draft({"focus_events": ["未穿反光衣人员出现"]}, "cn",
+                                  "没穿反光衣/工服通知我", inferred=["未穿反光衣人员出现"])
+        self.assertIn("未穿反光衣人员出现", got, got)
+        self.assertNotIn("物件", got, got)
+        # 12-11 那两条底不能因为这次改写又回来说不通的话：不点对象类别
+        self.assertNotIn("人的姿态", row, row)
+
+    def test_way_out_must_keep_the_wearing_qualifier(self) -> None:
+        """降级候选不许丢掉「没穿/未戴」那层限定 —— 丢了就是换了个报警。
+
+        现场（真打两轮 2/2）：模型 ``nearest`` 第一条是「人员出现」，屏上把它摆成可点的
+        降级候选；点上去 = 任何人出现都报，客户要的那条反而没了。同族的另一件衣服照过。
+        """
+        self.assertTrue(ac.attribute_limited("未穿反光衣人员出现"))
+        self.assertTrue(ac.attribute_limited("没戴安全帽人员出现"))
+        self.assertFalse(ac.attribute_limited("人员出现"))
+        self.assertTrue(ac.drops_attribute("人员出现", ["未穿反光衣人员出现"]))
+        self.assertFalse(ac.drops_attribute("未穿工衣人员出现", ["未穿反光衣人员出现"]))
+        self.assertFalse(ac.drops_attribute("人员出现", ["人员出现"]))     # 原写法没那层限定 → 不管
+
+        block = ac.alternatives_block(
+            {"nearest": ["人员出现", "未穿反光衣人员出现"],
+             "gap": "单帧画面难以100%确认是否穿着"}, "cn",
+            origins=["未穿反光衣人员出现"]) or {}
+        self.assertEqual(block.get("options"), ["未穿反光衣人员出现"], block)
+
     def test_the_climb_family_needs_the_crossing_shape(self) -> None:
         """翻墙那一族只认越界那个形状；裸「爬」不收。
 

@@ -6315,8 +6315,12 @@ class InferredWayOutChoicesTest(_AlarmBase):
         self.assertEqual(cfg.get("focus_events"), ["人员未戴安全帽"],
                          f"这一族不该换默认：{cfg}")
         opts = ((data.get("alternatives") or {}).get("options")) or []
-        self.assertEqual(opts, ["戴安全帽的人员出现", "人员出现"],
-                         f"联想出来的几条没摆出来（只给了一个推荐）：{opts}")
+        # 12-13 口径变更：联想排要**同族**，退成泛化条的那一种（「人员出现」= 任何人出现都报）
+        # 不再当候选摆出来（判据见 core.drops_attribute）。这一族旁边仍然有得挑（换极性那条在），
+        # 12-10 那条「只给了一个推荐、没得挑」的毛病不因此回来。
+        self.assertEqual(opts, ["戴安全帽的人员出现"],
+                         f"联想出来的同族那条没摆出来，或混进了泛化条：{opts}")
+        self.assertNotIn("人员出现", opts, "丢掉属性轴的候选不该出现在这一排")
 
     async def test_the_label_already_set_is_not_offered_again(self) -> None:
         """已经设上的那条不许当"另一个选择"摆第二遍：点它等于没点。"""
@@ -6327,7 +6331,8 @@ class InferredWayOutChoicesTest(_AlarmBase):
             "/api/ai/intent", json={"message": "有人没戴安全帽通知我", "session_id": "inferred-2"}))
         opts = ((data.get("alternatives") or {}).get("options")) or []
         self.assertNotIn("人员未戴安全帽", opts, f"默认那颗又在备选里：{opts}")
-        self.assertEqual(opts, ["戴安全帽的人员出现", "人员出现"], opts)
+        self.assertEqual(opts, ["戴安全帽的人员出现"], opts)   # 12-13：泛化条不再当候选
+        self.assertNotIn("人员出现", opts, opts)
 
 
 class MultiAliasApiTest(_AlarmBase):

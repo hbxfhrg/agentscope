@@ -3,6 +3,25 @@
 api 层路由（/api/ai/intent、/api/ai/recognize、/api/ai/recommend）与
 flows 层流程（alarm_config、alarm_recognize）共用本模块，
 保证能力边界规则表与业务规则**单一来源**（文档 3.3.2.1：边界由宏视定义）。
+
+【职责边界（12-13 定的，判据全文见 deliverables/AI值守-职责边界与删除清单-1213.html）】
+总则：**每个事实只有一个出处**。同一件事出现第二处就算 bug，不管它今天答得对不对。
+
+- 模型层（understand / perceive）：只做语义判断 —— 主体、方向、位置、**结果状态写法**、
+  这句能不能设、联想写法。不写给人看的整句文案，不判几何与钟点。
+  所以本模块提示词正文里不该出现「程序会…」「那两条会挡下来」这类描述程序行为的句子：
+  模型知道得越多，规则之间越容易互相压（12-13 那条「原因→结果状态」修了四轮，
+  每轮都是往同一格正文追加句子造成的）。
+- 代码层（本模块 + flows/alarm_config/steps.py）：只做校验（形状、出处、值域）、
+  算术（时段、阈值、几何）、路由、落库。不用中文词表判语义，不替客户造写法名字。
+  允许的词表是封闭集：坐标尺度、状态码、语言码、开合物件、承诺禁用词。
+- 文案层（UI_TEXTS / REASON_TEXTS + api/intent._note）：只把**已经定下来的事实格**
+  翻成一句人话。不自己判断事实，不在拼接点补句子（补出来的句子会指错东西 ——
+  12-13 那句「点下面那条直接看得见的说法」当时指的就是区域按钮）。
+- 契约层（FLOW_META.output、状态码、字段名）：写死、带版本，内部记号不上屏。
+
+方向否决的出处在 :data:`CAPABILITY`（R2 之后是唯一出处）；写法一律由模型给，
+代码只认形状（见 :func:`negative_label`、:func:`label_polarity_ok`）。
 """
 import json
 import re
@@ -1249,7 +1268,7 @@ UI_TEXTS = {
         # 12-10 末尾那句与他无关的例子（「比如「有人进院子就提醒我」」）摘掉了：
         # 引导要落在他自己说的那些词上，而那一排现在是**能点的按钮**（见 capability_guide）。
         "zh": "您问的是看不看得到 —— 目标没被完全挡住就能认出来；夜里、离得远、目标太小"
-              "就可能看不清，这种我会标一句这条是推测出来的。这次没给您设提醒，要设就说一句。",
+              "就可能看不清，这条先当线索用。这次没给您设提醒。",
         "en": "That reads as a question about what we can see, not a rule to save, so I did "
               "not store anything. A target is recognized when it is in frame and not fully "
               "occluded; at night under IR, from a distance, or for very small objects we "
@@ -1398,8 +1417,8 @@ UI_TEXTS = {
         # 12-08 客户口径：涉及这类确认的提示，统一写「建议找客服确认」。
         # 12-09 文案那一族：「这一层还没接上」「格序」是我方词，换成"每一路怎么数"。
         "zh": "你说的「{said}」这次没接上：这台设备的画面是几路拼起来的，每一路怎么数"
-              "要按安装角度确认，建议找客服确认；这次配的是整张画面。数法定了再说一句，"
-              "就能只按那一路配。",
+              "要按安装角度确认，建议找客服确认；这次配的是整张画面。"
+              "想只盯某一路，先说第几路，我就按那一路重设。",
         "en": "The \"{said}\" part is not wired up yet: how panels are numbered in a stitched "
               "frame depends on how the device is mounted - please check with support. This "
               "rule covers the whole frame for now; once that is settled, say it again and it "
@@ -1424,9 +1443,15 @@ UI_TEXTS = {
     # A1 的另一半：追问那句已报过「先按X设置」时用的短版 —— 只删重复的那一件，
     # 出路清单与"怎么改回"留着（那两件问话里没有）
     "guided_note_tail": {
-        "zh": "{reason}{way}如果这不是您想要的，直接说一句要改哪里就行。",
-        "en": "{reason}{way} If that is not what you meant, just say in one sentence what to "
-              "change - no need to repeat the whole rule.",
+        "zh": "{reason}{way}{edit}",
+        "en": "{reason}{way}{edit}",
+    },
+    # 12-13 R4-8：这句跨 54 条用例一字不差挂在每屏结尾，而"改哪儿"其实就在下面那排按钮里。
+    # 拆成独立一句，只在**这一屏真有可点出路**时才挂（判据见 guided_note 的 way 是否非空）
+    "guided_edit_tail": {
+        "zh": "如果这不是您想要的，直接说一句要改哪里就行；",
+        "en": "If that is not what you meant, just say in one sentence what to change - "
+              "no need to repeat the whole rule; ",
     },
     # 语音转写的外壳被剥掉时当场说一句（A3）：客户那句真正要设的内容我们照设，
     # 但别让他以为整句原样生效了 —— 「按住说」是他 App 的字样，不是他要盯的东西。
@@ -1453,11 +1478,10 @@ UI_TEXTS = {
     "guided_note": {
         # 12-09 UAT N-007 逐字点名的那一句：「设的」是缩写、「不用重新录」没引号读着像半句、
         # 「就存这一条」不知道存的是什么。照他们给的骨架重写，两版同一处出。
-        "zh": "{reason}这条规则我们先按「{chosen}」为您设置了。{way}如果这不是您想要的，"
-              "直接说一句要改哪里就行；如果就是您想要的，点「确认」我们就为您保存这条规则。",
-        "en": "{reason}I have set this rule as \"{chosen}\" for now. {way} If that is not what "
-              "you meant, just say in one sentence what to change - no need to repeat the whole "
-              "rule; if it is right, tap Confirm to save this rule.",
+        "zh": "{reason}这条规则我们先按「{chosen}」为您设置了。{way}{edit}"
+              "如果就是您想要的，点「确认」我们就为您保存这条规则。",
+        "en": "{reason}I have set this rule as \"{chosen}\" for now. {way} {edit}"
+              "If it is right, tap Confirm to save this rule.",
     },
     # 客户在要我方做一个操作（发张图、圈一块）：这两个动作界面上真做得动，所以答案是"能，这么做"。
     # 为什么不能回那段能力说明（12-10 他这句「和客户问的话毫无关系」）：客户问的是操作，
@@ -6862,9 +6886,10 @@ CAPABILITY = {
     # 而"这一帧有没有报出那个对象"单帧就判得了（负向命中由代码算，见 :func:`negative_label`）。
     # 要两帧的是"看到被拿走这个动作"，不是"报它不在了"。所以这一行退到 `absent_now` 那一行，
     # 不再写"得对比前后两张画面"（那句把能设的事说成设不了，是我判错的）。
-    "absent": {"ready": False, "shape": "",
-               "need": "要看到「被拿走」那一下，得对比前后两张画面；但「它还在不在」这一帧就判得了",
-               "adjacent": "absent_now"},
+    # 12-13 R4-2：`need` 清空。原来那句「要看到被拿走那一下，得对比前后两张画面」会被念上屏，
+    # 而口径已经改成「这一族不许判做不到」—— 留着就是屏幕上自打脸。差在哪一层由
+    # `misread_absent` / `misread_state` 那两句说（填的是客户自己那几个字）。
+    "absent": {"ready": False, "shape": "", "need": "", "adjacent": "absent_now"},
     # 缺失类落法那一行：写法「{subject}不在」是个**正经事件名**，识别侧报得出就算检测到，
     # 命中走那条统一的"标签在报出的事件里"判定，代码不取反
     "absent_now": {"ready": True, "shape": "{subject}不在", "need": "", "adjacent": ""},
@@ -7296,9 +7321,12 @@ def guided_note(chosen: str, way: str, lang: str = "", reason: str = "",
     （两条测线当场红过，别拿去重当删内容的借口）。
     """
     key = "guided_note" if announce else "guided_note_tail"
-    return re.sub(r" {2,}", " ", ui_text(key, lang, chosen=chosen,
-                                         way=(str(way or "").strip()),
-                                         reason=(str(reason or "").strip()))).strip()
+    way = str(way or "").strip()
+    # 没有可点出路时不挂那句「说一句要改哪里」—— 那是一句没有动作可做的通用话（R4-8）
+    edit = ui_text("guided_edit_tail", lang) if way else ""
+    return re.sub(r" {2,}", " ", ui_text(key, lang, chosen=chosen, way=way,
+                                         reason=(str(reason or "").strip()),
+                                         edit=edit)).strip()
 
 
 def no_event_text(text: str = "", lang: str = "") -> str:

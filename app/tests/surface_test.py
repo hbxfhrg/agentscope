@@ -26,7 +26,8 @@ os.environ.setdefault("FLOW_RUNTIME", "off")   # 不拉 worker，这套只测入
 
 import httpx  # noqa: E402
 
-from api._security import SecurityHeaders, frame_options_for, policy_for  # noqa: E402
+from api._security import (INLINE_SCRIPT_PREFIXES, SecurityHeaders, _starts,  # noqa: E402
+                             frame_options_for, policy_for)
 from api._surface import SurfaceAllowlist  # noqa: E402
 
 #: 渗透报告里被点名的上游端点，一个都不该从公网打到东西
@@ -206,17 +207,18 @@ class SecurityHeadersTest(_HttpBase):
                           r.headers.get("content-security-policy", ""), path)
             self.assertEqual(r.headers.get("x-frame-options"), "DENY", path)
         self.assertEqual(frame_options_for("/h5/index.html"), "SAMEORIGIN")
-        self.assertEqual(frame_options_for("/api/qc/view"), "DENY",
-                         "qc_view 那页放行的是内联脚本，不是可嵌")
+        self.assertFalse(_starts("/api/qc/view", INLINE_SCRIPT_PREFIXES),
+                         "qc_view 那页已经不在代码里，内联例外要一起收掉（12-13 R4-9）")
 
     async def test_inline_scripts_are_allowed_only_on_the_hand_written_pages(self) -> None:
-        """管理台是外链包，不给内联例外；H5 与 qc_view 那两页写了行内脚本，只能放行。"""
+        """管理台是外链包，不给内联例外；只有手写的 H5 与调试台那两页放行内联脚本。"""
         web = (await self._get("/web/")).headers.get("content-security-policy", "")
         self.assertNotIn("script-src 'self' 'unsafe-inline'", web,
                          "/web 不需要内联脚本例外，给了就等于把 CSP 的脚本那一半关掉")
         self.assertIn("script-src 'self' 'unsafe-inline'",
                       policy_for("/h5/index.html"), "H5 那份单文件页面会被自家脚本挡住")
-        self.assertIn("script-src 'self' 'unsafe-inline'", policy_for("/api/qc/view"))
+        self.assertNotIn("script-src 'self' 'unsafe-inline'", policy_for("/api/qc/view"),
+                         "qc_view 页面已删，内联例外跟着收（12-13 R4-9）")
         # 宏视测试语料页也是单文件交付页，同一条例外（加了它才跑得起来，否则自家脚本被 CSP 挡死）
         self.assertIn("script-src 'self' 'unsafe-inline'", policy_for("/hstest/index.html"))
         # 但例外只到这三个前缀：别的路径拿到内联脚本放行，就等于把 CSP 的脚本那一半关了

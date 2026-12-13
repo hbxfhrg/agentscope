@@ -56,6 +56,16 @@ _INTERNAL_PATHS = re.compile(r"^/api/ai/(runtime|tasks/[^/]+/(steps|events|strea
 _LOGIN_PATHS = ("/api/admin/login", "/api/admin/session", "/api/admin/logout")
 
 
+def _anon_allowed() -> bool:
+    """没配全局密钥时，匿名调用放不放行（判据见 :func:`verify_api_key` 那一处）。"""
+    import os
+
+    from common import db_config
+    if os.getenv("AUTH_ALLOW_NO_KEY", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    return db_config.backend_name() != "mysql"
+
+
 def _same_key(provided: str, expected: str) -> bool:
     """定长比较，两边先转字节。
 
@@ -152,8 +162,15 @@ async def verify_api_key(
                     detail="这个登录账号所属的租户已停用或查不到，先不放开（找对接人确认状态）。")
             _pin_tenant(request, rec, "session")
         return
-    if not expected:  # 未配置 -> 开发模式放行
-        return
+    if not expected:
+        # 12-13 R4-10：原来「没配钥匙 = 本地开发模式」是谁都不拦 —— 生产上漏配一次，
+        # 整套业务口就变成公开面。判据改成看存储：连的是 MySQL（部署那套）就不放行；
+        # 本机 sqlite 自测照旧放行；`AUTH_ALLOW_NO_KEY=1` 是给压测/联调的显式逃生口。
+        if _anon_allowed():
+            return
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="服务端没配全局密钥（设置中心 API_KEY 或 .env），生产环境不接受匿名调用。")
     if request.url.path in _LOGIN_PATHS:
         return
     if not provided or not _same_key(provided, expected):

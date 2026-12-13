@@ -312,6 +312,9 @@ def _capability_candidates(ext: dict | None) -> list[str]:
     return out[:3]
 
 
+# 死码日期（12-13 R4-5）：`ALARM_INTENT_V2` 开着时这一屏已经走不到 —— absent/changed
+# 都直接落结果状态，只有开关关着（正则旧档，:func:`understand` 里 `negative_change_said` 那一处）还会用它。
+# 旧档删除时一并删掉这个函数，别再当现役路径读。
 @step(desc="意图理解：问句先答不存 + 能力边界判断 + 结构化抽取")
 def _adjacent_exit(usage, lang, word, near, extra=(), intent=None, direction="changed",
                    subject="", label="", said=""):
@@ -537,7 +540,11 @@ async def understand(ctx: dict) -> StepResult:
     # 12-12 刀 B：出路/降级那几条的**第一位**先用客户自己的词组一条。模型给的候选常是「人员出现」
     # 这种泛称，把他说过的「车间」「员工」「快递」洗掉了（224 句里 63 句缺这一条，且**不是选错、
     # 是压根没给过贴的**）。这里补一条，用的两格都过了出处核对；回空串就完全不介入。
-    if intent_v2 and intent_v2.get("usable"):
+    # 12-13 R4-3：`subject_scope=all`（「白天所有事件都报」）那一档**接上行为** ——
+    # 那句要的是全部，不是某一条写法，所以这里不补"贴的那条候选"（补了等于替客户把
+    # 全部收成一条）。事件清单由抽取那条规则给全，方向否决也不参与（见下面的 fanout）。
+    _fanout = bool(intent_v2) and str(intent_v2.get("subject_scope") or "") == "all"
+    if intent_v2 and intent_v2.get("usable") and not _fanout:
         _lab = core.intent_label(intent_v2)
         _nearest = [str(x) for x in (ext.get("nearest") or [])]
         # 次序：**模型给了联想就把它的排前面**，模板那条只作兜底 —— 「人出现」这种形状
@@ -655,6 +662,10 @@ async def understand(ctx: dict) -> StepResult:
         now = core.rule_labels(ext.get("focus_events"))
         decision = core.intent_decision(intent_v2, now, text)
         ctx["intent_decision"] = decision
+        # `fanout` 的落点：不落单条写法（上面刀 B 已跳过）、也不进方向否决那几刀 ——
+        # 「所有事件」是一批事件，不是一个主体；把它当一条写法存就是配了条没人要的规则
+        if decision == "fanout":
+            _family_swapped = True
         # 写法本身已经是状态形式（「卷帘门开启」「门开着」）：那没有"要前后两帧"这件事可拒
         _state_already = any(
             core.open_state_wording(x)[1] and core.norm_label(core.open_state_wording(x)[1])

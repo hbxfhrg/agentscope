@@ -59,7 +59,12 @@ class SanitizeIntentTest(unittest.TestCase):
         for d in ("absent", "changed"):
             cap = core.capability_of(d)
             self.assertFalse(cap["ready"], d)
-            self.assertTrue(cap["need"], d)          # 落不下时必须有一句说得清差在哪
+            # 12-13 R4-2：不再要求 `need` 有句子 —— 那句「要看到被拿走那一下，得对比前后两张画面」
+            # 会被念上屏，而口径已经改成「这一族不许判做不到」。这一族现在要求的是
+            # **落点必须判得出**：adjacent 指向的那一行 ready 为真，差在哪一层由
+            # misread_absent / misread_state 那两句说（填的是客户自己那几个字）
+            nxt = core.capability_of(cap["adjacent"])
+            self.assertTrue(nxt["ready"], "%s 的落点 %s 必须判得出" % (d, cap["adjacent"]))
         # 12-12 他这两句定的：absent 与 changed **都退到缺失那一侧**（「X不在」）——
         # 「东西被挪动过确实判不了，但降级引到东西看不见，意思大致相似」；
         # 退成「东西出现」是把"出问题了"设成"来了就报"，方向反了

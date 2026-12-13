@@ -220,17 +220,33 @@ class DirectionFromTableTest(_FlowBase):
         self.assertIn("一张画面看不出来", core.change_downgrade_note(draft),
                       core.change_downgrade_note(draft))
 
-    def test_blocked_object_reworded_still_notes_for_now(self) -> None:
-        """TC-CORP-S-063 现状（诚实标注，不是"已彻底改对"）：模型写成「被遮挡」时子串闸接不住。
+    def test_blocked_object_lands_own_word_and_skips_the_note(self) -> None:
+        """TC-CORP-S-063「消防栓被东西挡住了提醒我」：照客户词落「消防栓被挡住」→ 不挂那句。
 
-        真模型这一句在「消防栓被挡住」与「消防栓被遮挡」之间漂（capture_intent / 两轮实测都见过）。
-        「消防栓被挡住」也不是「消防栓被东西挡住了」的**连续**子串（中间夹「东西」），所以两种写法
-        现都算降级 → 那句「看不出来」照挂。要彻底收干净得让模型把结果态写成客户自己那个词（prose
-        示例改不动它，见交付说明待拍项），而不是把子串放宽成任意乱序匹配（那会误摘真降级那条）。
-        这里钉的是现状 + 为什么这样切。
+        闸用**子序列**（客户原话按原序能拼出这条写法，允许中间夹「东西」这种填充词），所以
+        「消防栓被挡住」判为照原词落、不算降级 → 那句「看不出来」不挂。
+        """
+        self.assertTrue(core.kept_own_state_word("消防栓被东西挡住了提醒我", "消防栓被挡住"))
+        said = "消防栓被东西挡住了提醒我"
+        payload = _reply([{"label": "消防栓被挡住", "count": None}], {
+            "subject": "消防栓", "subject_base": "无", "direction": "changed", "place": "",
+            "place_regions": [], "subject_scope": "single", "openable": False, "end_topic": False,
+            "evidence": {"subject": "消防栓", "direction": "被东西挡住了", "place": ""}}, nearest=[])
+        res = self._run(said, payload, True)
+        self.assertTrue(res.ok, res.error)
+        draft = (res.data or {}).get("draft") or {}
+        self.assertEqual(["消防栓被挡住"], core.rule_labels(draft.get("focus_events")), draft)
+        self.assertFalse(draft.get("change_said"), str(draft.get("change_said")))
+        self.assertEqual("", core.change_downgrade_note(draft), core.change_downgrade_note(draft))
+
+    def test_blocked_object_reworded_to_synonym_still_notes(self) -> None:
+        """残留（诚实钉住）：换成没写过的「遮挡」时子序列也接不住 → 那句仍挂。
+
+        子序列放宽的是"跳过客户自己塞的填充词"，不是"允许换成同义词"。新字（遮）说明是我方起的写法，
+        按降级说破没错；要连这也收干净靠提示词让模型先保留客户原词（本轮已加），不是放宽到乱序匹配
+        —— 那会把「被拿走→不在」「摔倒→倒地」这类真降级误摘。
         """
         self.assertFalse(core.kept_own_state_word("消防栓被东西挡住了提醒我", "消防栓被遮挡"))
-        self.assertFalse(core.kept_own_state_word("消防栓被东西挡住了提醒我", "消防栓被挡住"))
         said = "消防栓被东西挡住了提醒我"
         payload = _reply([{"label": "消防栓被遮挡", "count": None}], {
             "subject": "消防栓", "subject_base": "无", "direction": "changed", "place": "",
@@ -240,7 +256,6 @@ class DirectionFromTableTest(_FlowBase):
         self.assertTrue(res.ok, res.error)
         draft = (res.data or {}).get("draft") or {}
         self.assertEqual(["消防栓被遮挡"], core.rule_labels(draft.get("focus_events")), draft)
-        # 现状：落「被遮挡」（不在原话）→ 仍按降级记账，那句照挂；事件本身是对的可见状态
         self.assertEqual("被东西挡住了", draft.get("change_said"))
 
     def test_an_echo_of_the_action_phrase_is_not_landed(self) -> None:

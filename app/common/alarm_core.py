@@ -156,6 +156,11 @@ def _boundary_list(key: str, default: list[str]) -> list[str]:
     return list(dict.fromkeys(items)) or list(default)
 
 
+#: 「整份清单照抄」这一形状的两条数（判据见 :func:`whole_list_answer`）：至少几条、占清单几成
+_WHOLE_LIST_MIN = 5
+_WHOLE_LIST_RATIO = 0.6
+
+
 def supported_events() -> list[str]:
     return _boundary_list("ALARM_EVENTS", SUPPORTED_EVENTS)
 
@@ -5165,6 +5170,25 @@ def _only_when_or_area_said(draft: dict | None, text: str = "") -> bool:
     return _time_said_in_words(text or d.get("said_text") or "")
 
 
+def _object_default(draft: dict | None, text: str = "") -> list[str]:
+    """「只缺对象」那一屏要不要给一条默认 —— 判据收在这一处，三个调用点共用。
+
+    两个条件都得成立：时段/位置客户说了（:func:`_only_when_or_area_said`），
+    **且模型对这句有联想**（`slot_choices`，来自段2 的 `nearest` 过了 :func:`slot_candidates`）。
+    没联想就回空表：调用方落到那句「说一下要盯什么」+ 常见清单，让他点着补，
+    而不是我方凭空兜一条对象。
+
+    12-14 把这条从三处合成一处：原来 `slot_prompt` / `ask_question` / `ask_options` 各写一遍
+    `and _assoc_choices(draft)`，漏改一处就会出现「问句已经不推荐按 X 设、候选还塞着
+    『人员出现』」两份名单（12-13 验收第二遍照出来的正是这一处）。
+    刻意不看内部键 `object_pending`：它出得了 steps、出不了 `outward_config`，
+    接口层重算这一屏时看不见。
+    """
+    if not _only_when_or_area_said(draft, text):
+        return []
+    return _assoc_choices(draft)
+
+
 def slot_prompt(kind: str, lang: str = "", draft: dict | None = None,
                 text: str = "") -> tuple[str, list]:
     """逐格确认那一屏的「那一句 + 候选」。
@@ -5182,15 +5206,9 @@ def slot_prompt(kind: str, lang: str = "", draft: dict | None = None,
     # 12-13 现场那句「识别不出对象就让他补」：对象没认出来时**不给默认那条写法**
     # （给了就等于屏上第一颗是「车辆出现（推荐）」，客户还没说盯什么就被替他定了）；
     # 那份常见清单照旧留着 —— 它是"点一下就能补齐"的入口，不是替他做决定。
-    if (kind == "object" and _only_when_or_area_said(draft, text)
-            and _assoc_choices(draft)):
-        # 时段/位置都说清了、只缺对象：这一屏给一条默认并征询，不重念清单（文案见上面那一格）。
-        # 12-14 改：默认那条**只能来自模型的联想**（`slot_choices`）—— 原来后面挂着
-        # `or ["人员出现"]`，等于客户整句没提人时我方凭空兜一条人。真模型验收照出来的正是这一句：
-        # 「晚上有动静就提醒我」屏上出「先按『人员出现』给您设上」。
-        # 内部键 `object_pending` 不能当这里的依据：它出得了 steps，出不了 `outward_config`，
-        # 接口层重算这一屏时看不见（游标那一处已改成按事实判，这里同理）。
-        _cand = _assoc_choices(draft)
+    # 判据在 :func:`_object_default`（三处共用一份，不各写一遍）
+    _cand = _object_default(draft, text)
+    if kind == "object" and _cand:
         default = str(_cand[0])
         return (ui_text("ask_object_default", lang, default=default),
                 [default] + [x for x in _cand[1:] if x != default][:2])
@@ -5295,6 +5313,40 @@ def object_unresolved(ext: dict | None, text: str = "") -> bool:
     if str(it.get("place") or "").strip() or region_pointing(text):
         return False
     return True
+
+
+def whole_list_answer(ext: dict | None) -> bool:
+    """段2 把整份常见清单当答案铺回来了 —— 那不是客户"要全部"，是这句没落出对象。
+
+    12-13 量到的形状：「有情况通知我」回 `focus_events=["人员出现","车辆出现","宠物出现",
+    "包裹出现","人员进入","人员离开"]` 且 `supported=true` —— 客户一句模糊话被落成六条规则，
+    每条都会响，比空规则更坏。
+
+    与 :func:`object_unresolved` 的分工是**两条判据、同一条出口**（合在 steps 的
+    :func:`_object_stop` 里，屏上那一步不写第二份）：那一格读段1 的 `subject_named`
+    （模型自己承认"没说出东西名"）；这一条读段2 的**形状** —— 模型嘴上报"说出来了"、
+    手上却正好把清单铺满，这种自相矛盾不该由代码替它认下来。
+    没有再写一版"写法与原话有没有字面重合"：那把尺子在外语屏上不成立（客户说英文、
+    写法是中文规范值，永远零重合，12-13 复测第一版就是这么误拦的）。
+
+    比对的是设置中心那份 `supported_events()`（与候选、推荐表同一来源），不新增词表、
+    不加映射类型。三条不收：① `subject_scope=all`（「所有事件都报」那一档走追问，不是照抄）；
+    ② 条数没铺满（客户自己点三四样对象是正常说法）；③ 有一条写法不在清单内
+    （他说「门口那辆三轮车」这种带原词的，就不是照抄）。focus / mute 两栏各自判、不相加 ——
+    拼起来算会把"关注四条 + 勿扰三条"误读成铺满。
+    """
+    it = (ext or {}).get("intent")
+    if isinstance(it, dict) and str(it.get("subject_scope") or "").strip().lower() == "all":
+        return False
+    cat = [str(x) for x in supported_events() if str(x).strip()]
+    if not cat:
+        return False
+    floor = max(_WHOLE_LIST_MIN, int(len(cat) * _WHOLE_LIST_RATIO))
+    for key in ("focus_events", "mute_events"):
+        labels = rule_labels((ext or {}).get(key))
+        if len(labels) >= floor and all(w in cat for w in labels):
+            return True
+    return False
 
 
 def unconfirmed_slots(draft: dict | None) -> list[str]:
@@ -6328,12 +6380,11 @@ def ask_question(kind: str, lang: str = "", draft: dict | None = None,
     ``text`` 是这句原话，只有数量那一问用得到：候选是从这句话里推的，
     推不出一个数字时问句不能再写"可以点下面一个"（判据见 :func:`count_options`）。
     """
-    if kind == ASK_EVENTS and _only_when_or_area_said(draft, text):
-        # 这句只缺对象（时段/位置都说了）：给一条默认再征询，不重念清单。
-        # 线上那一档（五格同屏）走的是这一处，`slot_prompt` 里同一条判据管的是逐格那一档
-        if _assoc_choices(draft):
-            # 同 slot_prompt 那一处：默认只能来自模型对这句的联想，没联想就不兜「人员出现」
-            _c = _assoc_choices(draft)
+    if kind == ASK_EVENTS:
+        # 这句只缺对象（时段/位置都说了）：有联想才给一条默认再征询，不重念清单。
+        # 线上那一档（五格同屏）走的是这一处，`slot_prompt` 管逐格那一档 —— 判据同一份
+        _c = _object_default(draft, text)
+        if _c:
             return ui_text("ask_object_default", lang, default=str(_c[0]))
     names = {"events": supported_events(),
              "scenes": supported_scenes(),
@@ -6417,11 +6468,10 @@ def _recommend_option(scene: str) -> str:
 def ask_options(kind: str, draft: dict, text: str = "") -> list[str]:
     """候选答案，全是从清单/推荐表现出的原词 —— 下面的点选路径按同名精确落草稿。"""
     if kind == ASK_EVENTS:
-        # 对象没认出来时不兜那条默认（12-13 验收第二遍照出来的：问句已经不再「推荐按 X 设」，
-        # 候选却还塞着「人员出现」—— 问句与候选两份名单，客户对不上号）
-        if _only_when_or_area_said(draft, text) and _assoc_choices(draft):
-            # 与上面那句问话同一份名单：默认那条排第一，后面跟模型联想的两条
-            _c = _assoc_choices(draft)
+        # 默认那条只在模型对这句有联想时给；判据与问句同一处（`_object_default`）——
+        # 各写一份出现过「问句不再推荐按 X 设、候选还塞着『人员出现』」两份名单
+        _c = _object_default(draft, text)
+        if _c:
             return _c[:3]
         # 逐条确认那一屏（12-10 他定的「都占屏，候选改模型联想」）：这句本来没说清错，
         # 摆的该是**从他那句联想出来的几条**，不是常见清单 —— 清单不是取值域，
@@ -7733,17 +7783,66 @@ def _events_sentences(*, draft: dict | None, text: str, lang: str, signals: dict
     return out
 
 
-def no_event_text(text: str = "", lang: str = "") -> str:
-    """追问都答了还是落不到任何事件上：这句既要说清没认出来，也要把可挑的列出来。
+#: 「说一下要盯什么」那句里举的示范写法。举例是给**不知道怎么说的客户**一个形状，
+#: 可他那句自己就是这个形状时再举一遍，读着就是"没听懂我还拿我的话堵我"（12-13 他点的）。
+_NO_EVENT_EXAMPLE = "有人进店里就提醒我"
+_NO_EVENT_ASK = f"说一下要盯什么就行，比如「{_NO_EVENT_EXAMPLE}」，我就给您配上。"
+_NO_EVENT_ASK_PLAIN = "说一下要盯什么就行，画面里认得出的对象与状态都能设，我就给您配上。"
 
-    列出来的是**常见写法**，不是允许清单（11-23 起事件标签开放），所以这句同时给出路：
-    直接说画面里认得出的别的对象也行。
-    12-07 起带上客户那句原话（同一个理由：整句写死的话，谁问都是那一句，读着像没听懂）；
-    原话只截 24 字，用来让他认出说的是自己刚才那句，不是复述需求。
-    12-12 起带一句周期调度的说破（「隔周一次」那一族）：这一屏光问"要盯什么"，客户会以为
-    自己那句被整句漏听了；`lang` 用于外语屏那一版。
+
+def _echoes(body: str, frag: str, ratio: float = 0.7) -> bool:
+    """那句示范与客户原话是不是同一句话：示范里的字有 :data:`ratio` 以上出现在他那句里。
+
+    用字集覆盖率而不是"连着重复几个字"：示范结尾那「就提醒我」几乎每句都有，按连续片段比
+    会把「晚上有动静就提醒我」也算成重复（先那么写过一版，例子就永远举不出来了）。
+    仍是纯形状比对 —— 不比意思、不看词面名单。
+    """
+    def _set(t):
+        return {c for c in re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", str(t or ""))}
+    f = _set(frag)
+    if not f:
+        return False
+    return len(f & _set(body)) / len(f) >= ratio
+
+
+def no_event_reason(ext: dict | None) -> str:
+    """这一屏该用哪句模型解释：先 ``unsupported_reason``（成句、引用客户那个词），
+    再退 ``gap``（那句"差在哪一层"），两道都由 :func:`model_say_ok` 判；都不合格回空串。"""
+    for key in ("unsupported_reason", "gap"):
+        got = model_say_ok(str((ext or {}).get(key) or ""), lang="")
+        if got:
+            return got
+    return ""
+
+
+def no_event_text(text: str = "", lang: str = "", say: str = "") -> str:
+    """追问都答了还是落不到任何事件上：这一屏说的是"您那句缺了哪一样、照着怎么说"。
+
+    12-13 他这两句把写法改了（「追问的那一句和客户的原话有啥关系，套路吧」）：
+
+    * **能贴客户那句就让模型写**：``say`` 传模型那句解释（调用方给 :func:`no_event_reason`，
+      实测这类句子上它回的是「画面识别需要明确对象，『动静』没有说清是人、车还是其他东西，
+      也可能指声音；建议改成『晚上有人出现就提醒我』」—— 引用的是客户自己那个词）。
+      仍过 :func:`model_say_ok` 那六道闸（长度、不带内部记号、不许承诺、必须有做得动的动作、
+      外语屏不许夹汉字），**过不了就回模板**：这一屏宁可不贴，也不能把没核过的一句发出去。
+    * **模板不许拿客户那句话当例子回举**：示范的字有七成出现在他那句里时换不举例那一版
+      （动作仍在）。
+
+    其余不变：那份常见清单不摆成"推荐"（12-09 他定的开屏不列预设清单），12-12 那句周期调度
+    的说破照挂（判据见 :func:`cycle_freq_said`），外语屏仍由出口那一次整屏本地化翻。
     """
     said = re.sub(r"\s+", " ", str(text or "").strip())
+    body = re.sub(r"\s+", "", str(text or ""))
+    freq = cycle_freq_said(text)
+    # 前半句已经引用过那句原话时不再重引一遍（A1 刚做完去重，这儿自己别又叠一次）
+    short = body[:24]
+    tail = ""
+    if freq:
+        tail = (" " + ui_text("freq_days_ask_short" if (short and freq in short)
+                              else "freq_days_ask", lang, said=freq))
+    got = model_say_ok(say, lang=lang)
+    if got:
+        return join_notes(got, tail, lang)
     # 12-12：这一句从**结果**换成**原因**。「还没落到一个可监控的事件上」是我们这边的说法，
     # 客户读不出自己那句哪儿缺了；改成两种看得出的原因：整句没有可认的内容（纯数字、纯标点），
     # 或者说了别的、没说盯什么对象。判据只用句子本身，不另立词表。
@@ -7754,20 +7853,8 @@ def no_event_text(text: str = "", lang: str = "") -> str:
                 else "这句我没看懂，像是一串没有内容的字。")
     else:
         head = f"「{said[:24]}」{_q}" if said else _q
-    # 12-09 他把这条也点了：这一屏不许再念那份常见清单（「常见的是这些：人员进入、人员离开…」）——
-    # 开屏不摆预设清单是 12-09 定下的口径，兜底那句是同一个毛病的另一个出口。
-    # 出路改成**动作**：直接说要盯什么，认得出的写法都能设（清单只是显示映射，不是取值域）。
-    freq = cycle_freq_said(text)
-    # 前半句已经引用过那句原话时不再重引一遍（A1 刚做完去重，这儿自己别又叠一次）
-    body = re.sub(r"\s+", "", str(text or ""))
-    if freq:
-        said = re.sub(r"\s+", "", body[:24])
-        tail = (" " + ui_text("freq_days_ask_short" if (said and freq in said)
-                              else "freq_days_ask", lang, said=freq))
-    else:
-        tail = ""
-    return join_notes(head + "说一下要盯什么就行，比如「有人进店里就提醒我」，我就给您配上。",
-                      tail, lang)
+    return join_notes(head + (_NO_EVENT_ASK_PLAIN if _echoes(body, _NO_EVENT_EXAMPLE)
+                              else _NO_EVENT_ASK), tail, lang)
 
 
 def _events_only_lang_line(lang: str | None) -> str:

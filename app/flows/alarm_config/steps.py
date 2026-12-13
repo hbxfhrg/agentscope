@@ -393,12 +393,17 @@ def _ask_next_turn(ctx: dict, draft: dict, lang: str):
 
 
 def _object_stop(ext: dict, text: str, base: dict | None) -> bool:
-    """这句是不是「该停下问对象」：段1 说没说出东西名，**且这句是在开一条新规则**。
+    """这句是不是「该停下问对象」：模型没说出东西名**或**把整份清单铺回来了，
+    **且这句是在开一条新规则**。
+
+    两条判据一条出口：`object_unresolved` 读段1 的 `subject_named`（模型自己承认没说东西名），
+    `whole_list_answer` 读段2 的形状（嘴上说说了、手上正好铺满清单）。合成一处判断，
+    屏上那一步（清写法、游标只剩对象、不兜默认）就只有一份，不会两处各修各的。
 
     后半个条件不能省：客户回答时段那一问时回的是「晚上10点后」，段1 对这句当然答
     "没说出东西名" —— 那时上一句立好的规则还在草稿里，照这个判据去清就等于**抹掉已有规则**。
     """
-    if not core.object_unresolved(ext, text):
+    if not (core.object_unresolved(ext, text) or core.whole_list_answer(ext)):
         return False
     d = base or {}
     return not (core.rule_labels(d.get("focus_events"))
@@ -908,7 +913,9 @@ async def understand(ctx: dict) -> StepResult:
                     or core.alias_tr(text)[1]):
                 ext = dict(ext, understood=True, supported=True)
             else:
-                return StepResult.fail(f"{ec.NEED_MORE_INFO}: {core.no_event_text(text)}",
+                # 屏上那句优先用模型自己的解释（引用客户那个词），过不了闸才回模板
+                return StepResult.fail(
+                    f"{ec.NEED_MORE_INFO}: {core.no_event_text(text, lang, core.no_event_reason(ext))}",
                                        valuetype="json", data=billed(usage))
         # 上面那一档认到了"这句还有别的要素"时，ext 已经被改回 understood/supported=True：
         # 那就**别再回做不到**，带着空事件往下走，由追问那一问把对象问出来（S-060/S-075）。
@@ -994,7 +1001,9 @@ async def understand(ctx: dict) -> StepResult:
             # 那不是在说"这件事判不了"，是**还没说清要盯什么** —— DEV 那页 S-047/S-053/A-023
             # 三行期望的是追问一句，不是回「做不到」。有出路时照旧（那句说清了差在哪一层）。
             if not (block or {}).get("options"):
-                return StepResult.fail(f"{ec.NEED_MORE_INFO}: {core.no_event_text(text)}",
+                # 同上：这一屏也优先贴客户那句的模型解释（判据与上面同一处，不另写一份）
+                return StepResult.fail(
+                    f"{ec.NEED_MORE_INFO}: {core.no_event_text(text, lang, core.no_event_reason(ext))}",
                                        valuetype="json", data=billed(usage))
             return StepResult.fail(f"{ec.NOT_SUPPORTED}: {sentence}", valuetype="json",
                                    data={**billed(usage), "alternatives": block})

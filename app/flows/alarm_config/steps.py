@@ -724,9 +724,25 @@ async def understand(ctx: dict) -> StepResult:
             # 这一屏要带着「对象没说出来」那个记号去算问句与候选：拿干净草稿算，`ask_options` 里
             # 那道「不兜默认写法」的闸就不生效，屏上照样出「先按『人员出现』给您设上」+ 一颗
             # 「人员出现」—— 12-13 现场那句问的就是这一处（对象都拆不出来，为什么还在往后推进）
-            _stop = dict(core.draft_default(), object_pending=True)
+            # 记号要挂在**带得住的那份草稿上**：这一屏挂起时不带 `state`，回包里的
+            # `unconfirmed` 是从挂起前那份草稿算的（没有记号 → ②③ 照样列出来），
+            # 12-13 真模型验收第一遍就是这样未达标的。带上 `state=_stop` 之后
+            # 游标与"三格一起交"那颗都只剩对象这一格。
+            # 为什么用 `base` 而不是新草稿：答题那一轮（客户回「晚上10点后」）base 里
+            # 有上一句立好的规则，拿干净草稿覆盖就等于把已有规则抹了。
+            _has_rule = bool(core.rule_labels(base.get("focus_events"))
+                             or core.rule_labels(base.get("mute_events"))
+                             or base.get("mute_abstract"))
+            if _has_rule:
+                # 客户这是在**回答上一问**（回的是「晚上10点后」这种，段1 对它当然答
+                # "没说出东西名"）：此时对象早就定好了，记号一立就等于把游标永远卡在①，
+                # 所以这一轮只按今天的形状问一句候选，不改游标、也不动已有规则
+                _stop = dict(base)
+            else:
+                _stop = dict(base, object_pending=True, focus_events=[], mute_events=[])
             raise FlowSuspend(core.ask_question(core.ASK_EVENTS, lang, _stop, text),
                               options=core.ask_options(core.ASK_EVENTS, _stop, text),
+                              state=_stop,
                               asked=core.ASK_EVENTS)
         if decision == "adjacent" and not _family_swapped and not _state_already \
                 and not _generic and core.adjacent_fallback(_dir):

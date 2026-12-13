@@ -100,7 +100,13 @@ class CursorStopsTest(unittest.TestCase):
 
     def test_unconfirmed_keeps_only_the_object_slot(self) -> None:
         self.assertEqual(core.unconfirmed_slots(self._draft()), ["object"])
-        self.assertEqual(core.unconfirmed_slots(core.draft_default()), list(core.CONFIRM_KINDS))
+        # 12-14 改成按事实判（内部键过不了 `outward_config` 那道剥除，接口层重算时看不见）：
+        # **一句要盯/要勿扰的事件都没有** → 待确认只剩对象那一格，不必等段1 的记号传过来
+        self.assertEqual(core.unconfirmed_slots(core.draft_default()), ["object"])
+        with_rule = core.draft_default()
+        with_rule["focus_events"] = ["人员进入"]
+        self.assertEqual(core.unconfirmed_slots(with_rule), list(core.CONFIRM_KINDS),
+                         "有事件时四类照旧列着 —— 这条闸不许顺手把正常句也收窄")
 
     def test_slots_to_confirm_occupies_only_events(self) -> None:
         self.assertEqual(core.slots_to_confirm(self._draft(), "晚上10点后单双号轮流"), ["events"])

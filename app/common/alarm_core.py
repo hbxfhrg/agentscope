@@ -4088,7 +4088,11 @@ async def extract_intent(message: str, draft=None, pending=None, *,
                     if picked:
                         cand = {**cand, "focus_events": picked[:1], "approximate": picked[:1]}
                         legacy_fallback("events_from_step_one")
-                if (sem.get("intent") or {}).get("subject") or (sem.get("intent") or {}).get("direction"):
+                # 12-14 修：段1 只要**给了**这一格就并进来，不再要求 subject/direction 非空 ——
+                # "整句没说出对象"恰恰是这两格都空的情况，而 `subject_named=false` 是段1 对这件事
+                # 唯一的正面回答。老条件下这一格会被整格丢掉，下游（早出口、region/数量那几问）
+                # 就都退回到"靠字段留空猜"，而 main 自己的注释写的正是"靠字段留空当判据太脆"。
+                if isinstance(sem.get("intent"), dict) and sem["intent"]:
                     cand = {**cand, "intent": sem["intent"]}
                 return cand
         hint = ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "retry")
@@ -5294,8 +5298,15 @@ def unconfirmed_slots(draft: dict | None) -> list[str]:
     `missing_slots` 问的是「草稿里有没有值」，
     `unconfirmed_slots` 问的是「客户点过没有」——**后者才是逐条确认的依据**。
     """
-    done = {str(x) for x in ((draft or {}).get(CONFIRMED) or [])}
-    if (draft or {}).get("object_pending"):
+    d = draft or {}
+    # 12-14 现场那句的根因之一：这一格要出接口（`outward_config` 会剥内部键），
+    # 所以"停在对象那一问"不能只靠记号跨边界传 —— 直接按事实判：
+    # **一句要盯/要勿扰的事件都没有，就没有任何东西值得往下填**（②③④ 是给一条规则配的）
+    if not (rule_labels(d.get("focus_events")) or rule_labels(d.get("mute_events"))
+            or d.get("mute_abstract")):
+        return ["object"]
+    done = {str(x) for x in (d.get(CONFIRMED) or [])}
+    if d.get("object_pending"):
         # 12-13 现场那句：「对象都拆不出来，为什么还在往后推进？」—— 对象没认出来时
         # ②③ 一律不列（回包里只剩 object 这一格），既不推进也不给"三格一起交"留口子
         return ["object"]

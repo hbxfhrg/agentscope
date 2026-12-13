@@ -268,8 +268,16 @@ def caveat_for_draft(draft: dict | None, lang: str = "", text: str = "",
     客户自己那个词 —— 少了这一路，外语规则永远挂不上这句降预期的话。
     """
     d = draft or {}
+    # S4 轴优先：可观测方式=direct（塌了/被挡住/开着/在场这类这一帧就看得见）→ 不挂"按推断/可能看错"。
+    # 这条不看任何中文词表，靠 observability（模型语义格）定 —— 新对象不改代码也不误挂，就是"退词表"的落点。
+    if str(d.get("_observability") or "") == "direct":
+        return ""
+    kind = str(d.get("_subject_kind") or "unknown")
     words = rule_labels(d.get("focus_events") or []) + rule_labels(d.get("mute_events") or [])
     hit = caveat_matched(list(dict.fromkeys(words + [str(text or "")])))
+    if hit and kind != "unknown":
+        # 对象类型已认得出，却仍靠中文名单决定挂不挂 —— 这是 S4 要一点点收掉的债，记一次（棘轮只降不升）
+        legacy_fallback("caveat_word_table")
     named = set(hit)
     for one in inferred or ():
         got = caveat_matched([str(one or "")])
@@ -2897,6 +2905,7 @@ PLATE_LINE_EN = ("\nThis rule needs license plates: for every plate you can actu
 #: ``regions`` 与 ``approximate`` **不在这里**：它们是对客字段（客户圈的框要原样带回去、
 #: 转写留痕按「没有就不给」出），只有提示词那一头不给。
 _PANEL_INTERNAL_KEYS = ("time_said", "slot_ok", "slot_choices", "said_text", "confirmed",
+                        "_subject_kind", "_observability",
                         "conflict_dropped",
                         "time_overflow", "image_size", "frame_layout",
                         # 这句说了但没吃进去的钟点（确认屏要说破，不进对客 config、不存库）

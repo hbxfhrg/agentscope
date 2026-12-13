@@ -95,5 +95,56 @@ class SayConfirmShapeTest(unittest.TestCase):
         self.assertIn("勿扰", s)
 
 
+class CaveatAxisTest(unittest.TestCase):
+    """S4：话术按轴取键，新对象不靠中文词表也能贴对象；direct 不误挂"推断/看错"。"""
+
+    def test_direct_known_object_no_false_caveat(self):
+        d = {"focus_events": ["货物倒塌"], "_subject_kind": "object", "_observability": "direct",
+             "time_ranges": []}
+        self.assertEqual("", core.caveat_for_draft(d, "", "货物倒塌了提醒", None))
+
+    def test_inferred_new_object_covered_without_word_table(self):
+        # 蜗牛不在 CAVEAT_EVENTS 名单；模型把它标进 inferred → 靠轴/模型给贴对象话术，不补词表行
+        self.assertNotIn("蜗牛", core.caveat_events())
+        d = {"focus_events": ["蜗牛出现"], "_subject_kind": "animal",
+             "_observability": "inferred", "time_ranges": []}
+        out = core.caveat_for_draft(d, "", "蜗牛爬过来提醒我", ["蜗牛出现"])
+        self.assertIn("蜗牛", out)
+        self.assertIn("可能看错", out)
+        # 这条不该被记成词表债（是靠模型 inferred，不是中文名单命中）
+        self.assertEqual(0, core.LEGACY_FALLBACKS.get("caveat_word_table_probe", 0))
+
+    def test_known_kind_word_table_hit_counted_as_debt(self):
+        before = core.LEGACY_FALLBACKS.get("caveat_word_table", 0)
+        d = {"focus_events": ["人员聚集"], "_subject_kind": "person", "_observability": "inferred",
+             "time_ranges": []}
+        core.caveat_for_draft(d, "", "有人聚集提醒我", None)
+        self.assertGreater(core.LEGACY_FALLBACKS.get("caveat_word_table", 0), before,
+                           "已知对象仍因中文名单命中→应记一次可收的债")
+
+
+class WordTableRatchetTest(unittest.TestCase):
+    """棘轮：固定已知对象样本，统计仍靠中文名单挂话术的条数；只降不升。"""
+
+    LIMIT = 4   # 基线（12-14 实测）：样本里 4 条已知对象仍靠 caveat_matched 命中挂话术——S4 后续要把它们改走轴、只降不升
+    SAMPLES = [
+        ("人员聚集", "person", "有人聚集提醒我"),
+        ("深夜有人徘徊", "person", "深夜有人在门外徘徊提醒我"),
+        ("多人出现", "person", "门口出现多人提醒我"),
+        ("儿童独自", "person", "孩子一个人在客厅提醒我"),
+    ]
+
+    def test_word_table_reliance_does_not_grow(self):
+        core.LEGACY_FALLBACKS["caveat_word_table"] = 0
+        for label, kind, text in self.SAMPLES:
+            d = {"focus_events": [label], "_subject_kind": kind, "_observability": "inferred",
+                 "time_ranges": []}
+            core.caveat_for_draft(d, "", text, None)
+        total = core.LEGACY_FALLBACKS.get("caveat_word_table", 0)
+        self.assertLessEqual(total, self.LIMIT,
+                             "已知对象仍靠中文名单挂话术的条数上升了（%s>%d）：应改走 subject_kind 轴"
+                             % (total, self.LIMIT))
+
+
 if __name__ == "__main__":
     unittest.main()

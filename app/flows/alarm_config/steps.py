@@ -107,6 +107,10 @@ def _finalize_draft(draft: dict, text: str, landed: str = "", clue: str = "",
                 "direct" if core.kept_own_state_word(text, landed) else "process")
             if _obs == "process":
                 draft = dict(draft, change_said=clue)
+    # S4 轴落库：把对象类型/可观测方式随草稿带着走，供话术/候选装配按轴取键（内部格，不外发）
+    if intent is not None:
+        draft = dict(draft, _subject_kind=core.subject_kind(intent),
+                     _observability=core.observability(intent, text, landed, clue))
     _now = core.rule_labels(draft.get("focus_events") or []) + \
         core.rule_labels(draft.get("mute_events") or [])
     _was = [str(x or "") for x in (draft.get("misread_labels") or [])]

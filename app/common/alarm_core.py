@@ -1221,12 +1221,12 @@ UI_TEXTS = {
     # 确认保存」），钟点那一格抽不出来 —— 挂上面那句「未能识别」就把已经落好的周末说成没听见。
     # 这一句只说真的那半：日子接住了，没给的是钟点。
     "time_cycle_only": {
-        # 12-08 他定的口径：提示要能落地，否则不叫引导。这句原来只说"钟点按全天"就完了，
-        # 用户看不出下一步能做什么 —— 补一句照着说的写法（这一问本来就在等钟点）。
-        "zh": "已按你说的日子设置（{days}），没提每天几点到几点，钟点按全天；"
+        # 12-08 定的口径：提示要能落地——补一句照着说的写法（这一问本来就在等钟点）。
+        # 12-14：去掉「钟点按全天」——默认全天只在时间格显示，不进口播（与 time_unrecognized 同口径）。
+        "zh": "已按你说的日子设置（{days}），没提每天几点到几点；"
               "要限定钟点，再说一句「早上9点到11点」这样就行。",
-        "en": "Set for the days you named ({days}); no hours were given, so it runs all day "
-              "on those days - to limit the hours, say something like \"09:00 to 11:00\".",
+        "en": "Set for the days you named ({days}); no hours were given - to limit the hours, "
+              "say something like \"09:00 to 11:00\".",
     },
     # 客户只说了一端的钟点（「晚上10点以后」）：模型按提示词的硬要求不补另一端，
     # 另一端由程序按当天边界定 —— 我方定的那一端必须说破，和代称默认值同一口径。

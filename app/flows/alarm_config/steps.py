@@ -98,7 +98,11 @@ def _finalize_draft(draft: dict, text: str, landed: str = "", clue: str = "") ->
         key = "misread_absent" if core.negative_label(landed) else "misread_state"
         if key not in fresh:
             fresh = fresh + [key]
-        if clue and not str(draft.get("change_said") or ""):
+        # 那句「是个过程，一张画面看不出来」只在**我方确实换了个说法**时才挂：客户已经说出
+        # 那个看得见的状态（「货物倒塌了」→「货物倒塌」，塌在地上这帧看得见），照他的词落就不是
+        # 降级，硬念「看不出来」是自相矛盾（判据见 core.kept_own_state_word）。
+        if clue and not core.kept_own_state_word(text, landed) \
+                and not str(draft.get("change_said") or ""):
             draft = dict(draft, change_said=clue)
     _now = core.rule_labels(draft.get("focus_events") or []) + \
         core.rule_labels(draft.get("mute_events") or [])

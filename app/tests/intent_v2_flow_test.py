@@ -174,6 +174,75 @@ class DirectionFromTableTest(_FlowBase):
         self.assertIn("misread_state", draft.get("misread_hits") or [], draft.get("misread_hits"))
         self.assertEqual("停了", draft.get("change_said"), "那句要填客户自己那几个字")
 
+    def test_collapse_keeps_its_own_word_and_skips_the_process_note(self) -> None:
+        """TC-CORP-S-002「货物倒塌了提醒」：客户已说出那个看得见的状态 → 不挂「看不出来」。
+
+        复核结论（有证据）：「货物倒塌」是识别侧正文（alarm_prompts 第 2 层）就列为**单帧可见**
+        的事件（货堆塌在地上这一帧就看得见），不是"摔倒→倒地"那种要靠前后两帧的过程。真模型这一句
+        仍答 `direction=changed`（capture_intent 抓到的载荷），流程照「过程→结果」那一路落「货物倒塌」，
+        出口本来会念「「倒塌」是个过程，一张画面看不出来；我们按……「货物倒塌」给您设上」—— 落的写法
+        里就含「倒塌」，自相矛盾。修在流程那一层（core.kept_own_state_word）：**落下来的写法本就在客户
+        那句原话里（我方没换成别的说法）就不算降级**，`change_said` 不置，那句「看不出来」就不挂。
+        """
+        said = "货物倒塌了提醒"
+        payload = _reply(["货物倒塌"], {
+            "subject": "货物", "subject_base": "无", "direction": "changed", "place": "",
+            "place_regions": [], "subject_scope": "single", "openable": False,
+            "end_topic": False,
+            "evidence": {"subject": "货物", "direction": "倒塌了", "place": ""}}, nearest=[])
+        res = self._run(said, payload, True)
+        self.assertTrue(res.ok, res.error)
+        draft = (res.data or {}).get("draft") or {}
+        self.assertEqual(["货物倒塌"], core.rule_labels(draft.get("focus_events")), draft)
+        # 关键：这句落的是客户自己那几个字，不算降级 → 那句「是个过程，一张画面看不出来」不挂
+        self.assertFalse(draft.get("change_said"), str(draft.get("change_said")))
+        self.assertEqual("", core.change_downgrade_note(draft), core.change_downgrade_note(draft))
+        opts = [str(o.get("label") if isinstance(o, dict) else o)
+                for o in (((res.data or {}).get("alternatives") or {}).get("options") or [])]
+        self.assertEqual([], opts, res.data)
+
+    def test_a_really_derived_change_still_says_it_needs_two_frames(self) -> None:
+        """控制组反证：我方**确实换了个说法**（被拿走→不在）时那句「看不出来」必须留着。
+
+        这道闸只摘「照抄客户自己那几个字」那种（货物倒塌）；真正降级出来的一条（「快递不在」不在
+        客户那句原话里）仍要说破"设的是结果、不是被拿走那一下"，否则又回到"配了条看不见的规则"。
+        """
+        said = "门口有快递被拿走提醒我"
+        payload = _reply(["快递不在"], {
+            "subject": "快递", "subject_base": "包裹", "direction": "absent", "place": "门口",
+            "place_regions": [], "subject_scope": "single", "openable": False, "end_topic": False,
+            "evidence": {"subject": "快递", "direction": "被拿走", "place": "门口"}}, nearest=[])
+        res = self._run(said, payload, True)
+        self.assertTrue(res.ok, res.error)
+        draft = (res.data or {}).get("draft") or {}
+        self.assertEqual(["快递不在"], core.rule_labels(draft.get("focus_events")), draft)
+        self.assertEqual("被拿走", draft.get("change_said"), "真降级那条仍要记账这句")
+        self.assertIn("一张画面看不出来", core.change_downgrade_note(draft),
+                      core.change_downgrade_note(draft))
+
+    def test_blocked_object_reworded_still_notes_for_now(self) -> None:
+        """TC-CORP-S-063 现状（诚实标注，不是"已彻底改对"）：模型写成「被遮挡」时子串闸接不住。
+
+        真模型这一句在「消防栓被挡住」与「消防栓被遮挡」之间漂（capture_intent / 两轮实测都见过）。
+        「消防栓被挡住」也不是「消防栓被东西挡住了」的**连续**子串（中间夹「东西」），所以两种写法
+        现都算降级 → 那句「看不出来」照挂。要彻底收干净得让模型把结果态写成客户自己那个词（prose
+        示例改不动它，见交付说明待拍项），而不是把子串放宽成任意乱序匹配（那会误摘真降级那条）。
+        这里钉的是现状 + 为什么这样切。
+        """
+        self.assertFalse(core.kept_own_state_word("消防栓被东西挡住了提醒我", "消防栓被遮挡"))
+        self.assertFalse(core.kept_own_state_word("消防栓被东西挡住了提醒我", "消防栓被挡住"))
+        said = "消防栓被东西挡住了提醒我"
+        payload = _reply([{"label": "消防栓被遮挡", "count": None}], {
+            "subject": "消防栓", "subject_base": "无", "direction": "changed", "place": "",
+            "place_regions": [], "subject_scope": "single", "openable": False, "end_topic": False,
+            "evidence": {"subject": "消防栓", "direction": "被东西挡住了", "place": ""}}, nearest=[])
+        res = self._run(said, payload, True)
+        self.assertTrue(res.ok, res.error)
+        draft = (res.data or {}).get("draft") or {}
+        self.assertEqual(["消防栓被遮挡"], core.rule_labels(draft.get("focus_events")), draft)
+        # 现状：落「被遮挡」（不在原话）→ 仍按降级记账，那句照挂；事件本身是对的可见状态
+        self.assertEqual("被东西挡住了", draft.get("change_said"))
+
     def test_an_echo_of_the_action_phrase_is_not_landed(self) -> None:
         """模型把客户那句动作原样当写法回（「门被打开」）时不落 —— 那是一条永远不会命中的规则。
 

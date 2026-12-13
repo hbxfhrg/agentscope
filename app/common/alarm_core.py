@@ -5023,6 +5023,20 @@ SLOT_FILLED_KEYS = {"object": ("events",), "when": ("time", "days"),
                     "area": ("area",), "mute": ("mute",)}
 
 
+def kept_own_state_word(text: str, label: str) -> bool:
+    """落下来的写法本就在客户那句原话里（我方没换成别的说法）→ 这句不算「降级」。
+
+    判据只比**客户自己那几个字**（去空格后取子串），不建状态词表、不看动词表 —— 与
+    「把过程换成看得见的那条」那一路的判据同向：那条之所以要说破「一张画面看不出来」，
+    是因为我方**替客户换了一个说法**（摔倒→倒地、被拿走→不在）。若客户已经说出那个
+    看得见的状态（「货物倒塌了」里就有「货物倒塌」这一格，塌在地上的货堆这一帧看得见），
+    我方照他的词落，就不是降级，硬念「这是个过程，一张画面看不出来」等于自相矛盾。
+    """
+    body = re.sub(r"\s+", "", str(text or ""))
+    one = re.sub(r"\s+", "", str(label or ""))
+    return bool(one) and one in body
+
+
 def change_downgrade_note(draft: dict | None, lang: str = "cn") -> str:
     """变化类被降级成"看得见的那条"时要说破的那一句。
 

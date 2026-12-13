@@ -229,7 +229,9 @@ class LangRulesTest(unittest.TestCase):
         # 12-12 再加一格 ``openable``（开合状态由模型判，物件词表退成回落路径）→ 同一处同步
         # 12-12 又加 ``intent_said``（先复述客户要什么）→ 与 alarm_prompts_test 同步到这一枚
         # 12-13 第 8 条④ 重写（原因→结果状态、这一族必须给一条），同日又把它提成第 6 条关键规则
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "4b19c4360c47")
+        # 12-13 结果态说破那句收口：可见状态加「照客户那几个字写」一句 → 与 alarm_prompts_test 同步
+        # （b338e788bf1e = B-2 段2 基线 4b19c4360c47 + 本轮那句合并后的实测值）
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "b338e788bf1e")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")
@@ -549,15 +551,15 @@ class LangApiTest(IsolatedAsyncioTestCase):
         """
         self.script(
             _intent_json(),
-            json.dumps({"reply": "你希望設置為：當天 22:00 至次日 08:00，重點關注：人員進入。",
+            json.dumps({"reply": "根據您的描述，我先幫您設置了「人員進入」規則，也就是畫面裡出現對應情況時就會觸發提醒。",
                         "confirm_text": "你希望設置為：當天 22:00 至次日 08:00，重點關注：人員進入。"},
                        ensure_ascii=False))
         data = (await self._intent("有人出現在門口就提醒我"))["data"]
         self.assertEqual(data["lang"], "cht", "这句是繁体汉字，生效语种就得是繁体")
         self.assertIn("設置", data.get("reply_display") or "",
                       f"客户读的那一格才是繁体才行：{data.get('reply_display')}")
-        self.assertIn("你希望设置为", data["reply"],
-                      "主格仍是中文底稿（12-03 那个方向：xxx=底稿、xxx_display=屏语言）")
+        self.assertIn("根据您的描述", data["reply"],
+                      "主格仍是中文底稿（正常确认气泡三段式；12-03 方向：xxx=底稿、xxx_display=屏语言）")
 
     async def test_lang_en_reaches_the_model_and_echoes_back(self) -> None:
         _, calls = self.script(_intent_json())

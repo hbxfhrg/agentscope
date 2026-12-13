@@ -273,8 +273,16 @@ def caveat_for_draft(draft: dict | None, lang: str = "", text: str = "",
     客户自己那个词 —— 少了这一路，外语规则永远挂不上这句降预期的话。
     """
     d = draft or {}
+    # S4 轴优先：可观测方式=direct（塌了/被挡住/开着/在场这类这一帧就看得见）→ 不挂"按推断/可能看错"。
+    # 这条不看任何中文词表，靠 observability（模型语义格）定 —— 新对象不改代码也不误挂，就是"退词表"的落点。
+    if str(d.get("_observability") or "") == "direct":
+        return ""
+    kind = str(d.get("_subject_kind") or "unknown")
     words = rule_labels(d.get("focus_events") or []) + rule_labels(d.get("mute_events") or [])
     hit = caveat_matched(list(dict.fromkeys(words + [str(text or "")])))
+    if hit and kind != "unknown":
+        # 对象类型已认得出，却仍靠中文名单决定挂不挂 —— 这是 S4 要一点点收掉的债，记一次（棘轮只降不升）
+        legacy_fallback("caveat_word_table")
     named = set(hit)
     for one in inferred or ():
         got = caveat_matched([str(one or "")])
@@ -1209,21 +1217,21 @@ UI_TEXTS = {
     # 「没能识别出时间段，按全天兜」那句：以前是硬编在步骤里的中文字面量（外语屏靠出口补翻，
     # 于是中文底稿那一格和屏上那句不同源）。12-03 起进表，两版同一处出。
     "time_unrecognized": {
-        # 「未能识别…已默认…」是系统日志的口气（12-09 UAT N-006/N-010 那一族）。
-        "zh": "这句的时间我们没听出是几点到几点，先按全天为您设置了；"
-              "要限定时间的话，直接说几点到几点就行",
-        "en": "No time window was recognised, so alerts run all day.",
+        # 「先按全天为您设置了」不进口播——默认全天只在确认屏「时间」格显示"每天·全天"（12-14 定）。
+        # 只留"没听出钟点 + 想限定时怎么说"，不声称替客户填了默认。
+        "zh": "这句的时间我们没听出是几点到几点；要限定时间的话，直接说几点到几点就行。",
+        "en": "No time window was recognised; to limit it, just tell me the hours.",
     },
     # 12-07 宏视 TC-CORP-046：客户在时段那一问里答的是**哪几天**（「全画面周末有人就提醒，
     # 确认保存」），钟点那一格抽不出来 —— 挂上面那句「未能识别」就把已经落好的周末说成没听见。
     # 这一句只说真的那半：日子接住了，没给的是钟点。
     "time_cycle_only": {
-        # 12-08 他定的口径：提示要能落地，否则不叫引导。这句原来只说"钟点按全天"就完了，
-        # 用户看不出下一步能做什么 —— 补一句照着说的写法（这一问本来就在等钟点）。
-        "zh": "已按你说的日子设置（{days}），没提每天几点到几点，钟点按全天；"
+        # 12-08 定的口径：提示要能落地——补一句照着说的写法（这一问本来就在等钟点）。
+        # 12-14：去掉「钟点按全天」——默认全天只在时间格显示，不进口播（与 time_unrecognized 同口径）。
+        "zh": "已按你说的日子设置（{days}），没提每天几点到几点；"
               "要限定钟点，再说一句「早上9点到11点」这样就行。",
-        "en": "Set for the days you named ({days}); no hours were given, so it runs all day "
-              "on those days - to limit the hours, say something like \"09:00 to 11:00\".",
+        "en": "Set for the days you named ({days}); no hours were given - to limit the hours, "
+              "say something like \"09:00 to 11:00\".",
     },
     # 客户只说了一端的钟点（「晚上10点以后」）：模型按提示词的硬要求不补另一端，
     # 另一端由程序按当天边界定 —— 我方定的那一端必须说破，和代称默认值同一口径。
@@ -1266,6 +1274,14 @@ UI_TEXTS = {
               "我会带着现在这份配置接着改。",
         "en": "This step only accepts confirm or reject. To change the rule, say the new "
               "requirement in one sentence and I will amend the current draft.",
+    },
+    # P4 能力边界（SET 句、模型判做不到、只给了替代写法）：中性引导尾，具体"为什么做不到"
+    # 复用模型 reason 的结构化内容（单双号会自带"读不了车牌/日期奇偶"），此处不写死例子；
+    # 候选只作可点选项（选了才落），不说"已按 X 列进规则"。无「看错/提醒您」。
+    "capability_boundary": {
+        "zh": "这条先设不了。您可以从下面挑一个能设的，或者直接换一句画面里看得见的。",
+        "en": "That one can't be set. Pick one of the options below, or describe something "
+              "visible in the frame instead.",
     },
     # 宏视 11-23 点出来的那类句子：「货架下面有人能看到吗」「全景里能看清脸吗」。以前这种
     # 会被当成需求存成规则（复述念出来是「已设置：货架下面有人能看到时提醒您」），现在只答
@@ -1327,13 +1343,38 @@ UI_TEXTS = {
               "We can set \"{near}\" for now - that alerts when it shows up, which isn't the same "
               "thing you asked for. Want it that way? Tap that option, or just say what to change.",
     },
-    # 变化类降级那句（12-11 他这句：「不该是这样一下被拒了吧」）：
-    # 先说这句要靠两帧，再说我们按哪条设、那一帧能看到什么
+    # 变化类降级那句（12-13 语气定稿：三段式，去「提醒您」承诺口气，差异用客户听得懂的话）：
+    # ① 先说暂按哪条设了 + 与原描述有出入；② 说这条是画面里直接看得见的；③ 收尾不用重录/可确认
     "change_downgrade": {
-        "zh": "「{word}」是个过程，一张画面看不出来；我们按画面里能看到的那条"
-              "「{keep}」给您设上——也就是这一格里出现{subject}就提醒您。",
-        "en": "{word} is a process a single frame can't show; I'll set it as {keep} - "
-              "you get alerted when {subject} is in that area.",
+        "zh": "这条规则我暂时按「{keep}」为您设置了，和您原本说的情况有些出入——它看的是"
+              "画面里能直接看到的样子，出现{subject}时就会触发提醒。\n\n"
+              "如果不是您想要的，直接告诉我怎么调整即可，不用重新输入；符合的话点击「确认」保存。",
+        "en": "For now I've set this rule as \"{keep}\" - it's a bit different from what you "
+              "described; this one reads what you can see directly in the frame, and you'll be "
+              "alerted when {subject} shows up.\n\nIf this isn't what you want, just tell me how "
+              "to adjust - no need to retype; if it works, tap \"Confirm\" to save.",
+    },
+    # 正常命中确认气泡（12-13 语气定稿，三段式）：① 按描述设了哪条 + 一句大白话口径（不写"最接近"、
+    # 不写"默认全天"——默认交给"时间"格显示"每天·全天"）② 勿扰/区域带一句 ③ 收尾"可调整/确认并保存"。
+    # 放在 UI_TEXTS 里=程序文案，_program_texts() 认得 → 繁体/外语屏由 localize_screen 改写。
+    "confirm_set_body": {
+        "zh": "根据您的描述，我先帮您设置了「{labels}」规则，也就是画面里出现对应情况时就会触发提醒{scope}。",
+        "en": "Based on what you described, I've set the \"{labels}\" rule — you'll be alerted "
+              "when it shows up on screen{scope}.",
+    },
+    "confirm_set_tail": {
+        "zh": "\n\n如果不是您想要的效果，可以直接告诉我需要怎么调整，不用重新输入。"
+              "如果符合您的需求，点击「确认并保存」即可。",
+        "en": "\n\nIf this isn't what you want, just tell me how to adjust — no need to retype. "
+              "If it looks right, tap \"Confirm & save\".",
+    },
+    "confirm_set_mute": {
+        "zh": "（不提醒：{mute}）",
+        "en": " (ignored: {mute})",
+    },
+    "confirm_set_abstract": {
+        "zh": "（画面只有起雾/反光这类干扰时不提醒）",
+        "en": " (pure environmental noise such as fog or glare won't alert)",
     },
     # 12-12 补：这句**只说了时段或位置、没说对象**（「工作日早上」「我只想看这块」「看好那边那块」）。
     # 宏视 DEV 那一格对这三句写的是同一式：先给一条能设的默认、再问一句「可以吗」
@@ -2915,6 +2956,7 @@ PLATE_LINE_EN = ("\nThis rule needs license plates: for every plate you can actu
 #: ``regions`` 与 ``approximate`` **不在这里**：它们是对客字段（客户圈的框要原样带回去、
 #: 转写留痕按「没有就不给」出），只有提示词那一头不给。
 _PANEL_INTERNAL_KEYS = ("time_said", "slot_ok", "slot_choices", "said_text", "confirmed",
+                        "_subject_kind", "_observability",
                         "conflict_dropped",
                         "time_overflow", "image_size", "frame_layout",
                         # 这句说了但没吃进去的钟点（确认屏要说破，不进对客 config、不存库）
@@ -4500,6 +4542,45 @@ def confirm_text(draft: dict, lang: str = "") -> str:
             + area_qualifier(draft, lang) + "。" + note)
 
 
+def say_confirm(draft: dict | None, lang: str = "") -> str:
+    """正常命中确认气泡（三段式，取 UI_TEXTS ``confirm_set_*`` 程序文案 → 随 localize_screen 翻繁体/外语）。
+
+    与 :func:`confirm_text` 分工：``confirm_text`` 仍是结构化回显（「你希望设置为：…」，回包按格解析、
+    测线钉它），不动；这句是给客户读的气泡。放 UI_TEXTS = 程序文案，``_program_texts()`` 认得 →
+    繁体/外语屏由 localize 改写 ``reply_display``。正常命中不写"最接近"、不写"默认全天"（交给时间格）。
+    """
+    d = draft or {}
+    focus = rule_labels(d.get("focus_events") or [])
+    if not focus:
+        # 纯勿扰 / 没有关注事件那一屏：气泡不能空，退回结构化回显（confirm_text 自带勿扰/时间）
+        return confirm_text(d, lang)
+    en = base_lang(lang_of(lang)) == "en"
+    sep = ", " if en else "、"
+    labels = sep.join((display_of(x, lang) if en else x) for x in focus)
+    mute = rule_labels(d.get("mute_events") or [])
+    scope = ""
+    if mute:
+        scope = ui_text("confirm_set_mute", lang,
+                        mute=sep.join((display_of(m, lang) if en else m) for m in mute))
+    elif d.get("mute_abstract"):
+        scope = ui_text("confirm_set_abstract", lang)
+    return (ui_text("confirm_set_body", lang, labels=labels, scope=scope)
+            + ui_text("confirm_set_tail", lang))
+
+
+def say_pending(draft: dict | None, lang: str = "") -> str:
+    """确认屏气泡唯一那条三段式：降级屏念「暂按…与原描述有出入…确认保存」，正常命中念 say_confirm。
+
+    两者都只出现**一条**（不再 reply 一条、note 再一条），也不含「提醒您 / 一张画面看不出来」。
+    判据就是草稿里有没有 change_said（observability=process 才会置上）。
+    """
+    d = draft or {}
+    down = change_downgrade_note(d, lang)
+    if str(d.get("change_said") or "").strip() and down:
+        return down
+    return say_confirm(d, lang)
+
+
 # ---------------------------------------------------------------------------
 # 歧义追问（文档 3.3.2.2 C 类：属于支持范围，但信息不完整或有歧义 —— 追问或推荐修改）
 # ---------------------------------------------------------------------------
@@ -5087,6 +5168,97 @@ CLASS_OF_QUESTION = {v: k for k, v in SLOT_QUESTION.items()}
 #: 类别 → 判「这一格里有没有非默认值」用的那一格（`slot_filled` 的键）
 SLOT_FILLED_KEYS = {"object": ("events",), "when": ("time", "days"),
                     "area": ("area",), "mute": ("mute",)}
+
+
+def kept_own_state_word(text: str, label: str) -> bool:
+    """落下来的写法**只由客户那句原话里的字、按原序拼得出来**（可跳过夹在中间的填充词）→ 不算「降级」。
+
+    判据只比**客户自己那几个字**（去空格后做子序列匹配），不建状态词表、不看动词表 —— 与「把过程
+    换成看得见的那条」那一路同向：那条之所以要说破「一张画面看不出来」，是因为我方**替客户换了一个
+    他没写过的字**（摔倒→倒、被拿走→不在，都是原话里没有的新字）。若客户已经把那个看得见的样子说出来
+    了（「货物倒塌」里就有「货物倒塌」；「消防栓被东西挡住」按原序也能拼出「消防栓被挡住」，中间那个
+    「东西」是填充），照他的字落就不是降级，硬念「这是个过程，一张画面看不出来」等于自相矛盾。
+
+    刻意用**子序列**而非连续子串：客户常在「被」和状态词中间塞「东西 / 用木板」这类填充词，连续比会漏；
+    放宽到乱序又会误摘真降级那条 —— 真降级带的是原话没有的新字（不在 / 倒地 / 停止运转），子序列照样接不住。
+    """
+    body = re.sub(r"\s+", "", str(text or ""))
+    one = re.sub(r"\s+", "", str(label or ""))
+    if not one:
+        return False
+    it = iter(body)
+    return all(ch in it for ch in one)
+
+
+#: S1 轴：配置侧所有话术/候选/降级按 ``(对象类型, 可观测方式)`` 取键，不再按中文词命中。
+#: 对象类型由**模型已经答的** ``intent.subject_base``（人/车/宠/包裹/车牌/火焰/烟雾，甲方画框在用）
+#: 派生，不新增一格、不建词表。认不出（空/「无」）→ ``unknown``，调用方回退旧词表（S4 收口）。
+INTENT_SUBJECT_KINDS = ("person", "vehicle", "animal", "object", "scene", "unknown")
+_SUBJECT_KIND_BY_BASE = {
+    "人": "person",
+    "车": "vehicle", "车牌": "vehicle",
+    "宠": "animal",
+    "包裹": "object",
+    "火焰": "scene", "烟雾": "scene",
+}
+#: 可观测方式：direct=这一帧就看得见（开合状态、照客户原词、物品/环境/车的在场状态）；
+#: inferred=靠外形/姿态推（人、动物）；process=要靠前后两帧才看得出那"一下"（只有它能挂"看不出来"）。
+INTENT_OBSERVABILITY = ("direct", "inferred", "process", "unknown")
+
+
+def subject_kind(intent: dict | None) -> str:
+    """对象类型（person/vehicle/animal/object/scene/unknown），从模型答的 ``subject_base`` 派生。"""
+    return _SUBJECT_KIND_BY_BASE.get(str((intent or {}).get("subject_base") or "").strip(), "unknown")
+
+
+def observability(intent: dict | None, text: str = "", landed: str = "", clue: str = "") -> str:
+    """这一格盯的事属 direct / inferred / process 哪一档 —— 降级那句能不能挂的唯一依据（R-10）。
+
+    只吃模型已给的语义格（subject_base/openable/direction）＋客户原话本身，不查状态词表：
+    openable → direct（开合是这一帧的状态）；照客户原词落（:func:`kept_own_state_word`）→ direct；
+    物品/环境/车 且 present/count → direct；absent/changed 且上面都不成立 → process（我方派生出新字）；
+    人 且 present/changed → inferred（按外形姿态推）。
+    """
+    it = intent or {}
+    kind = subject_kind(it)
+    direction = str(it.get("direction") or "")
+    cap = capability_of(direction)
+    if it.get("openable"):
+        return "direct"
+    if landed and kept_own_state_word(text, landed):
+        return "direct"
+    # 方向是否"要两帧"由 CAPABILITY 表说了算（adjacent 有落法=absent/changed 那一族），不在这里写死方向名单
+    if adjacent_fallback(direction):
+        return "process"
+    if cap.get("ready"):                     # present/count 那一族：这一帧看得见
+        return "inferred" if kind == "person" else "direct"
+    return "unknown"
+
+
+#: ``(对象类型, 可观测方式) → 该用的话术模板 id``（空串=不挂那句）。S1 建表、只钉"归属"，
+#: 句子正文仍在 UI_TEXTS；S2 把确认/降级话术全量按此取键。降级那句「是个过程，看不出来」只许配 process。
+NOTE_KINDS: dict[tuple[str, str], str] = {
+    ("person", "process"): "change_downgrade",
+    ("animal", "process"): "change_downgrade",
+    ("object", "process"): "change_downgrade",
+    ("vehicle", "process"): "change_downgrade",
+    ("scene", "process"): "change_downgrade",
+    ("person", "inferred"): "event_caveat",
+    ("animal", "inferred"): "event_caveat",
+    ("object", "direct"): "",
+    ("vehicle", "direct"): "",
+    ("scene", "direct"): "",
+    ("person", "direct"): "",
+    # kind 认不出（subject_base 空/无）时仍按 observability 取键，别让整表对未知对象失效
+    ("unknown", "process"): "change_downgrade",
+    ("unknown", "inferred"): "event_caveat",
+    ("unknown", "direct"): "",
+}
+
+
+def note_template_id(intent: dict | None, text: str = "", landed: str = "", clue: str = "") -> str:
+    """按 ``(subject_kind, observability)`` 取降级/提示该用的模板 id（空=不挂）。"""
+    return NOTE_KINDS.get((subject_kind(intent), observability(intent, text, landed, clue)), "")
 
 
 def change_downgrade_note(draft: dict | None, lang: str = "cn") -> str:
@@ -7272,6 +7444,10 @@ def intent_decision(intent: dict | None, labels, text: str = "") -> str:
         return "as_is"
     if cap.get("adjacent"):
         return "adjacent"
+    # 结果态优先（第2条）：direction 漏答，但模型已给出「带主体的可用写法」（如「增氧机停止运转」）
+    # → 走落点族，不再退回 ask 二次追问/落 unsupported。不查词表、不加映射类型。
+    if str(it.get("subject") or "").strip() and rule_labels(labels):
+        return "adjacent"
     return "ask"
 
 
@@ -7736,8 +7912,10 @@ def _events_sentences(*, draft: dict | None, text: str, lang: str, signals: dict
     inferred = inferred_events(signals, labels)
     cav = caveat_for_draft(d, lang, text, inferred)
 
-    # 转写留痕：问话里已经念过这条写法就不再重复「先按 X 设置」，只留出路清单那半句
-    if guided and not slot_screen:
+    # 转写留痕：问话里已经念过这条写法就不再重复「先按 X 设置」，只留出路清单那半句。
+    # 收口（一事实一出处）：降级时 reply 已是 say_pending 那条「暂时按…确认保存」三段式，
+    # note 不再拼第二条同款「先按…确认保存」——change_said 在就交给气泡那一条。
+    if guided and not slot_screen and not str(d.get("change_said") or "").strip():
         said_it = bool(guided) and bool(announced) and guided in announced
         sentence, _block = guided_parts({"nearest": list(nearest or []), "gap": gap},
                                         guided, text, lang,
@@ -7749,10 +7927,12 @@ def _events_sentences(*, draft: dict | None, text: str, lang: str, signals: dict
     # 它挂了，「这条设的是结果状态」就是同一层的第二遍，族话术里那两格要排除
     chg = change_downgrade_note(d, lang)
     said_it = bool(guided) and bool(announced) and guided in announced
-    emit_chg = bool(chg) and not out and not said_it
+    # 降级那句已交给 reply（say_pending 那条带差异的三段式）——note 不再拼同一条（一事实一出处）。
+    # 于是 emit_chg 恒 False：不把 chg 追加进 note，也不借它去排除 misread 那两格（说明句可留）。
+    emit_chg = False
     mis = misread_note(labels, text, lang, d.get("misread_hits"),
                        head=not cav, word=str(d.get("change_said") or ""),
-                       exclude=("misread_state", "misread_absent") if emit_chg else ())
+                       exclude=())
     # 两层各说各的，**不合并也不二选一**（12-10 就为"命中表就替换泛化那句"红过一次：
     # 「独自」「正好」「姿态和位置」三处被顶没）：泛化那句说"这条是推断出来的"，
     # 族话术说"这一类具体为什么会看错"。要收的是重复的那一层 —— 由上面

@@ -102,7 +102,8 @@ class FullDayApiTest(_AlarmBase):
         self.assertNotEqual((d.get("clarify") or {}).get("question"),
                             core.ui_text("ask_time", "cn"), f"说了全天还问：{d}")
         self.assertIsNone((d.get("config") or {}).get("time_range"), d)
-        self.assertIn("全天", str(d.get("reply") or ""), "确认句要念出「全天」，别让客户以为没设")
+        self.assertIn("全天", str(d.get("confirm_text") or ""),
+                      "「全天」交给确认屏时间格/confirm_text 念，气泡不重复")
 
     async def test_answering_all_day_in_words_clears_the_window(self) -> None:
         """挂在时段那一问上，答「把时间段改成全天」：确认句与 config 必须是同一件事。
@@ -119,8 +120,8 @@ class FullDayApiTest(_AlarmBase):
         second = await self._ask("把时间段改成全天", sid)
         self.assertEqual(second.get("status"), "pending_confirm", second)
         self.assertIsNone((second.get("config") or {}).get("time_range"), second)
-        self.assertIn("全天", str(second.get("reply") or second.get("confirm_text") or ""),
-                      "config 说是没限定，确认句却念着一对钟点")
+        self.assertIn("全天", str(second.get("confirm_text") or ""),
+                      "config 说是没限定，confirm_text/时间格也要念「全天」，别留着那对钟点")
 
     async def test_a_real_seeded_window_is_not_asked_about(self) -> None:
         """真窗仍算"已经定了"：改别的格子不该把时段再问一遍。"""

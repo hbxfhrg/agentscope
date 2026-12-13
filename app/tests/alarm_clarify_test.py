@@ -840,7 +840,8 @@ class TimeAnswerDaysTest(_Clean):
         self.assertIn("周六", note)
         self.assertIn("周日", note)
         self.assertNotIn("没听出", note, f"日子接住了还报「未能识别」：{note}")
-        self.assertIn("全天", note, "要交代钟点这一格按什么算")
+        self.assertNotIn("全天", note, "默认全天交给时间格「每天·全天」，不进口播（12-14 定）")
+        self.assertIn("要限定钟点", note, "仍要给能落地的下一步")
 
     def test_workday_answers_are_kept_too(self):
         got = self._answer("工作日的没人靠近就提醒我")

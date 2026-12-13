@@ -4277,8 +4277,8 @@ class LocalizeGateTest(_AlarmBase):
                                     "session_id": "loc-th"}))
         self.assertEqual(chat.n, 3, "除 understand 那一次，本地化该正好多发一次")
         self.assertIn("ตั้งค่า", data["confirm_text_display"])
-        self.assertIn("你希望设置为", str(data["reply"]), "主格是中文底稿")
-        self.assertNotIn("你希望设置为", str(data["reply_display"]))
+        self.assertIn("根据您的描述", str(data["reply"]), "主格是中文底稿（正常确认气泡三段式）")
+        self.assertNotIn("根据您的描述", str(data["reply_display"]), "外语屏读的是改写那格")
         # 取值一个字不动：那是落库的键，也是回传要精确比对的键
         self.assertEqual(data["config"]["focus_events"], ["人员进入"])
         self.assertEqual(tr_of(data["config"])["start"], "22:00")

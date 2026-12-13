@@ -204,8 +204,8 @@ class WindowsApiTest(_AlarmBase):
                          [{"start": "09:00", "end": "11:00", "cross_day": False},
                           {"start": "22:00", "end": "08:00", "cross_day": True}], cfg)
         self.assertNotIn("time_range", cfg, "出参只该有一份时段，两处都给迟早漂")
-        self.assertIn("09:00~11:00、当天 22:00 到第二天 08:00", str(d.get("reply") or ""),
-                      f"确认句没把两段都念出来：{d.get('reply')}")
+        self.assertIn("09:00~11:00、当天 22:00 到第二天 08:00", str(d.get("confirm_text") or ""),
+                      f"确认屏时间格没把两段都念出来：{d.get('confirm_text')}")
 
     async def test_a_single_window_is_one_item_not_two_fields(self) -> None:
         self.script_chat(_intent_json(focus_events=["人员出现"], time_range=W2))

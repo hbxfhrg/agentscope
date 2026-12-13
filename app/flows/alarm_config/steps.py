@@ -52,7 +52,8 @@ def _dead_end(usage: dict, ext: dict, lang: str = "") -> dict:
                 if core.wants_display(lang) else "")}
 
 
-def _finalize_draft(draft: dict, text: str, landed: str = "", clue: str = "") -> dict:
+def _finalize_draft(draft: dict, text: str, landed: str = "", clue: str = "",
+                    intent: dict | None = None) -> dict:
     """草稿成形后的常规收尾：生效日兜底、判不准的否定摘窗、被明说"不要"的对象摘出关注。
 
     抽成一处是因为转写那一路也要过（12-07 复跑照出：「只在工作日早上」被转写之后
@@ -98,8 +99,18 @@ def _finalize_draft(draft: dict, text: str, landed: str = "", clue: str = "") ->
         key = "misread_absent" if core.negative_label(landed) else "misread_state"
         if key not in fresh:
             fresh = fresh + [key]
+        # 那句「是个过程，一张画面看不出来」只在 observability=process（我方确实派生出客户没写的字，
+        # 摔倒→倒地、被拿走→不在）时才挂；照客户原词落的状态（货物倒塌）、开合状态（卷帘门）、
+        # 物品/环境/车的在场状态都不算降级（判据见 core.observability）。有 intent 走轴，没有就退回旧判据。
         if clue and not str(draft.get("change_said") or ""):
-            draft = dict(draft, change_said=clue)
+            _obs = core.observability(intent, text, landed, clue) if intent else (
+                "direct" if core.kept_own_state_word(text, landed) else "process")
+            if _obs == "process":
+                draft = dict(draft, change_said=clue)
+    # S4 轴落库：把对象类型/可观测方式随草稿带着走，供话术/候选装配按轴取键（内部格，不外发）
+    if intent is not None:
+        draft = dict(draft, _subject_kind=core.subject_kind(intent),
+                     _observability=core.observability(intent, text, landed, clue))
     _now = core.rule_labels(draft.get("focus_events") or []) + \
         core.rule_labels(draft.get("mute_events") or [])
     _was = [str(x or "") for x in (draft.get("misread_labels") or [])]
@@ -277,6 +288,28 @@ def _capability_answer(ctx: dict, lang: str, text: str, ext: dict | None = None)
                                + (core.ui_text("capability_count_tail", lang)
                                   if asks_count else ""))
                       if core.wants_display(lang) else "")
+
+
+def _capability_boundary(ctx: dict, lang: str, text: str, ext: dict | None) -> None:
+    """P4 能力边界（SET 句做不到、只给了替代）：说清做不到 + 候选只作可选项（选了才落）。
+
+    只吃 `supported=False + intent_kind=set + 有 nearest + 没落任何事件` 这一支：
+    既**不串**天气/预测/意图的 :func:`_capability_answer`（那是问句），也**不走**下面 guided
+    转写的「先按 X 列进规则」——因为那是"设不了"，不该显示成"已设了"。
+    「为什么做不到」复用模型这句的结构化 reason（单双号自带"读不了车牌/日期奇偶"），
+    不写死例子；无 reason 退中性句。全程无「提醒您 / 看不出来」。
+    """
+    cands = core.rule_labels((ext or {}).get("nearest") or [])[:3]
+    if not cands:
+        return
+    why = str((ext or {}).get("unsupported_reason") or "").strip()
+    tail_cn = core.ui_text("capability_boundary", "cn")
+    lead = ("%s %s" % (why, tail_cn)) if why else tail_cn
+    lead_disp = ""
+    if core.wants_display(lang):
+        rd = str((ext or {}).get("unsupported_reason_display") or why).strip()
+        lead_disp = ("%s %s" % (rd, core.ui_text("capability_boundary", lang)))
+    raise FlowSuspend(lead, options=cands, asked=core.ASK_EVENTS, display=lead_disp)
 
 
 def _ask_other_text(word: str, lang: str) -> str:
@@ -750,7 +783,7 @@ async def understand(ctx: dict) -> StepResult:
                               state=_stop,
                               asked=core.ASK_EVENTS)
         if decision == "adjacent" and not _family_swapped and not _state_already \
-                and not _generic and core.adjacent_fallback(_dir):
+                and not _generic and (core.adjacent_fallback(_dir) or now):
             # 12-13 他把这一条提成关键规则（提示词第 6 条）：客户说的是**原因**，落的是它导致的、
             # 这一帧看得见的**结果状态**（「快递被拿走」→「快递不在」、「增氧机停了」→
             # 「增氧机停止运转」），确认屏跟客户念的就是这个结果。
@@ -839,6 +872,13 @@ async def understand(ctx: dict) -> StepResult:
         if out is not None:
             return out
     if not ext.get("understood") or not ext.get("supported"):
+        # P4：能力边界 SET 句（做不到、只有替代、没落事件）→ 说清做不到 + 候选作选项，
+        # 不走下面 guided 的「先按X列进规则」。判据只用现有结构化信号，不加词表、不改段1。
+        if (ext.get("supported") is False
+                and str(core.signals(ext).get("intent_kind") or "") == "set"
+                and not (ext.get("focus_events") or ext.get("mute_events"))
+                and (ext.get("nearest") or [])):
+            _capability_boundary(ctx, lang, text, ext)
         # 先试转写：这句做不到、但模型给了「改成什么就能设」，那就替客户起好草稿、
         # 进确认屏（12-07 他拍：能引导完成的就别当拒绝）。转写不了才回不支持。
         draft0 = core.merge_draft(base, ext, text)
@@ -954,7 +994,7 @@ async def understand(ctx: dict) -> StepResult:
     # 同一道检查也管正常那一路：这句自己给出的写法没主体时，主体从上一份草稿带过来
     draft = _finalize_draft(core.reseat_count_subject(
         core.merge_draft(base, ext, text), base)[0], text,
-        landed=_landed_word, clue=_landed_clue)
+        landed=_landed_word, clue=_landed_clue, intent=intent_v2)
     # 「学习」那一族在程序侧换过去的那条也走这一格说破（上面 study_swap 那段设的 ``guided``）：
     # 出口那句「先按 X 设置了，还能改成 Y、Z」读的就是这里，不另起一句。
     guided_from = str(ext.get("guided") or "")

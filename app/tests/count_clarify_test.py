@@ -377,8 +377,9 @@ class CountQuestionOffApiTest(_AlarmBase):
         # 回答区域之后走到确认屏，那一句「按 N 人及以上算」要在屏上
         d2 = self.data(await self.client.post("/api/ai/intent", json={
             "message": "门口", "wait_secs": 60, "session_id": "sess-cnt-5"}))
-        self.assertIn(str(core.crowd_min()), str(d2.get("reply") or ""),
-                      f"确认屏没说出实际生效的阈值：{d2}")
+        hay = "%s %s" % (d2.get("confirm_text") or "", (d2.get("count_slot") or {}).get("default") or "")
+        self.assertIn(str(core.crowd_min()), hay,
+                      f"确认屏时间/数量格没说出实际生效的阈值：{d2}")
         labels = [i.get("label") if isinstance(i, dict) else i
                   for i in (d2.get("config") or {}).get("focus_events") or []]
         self.assertIn("多人出现", labels, f"被顶掉那一问不该顺手把客户的规则删了：{labels}")

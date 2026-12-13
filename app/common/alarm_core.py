@@ -5119,16 +5119,16 @@ def observability(intent: dict | None, text: str = "", landed: str = "", clue: s
     it = intent or {}
     kind = subject_kind(it)
     direction = str(it.get("direction") or "")
+    cap = capability_of(direction)
     if it.get("openable"):
         return "direct"
     if landed and kept_own_state_word(text, landed):
         return "direct"
-    if kind in ("object", "scene", "vehicle") and direction in ("present", "count"):
-        return "direct"
-    if direction in ("absent", "changed"):
+    # 方向是否"要两帧"由 CAPABILITY 表说了算（adjacent 有落法=absent/changed 那一族），不在这里写死方向名单
+    if adjacent_fallback(direction):
         return "process"
-    if kind == "person" and direction in ("present", "changed"):
-        return "inferred"
+    if cap.get("ready"):                     # present/count 那一族：这一帧看得见
+        return "inferred" if kind == "person" else "direct"
     return "unknown"
 
 

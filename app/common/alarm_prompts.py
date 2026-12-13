@@ -691,7 +691,7 @@ ASK_DAYS_EN = ("Which days of the week should this rule cover? Leave it unset an
                "use weekday names instead. Is that okay?")
 
 #: 勿扰那一问（第 4b-1 刀）：候选只有「无」+ 这句真带上的勿扰项，不从清单抓无关写法
-ASK_MUTE = ("有什么是明确不用提醒我的？一都不选就是没有 —— 选「无」也行，"
+ASK_MUTE = ("有什么是明确不用提醒我的？一个都不选就是没有 —— 选「无」也行，"
             "那表示所有命中的事件都照常提醒。")
 ASK_MUTE_EN = ("Anything you never want to be alerted about? Choosing none means everything "
                "that matches still alerts - \"None\" is a valid answer too.")

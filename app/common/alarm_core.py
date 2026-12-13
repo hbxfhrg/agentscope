@@ -1613,25 +1613,27 @@ UI_TEXTS = {
     # 不闷声绑上、也不空问「在哪一块」——把那块指给他确认。
     # 另一支（一块都没圈）仍用现成的 `ASK_REGION_WHOLE` 那一问（劝他先圈一块），
     # 两支合起来就是：有块可指问是不是这块，没块可指劝他圈一块 —— 措辞不用纠结第二套规则。
-    # 上一屏拿不到时（老库里没存结果）的兜底：把"这条还等您确认"说出来
+    # 上一屏拿不到时（老库里没存结果）的兜底：把"这条还等我方收到保存"说出来
+    # （12-13 走查口径：客户在那一屏已经点过页面底部的保存按钮，屏上话不能再断言「您还没点确认」
+    #  —— 我方看得见的是这条会话里有没有落到保存，看不见客户那台页面上的那一次点击）
     "next_turn_kept": {
-        "zh": "好的，这条还留着。您刚才说到一半的那条还没点确认，屏幕上接着确认或改哪一处都行。",
-        "en": "Keeping this one. The rule you were setting isn't confirmed yet - confirm it or "
-              "change any part of it from this screen.",
+        "zh": "好的，这条还留着。您刚才说到一半的那条这边还没收到保存，屏幕上接着确认或改哪一处都行。",
+        "en": "Keeping this one. The rule you were setting hasn't reached a save on our side yet - "
+              "confirm it or change any part of it from this screen.",
     },
     # 换轮那一问：两颗按钮都做得动 —— 「开始下一轮」清草稿重开，「继续这条」回到上一轮那屏
     "ask_next_turn": {
-        "zh": "这条先收尾、开始下一轮吗？上一轮那条您还没点确认，开始下一轮就不会存进去。",
-        "en": "Wrap this one up and start the next round? The rule you haven't confirmed won't "
-              "be saved if you do.",
+        "zh": "这条先收尾、开始下一轮吗？上一轮那条这边还没收到保存，开始下一轮就不会带上它。",
+        "en": "Wrap this one up and start the next round? The rule you were setting hasn't reached "
+              "a save on our side, so a new round won't carry it over.",
     },
     # 答"是"之后那一句：要说清上一轮那条没存（不说，客户以为设好了）
     "next_turn_started": {
         # 一句说完（不与 ask_reset 那句叠加 —— 同一件事在一屏念两遍正是 A1 刚清掉的那种毛病）
-        "zh": "好的，这一轮重新开始，之前存好的规则不受影响。上一轮那条「{label}」您还没点确认，"
-              "这次没有存进去。",
+        "zh": "好的，这一轮重新开始，之前存好的规则不受影响。上一轮那条「{label}」这边还没收到"
+              "保存，这次没有带上它。",
         "en": "Starting a fresh round; rules you already saved are untouched. The previous rule "
-              "\"{label}\" wasn't confirmed, so it wasn't saved.",
+              "\"{label}\" hadn't reached a save on our side, so it wasn't carried over.",
     },
     "ask_region_guess": {
         "zh": "你说的「{place}」对得上你圈的这块「{name}」——就只在这块里算、出现了才提醒您，可以吗？"

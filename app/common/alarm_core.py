@@ -310,6 +310,9 @@ def caveat_for_draft(draft: dict | None, lang: str = "", text: str = "",
         for w in mine:
             if w not in show:
                 show.append(w)
+    # S4 收口（不依赖跨步骤带下来的键）：落点是客户自己那几个字（看得见、没换成别的说法）→
+    # 不配「可能看错/推断」这句。kept_own_state_word 只看原话+写法，任何路径都成立。
+    show = [w for w in show if not kept_own_state_word(text, w)]
     if not show:
         return ""
     return reason_text("event_caveat", lang, labels="、".join(show))

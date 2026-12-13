@@ -23,8 +23,8 @@ from common import db_config  # noqa: E402,F401
 from flows.alarm_config import steps  # noqa: E402
 from flows.engine import FlowSuspend  # noqa: E402
 
-SENTS = [("门口有快递被拿走提醒我", ""), ("车位空着就提醒我", ""),
-         ("羊不见了告诉我", ""), ("tell me when the parcel is gone", "en")]
+SENTS = [("增氧机停了告诉我", ""), ("门口那辆车被挪动过提醒我", ""),
+         ("货物被搬离货架告诉我", ""), ("老人从屋里走出去提醒我", "")]
 RAW = []
 _ORIG = core.chat_completion
 

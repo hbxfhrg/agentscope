@@ -155,6 +155,34 @@ class DirectionFromTableTest(_FlowBase):
         self.assertNotIn("前后两帧", note, note[:120])
         self.assertIn("快递不在", note, note[:120])
 
+    def test_a_changed_sentence_lands_its_result_state(self) -> None:
+        """changed 与 absent 同一条口：模型把状态写法落在 `focus_events` 时就照它落草稿。
+
+        12-13 实测（raw_intent_dump）：「增氧机停了」模型答 focus=['增氧机停止运转']、
+        nearest 空 —— 上一版只看 nearest，把模型给的那条丢了，屏上回「做不到」。
+        """
+        stopped = _reply(["增氧机停止运转"], dict(self._INTENT, direction="changed",
+                                                subject="增氧机",
+                                                evidence={"subject": "增氧机", "direction": "停了",
+                                                          "place": ""}), nearest=[])
+        res = self._run("增氧机停了告诉我", stopped, True)
+        self.assertTrue(res.ok, res.error)
+        draft = (res.data or {}).get("draft") or {}
+        self.assertEqual(["增氧机停止运转"], core.rule_labels(draft.get("focus_events")), draft)
+        self.assertEqual(["增氧机停止运转"], core.rule_labels(draft.get("approximate")))
+
+    def test_an_echo_of_the_action_phrase_is_not_landed(self) -> None:
+        """模型把客户那句动作原样当写法回（「门被打开」）时不落 —— 那是一条永远不会命中的规则。
+
+        判据是拿**客户自己那几个字**比（`evidence.direction`），不是状态词表。
+        """
+        echo = _reply(["车辆被挪动过"], dict(self._INTENT, direction="changed", subject="车",
+                                          evidence={"subject": "车", "direction": "被挪动过",
+                                                    "place": ""}), nearest=[])
+        res = self._run("门口那辆车被挪动过提醒我", echo, True)
+        self.assertFalse(res.ok, res.data)
+        self.assertIn("被挪动过", str(res.error or ""))
+
     def test_the_absence_label_follows_the_object_kind(self) -> None:
         """缺失写法按对象分：**人说「无人」，物说「X不在」**；没点出东西就不给写法。
 

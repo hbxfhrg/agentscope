@@ -580,6 +580,7 @@ async def understand(ctx: dict) -> StepResult:
     # 「这一族已经有能判的等价写法了」那一格**只认流程自己留的记号**：先前读 `ext.label_ok`，
     # 而 `ext` 是模型答的那份 —— 它自己回一个同名字段就能把下面那刀绕开（12-11 自查照出来的）。
     _family_swapped = False
+    _result_landed = False
     _open_obj, _open_state = core.open_state_wording(text)
     # 词表没认出来的说法交给模型那一格（12-12）：原来「仓库大门被推开」「栅栏被拉开」因为
     # 物件词表里没有那个词，整句被当成做不到 —— 可"开着/关着"在画面里本来就看得到。
@@ -662,25 +663,35 @@ async def understand(ctx: dict) -> StepResult:
                               options=core.ask_options(core.ASK_EVENTS, core.draft_default(), text),
                               asked=core.ASK_EVENTS)
         if decision == "adjacent" and not _family_swapped and not _state_already \
-                and not _generic and _dir == "absent":
+                and not _generic and _dir in ("absent", "changed"):
             # 12-13 他把这一条提成关键规则（提示词第 6 条）：客户说的是**原因**，落的是它导致的、
-            # 这一帧看得见的**结果状态**（「快递被拿走」→「快递不在」）。上一版这里回的是
-            # 「可以先设成…」那一屏，客户点了那颗之后下一轮又被同一刀拒回去，原地打转
-            # （12-13 实测：第二轮还是 unsupported）—— 因为那一屏不落草稿，`offered` 记不住。
-            # 现在照开合族那条走：写法落进草稿、按"我方起的写法"留痕，确认屏念的就是这个结果。
-            # 落下去之后 `decision` 还是 adjacent，后面那两处降级出口靠 `_family_swapped` 跳过
-            _word = str(((intent_v2.get("evidence") or {}).get("direction") or "")).strip() or "被拿走"
-            # **只认同向的写法**：客户要"没了"就不能拿"出现"那条顶替他（判据 = 现成那把
-            # 方向闸，外语写法也走得通；「门口出现人员」这种被它挡在门外）
-            _way = [x for x in now if core.label_polarity_ok(text, x)]
-            _way += [str(x or "").strip() for x in (ext.get("nearest") or [])
-                     if str(x or "").strip() not in _way
-                     and core.label_polarity_ok(text, str(x or "").strip())]
+            # 这一帧看得见的**结果状态**（「快递被拿走」→「快递不在」、「增氧机停了」→
+            # 「增氧机停止运转」），确认屏跟客户念的就是这个结果。
+            # 上一版这里回的是「可以先设成…」那一屏，客户点了那颗之后下一轮又被同一刀拒回去
+            # （12-13 实测第二轮仍 unsupported）—— 那一屏不落草稿，`offered` 记不住。
+            # changed 与 absent 同一条口：实测模型对「增氧机停了」已经把结果态写进 focus_events
+            # （`增氧机停止运转`、`车辆不在原位`），是代码只看 nearest 才把它丢掉的。
+            _clue = str(((intent_v2.get("evidence") or {}).get("direction") or "")).strip()
+            _word = _clue or ("被拿走" if _dir == "absent" else "变了")
+
+            def _same_side(one):
+                s = str(one or "").strip()
+                if not s or not core.label_polarity_ok(text, s):
+                    return False      # 客户要"没了"就不能拿"出现"顶替他
+                # 照抄客户那句动作线索的（「门被打开」原样回来）不是结果状态，落下去是一条
+                # 永远不会命中的规则；模型真给出状态写法时不带那个尾巴
+                return not (_clue and (core.norm_label(s).endswith(core.norm_label(_clue))
+                                       or core.norm_label(s) == core.norm_label(_subj + _clue)))
+
+            _way = [x for x in now if _same_side(x)]
+            _way += [x for x in (str(one or "").strip() for one in (ext.get("nearest") or []))
+                     if x not in _way and _same_side(x)]
             if not _way:
                 # 一条同向写法都没有：照实说做不到。**不能退回 `_adjacent_exit`** —— 那条会拿
                 # focus_events 里的「X出现」组一句"可以先设成…"，正是把相反的事包装成退一步方案
                 return _no_way_out(usage, lang, _word, intent_v2)
             _family_swapped = True
+            _result_landed = True
             # 第一条当默认落点，其余几条仍是可点的出路（同「联想那几条」的口径）
             ext = dict(ext, focus_events=_way[:1],
                        offered=list(dict.fromkeys([*(ext.get("offered") or []), *_way])),
@@ -689,13 +700,6 @@ async def understand(ctx: dict) -> StepResult:
                        # ``label_ok``：这条写法不是凭空猜的，是客户那句的结果状态，
                        # 不再另问一句「按哪个说法设」（多问一轮只把「几点到几点」往后推）
                        label_ok=True)
-        if decision == "adjacent" and not _family_swapped and not _state_already \
-                and not _generic and _dir == "changed" \
-                and not [str(x or "").strip() for x in (ext.get("nearest") or []) if str(x or "").strip()]:
-            # 「增氧机停了」这种：物件还在、变的是自身状态。模型按第 8 条④给了空 nearest =
-            # 它认为没有方向一致的写法，程序就照实说做不到，**不许自己造一条「X不在」顶上**
-            _word = str(((intent_v2.get("evidence") or {}).get("direction") or "")).strip() or "变了"
-            return _no_way_out(usage, lang, _word, intent_v2)
         if decision == "adjacent" and not _family_swapped and not _state_already and not _generic:
             # 「差在哪一层」那句念的是**客户自己那几个字**（`evidence.direction` 是照抄原话、
             # 且过了出处核对的那格），不再由正则从字表里挑一个词
@@ -862,7 +866,10 @@ async def understand(ctx: dict) -> StepResult:
     # 「学习」那一族在程序侧换过去的那条也走这一格说破（上面 study_swap 那段设的 ``guided``）：
     # 出口那句「先按 X 设置了，还能改成 Y、Z」读的就是这里，不另起一句。
     guided_from = str(ext.get("guided") or "")
-    if flagged:
+    # 已经按「原因→结果状态」落好写法的那一句不再过这把尺子：尺子说的是"这动作单帧判不了"，
+    # 而落下去的已经是判得了的结果状态（「增氧机停了」→「增氧机停止运转」）。再过一遍会把
+    # 刚落的写法当成"模型把判不了的一层写进了标签"，退成那句「没说要盯什么」
+    if flagged and not _result_landed:
         # 尺子命中而模型说「能设」：它按字面起出了标签（「货架两米内人员出现」「人员结账」），
         # 存下来就是「配好了，但每一帧都给一个没依据的命中」。转写成它能给的近似说法并留痕；
         # 给不出路时才回那句「做不到」（同一句为什么做不到，两把尺子分开说）。

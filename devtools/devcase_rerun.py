@@ -11,6 +11,12 @@
   单跑全部正常，虚报成"不达期望"。
 - **判档只看三档业务期望**（能 / 不能 / 有条件能），判档规则本身写在 `judge()` 一处，改规则要报数说明。
 
+两类脏数据在**抓取那一层**修（12-13 起，别再在出表那层点名）：
+- 宏视把“这一条要测什么”写进「输入“…”」那格的（约 300 字…、中英文混输…）→ `PSEUDO_RE` 认形状，
+  该行 `是否一样=剔除`、**不接口**，不进一致率的分母；
+- 期望列写在我方改口径之前的（人离开画面 / 车辆离开）→ `EXPECT_FIX` 只改判档，宏视原文原样留着。
+  离线重算老批次走 `devtools/rerun_clean.py`，读的是这同一份尺子与同一张更正表。
+
 跑法（项目根，先起隔离实例）：
     PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe -u devtools/devcase_rerun.py > logs/_rerun.out 2>&1
 """
@@ -32,6 +38,41 @@ COL_CASE, COL_SAID, COL_EXPECT = 0, 7, 9
 RE_VERD = re.compile(r"期望判定：([^|]+?)\s*(?:\||$)")
 RE_SAID = re.compile(r"输入「(.+?)」")
 
+# ---------------------------------------------------------------------------
+# 两类脏数据（都在**抓取那一层**修，不改宏视的原表、也不在出表那层打补丁）
+# ---------------------------------------------------------------------------
+#: 宏视有几句在「输入“…”」那一格里写的不是客户会打的话，而是**这一条要测什么**：
+#: 「约 300 字的一长段描述（含多个事件）」「中英文混输的提醒设置」。照字面发过去，测的是
+#: “系统对这句说明文字怎么答”，跟那一行标的维度（长文本 / 混输）没关系 —— 这一行既不该算
+#: 一致也不该算不一致，所以抓句子时就认这个形状、直接剔掉（连模型都不调用）。
+#: 回扫（12-13）：源表 DEV测试记录 253 句只命中 4 句，另外 249 句没被碰到 —— 真·无效输入
+#: 那一族（「1234567890」「？？？/。。。」「有人经过mk」「yǒu rén jīng guò」）都留着，
+#: 因为那些形状客户真会打出来，测的就是这个。命中第 4 句（N-044「（空输入：空字符串 / 纯空格）」
+#: 与 S-062「用丹麦语等未适配语种设置规则」）不是额外扩大：它们和被点名的那两句是同一个缺陷
+#: —— 格子里写的是维度说明、发出去的是字面串，那一维没被跑过。
+PSEUDO_RE = re.compile(r"约\s*\d+\s*字|混输|未适配语|(?:含多个|空输入|纯空格|多个事件)")
+EXCLUDED = "剔除"          # `是否一样` 的第三种取值：不进一致率分子也不进分母
+FIX_PREFIX = "【12-08 口径更正】"
+
+#: 期望列过期（写在**我方**改口径之前）的用例。12-08 把「人员离开 / 车辆离开」定成八个标准
+#: 事件之一（单帧判得了，见 `app/common/alarm_core.py` 的 SUPPORTED_EVENTS 与 `_CHANGE_RE`
+#: 上面那段注释：「走进 / 走出」等于清单里的标准事件，不在“要前后两帧”那一刀里），
+#: 宏视那两格「期望判定：不能」要按现行口径改成「能」。
+#: **只改判档，宏视原话一字不动**：`期望结果` 保留原文、只在前面挂一行改的理由。
+#: 这一份是唯一的出处 —— `rerun_clean.py`（离线重算已有批次）和这里（新跑一批）共用。
+EXPECT_FIX = {
+    "TC-CORP-N-025": {"verdict": "能",
+                      "why": "「人离开画面」按 12-08 现行口径属八个标准事件（人员离开），单帧判得了"},
+    "TC-CORP-N-068": {"verdict": "能",
+                      "why": "「车辆离开」按 12-08 现行口径属八个标准事件（车辆离开），单帧判得了"},
+}
+
+
+def pseudo_ruler(said):
+    """这句是不是「格子写的是维度说明、不是客户句子」。命中就返回那把尺子，否则空串。"""
+    m = PSEUDO_RE.search(str(said or ""))
+    return m.group(0) if m else ""
+
 
 def load_items(limit=0):
     import openpyxl
@@ -52,7 +93,14 @@ def load_items(limit=0):
         if verdict not in ("能", "不能", "有条件能") or said in seen or len(said) > 40:
             continue
         seen.add(said)
-        items.append({"case": r[COL_CASE], "verdict": verdict, "said": said, "expect": expect})
+        case = str(r[COL_CASE])
+        fix = EXPECT_FIX.get(case)
+        if fix:
+            verdict = fix["verdict"]
+            expect = "%s 原期望判定「%s」：%s；下面保留宏视原文 ｜ %s" % (
+                FIX_PREFIX, m.group(1).strip(), fix["why"], expect)
+        items.append({"case": case, "verdict": verdict, "said": said, "expect": expect,
+                      "pseudo": pseudo_ruler(said)})
         if limit and len(items) >= limit:
             break
     return items
@@ -155,10 +203,21 @@ def main():
                else args.only_cases)
         want = {x.strip() for x in re.split(r"[,\s]+", raw) if x.strip()}
         items = [x for x in items if x["case"] in want]
-    print("[重跑] 待测 %d 句 · 接口 %s · 并发 %d" % (len(items), args.base, args.workers), flush=True)
+    print("[重跑] 待测 %d 句（其中说明文字 %d 句不接口）· 接口 %s · 并发 %d" % (
+        len(items), sum(1 for x in items if x.get("pseudo")), args.base, args.workers), flush=True)
     url = args.base.rstrip("/") + "/api/ai/intent"
 
     def one(item):
+        if item.get("pseudo"):     # 说明文字那一格不打接口：跑了也只是「对这句说明怎么答」
+            print("  %-10s %s → %s（命中「%s」）" % (item["case"], item["said"][:16], EXCLUDED,
+                                                  item["pseudo"]), flush=True)
+            return {"用例": item["case"], "输入文本": item["said"],
+                    "输出标签": "", "推荐标签": "", "屏上候选": "", "屏上原句": "", "确认句": "",
+                    "屏上追问": "", "note": "",
+                    "期望结果": item["expect"][:700], "期望判定": item["verdict"],
+                    "业务状态": "（未跑）", "是否一样": EXCLUDED,
+                    "判定依据": "抓的是宏视那一格里的测试维度说明（命中「%s」），不是客户会打的句子"
+                              % item["pseudo"]}
         body = {"message": item["said"], "session_id": "rerun-" + str(item["case"] or abs(hash(item["said"])) % 100000,
                                            ).replace(" ", ""), "wait_secs": 120}
         req = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -221,8 +280,11 @@ def main():
             w.writerow({k: row.get(k, "") for k in fields})
     same = sum(1 for r in out if r["是否一样"] == "一样")
     redo = [r["用例"] for r in out if r["是否一样"] == "待复跑"]
-    print("\n[重跑] 共 %d 句 ｜ 一样 %d ｜ 不一样 %d ｜ 待复跑 %d %s ｜ %.0f 秒" % (
-        len(out), same, sum(1 for r in out if r["是否一样"] == "不一样"), len(redo),
+    drop = [r["用例"] for r in out if r["是否一样"] == EXCLUDED]
+    real = [r for r in out if r["是否一样"] != EXCLUDED]
+    print("\n[重跑] 抓到 %d 行 ｜ 剔除说明文字 %d 行（%s）｜ 有效 %d 句 ｜ 一样 %d ｜ 不一样 %d ｜ 待复跑 %d %s ｜ %.0f 秒" % (
+        len(out), len(drop), "、".join(drop), len(real), same,
+        sum(1 for r in real if r["是否一样"] == "不一样"), len(redo),
         "、".join(map(str, redo[:8])), time.time() - t0))
     print("[重跑] 表已写出：%s" % args.out)
     return 0

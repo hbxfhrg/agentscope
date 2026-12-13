@@ -19,8 +19,12 @@ import collections
 import csv
 import difflib
 import io
+import os
 import re
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from devcase_rerun import EXCLUDED  # noqa: E402  「剔除」那一档只有一份定义
 
 SIM_NEAR = 0.45
 SIM_FAINT = 0.30
@@ -104,11 +108,15 @@ def extras(rows):
 def main(argv):
     src = argv[1] if len(argv) > 1 else "logs/devcase_rerun_1211.csv"
     rows = list(csv.DictReader(io.open(src, encoding="utf-8-sig")))
-    _, agg = measure(rows)
-    print("话术量尺（阈值 A≥%.2f / B≥%.2f）· %d 句" % (SIM_NEAR, SIM_FAINT, len(rows)))
+    # 「剔除」那几行（宏视写在 输入「…」 里的说明文字）不进分母 —— 命令行和出表要同一批句，
+    # 否则同一个数在两个地方对不上
+    kept = [r for r in rows if r.get("是否一样") != EXCLUDED]
+    _, agg = measure(kept)
+    print("话术量尺（阈值 A≥%.2f / B≥%.2f）· %d 句（另有 %d 行剔在统计外）" % (
+        SIM_NEAR, SIM_FAINT, len(kept), len(rows) - len(kept)))
     print("  各档 %s ｜ 可比 %d ｜ A 档比例 %.1f%%" % (
         agg["各档"], agg["可比行"], agg["A档比例"]))
-    print("  附加读数 %s" % extras(rows))
+    print("  附加读数 %s" % extras(kept))
     return 0
 
 

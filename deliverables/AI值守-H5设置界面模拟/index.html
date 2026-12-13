@@ -524,9 +524,12 @@ const DEFAULT_RECOMMEND = {
 // 上传图走 S.device === "local" 那一路，与这张是同一套画框代码。
 const DEVICES = {
   a: {name:"摄像机 · 门店广场", img:"assets/双目-门店广场.jpeg", cap:"真实抓图 · 2025-06-06 12:12:55 · 宏视提供",
+      /* 五块开局都是**候选**（on:false）。12-13 之前这里预勾着两块，而「整张画面」才是这一屏的
+         初始状态 —— 于是屏上写「全天 · 整张画面」、落库份的 `regions` 却带着那两块，
+         客户点没点区域都白搭。整图是独立状态，既不是"全勾"也不是"默认勾几块"。 */
       regions:[
-        {id:"a1", name:"店门口桌椅区", x:36, y:5,  w:40, h:18, on:true},
-        {id:"a2", name:"广场步行通道", x:1,  y:24, w:34, h:18, on:true},
+        {id:"a1", name:"店门口桌椅区", x:36, y:5,  w:40, h:18, on:false},
+        {id:"a2", name:"广场步行通道", x:1,  y:24, w:34, h:18, on:false},
         {id:"a3", name:"花箱隔离带",   x:36, y:26, w:62, h:12, on:false},
         {id:"a4", name:"电动车停放区", x:38, y:80, w:32, h:19, on:false},
         {id:"a5", name:"路边停车区",   x:68, y:70, w:31, h:28, on:false},
@@ -563,7 +566,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-13 R143";
+const BUILD = "2026-12-13 R145";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -622,8 +625,18 @@ function draft(onlyChosen) {
     /* `region` 这一格在对客契约里是**客户自己说的那句区域提示**（如「院子」），块名归 `regions`。
        以前这里把勾选的块名拼成串塞进来，保存预览那份 JSON 就多了个看着像对客字段、值却是内部
        块名的东西（12-10 他自己指出这条）。发接口那一头本来就 `cur.region = null`，所以漏的只有
-       这份预览 —— 但预览正是给宏视照着对接的。界面那句「只管哪一块」由 tplBits 那份显示，不靠这里。 */
-    region: (S.nlCfg && S.nlCfg.region) || null,
+       这份预览 —— 但预览正是给宏视照着对接的。界面那句「只管哪一块」由 tplBits 那份显示，不靠这里。
+       12-13 再加一条同源判据：这一格不能脱离图上的选区自己活着 ——
+       回到整图（一块都没勾）就没有「区域」这一说，那句提示跟着清掉；提示指的是某个块而那个块
+       已经不在选区里，也清掉（复测照出来那一形：勾的是「花箱隔离带」，契约里还写着「店门口桌椅区」）。
+       提示不是块名（客户自己的说法，如「院子」）时留着 —— 那一格归它，块名归 `regions`。 */
+    region: (() => {
+      const on = S.regions.filter(r => r.on).map(r => r.name);
+      const hint = (S.nlCfg && S.nlCfg.region) || "";
+      if (!on.length || !hint) return null;
+      const isBlock = S.regions.some(r => r.name === hint);
+      return (!isBlock || on.indexOf(hint) >= 0) ? hint : null;
+    })(),
     /* 几何框跟着名字一起出去：后端 config.regions 收的是「拼接整图」的 0~1 归一化 bbox，
        与 targets[].bbox 同一把尺子。页面只存百分比这一份，这里现算现换，不落第二份事实。
        没勾选任何框时给 null —— 那一格在后端契约里就是「结果里不多 in_region，老形状零变化」。 */
@@ -639,9 +652,13 @@ function lightHit(cfg) {
   const used = [];
   [].concat((cfg && cfg.focus_events) || [], (cfg && cfg.mute_events) || [])
     .forEach(r => rScope(r).forEach(nm => { if (used.indexOf(nm) < 0) used.push(nm); }));
-  if (!used.length) return [];
+  /* 亮哪几块由**这份 config 挂的块**决定，一块都不挂就一块都不亮 = 回到整图。
+     以前这里 `if (!used.length) return`：这句已经把区域摘干净了，图上的勾还留着，
+     屏上那句「整张画面」与落库的 `regions` 就分成两件事（12-13 走查实测带着两块）。 */
   S.regions.forEach(r => {
-    if (used.indexOf(r.name) >= 0) { r.on = true; S.justHit.push(r.id); }
+    const hit = used.indexOf(r.name) >= 0;
+    if (hit && !r.on) S.justHit.push(r.id);   // 只把"这句话刚点亮"的那几块标出来
+    r.on = hit;
   });
   return used;
 }
@@ -845,7 +862,7 @@ function renderRegionChips() {
         if (S.renaming === r.id) S.renaming = null;
         renderShot(); return;
       }
-      r.on = !r.on; renderShot();
+      r.on = !r.on; syncBlocks();   // 勾一改就同步：整图 / 区域模式两处一起翻
     });
     wrap.appendChild(b);
   });
@@ -910,8 +927,15 @@ const IMG_EXT = /\.(jpe?g|png|webp|gif|bmp|avif|svg)$/i;
 const LS_IMG = "h5localImg";
 /* 会话号也要跨刷新活着：服务端那条「等回答」的挂起行不会因为页面重载而消失（三天后才关），
    页面却忘了 session_id —— 下一句话就开成新会话，客户看到的是「我刚才答到一半它不认了」，
-   而库里那条挂起还占着原来那份草稿。存这一格只是为了把同一轮对话接回去。 */
+   而库里那条挂起还占着原来那份草稿。存这一格只是为了把同一轮对话接回去。
+   12-13 走查把这格从 localStorage 挪到 sessionStorage：原来那份是**整台浏览器共用**，
+   两个标签页开同一屏就接上同一条会话（实测 B 页说的「电动车出现」串进 A 页的屏与状态条，
+   A 上写着「关注 2」而客户这句说的是增氧机）。sessionStorage 是「一个标签页一份」——
+   刷新照样接得上（这一格要的就是这件事），另开一页各走各的。代价：关掉标签页再开 = 开新会话，
+   旧那条挂起行由服务端三天回收或后台删除收口。旧键启动时清一次，免得升过级的机器又被旧号粘回去。 */
 const LS_SESSION = "h5.session";
+const ssReadSession = () => { try { return JSON.parse(sessionStorage.getItem(LS_SESSION) || "null"); } catch (e) { return null; } };
+const ssWriteSession = (v) => { try { v ? sessionStorage.setItem(LS_SESSION, JSON.stringify(v)) : sessionStorage.removeItem(LS_SESSION); } catch (e) { /* 隐私模式写不了 */ } };
 const LOCAL_SVC = "http://127.0.0.1:8000";   // file:// 打开时唯一值得一试的本机服务
 const lsRaw = k => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } };
 const lsJson = k => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } };
@@ -1187,9 +1211,11 @@ $("btnRegionReset").addEventListener("click", () => {
     recognizeRegions(S.local.uploaded ? S.local : null);
     return;
   }
-  S.regions = JSON.parse(JSON.stringify(DEVICES[S.device].regions)); S.customSeq = 0; S.renaming = null; renderShot();
+  S.regions = JSON.parse(JSON.stringify(DEVICES[S.device].regions)); S.customSeq = 0; S.renaming = null; syncBlocks();
 });
-$("btnRegionNone").addEventListener("click", () => { S.regions.forEach(r => r.on = false); renderShot(); });
+/* 「全不选」就是切回**整图**：勾清空之外还要把这条的绑定清空，否则状态条写着「整张画面」
+   而落库那份 `regions` 还留着刚才那几块（与开局预勾两块是同一处毛病）。 */
+$("btnRegionNone").addEventListener("click", () => { S.regions.forEach(r => r.on = false); syncBlocks(); });
 
 /* 框的交互：按在哪就动什么。框内拖 = 移动，框角拖 = 改大小，空白处拖 = 新框，
    按下没动就抬起 = 选中/取消，按住不动到 HOLD_MS = 改名。
@@ -1300,7 +1326,9 @@ $("btnRegionNone").addEventListener("click", () => { S.regions.forEach(r => r.on
       ["x", "y", "w", "h"].forEach(k => { drag.r[k] = +drag.r[k].toFixed(1); });
     }
     drag = null;
-    renderShot();
+    /* 拉出一个新框、或在某块上点一下选中/取消，都会改勾：改完就同步。
+       纯挪框 / 改大小不动勾，这里算出来的还是同一份，不会有可见变化。 */
+    syncBlocks();
   });
   shot.addEventListener("pointercancel", () => {
     if (!drag) return;
@@ -1313,7 +1341,7 @@ $("btnRegionNone").addEventListener("click", () => { S.regions.forEach(r => r.on
     if (!S.hist.length) return;
     S.regions = S.hist.pop();
     if (S.renaming && !S.regions.some(r => r.id === S.renaming)) S.renaming = null;
-    renderShot();
+    syncBlocks();   // 撤销回来的那份勾要重新同步进这条规则，否则文本与落库份停在撤销前
   });
 })();
 
@@ -1339,6 +1367,18 @@ function usedBlocks(d) {
   [].concat((d && d.focus_events) || [], (d && d.mute_events) || [])
     .forEach(r => rScope(r).forEach(nm => { if (u.indexOf(nm) < 0) u.push(nm); }));
   return u;
+}
+/* 图上的勾与这条规则挂的块是**同一件事**（12-13 他这两句：「图上选了，对话框中也要同步吧，
+   要不就是 bug 了」、「整图不等于所有区域选中」）。所以只有两种状态：
+   一块都不勾 = **整图** = `regions` 空；勾着块 = **区域模式** = `regions` 就是勾着的这几块。
+   改完勾一律走这里：把当前这份规则（关注 + 勿扰）的绑定刷成屏上亮着的块，再整屏重画 ——
+   上面那句模板的「只管哪一块」、底下状态条那句、复述与落库预览那份 JSON 都从同一份算出来。 */
+function syncBlocks() {
+  const names = S.regions.filter(r => r.on).map(r => r.name);
+  [].concat(rLabels(draft().focus_events), rLabels(draft().mute_events)).forEach(e => {
+    if (e in S.ev) { if (names.length) S.evScope[e] = names.slice(); else delete S.evScope[e]; }
+  });
+  refreshAll();
 }
 /* 一条规则的写法后面接上它自己的阈值：``人员出现`` + ``至少4人`` → ``人员出现（至少4人）``。
    与后端 :func:`common.alarm_core.count_part` 同一份形状（mode 只认 超过/至少/正好）。 */
@@ -1486,7 +1526,9 @@ const ASKS = {
     commit: (picked, m) => {
       const keys = m && m.forEvent ? [m.forEvent]
         : [].concat(rLabels(draft().focus_events), rLabels(draft().mute_events));
-      S.regions.forEach(r => { if (picked.indexOf(r.name) >= 0) r.on = true; });
+      /* 精确赋值：`picked` 里没有的块要灭。原来只加不减 —— 客户从「两块」改成「一块」，
+         图上还亮着三块，落库份也跟着多一块（与「整图 ≠ 全勾」是同一条 bug 的另一半）。 */
+      S.regions.forEach(r => { r.on = picked.indexOf(r.name) >= 0; });
       keys.forEach(e => { if (e in S.ev) { if (picked.length) S.evScope[e] = picked.slice(); else delete S.evScope[e]; } });
     },
   },
@@ -1843,6 +1885,20 @@ function renderChat() {
       /* 需补充那一屏拆两块（12-10 他标注的那张图）。时间那一问被第二块接管后，
          通用那排候选不再画第二遍「全天」—— 同一答案两个出处，客户不知道点哪个。 */
       const cd = m.config || {};
+      /* ①③ 的初值读**界面这一份**（`S.ev` / `S.evScope`），不读 `m.config` 那一份。
+         接口抽到的写法里属于「我方替他起的」那几条（`config.approximate`），`syncFromCfg`
+         按 12-12 那条定案把它们扣在界面上不落选；初值要是再从 config 直接勾上，就成了
+         「屏上亮着、发出去是空」两个出处 —— 12-13 走查实测：这样点「确认」发出去的
+         `current.focus_events=[]`，那颗按钮本该确定，却把这句写死的中文推到模型那儿去了。
+         点选那一头本来就两边一起写（见 `data-slot` 里 `pk.evs` 与 `S.ev` 同改），差的只是初值。 */
+      const pk = m.pick || (m.pick = {
+        evs: S.events.filter(e => S.ev[e] === "focus"),
+        time: (S.wins || []).length ? "win" : "all",
+        win: (S.wins || [])[0] || null,
+        // 初值必须是数组：以前留 null，点第一块时 `pk.areas.indexOf(...)` 当场抛，
+        // 屏上看着就是「这排按钮点了没反应、也选不中多个」（12-10 他实测的那两条）。
+        areas: usedBlocks(draft()).slice()
+      });
       /* 那一问属于哪一格（12-10 他选的「三格吃掉追问屏」）。判据看**候选里真有什么**，
          不看问句文字 —— 问句会被话术改，候选是落草稿的那把键。归不进去的（数量那一问、
          做不到那一问）不硬塞：那一问照旧单独列在三格下面。 */
@@ -1872,14 +1928,6 @@ function renderChat() {
          把三格一起交（action=apply，不发模型 —— 判据见 app/api/intent._apply_screen）。
          三格写的是卡 1 那套状态（S.ev / S.wins+S.allDay / S.regions[].on），
          不在这里再存一份选择：同一件事两个出处，迟早对不上。 */
-      const pk = m.pick || (m.pick = {
-        evs: (cd.focus_events || []).map(x => (x && x.label) || String(x || "")).filter(Boolean),
-        time: (cd.time_ranges || []).length ? "win" : "all",
-        win: (cd.time_ranges || [])[0] || null,
-        // 初值必须是数组：以前留 null，点第一块时 `pk.areas.indexOf(...)` 当场抛，
-        // 屏上看着就是「这排按钮点了没反应、也选不中多个」（12-10 他实测的那两条）。
-        areas: usedBlocks(cd).slice()
-      });
       const evCands = [];
       (cd.focus_events || []).forEach(x => {
         const lb = (x && x.label) || String(x || "");
@@ -1912,9 +1960,9 @@ function renderChat() {
         pk.wins = (cd.time_ranges || []).map(w => ({start: w.start, end: w.end}));
       }
       m.pk = pk;
-      /* ③ 的初值读的是**这份配置里真挂上规则的块**（见上面 pick.areas 那行），不是画面上亮着的
-         那几块：亮着的块是"客户圈过的范围"，跟这条规则按哪几块算不是一件事，混用会让屏上出现
-         「一条都没绑，三块却都选中」。 */
+      /* ③ 的初值读的是**这条规则真挂上的块**（上面 pick.areas 那行 = 界面那份 `S.evScope`），
+         不是画面上亮着的那几块：亮着的块是"客户圈过的范围"，跟这条规则按哪几块算不是一件事，
+         混用会让屏上出现「一条都没绑，三块却都选中」。 */
       const areas = pk.areas;
       const areaRow = chip('data-slot="' + i + ":area:0\"", "全部", areas.length === 0,
                            "整张画面都算，不按块筛")
@@ -2356,7 +2404,11 @@ function renderChat() {
     }
     /* 没有「还没定」这一说了（开关关着，或四类都点过）→ 这颗就是提交整单。
        原先这里还有一条「游标模式按下一项发答案」的分支，那份进度状态已经撤掉了，
-       同一件事不能有两个出处。 */
+       同一件事不能有两个出处。
+       ① 按住不落选时界面那份是空的，这颗发出去 `current.focus_events` 也就是空的 ——
+       那是 12-12 定的「没碰过的格子保持未选」，不在前端替客户补勾；后端那一路收到空事件时
+       当场回「勾选事件后再确认」那一问，一次模型都不打（12-13 走查：那一句写死的中文
+       落到模型上，四轮两轮回「不支持」且那一屏没有出路）。 */
     pushMsg({role: "me", text: "就按这三条设"});
     sendLive("就按这三条设", null, "apply");
   }));
@@ -2384,7 +2436,11 @@ function renderChat() {
        再在对话里回显那一句「选择区间：…」。一次模型都不打、不发接口。 */
     const m = S.chat[+b.dataset.rpok];
     if (!m || !m.config) return;
-    if (m.regionPick === undefined) return;
+    /* 一颗块都没手点过 = 客户认的就是屏上亮着的那几块（屏上那句写的是「一块都不点就整张画面都算」，
+       而 `整张图` 那颗正是按 !lit 标的 aria-pressed）。以前这里直接 return，那颗「确认」就成了
+       死按钮：12-13 走查两处实测 —— 点下去一次请求都不发、屏上读数停在原处，且块一颗不点与
+       「整张图已亮着」两种形状都点不动。判据取屏上那份亮块，与客户看到的像素同一出处。 */
+    if (m.regionPick === undefined) m.regionPick = usedBlocks(draft());
     if (!m.localSynced) { syncFromCfg(m.config, heldWords(m)); m.localSynced = true; }
     ASKS.region.commit(m.regionPick.slice(), {});
     /* commit 只改数据，不重画：上面那句模板、已选那排标、底下那行汇总都停在旧的一份，
@@ -2424,28 +2480,9 @@ function renderChat() {
 }
 /* 接口回的这一份 config 就是现在这一句 —— 页面不再另存一份"界面上的选择"。
    清单外的写法（客户说的「人员钻入围栏」这种细节层）也要落进 S.events，
-   否则这一句拼回去的时候它会被静默抹掉，保存下去就少一条规则。 */
-/* 「说法那一问还挂着」= 这一屏的候选就是那排说法（clarify.options 与 alternatives.options
-   同一份名单）。这一屏里我方起的那几条写法**不进上面那句模板的槽位**：他还没点，填上去就等于
-   替他选了，下面那排候选也成了摆设（12-09 他两条连着说的同一件事；对话卡那份汇总撤掉之后，
-   屏上就剩这一句在汇总，所以这条判据跟着搬到同步这一步）。
-   不能用 config.approximate 单独判 —— 点过之后那一格还留着，它记的是「这条不是原话」。 */
-function heldWords(d) {
-  const cfg = (d && d.config) || {};
-  const apx = cfg.approximate || [];
-  if (!apx.length || !d || d.status !== "clarify") return [];
-  const co = (d.clarify && d.clarify.options) || [];
-  const al = ((d.alternatives || {}).options) || [];
-  return (co.length && al.length === co.length && al.every(o => co.indexOf(o) >= 0)) ? apx : [];
-}
-function heldWords(d) {
-  const cfg = (d && d.config) || {};
-  const apx = cfg.approximate || [];
-  if (!apx.length || !d || d.status !== "clarify") return [];
-  const co = (d.clarify && d.clarify.options) || [];
-  const al = ((d.alternatives || {}).options) || [];
-  return (co.length && al.length === co.length && al.every(o => co.indexOf(o) >= 0)) ? apx : [];
-}
+   否则这一句拼回去的时候它会被静默抹掉，保存下去就少一条规则。
+   12-13 清掉两处 `heldWords` 的旧副本：同一文件里同名函数写了三遍，运行时只有最后那份生效
+   （函数声明提升，后者盖前者），留着等于让人照着死代码改判据。生效那份的判据在下面。 */
 /* 这句原话里到底说没说这个词：**字面包含**判据，不建同义词表（同义词表就是我方替客户
    猜意思，12-09 那条「别用映射表解语义对齐」说的同一件事）。
    写法拆成 2 字以上的片段，原话里一个都没有 → 这个词是我方起的，不是他说的。
@@ -2710,7 +2747,7 @@ async function sendLive(text, cfgHint, action, onlyChosen, slot) {
     const stillOpen = !Array.isArray(d.unconfirmed) || d.unconfirmed.length > 0;
     if (d.status === "pending_confirm" && action !== "apply" && stillOpen) d.slotsFirst = true;
     S.session = d.session_id || S.session;
-    lsPut(LS_SESSION, S.session || "");   // 新会话号一落地就记住，重载才接得上
+    ssWriteSession(S.session || "");     // 新会话号一落地就记住（这一台标签页），重载才接得上
     if (d.config) S.nlCfg = JSON.parse(JSON.stringify(d.config));
     if (d.session_id) postHost("session", {session: d.session_id});
     if (d.status === "saved" && d.config) postHost("saved", {config: d.config});
@@ -2870,7 +2907,7 @@ $("btnClearChat").addEventListener("click", async () => {
   S.evScope = {}; S.evCount = {};
   S.wins = []; S.allDay = false; S.days = [];
   renderChat();
-  lsDel(LS_SESSION);          // 本地这一格先清掉：新号由服务端那趟 reset 带回来
+  ssWriteSession("");         // 本地这一格先清掉：新号由服务端那趟 reset 带回来
   await sendLive("重新开始", null, "reset");
 });
 $("btnKeySave").addEventListener("click", saveKey);
@@ -2888,7 +2925,8 @@ function renderExamples() {
 
 /* ---------- 启动：同源读值域，读不到用默认 ---------- */
 async function boot() {
-  S.session = lsJson(LS_SESSION) || "";   // 重载前那条对话：接得上就不该开成新的一轮
+  try { localStorage.removeItem(LS_SESSION); } catch (e) {}   // 旧那版整台浏览器共用的键：清掉，别再粘回同一条会话
+  S.session = ssReadSession() || "";  // 这个标签页重载前那条对话：接得上就不该开成新的一轮
   const last = lsJson(LS_IMG);        // 上传模式选过的图：重开页面还该是它
   if (last && last.id && last.name) useLocalImg(last);
   renderShot(); renderTpl(); renderSaveBar(); renderExamples(); renderChat();

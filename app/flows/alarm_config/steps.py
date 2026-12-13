@@ -1072,7 +1072,12 @@ async def understand(ctx: dict) -> StepResult:
     # 12-13：这一行以前直接抄模型原始 `nearest` —— 同一批标签在出路那一屏被拦、在这一屏成了
     # 按钮（点一下还直接进 focus_events）。闸挪到写入这一处，四个读的人共用一份名单
     # （判据见 :func:`common.alarm_core.slot_candidates`）
-    _sc = core.slot_candidates(ext.get("nearest"))
+    # 12-14 并入 fe-fix 那把同族尺子：这句落成的写法带「没穿/未戴」那层限定时，丢了限定的
+    # 候选挡掉（现场「没穿反光衣/工服通知我」曾给「人员出现」当降级候选；判据见
+    # core.drops_attribute，闸已收进 slot_candidates，这里只把落库写法递进去）
+    _sc = core.slot_candidates(ext.get("nearest"),
+                               core.rule_labels(ext.get("focus_events"))
+                               + core.rule_labels(ext.get("mute_events")))
     if _sc:
         draft = dict(draft, slot_choices=_sc)
     # 位置对上了某一处块：记进草稿（内部键，对客报文里不出现）给区域那一问用 ——

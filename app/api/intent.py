@@ -573,8 +573,11 @@ def _conditional_options(result: dict, draft: dict | None, lang: str) -> dict | 
     if not core.inferred_events(u.get("signals") or {}, labels) \
             and not (ours & {core.norm_label(x) for x in labels}):
         return None
+    # ``origins``：这一屏已经落进规则的那几条写法。模型给的第一条出路常常是**丢掉限定**的
+    # 那条（「未穿反光衣人员出现」→「人员出现」），点上去等于换了个报警 —— 挡在同族之外
+    # （判据见 :func:`common.alarm_core.drops_attribute`）。
     return core.alternatives_block({"nearest": u.get("nearest") or [],
-                                   "gap": u.get("gap") or ""}, "cn")
+                                   "gap": u.get("gap") or ""}, "cn", origins=labels)
 
 
 def _drop_settled(block: dict | None, draft: dict | None) -> dict | None:
@@ -613,8 +616,11 @@ def _guided_alternatives(result: dict, lang: str, text: str = "") -> dict | None
         # 屏上却一个都点不到，等于我方念了一遍就替客户定了。
         # 12-09 起走 core.guided_parts 同一处：出路那句要摘掉已存的那条、已说过的层不再挂，
         # 气泡与 note 两格才是同一份字。
+        _d0 = u.get("draft") or {}
         _sentence, alt = core.guided_parts({"nearest": u.get("nearest") or [],
-                                           "gap": u.get("gap") or ""},
+                                           "gap": u.get("gap") or "",
+                                           "focus_events": core.rule_labels(
+                                               _d0.get("focus_events") or [])},
                                           str(u.get("guided") or ""), text, "cn")
     if not isinstance(alt, dict) or not alt.get("options"):
         # 12-09 UAT N-010 第 3 点 + 他拍的口径：「直接删，没依据就不给按钮」。
@@ -910,6 +916,33 @@ async def _edit_ask_screen(sid: str, base: dict, entry: str, start: float,
     return await _ok(payload, lang)
 
 
+async def _apply_ask_screen(sid: str, base: dict, start: float, lang: str) -> dict:
+    """``action=apply`` 但那份配置里一个关注都没有：回**事件那一问**，一次模型都不打。
+
+    为什么不落回正常那一轮：那颗按钮发出去的是页面写死的一句中文（「就按这三条设」），
+    把它当新需求交给模型，模型按字面找「三条」→ 判指代不清 → 不支持；客户点的是一颗
+    本该确定性的按钮，看到的却是一屏没有出路的话（12-13 走查：四个干净会话两轮如此）。
+    问句与候选都从原处出（:func:`common.alarm_core.edit_ask` 那条通道），与流程自己问的
+    那一问同一份，不另写一句「您要盯什么」。
+    """
+    question, options = core.edit_ask("换个事件说法", base, "", lang)
+    if not question:
+        question = core.ask_question(core.ASK_EVENTS, lang, base, "")
+    payload = {
+        "session_id": sid, "task_id": None,
+        "elapsed_ms": int((time.time() - start) * 1000),
+        "status": "clarify",
+        "reply": question,
+        "config": core.outward_config(base),
+        "clarify": ({"question": question, "options": options,
+                     "options_display": _options_display(options, lang)} if options else None),
+        "confirm_text": None,
+        "lang": lang or "cn",
+    }
+    _disps(payload, lang, reply=question)
+    return await _ok(payload, lang)
+
+
 async def _count_off_screen(sid: str, base: dict, start: float, lang: str) -> dict:
     """点了「不数个数，有人出现就提醒」那一屏：把阈值摘掉，一步模型都不打。
 
@@ -1083,8 +1116,17 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         # 不再给模型重抽的机会（判据见 :func:`_apply_screen`）。
         applied = await _apply_screen(sid, req.current.model_dump() if req.current is not None
                                       else None, req.message, start, lang)
-        if applied is not None:
-            return applied
+        if applied is None:
+            # 带过来的那份一个关注都没有（① 那一格按住不落选时，界面这份就是空的；
+            # 12-12 定案：没碰过的格子保持未选，不许把接口抽到的写法当客户已勾选）。
+            # 这颗按钮的语义是「按屏上这份提交」，不是「重说一条需求」：让它继续往下走，
+            # 那句写死的「就按这三条设」就要交给模型解释 —— 12-13 走查四轮里两轮判成
+            # 指代不清回「不支持」，而那一屏一个按钮都没有。现在当场回**事件那一问**，
+            # 一次模型都不打，也不替客户补勾（判据见 :func:`_apply_ask_screen`）。
+            base0 = await _pending_draft(sess) if sess is not None else None
+            return await _apply_ask_screen(
+                sid, base0 if isinstance(base0, dict) else core.draft_default(), start, lang)
+        return applied
     is_confirm = req.action == "confirm" or core.is_confirm_word(req.message)
     if str(req.message or "").strip() == core.RISK_COUNT_OFF:
         # ⚠️ 数量那一族那颗出路按钮：摘阈值是**改这一份**，不是重说一条需求，

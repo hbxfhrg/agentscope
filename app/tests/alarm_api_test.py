@@ -6054,14 +6054,46 @@ class ApplyActionTest(_AlarmBase):
         self.assertEqual(cfg.get("days") or [], [], cfg)
         self.assertNotIn("生效日", str(data.get("confirm_text")), data)
 
-    async def test_apply_without_an_event_falls_back(self) -> None:
-        """一格事件都没选：不存一条永远不会响的规则，落回正常那一轮（会打模型）。"""
+    async def test_apply_without_an_event_asks_again(self) -> None:
+        """一格事件都没选：不存一条永远不会响的规则，也不许把那颗按钮的固定中文交给模型。
+
+        12-13 前端走查实测：这一路以前落回正常那一轮，模型按字面找「这三条」→ 判指代不清回
+        ``NOT_SUPPORTED``，客户点的是一颗本该确定性的按钮，看到的却是一屏没有出路的话
+        （四个干净会话两轮如此）。现在当场回事件那一问：一次模型都不打，也不把没选过的
+        事件当成已勾选（与 12-12「没碰过的格子保持未选」同一条口径）。
+        """
         chat = self.script_chat(_intent_json())
         data = self.data(await self.client.post("/api/ai/intent", json={
             "message": "就按这三条设", "action": "apply",
             "current": {"focus_events": [], "regions": []}}))
-        self.assertEqual(chat.n, 2, "没带事件时才走正常那一轮")
-        self.assertNotEqual(data["status"], "saved", data)
+        self.assertEqual(chat.n, 0, "那颗确认不该让模型解释中文固定句")
+        self.assertEqual(data["status"], "clarify", data)
+        self.assertNotEqual(data.get("code"), "NOT_SUPPORTED", data)
+        opts = (data.get("clarify") or {}).get("options") or []
+        self.assertIn("人员进入", opts, opts)
+        self.assertEqual(((data.get("config") or {}).get("focus_events") or []), [],
+                         "重问那一屏不许顺手把事件填进规则里")
+
+    async def test_apply_with_wiped_event_list_reasks_instead_of_refusing(self) -> None:
+        """页面把接口抽到的事件抹空那一形（① 按住不落选 + 差集覆盖）：当场重问，不判不支持。
+
+        钉的是走查里那个真实形状：会话里已经抽到一条写法，客户端发来的 ``current`` 却是空表
+        —— 后端既不能照空表存（永远不会响），也不能拿那句固定中文去问模型。
+        """
+        self.script_chat(_intent_json())
+        first = self.data(await self.client.post(
+            "/api/ai/intent", json={"message": "晚上有陌生人靠近就提醒我"}))
+        sid = first["session_id"]
+        cur = dict(first.get("config") or {})
+        cur["focus_events"] = []
+        chat = self.script_chat(_intent_json())
+        data = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "就按这三条设", "action": "apply", "session_id": sid, "current": cur}))
+        self.assertEqual(chat.n, 0, "这颗确认一次模型都不该打")
+        self.assertEqual(data["status"], "clarify", data)
+        self.assertNotEqual(data.get("code"), "NOT_SUPPORTED", data)
+        self.assertTrue(((data.get("clarify") or {}).get("options") or []), data)
+        self.assertEqual(data["session_id"], sid, data)
 
     async def test_apply_marks_time_and_label_as_answered(self) -> None:
         """三格都是客户亲手选的：时段那一问与「按哪个说法设」那一问不该再问第二次。"""
@@ -6330,8 +6362,12 @@ class InferredWayOutChoicesTest(_AlarmBase):
         self.assertEqual(cfg.get("focus_events"), ["人员未戴安全帽"],
                          f"这一族不该换默认：{cfg}")
         opts = ((data.get("alternatives") or {}).get("options")) or []
-        self.assertEqual(opts, ["戴安全帽的人员出现", "人员出现"],
-                         f"联想出来的几条没摆出来（只给了一个推荐）：{opts}")
+        # 12-13 口径变更：联想排要**同族**，退成泛化条的那一种（「人员出现」= 任何人出现都报）
+        # 不再当候选摆出来（判据见 core.drops_attribute）。这一族旁边仍然有得挑（换极性那条在），
+        # 12-10 那条「只给了一个推荐、没得挑」的毛病不因此回来。
+        self.assertEqual(opts, ["戴安全帽的人员出现"],
+                         f"联想出来的同族那条没摆出来，或混进了泛化条：{opts}")
+        self.assertNotIn("人员出现", opts, "丢掉属性轴的候选不该出现在这一排")
 
     async def test_the_label_already_set_is_not_offered_again(self) -> None:
         """已经设上的那条不许当"另一个选择"摆第二遍：点它等于没点。"""
@@ -6342,7 +6378,8 @@ class InferredWayOutChoicesTest(_AlarmBase):
             "/api/ai/intent", json={"message": "有人没戴安全帽通知我", "session_id": "inferred-2"}))
         opts = ((data.get("alternatives") or {}).get("options")) or []
         self.assertNotIn("人员未戴安全帽", opts, f"默认那颗又在备选里：{opts}")
-        self.assertEqual(opts, ["戴安全帽的人员出现", "人员出现"], opts)
+        self.assertEqual(opts, ["戴安全帽的人员出现"], opts)   # 12-13：泛化条不再当候选
+        self.assertNotIn("人员出现", opts, opts)
 
 
 class MultiAliasApiTest(_AlarmBase):

@@ -1652,6 +1652,75 @@ class OpenStateWayOutTest(unittest.TestCase):
             with self.subTest(text=t):
                 self.assertNotIn("misread_study", ac.misread_keys([], t), t)
 
+    def test_the_inferred_caveat_never_calls_the_target_an_object(self) -> None:
+        """推断类那句只说「这一条靠什么判」，不许给客户的对象冠名，也不与那颗推荐自相矛盾。
+
+        12-13 现场：「没穿反光衣/工服通知我」落成「未穿反光衣人员出现」，屏上 ① 挂的是
+        「这类不是直接认出的**动作或物件**」—— 那条规则的对象是人；而「这类不是…」与同屏
+        那颗「（推荐）」并排，客户读成"你推荐了又说认不出"。12-11 刀二定的是**不点对象类别**
+        （不回到按词表分流那条路），这一笔照旧不分类，只是不再给对象冠名：改说这一条
+        不是照外形直接认出来的、要看画面里的样子与位置才能判。
+        底稿钉死（配置屏与识别侧同一份，两处各写迟早漂）：
+        """
+        row = ac.REASON_TEXTS["event_caveat"]["zh"]
+        for word in ("动作或物件", "物件", "动作", "这类不是"):
+            self.assertNotIn(word, row, (word, row))
+        self.assertIn("样子", row, row)
+        self.assertIn("一张画面可能看错", row, row)
+        # inferred = 模型自己标的那份「这些事件是按样子/位置推断的」（提示词第 9 条）：
+        # 现场那句就是从这一路挂上来的，穿着那族不在中文词表里
+        got = ac.caveat_for_draft({"focus_events": ["未穿反光衣人员出现"]}, "cn",
+                                  "没穿反光衣/工服通知我", inferred=["未穿反光衣人员出现"])
+        self.assertIn("未穿反光衣人员出现", got, got)
+        self.assertNotIn("物件", got, got)
+        # 12-11 那两条底不能因为这次改写又回来说不通的话：不点对象类别
+        self.assertNotIn("人的姿态", row, row)
+
+    def test_way_out_must_keep_the_wearing_qualifier(self) -> None:
+        """降级候选不许丢掉「没穿/未戴」那层限定 —— 丢了就是换了个报警。
+
+        现场（真打两轮 2/2）：模型 ``nearest`` 第一条是「人员出现」，屏上把它摆成可点的
+        降级候选；点上去 = 任何人出现都报，客户要的那条反而没了。同族的另一件衣服照过。
+        """
+        self.assertTrue(ac.attribute_limited("未穿反光衣人员出现"))
+        self.assertTrue(ac.attribute_limited("没戴安全帽人员出现"))
+        self.assertFalse(ac.attribute_limited("人员出现"))
+        self.assertTrue(ac.drops_attribute("人员出现", ["未穿反光衣人员出现"]))
+        self.assertFalse(ac.drops_attribute("未穿工衣人员出现", ["未穿反光衣人员出现"]))
+        self.assertFalse(ac.drops_attribute("人员出现", ["人员出现"]))     # 原写法没那层限定 → 不管
+
+        block = ac.alternatives_block(
+            {"nearest": ["人员出现", "未穿反光衣人员出现"],
+             "gap": "单帧画面难以100%确认是否穿着"}, "cn",
+            origins=["未穿反光衣人员出现"]) or {}
+        self.assertEqual(block.get("options"), ["未穿反光衣人员出现"], block)
+
+    def test_the_climb_family_needs_the_crossing_shape(self) -> None:
+        """翻墙那一族只认越界那个形状；裸「爬」不收。
+
+        12-13 现场：「蜗牛爬过来的时候通知我」落成的写法是「蜗牛出现」，句子里只有一个「爬」字，
+        屏上 ① 那一格却挂出了甲方写给翻墙族的那句「画面远或不清楚时可能看不准；翻墙和站在墙边
+        可能混」（真打两轮 2/2）—— 挂在蜗牛屏上就是胡说，与上面裸「作业」那条是同一把尺子。
+        代价写明白：「有人爬过来了」现在不挂那句，漏挂只是少一句提示，错挂是把别族话术端上来。
+        """
+        for t in ("有人翻墙进院子提醒我", "小孩爬墙进来通知我", "有人攀爬围栏提醒我",
+                  "有人从窗口爬进来提醒我", "someone climbing over the wall"):
+            with self.subTest(text=t):
+                self.assertIn("misread_climb", ac.misread_keys([], t), t)
+        for t, labels in (("蜗牛爬过来的时候通知我", ["蜗牛出现"]),
+                          ("蜗牛爬过来提醒我", ["蜗牛出现"]),
+                          ("猫爬到架子上提醒我", ["猫出现"]),
+                          ("有人爬过来了通知我", ["人员出现"]),
+                          ("爬虫类动物出现提醒我", ["爬虫出现"])):
+            with self.subTest(text=t):
+                self.assertNotIn("misread_climb", ac.misread_keys(labels, t), t)
+
+    def test_the_climb_caveat_is_the_clients_own_sentence(self) -> None:
+        """真属于这一族时，那句甲方原文照挂，一个字都不改写。"""
+        got = ac.misread_note(["人员翻越"], "有人翻墙进院子提醒我", "cn")
+        self.assertIn("翻墙和站在墙边可能混", got, got)
+        self.assertNotIn("蜗牛", got, got)
+
     def test_the_study_caveat_is_the_clients_own_sentence(self) -> None:
         """那句是甲方 DEV 原文，不许我方改写（「学习和玩手机等姿态接近，可能混淆，请留意」）。"""
         got = ac.misread_note(["儿童在书桌前学习"], "孩子在书桌前学习就提醒我", "cn")

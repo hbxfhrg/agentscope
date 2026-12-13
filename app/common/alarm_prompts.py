@@ -121,6 +121,38 @@ PERCEIVE_SYSTEM = """你是安防摄像头的报警图像分析引擎。请分�
 7. """ + NO_PLACEHOLDER_RULE
 
 #: 感知输出 Schema（原 ``_PERCEPTION_SCHEMA``）。文本段：里面的花括号就是模型看到的字面 JSON。
+#: 正文按职责分成的六段（B-1，判据见 R1 那张职责表）。边界只认正文里已有的小节标题，
+#: 切点跟着正文走；第 2 步分段发送时直接取这几段，不再复制句子。
+#: 每一项的标记是**这一段自己的起点**（第一段从正文开头算起，故为 None）。
+INTENT_SECTIONS = (
+    ("CONFIG", None),
+    ("FACT", chr(10) + "6. focus_events / mute_events 直接按用户要盯的对象与事件写"),
+    ("SUMMARY", chr(10) + "7. summary：用一句中文复述用户需求；"),
+    ("WAYOUT", chr(10) + "8. 判 supported=false 时再多给两句"),
+    ("INTENT", chr(10) + "10. `intent`："),
+    ("TAIL", chr(10) + "【当前会话状态】"),
+)
+
+
+def _split_intent_sections():
+    """按 :data:`INTENT_SECTIONS` 的边界把正文切成六段（首尾相接，拼回等于原文）。"""
+    out, rest = [], INTENT_SYSTEM
+    for _name, mark in INTENT_SECTIONS[1:]:
+        i = rest.index(mark)
+        out.append(rest[:i])
+        rest = rest[i:]
+    out.append(rest)
+    return out
+
+
+def intent_section(name: str) -> str:
+    """取正文里某一段（段名见 :data:`INTENT_SECTIONS`）。"""
+    names = [n for n, _ in INTENT_SECTIONS]
+    if name not in names:
+        raise KeyError(name)
+    return _split_intent_sections()[names.index(name)]
+
+
 PERCEIVE_SCHEMA = """{
   "scene": "从下方场景清单里选一个，认不出填其他",
   "has_valuable_target": true,

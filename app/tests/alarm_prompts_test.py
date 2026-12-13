@@ -58,6 +58,29 @@ def _vl_json(**over) -> str:
     return json.dumps(base, ensure_ascii=False)
 
 
+class IntentSectionsTest(unittest.TestCase):
+    """B-1：正文按职责切成六段，但**拼装结果逐字节不变**。
+
+    切段是为了第 2 步能分段发送；这一步只切不改，所以拼回去必须等于原文 ——
+    不等于就说明边界切错（少一段或多一段都会红）。
+    """
+
+    NAMES = ("CONFIG", "FACT", "SUMMARY", "WAYOUT", "INTENT", "TAIL")
+
+    def test_the_sections_rebuild_the_body(self) -> None:
+        parts = ap._split_intent_sections()
+        self.assertEqual(list(self.NAMES), [n for n, _ in ap.INTENT_SECTIONS])
+        self.assertEqual(ap.INTENT_SYSTEM, "".join(parts))
+
+    def test_every_section_carries_its_own_job(self) -> None:
+        parts = {n: seg for (n, _), seg in zip(ap.INTENT_SECTIONS, ap._split_intent_sections())}
+        self.assertTrue(all(len(x) > 20 for x in parts.values()), {k: len(v) for k, v in parts.items()})
+        self.assertIn("focus_events", parts["FACT"])          # 写法那组规矩
+        self.assertIn("nearest", parts["WAYOUT"])              # 出路那组
+        self.assertIn("subject_scope", parts["INTENT"])        # intent 那一格
+        self.assertIn("【当前会话状态】", parts["TAIL"])
+
+
 class _Clean(unittest.TestCase):
     """覆盖表和参数表都清空再用：正文只该由这一条用例写进去的那几行决定。"""
 

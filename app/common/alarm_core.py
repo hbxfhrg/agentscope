@@ -1376,6 +1376,12 @@ UI_TEXTS = {
         "zh": "（画面只有起雾/反光这类干扰时不提醒）",
         "en": " (pure environmental noise such as fog or glare won't alert)",
     },
+    # 12-13 light 档：运动词（飞过/掠过/经过/通过/路过）落成出现类事件时说破那一句。
+    # 与 change_downgrade 差在**不提两帧**（飞机/车辆单帧看得见），只讲「按哪条设 + 出现就提醒」。
+    "motion_appearance": {
+        "zh": "按「{keep}」设——画面里出现{subject}就提醒您。",
+        "en": "I'll set it as {keep} - you get alerted when {subject} appears in the frame.",
+    },
     # 12-12 补：这句**只说了时段或位置、没说对象**（「工作日早上」「我只想看这块」「看好那边那块」）。
     # 宏视 DEV 那一格对这三句写的是同一式：先给一条能设的默认、再问一句「可以吗」
     # （「工作日早上出现什么提醒您？先按照“人员在工作日早上出现”进行设置，可以吗？」），
@@ -3785,10 +3791,21 @@ def onesided_window(text: str) -> tuple[dict | None, str, str]:
     12 点跟着「晚上」（那是当天 0 点还是 24 点说不清）、句子里带排除线索。
     """
     body = str(text or "")
-    if any(w in body for w in _EXCLUDE_CLUES):
-        return None, "", ""
     m = _ONESIDED_RE.search(body)
     if not m:
+        return None, "", ""
+    # 排除线索只在**紧挨这段钟点**时才作数，不看整句任意位置（12-13 F-1）：
+    # 「晚上10点以后有人进入提醒我，宠物不要提醒」里那句「不要」管的是勿扰对象（宠物），
+    # 与这段钟点无关，旧写法一句「整句含『不要』就不填」会把客户说过的 22:00以后 整个吃掉。
+    # 三把尺子直接复用取反那一路的既有判据：前面「除了/除开…」、后面跟「以外/其他…」，
+    # 以及钟点后面那句否定到底落在通知词还是画面对象上（:_after_negation 自己分清）。
+    # 前面另补一条「否定直接打在钟点头上」——只认紧贴（rstrip 后 endswith），
+    # 「宠物不要提醒，晚上10点以后…」那截落在「醒」上不触发，「别人晚上…」同形不误伤。
+    _head = body[max(0, m.start() - 4):m.start()].rstrip("，,、的 ")
+    if (_excluded_before(body, m.start())
+            or any(_head.endswith(n) for n in _NEGATED_AFTER)
+            or _after_negation(body, m.end())
+            or _excluded_after(body, m.end())):
         return None, "", ""
     h = _cn_num(m.group("h"))
     if h is None:
@@ -5277,6 +5294,25 @@ def change_downgrade_note(draft: dict | None, lang: str = "cn") -> str:
     subject = next((w for w in kept if w != word), kept[0])
     return ui_text("change_downgrade", lang, word=word, keep=subject,
                    subject=subject.replace("出现", "").replace("进入", "进来") or subject)
+
+
+def motion_appearance_note(draft: dict | None, lang: str = "cn") -> str:
+    """单帧可见的运动词被落成出现类事件时说破的那句**轻说明**（12-13 light 档）。
+
+    判据三条全中才挂：① 这句命中 ``_MOTION_APPEARANCE_RE`` 那族（``motion_said`` 记着词）；
+    ② 确实落成了一条出现/进入类写法；③ **没走两帧那条降级**（``change_said`` 空）——
+    走过/跑过/穿过那种仍由 :func:`change_downgrade_note` 管，这一句不抢，免得同一屏两套说法。
+    与 change_downgrade 差在**不提「两帧」**（飞机/车辆单帧就看得见），只说「按哪条设 + 出现就提醒」。
+    """
+    d = draft or {}
+    if not str(d.get("motion_said") or "") or str(d.get("change_said") or ""):
+        return ""
+    landed = next((w for w in rule_labels(d.get("focus_events") or [])
+                   if "出现" in w or "进入" in w), "")
+    if not landed:
+        return ""
+    subject = (landed.replace("出现", "").replace("进入", "") or landed)
+    return ui_text("motion_appearance", lang, keep=landed, subject=subject)
 
 
 def slot_value_text(draft: dict | None, kind: str, lang: str = "cn") -> str:
@@ -7201,6 +7237,21 @@ _CHANGE_RE = re.compile(
 # 偷那一族归"意图判断"而不是"变化"：「有人偷摘果实」要判的是"偷"这个意图，
 # 画面能看见的是"有人在摘" —— 宏视测试同学给的说法也正是「只能判断只要有人摘就算」。
 # 放在变化那一组还会撞进「偷懒」这种词里（12-07 实测撞上过）。
+#: 「单帧看得见、但我方把运动说法压成了出现类事件」那一族（12-13 用户拍板 light 档）：
+#: 飞过/掠过/经过/通过/路过 —— 画面里有没有这个主体就是依据，**不需要两帧**，所以绝不塞进上面
+#: 那张 `_CHANGE_RE`（那条会挂「单张画面看不出来，要前后两帧比」，对飞机/车辆是假事实）。
+#: 走到这里只挂一句**轻说明**（「按『X出现』设——画面里出现 X 就提醒您」），不说两帧。
+#: 走过/跑过/穿过（要轨迹那一族）留在 `_CHANGE_RE`，本表刻意不收，两条路各挂各的、互不覆盖。
+_MOTION_APPEARANCE_RE = re.compile(r"(飞过|掠过|经过|通过|路过)")
+
+
+def motion_appearance_said(text: str) -> str:
+    """这句里有没有「单帧可见的运动词」（飞过/掠过/经过/通过/路过）→ 命中的那个词，否则空串。
+    只认形状、不判语义 —— 判「要不要挂轻说明」由调用处看有没有落成出现类事件再定。"""
+    m = _MOTION_APPEARANCE_RE.search(str(text or ""))
+    return m.group(1) if m else ""
+
+
 _SUBJECTIVE_RE = re.compile(
     r"偷懒|摸鱼|困人|被困|吵架|打架|聊天|讨论|可疑|鬼鬼祟祟|形迹|故意|意图"
     # 「异常」单独说的时候没有画面标准（N-003 原话），跟着具体对象的（「水面漂浮物」）不受影响
@@ -7925,7 +7976,9 @@ def _events_sentences(*, draft: dict | None, text: str, lang: str, signals: dict
 
     # 转写留痕那句（「我们按能看到的那条 X 给您设上」）先定下来要不要挂 ——
     # 它挂了，「这条设的是结果状态」就是同一层的第二遍，族话术里那两格要排除
-    chg = change_downgrade_note(d, lang)
+    # 12-13 light 档：两帧那条（change_downgrade）与运动词那条（motion_appearance）互斥
+    # （前者要 change_said，后者要求 change_said 为空），谁命中挂谁，走过/飞过各走各的。
+    chg = change_downgrade_note(d, lang) or motion_appearance_note(d, lang)
     said_it = bool(guided) and bool(announced) and guided in announced
     # 降级那句已交给 reply（say_pending 那条带差异的三段式）——note 不再拼同一条（一事实一出处）。
     # 于是 emit_chg 恒 False：不把 chg 追加进 note，也不借它去排除 misread 那两格（说明句可留）。
@@ -9293,6 +9346,24 @@ _COUNT_HINT_RE = re.compile(
     r"(?:超过|多于|大于|至少|最少|不少于|以上)\s*[0-9〇一二两三四五六七八九十]+"
     r"|[0-9〇一二两三四五六七八九十]+\s*(?:个|辆|只|位|台|头|人)")
 
+#: 「超过 5 个 / 至少 3 辆」这种**写明了阈值**的说法：比较词 + 数字（+ 可选量词）。
+#: 比较词只取 _COUNT_HINT_RE 同一批（封闭值域，不新造词表），数字走 :func:`_cn_num`。
+#: **刻意不收裸一个「5个人」**（没有比较词）——那种形状和「四个画面」「第 3 个」这类
+#: 画面序号撞车，误挂会把帧序当成人数（[[word-list-rulers-backscan-adjacency]] 的教训）。
+#: 数量阈值那批比较词（封闭值域，与 _COUNT_HINT_RE 同源）：超过族 → mode「超过」，至少族 → 「至少」。
+_COUNT_COMPARATORS = (("超过", "超过"), ("多于", "超过"), ("大于", "超过"),
+                      ("至少", "至少"), ("最少", "至少"), ("不少于", "至少"), ("以上", "至少"))
+#: 比较词之后要找一个「数字(+个)(+名词)」——数字与比较词之间允许「来了/有」这类填充词
+#: （「至少来了3个人」），但**必须带个/量词/名词**才算数量，否则「至少2台设备」那种会误抓。
+#: 帧序「第N个画面」撞不上：那类句子没有比较词，进不到这里。
+_COUNT_NUM_TAIL_RE = re.compile(
+    r"(?<!第)(?<!幅)(?<!路)(?<!屏)(?<!格)"
+    r"([0-9〇一二两三四五六七八九十]+)\s*(个|辆|只|位|台|头)\s*"
+    r"(人|车辆|车|猫|狗|物|件)?")
+_COUNT_BASE_BY_NOUN = {"人": "人", "车辆": "车", "车": "车", "猫": "宠", "狗": "宠",
+                       "物": "包裹", "件": "包裹"}
+_COUNT_BASE_BY_CLASS = {"辆": "车", "只": "宠", "位": "人", "台": "车", "头": "宠"}
+
 
 #: 「第 N 个画面 / 第 N 路 / 第 N 格」这一类说法的形状。
 #: 只判形状，不判语义 —— 它要说的是「客户指到了画面序号这一层」，而我方到今天没有这一层
@@ -9504,6 +9575,86 @@ def count_slot(draft: dict | None, text: str = "") -> dict | None:
     return {"options": opts, "need": int(cur.get("need") or 0),
             "mode": str(cur.get("mode") or "至少"), "base": base,
             "unit": unit, "labels": [l for l in labels if l]}
+
+
+def explicit_count(text: str) -> dict | None:
+    """客户把数量说成了准数（「门口超过5个人」「至少来了3辆车」）→ ``{mode, need, base}``。
+
+    先找那批封闭值域的比较词（``_COUNT_COMPARATORS``，与 ``_COUNT_HINT_RE`` 同一批），
+    再在它后面找一个「数字+量词(+名词)」——比较词与数字之间允许「来了/有」这类填充词，
+    但**没有比较词就不算**（裸一个「3个人」会和「四个画面」「第 3 个」这类帧序撞车）。
+    量词/名词推出类别（人/车/宠/包裹…），推不出留空由事件主体补；
+    模式只落契约支持的两种（超过 / 至少），「少于/低于」不在值域里 → 当没给，不硬编。
+    """
+    s = str(text or "")
+    comp = mode = None
+    pos = len(s) + 1
+    for word, md in _COUNT_COMPARATORS:
+        p = s.find(word)
+        if p >= 0 and p < pos:
+            pos, comp, mode = p, word, md
+    if comp is None:
+        return None
+    m = _COUNT_NUM_TAIL_RE.search(s[pos + len(comp):])
+    if not m:
+        return None
+    need = _cn_num(m.group(1))
+    if not need or need <= 0:
+        return None
+    noun = m.group(3) or ""
+    base = _COUNT_BASE_BY_NOUN.get(noun) or _COUNT_BASE_BY_CLASS.get(m.group(2) or "", "")
+    return {"mode": mode, "need": need, "base": base}
+
+
+def attach_explicit_count(draft: dict | None, ec: dict | None) -> dict:
+    """把 :func:`explicit_count` 的阈值落到**主体对得上、且模型没自带 count** 的事件行上。
+
+    模型那一格优先：行里已有 ``count`` 就原样留（这是「读模型答案格」，程序只补它漏掉的准数）。
+    数量类别怎么定：客户写了名词（5个**人** / 3辆**车**）→ 只挂同名别的事件，「超过5个人」
+    绝不往「宠物」那行挂；只给了裸个数（「超过5个」推不出类别）时，**全表只有一个可挂事件**才挂，
+    否则宁可不挂，也不把同一个数喷到好几类对象上（[[word-list-rulers-backscan-adjacency]]）。
+    落出来的是 ``{"label":…,"count":{mode,need,base}}`` 这种带阈值行——契约 :class:`RuleCount`
+    早支持；``count_default_note`` 因此不再念「按 N 及以上算」，``confirm_text`` 里
+    :func:`count_part` 自动接上「（超过5人）」。
+    """
+    d = dict(draft or {})
+    if not (isinstance(ec, dict) and ec.get("need")):
+        return d
+    ec_base = str(ec.get("base") or "")
+
+    def _can_attach(item) -> bool:
+        if isinstance(item, dict) and (item.get("count") or {}):
+            return False                       # 模型已给阈值：不动
+        lab = norm_label(item.get("label") if isinstance(item, dict) else item)
+        base = target_base_of("", lab)[0]
+        if not lab or base == "无":
+            return False                       # 认不出对象类别：不硬挂
+        if ec_base and ec_base != base:
+            return False                       # 数量类别 ≠ 事件类别：不挂
+        return True
+
+    if not ec_base:
+        # 类别推不出：只有「全表就一条能挂」时才挂，否则这条准数谁都别安
+        n = sum(1 for k in ("focus_events", "mute_events")
+                for it in (d.get(k) or []) if _can_attach(it))
+        if n != 1:
+            return d
+    for key in ("focus_events", "mute_events"):
+        rows = []
+        for item in d.get(key) or []:
+            if not _can_attach(item):
+                rows.append(item)
+                continue
+            lab = norm_label(item.get("label") if isinstance(item, dict) else item)
+            base = target_base_of("", lab)[0]
+            row = {"label": lab,
+                   "count": {"mode": ec["mode"], "need": ec["need"], "base": base}}
+            regs = item.get("regions") if isinstance(item, dict) else None
+            if regs:
+                row["regions"] = list(regs)
+            rows.append(row)
+        d[key] = rows
+    return d
 
 
 def crowd_like_said(text: str) -> bool:

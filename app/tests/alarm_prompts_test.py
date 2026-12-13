@@ -273,11 +273,12 @@ class PromptBaselineTest(_Clean):
         #   只留「这一族必须给一条」+ 反例；出口不再回「可以先设成…」那一屏，而是把这条结果
         #   落进草稿走确认屏（上一版客户点那颗会被同一刀再拒一次，实测第二轮仍 unsupported）
         #   → 正文 11852 变 11953 字（上限 12000，余 47），拼装后 12173 变 12274。
-        # 第 3 步发版合并（resultstate × night/guide残部）：两侧各改一段、逐字节合成后实测，
-        # 段2 读数与 resultstate 账本全等（b338e788bf1e/10462），段1 与 main 账本全等
-        # （298de28290d9/2552，R5 收红 + needs_region 那两笔都没被本轮动到）——不是巧合，
-        # 是两侧编辑面本来就不同段；合并时逐枚核过，不是照抄。
-        "intent.system": ("b338e788bf1e", 10462),   # B-2 段2（第 6 条那句 + "照客户原词"一句）
+        # 第 3 步发版合并（resultstate × night/guide残部）：两侧各改一段、逐字节合成后实测。
+        # 12-13 F-2（spotcheck 并入）：intent_kind 那一格补「纯问句 vs 盯着并报」的分档
+        #   （帮我看看X有没有Y→ask；句里有 提醒/通知/报 或 盯着…有情况就报→set）——
+        #   这句进的是第 9 条＝WAYOUT 段，归段2 的 system；段1 账本没被它碰。
+        #   两枚读数是第 4 步合并后现文实测重钉的。
+        "intent.system": ("71b5a0310f27", 10738),   # B-2 段2（含 F-2 的 intent_kind 分档句）
         "semantic.system": ("298de28290d9", 2552),  # B-2 段1：对象清单 + 块名 + 第 10 条（含 needs_region）
         "semantic.user": ("f7f02204d0a9", 48),
         "intent.user.1": ("7bf6671c2f20", 14),

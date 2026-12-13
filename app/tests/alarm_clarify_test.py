@@ -937,6 +937,19 @@ class OneSidedClockTest(_Clean):
         """「除了晚上10点以后」要的是补集，归取反那一路，这里不许先填。"""
         self.assertEqual(ac.onesided_window("除了晚上10点以后"), (None, "", ""))
         self.assertEqual(ac.onesided_window("晚上10点以后不要提醒"), (None, "", ""))
+        # 否定直接打在钟点头上（不要/别 开头）——同一段窗是被排除的，也不许先填
+        self.assertEqual(ac.onesided_window("不要晚上10点以后提醒我"), (None, "", ""))
+        self.assertEqual(ac.onesided_window("别晚上10点以后提醒"), (None, "", ""))
+
+    def test_a_mute_clause_does_not_eat_the_one_sided_window(self):
+        """12-13 F-1：句中另有一节「宠物不要提醒」——那句「不要」管的是勿扰对象，
+        不该把客户说过的「晚上10点以后」整段吃掉。旧写法「整句含『不要』就不填」会丢窗，
+        现在只在否定紧邻这段钟点时才 bail。两种语序都要接住，且不能凭空造 bbox 之外的东西。
+        """
+        for said in ("晚上10点以后有人进入提醒我，宠物不要提醒",
+                     "宠物不要提醒，晚上10点以后有人进入提醒我"):
+            w, _word, side = ac.onesided_window(said)
+            self.assertEqual((w["start"], w["end"], side), ("22:00", "23:59", "起点"), said)
 
     def test_the_step_keeps_the_window_and_names_the_filled_end(self):
         got = self._answer("晚上十点以后")

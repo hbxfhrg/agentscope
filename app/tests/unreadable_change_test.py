@@ -157,6 +157,35 @@ class ChangeRulerTest(unittest.TestCase):
             with self.subTest(text=s):
                 self.assertEqual(core.unreadable_change(s), ("", ""))
 
+    # --- 12-13 light 档：运动词落成出现类事件的轻说明（独立于两帧那条 _CHANGE_RE）---
+    def test_light_motion_recognizes_visible_passing_verbs(self) -> None:
+        # 单帧可见那一族命中
+        for s in ("飞机飞过时通知我", "有飞机经过上空提醒我", "飞机掠过屋顶", "有人路过门口"):
+            with self.subTest(text=s):
+                self.assertTrue(core.motion_appearance_said(s), s)
+        # 两帧那一族 + 普通句都不进 light 档
+        for s in ("有人走过门口就提醒我", "车跑过来提醒我", "有人进店提醒我"):
+            with self.subTest(text=s):
+                self.assertEqual(core.motion_appearance_said(s), "", s)
+
+    def test_light_note_wording_has_no_two_frame_claim(self) -> None:
+        n = core.motion_appearance_note({"motion_said": "飞过",
+                                         "focus_events": ["飞机出现"]}, "cn")
+        self.assertIn("按「飞机出现」设", n)
+        self.assertIn("就提醒您", n)
+        self.assertNotIn("两帧", n)
+        self.assertNotIn("看不出来", n)
+
+    def test_light_note_yields_to_two_frame_and_needs_appearance(self) -> None:
+        # change_said 在（走过那种）→ 让路，两帧那句归它自己
+        self.assertEqual(core.motion_appearance_note(
+            {"motion_said": "走过", "change_said": "走过", "focus_events": ["人员出现"]}), "")
+        # 没落成出现/进入类 → 不挂
+        self.assertEqual(core.motion_appearance_note(
+            {"motion_said": "飞过", "focus_events": ["飞机停留"]}), "")
+        # 无 motion_said（普通句）→ 不挂
+        self.assertEqual(core.motion_appearance_note({"focus_events": ["人员进入"]}), "")
+
 
 class ChangeExitTest(unittest.TestCase):
     def test_no_buttons_without_a_basis(self) -> None:
@@ -447,6 +476,28 @@ class ChangeApiTest(_AlarmBase):
         self_overlap = [x for x in asked if x in alt]
         assert not self_overlap, f"同一份出路挂了两处：{self_overlap}"
         return out
+
+    async def test_fly_over_lands_as_appearance_with_light_note(self) -> None:
+        """12-13 light 档：运动词落成出现类 → 屏上挂「按『飞机出现』设…就提醒您」，不提两帧。"""
+        self.script_chat(_intent_json(supported=True, focus_events=["飞机出现"],
+                                      mute_events=[], nearest=[]))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "飞机飞过时通知我", "wait_secs": 60, "session_id": "sess-motion-fly"}))
+        screen = _screen(d)
+        self.assertIn("按「飞机出现」设", screen, f"轻说明没上屏：{screen}")
+        self.assertNotIn("两帧", screen, "light 档不许带两帧那句")
+        self.assertNotIn("看不出来", screen)
+
+    async def test_two_frame_family_does_not_get_the_light_note(self) -> None:
+        """走过/跑过那一族仍走两帧那句，不该同时冒出 light 档那句（互斥，防双挂）。"""
+        self.script_chat(_intent_json(supported=True, focus_events=["人员出现"],
+                                      mute_events=[], nearest=[]))
+        d = self.data(await self.client.post("/api/ai/intent", json={
+            "message": "有人跑过走廊就提醒我", "wait_secs": 60, "session_id": "sess-motion-run"}))
+        screen = _screen(d)
+        # light 那句的独有开头「按「…设——」（两帧那句用的是「给您设上」），不该出现
+        self.assertNotIn("按「人员出现」设——", screen,
+                         f"两帧族被误挂了 light 那句：{screen}")
 
     async def test_displacement_is_guided_into_a_confirmable_rule(self) -> None:
         """做不到但能给出路的那句：先问一句「按哪条」，点定了才进确认屏。

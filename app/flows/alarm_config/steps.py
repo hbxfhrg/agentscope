@@ -126,6 +126,12 @@ def _finalize_draft(draft: dict, text: str, landed: str = "", clue: str = "",
     if ways["values"]:
         draft = dict(draft, offered=list(dict.fromkeys(
             [*(draft.get("offered") or []), *ways["values"]])))
+    # 客户把数量说成了准数（「门口超过5个人」）：那个数必须落到规则里的 count 那一格，
+    # 否则屏上「超过5个」和实际判定用的闸门是两回事（12-13 F-3）。放在聚集兜底**之前**：
+    # 写明准数的先占住 count，:func:`core.apply_crowd_count` 只补没带阈值的那几条，不会盖掉它。
+    _ec = core.explicit_count(text)
+    if _ec:
+        draft = core.attach_explicit_count(draft, _ec)
     # 聚集那一类的记号要跨轮留着：写法会被洗成「门口人员出现」，第⑤格不能跟着消失
     # （判据与记法同 time_said / misread_hits，见 core.count_slot）
     draft = dict(draft, crowd_said=bool(draft.get("crowd_said")) or core.crowd_like_said(text))
@@ -133,6 +139,12 @@ def _finalize_draft(draft: dict, text: str, landed: str = "", clue: str = "",
     # （判据与出处见 core.apply_crowd_count）
     if draft.get("crowd_said"):
         draft = core.apply_crowd_count(draft)
+    # 12-13 light 档：这句有「单帧可见的运动词」（飞过/掠过/经过/通过/路过）且没走两帧那条降级
+    # → 记一格，出口那一句「按『X出现』设——出现就提醒您」由 core.motion_appearance_note 挂。
+    # 走过/跑过/穿过那族命中过 change_said，这里让路，绝不双挂。
+    _mv = core.motion_appearance_said(text)
+    if _mv and not str(draft.get("change_said") or ""):
+        draft = dict(draft, motion_said=_mv)
     # 「时段这一格客户说没说」的记账，放在摘窗**之后**：被摘掉的那种就是没说明白，
     # 连"说过"这一条一起撤销 —— 模型给过窗不等于客户定过窗，那种窗恰恰是要问清楚的那一段
     # （全量照出来的：不撤销就变成"多段否定不再追问时段"，直接进确认屏）。

@@ -22,6 +22,54 @@ from common import settings  # noqa: E402
 
 
 class CountQuestionUnitTest(unittest.TestCase):
+    def test_explicit_headcount_lands_in_the_count_field(self) -> None:
+        """12-13 F-3：「门口超过5个人」那个准数必须落进契约里现有的 count 格，不能只剩「人员出现」。"""
+        ec = core.explicit_count("门口超过5个人提醒我")
+        self.assertEqual(ec["mode"], "超过", ec)
+        self.assertEqual(ec["need"], 5, ec)
+        self.assertEqual(ec["base"], "人", ec)
+        out = core.attach_explicit_count({"focus_events": ["人员出现"], "mute_events": []}, ec)
+        row = out["focus_events"][0]
+        self.assertIsInstance(row, dict)
+        self.assertEqual(row["count"], {"mode": "超过", "need": 5, "base": "人"})
+        # 复述要念得出这个数（count_part 已挂在 confirm_text 上）
+        self.assertIn("5", core.confirm_text(out, "cn"))
+        self.assertIn("超过", core.confirm_text(out, "cn"))
+
+    def test_explicit_count_does_not_spray_across_categories(self) -> None:
+        """「超过5个人」只挂人那一行，不能把 5 也安到「宠物」勿扰行上（类别对不上就不挂）。"""
+        ec = core.explicit_count("门口超过5个人提醒我，宠物不要提醒")
+        self.assertEqual(ec["base"], "人", ec)
+        out = core.attach_explicit_count(
+            {"focus_events": ["人员出现"], "mute_events": ["宠物出现"]}, ec)
+        self.assertTrue(out["focus_events"][0]["count"]["need"] == 5)
+        self.assertEqual(out["mute_events"], ["宠物出现"], "宠物行不该被挂上人数阈值")
+
+    def test_explicit_count_skips_frame_ords_and_unsupported_modes(self) -> None:
+        """帧序「第3个画面」与契约不收的「低于/少于」都不许被当成阈值。"""
+        self.assertIsNone(core.explicit_count("四个画面里第3个有人就通知我"))
+        self.assertIsNone(core.explicit_count("低于3个人提醒我"))
+        self.assertIsNone(core.explicit_count("少于3个人提醒我"))
+
+    def test_bare_number_only_attaches_when_one_event(self) -> None:
+        """只给了裸个数（推不出类别）时，全表一条才挂、多条不硬猜。"""
+        ec = core.explicit_count("店里超过5个")
+        self.assertEqual(ec["base"], "", ec)
+        one = core.attach_explicit_count({"focus_events": ["人员出现"], "mute_events": []}, ec)
+        self.assertEqual(one["focus_events"][0]["count"]["need"], 5)
+        two = core.attach_explicit_count(
+            {"focus_events": ["人员出现", "车辆出现"], "mute_events": []}, ec)
+        self.assertEqual(two["focus_events"], ["人员出现", "车辆出现"], "两类对象时不喷同一个数")
+
+    def test_a_model_supplied_threshold_is_left_alone(self) -> None:
+        """模型自带 count 时程序不覆盖（读模型答案格优先，只补漏）。"""
+        ec = core.explicit_count("门口超过5个人")
+        out = core.attach_explicit_count(
+            {"focus_events": [{"label": "人员出现",
+                               "count": {"mode": "至少", "need": 8, "base": "人"}}],
+             "mute_events": []}, ec)
+        self.assertEqual(out["focus_events"][0]["count"]["need"], 8)
+
     def test_range_and_vague_ask_but_a_concrete_threshold_does_not(self) -> None:
         for label, want in [("3-5个人", core.ASK_COUNT), ("几个人聚集", core.ASK_COUNT),
                             ("超过5个人", ""), ("至少3个人", ""), ("人员出现", "")]:

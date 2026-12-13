@@ -170,6 +170,8 @@ class DirectionFromTableTest(_FlowBase):
         draft = (res.data or {}).get("draft") or {}
         self.assertEqual(["增氧机停止运转"], core.rule_labels(draft.get("focus_events")), draft)
         self.assertEqual(["增氧机停止运转"], core.rule_labels(draft.get("approximate")))
+        # 换了词的结果状态认不出缺失形状，说破那句由落点这一步记账（判据见 _finalize_draft）
+        self.assertIn("misread_absent", draft.get("misread_hits") or [], draft.get("misread_hits"))
 
     def test_an_echo_of_the_action_phrase_is_not_landed(self) -> None:
         """模型把客户那句动作原样当写法回（「门被打开」）时不落 —— 那是一条永远不会命中的规则。

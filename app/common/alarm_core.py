@@ -618,7 +618,9 @@ def misread_keys(labels, text: str = "") -> list[str]:
             or open_state_wording(str(text or ""))[0]:
         if "misread_open_state" not in keys:
             keys.append("misread_open_state")
-    # 缺失那一族：写法本身是结果状态（「快递不在」「门口无人」）就说那句（判据见 negative_label）
+    # 缺失那一族：写法本身是结果状态（「快递不在」「门口无人」）就说那句（判据见 negative_label）。
+    # 换了词的那一种（「增氧机停了」→「增氧机停止运转」）认不出形状，由落点那一步自己记账
+    # （判据见 steps._finalize_draft 的 ``landed`` 参数）—— 不靠句子尺子，也不建状态词表。
     if any(negative_label(str(one or "")) for one in (labels or ())) \
             and "misread_absent" not in keys:
         keys.append("misread_absent")
@@ -1769,9 +1771,11 @@ UI_TEXTS = {
     # 空着」，屏上落的却是结果（「快递不在」）—— 那一层要当场说破，否则他以为设到了那一下动作。
     # 判据按写法形状认（`negative_label`），不建物件词表（同可开合那一族的理由）。
     "misread_absent": {
-        "zh": "这条看到的是结果——这一块还有没有它，不是中间那一下变化；被挡住或挪出画面也会报。",
-        "en": "this rule reads the result — whether it is still in that area, not the change in "
-              "between; a blocked view or one that leaves the frame also triggers it.",
+        # 只说「设的是结果，不是那一下」这一层；"会不会看错、当线索用"那层由泛化那句管，
+        # 两句各说各的，叠在一屏时不重复同一个意思
+        "zh": "这条看到的是结果——这一块还有没有它，不是中间那一下变化。",
+        "en": "this rule reads the result — whether it is still in that area, not the change "
+              "in between.",
     },
     # 那句 ⚠️ 之后的「还能改一下」那一排（12-10 他勾的前三条）。领起那句和指向区域那一排
     # 那句都是**动作**，不是新的风险话术：风险句在上面那几族里，这里只说点哪里。

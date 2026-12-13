@@ -52,7 +52,7 @@ def _dead_end(usage: dict, ext: dict, lang: str = "") -> dict:
                 if core.wants_display(lang) else "")}
 
 
-def _finalize_draft(draft: dict, text: str, landed: str = "") -> dict:
+def _finalize_draft(draft: dict, text: str, landed: str = "", clue: str = "") -> dict:
     """草稿成形后的常规收尾：生效日兜底、判不准的否定摘窗、被明说"不要"的对象摘出关注。
 
     抽成一处是因为转写那一路也要过（12-07 复跑照出：「只在工作日早上」被转写之后
@@ -91,9 +91,15 @@ def _finalize_draft(draft: dict, text: str, landed: str = "") -> dict:
     # 就不该再挂 —— 12-11 端到端实测：走「回答那一轮」的闸门挡不住它，因为新的一句也是
     # 在挂起的会话上发出来的，判据得看规则本身换没换（记的那份写法见 ``misread_labels``）。
     fresh = core.misread_keys(core.rule_labels(draft.get("focus_events") or []), text)
-    # 按「原因→结果状态」落下去的那一条：写法换了词（认不出缺失形状），说破那句由这里记账
-    if landed and "misread_absent" not in fresh:
-        fresh = fresh + ["misread_absent"]
+    # 按「原因→结果状态」落下去的那一条由这里记账：缺失形状（「快递不在」）与换了词的状态
+    # （「增氧机停止运转」）说的不是同一层，两句各挂各的；`clue` 是客户自己那几个字，
+    # 出口那句要填它（填不出整句不挂，判据见 core.misread_note）
+    if landed:
+        key = "misread_absent" if core.negative_label(landed) else "misread_state"
+        if key not in fresh:
+            fresh = fresh + [key]
+        if clue and not str(draft.get("change_said") or ""):
+            draft = dict(draft, change_said=clue)
     _now = core.rule_labels(draft.get("focus_events") or []) + \
         core.rule_labels(draft.get("mute_events") or [])
     _was = [str(x or "") for x in (draft.get("misread_labels") or [])]
@@ -585,6 +591,7 @@ async def understand(ctx: dict) -> StepResult:
     _family_swapped = False
     _result_landed = False
     _landed_word = ""
+    _landed_clue = ""
     _open_obj, _open_state = core.open_state_wording(text)
     # 词表没认出来的说法交给模型那一格（12-12）：原来「仓库大门被推开」「栅栏被拉开」因为
     # 物件词表里没有那个词，整句被当成做不到 —— 可"开着/关着"在画面里本来就看得到。
@@ -697,6 +704,7 @@ async def understand(ctx: dict) -> StepResult:
             _family_swapped = True
             _result_landed = True
             _landed_word = _way[0]
+            _landed_clue = _clue
             # 第一条当默认落点，其余几条仍是可点的出路（同「联想那几条」的口径）
             ext = dict(ext, focus_events=_way[:1],
                        offered=list(dict.fromkeys([*(ext.get("offered") or []), *_way])),
@@ -868,7 +876,7 @@ async def understand(ctx: dict) -> StepResult:
     # 同一道检查也管正常那一路：这句自己给出的写法没主体时，主体从上一份草稿带过来
     draft = _finalize_draft(core.reseat_count_subject(
         core.merge_draft(base, ext, text), base)[0], text,
-        landed=_landed_word)
+        landed=_landed_word, clue=_landed_clue)
     # 「学习」那一族在程序侧换过去的那条也走这一格说破（上面 study_swap 那段设的 ``guided``）：
     # 出口那句「先按 X 设置了，还能改成 Y、Z」读的就是这里，不另起一句。
     guided_from = str(ext.get("guided") or "")

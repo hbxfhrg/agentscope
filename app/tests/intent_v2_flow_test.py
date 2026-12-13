@@ -170,8 +170,9 @@ class DirectionFromTableTest(_FlowBase):
         draft = (res.data or {}).get("draft") or {}
         self.assertEqual(["增氧机停止运转"], core.rule_labels(draft.get("focus_events")), draft)
         self.assertEqual(["增氧机停止运转"], core.rule_labels(draft.get("approximate")))
-        # 换了词的结果状态认不出缺失形状，说破那句由落点这一步记账（判据见 _finalize_draft）
-        self.assertIn("misread_absent", draft.get("misread_hits") or [], draft.get("misread_hits"))
+        # 换了词的结果状态认不出缺失形状 → 挂的是「现在是什么样子」那一句，由落点这一步记账
+        self.assertIn("misread_state", draft.get("misread_hits") or [], draft.get("misread_hits"))
+        self.assertEqual("停了", draft.get("change_said"), "那句要填客户自己那几个字")
 
     def test_an_echo_of_the_action_phrase_is_not_landed(self) -> None:
         """模型把客户那句动作原样当写法回（「门被打开」）时不落 —— 那是一条永远不会命中的规则。
@@ -184,6 +185,20 @@ class DirectionFromTableTest(_FlowBase):
         res = self._run("门口那辆车被挪动过提醒我", echo, True)
         self.assertFalse(res.ok, res.data)
         self.assertIn("被挪动过", str(res.error or ""))
+
+    def test_the_two_result_sentences_need_his_own_words(self) -> None:
+        """「还在不在」与「现在是什么样子」各管一族，且**填不出他那几个字就不挂**。
+
+        12-13 他这两句连着定的：先是「这一块还有没有它」被读到「增氧机停了」那一屏上（说错了），
+        再是「这些回复不是让大模型说人话吗，为啥还有这么多套话」—— 无主语的通用句就是套话。
+        """
+        absent = core.misread_note(["快递不在"], "", "cn", ["misread_absent"], word="被拿走")
+        state = core.misread_note(["增氧机停止运转"], "", "cn", ["misread_state"], word="停了")
+        self.assertIn("它还在不在，不是「被拿走」那一下", absent, absent)
+        self.assertIn("现在是什么样子，不是「停了」那一下", state, state)
+        self.assertNotIn("还在不在", core.misread_note(["快递不在"], "", "cn", ["misread_absent"]))
+        self.assertNotIn("什么样子", core.misread_note(["增氧机停止运转"], "", "cn",
+                                                      ["misread_state"]))
 
     def test_the_absence_label_follows_the_object_kind(self) -> None:
         """缺失写法按对象分：**人说「无人」，物说「X不在」**；没点出东西就不给写法。

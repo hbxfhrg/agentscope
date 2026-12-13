@@ -6517,5 +6517,49 @@ class PendingViewNoteSlotsTest(IsolatedAsyncioTestCase):
         self.assertEqual({"events": "① 那一格的提醒"}, out.get("note_slots"), out)
 
 
+class RiskNoteFromModelTest(unittest.TestCase):
+    """接口二那句「可能看错」交给模型按这张图说，不合格才回退到写死那句。
+
+    12-13 他这条：这类话是给设备主人**降预期**，不是承诺，写死的版本跨 46 条用例一字不差，
+    客户读着就是套话，而且说的常常不是这一帧。闸门判据见 :func:`core.risk_note_gate`。
+    """
+
+    P = {"has_valuable_target": True, "detected_events": ["人员出现"], "scene": "商铺/门店",
+         "targets": [{"label": "人员", "base": "人", "bbox": [0.1, 0.1, 0.2, 0.3],
+                      "confidence": 0.2}],
+         "summary": "夜里有人", "rationale": ""}
+    CFG = {"focus_events": ["人员出现"], "mute_events": []}
+
+    def _reason(self, note: str) -> str:
+        p = dict(self.P, risk_note=note)
+        return core.match(p, self.CFG, "2026-12-13T23:00:00+08:00")["business_reason"]
+
+    def test_a_clean_note_replaces_the_fixed_sentence(self) -> None:
+        reason = self._reason("夜里红外，「人员出现」看得见，戴没戴口罩容易看错")
+        self.assertIn("戴没戴口罩容易看错", reason, reason)
+        self.assertNotIn("疑似：", reason, "模型说了就不该再挂那句写死的")
+
+    def test_a_promise_does_not_pass_the_gate(self) -> None:
+        reason = self._reason("这张图很清楚，一定不会看错")
+        self.assertNotIn("一定不会看错", reason)
+        self.assertIn("疑似：", reason, "不合格回退到写死那句")
+
+    def test_an_unreported_event_does_not_pass_the_gate(self) -> None:
+        reason = self._reason("「车辆出现」离得远，号码认不全")
+        self.assertNotIn("号码认不全", reason)
+        self.assertIn("疑似：", reason)
+
+    def test_a_note_promising_a_push_when_we_do_not_is_dropped(self) -> None:
+        """结论是不推时，模型那句不能替我方下推送结论。"""
+        cfg = {"focus_events": ["车辆出现"], "mute_events": []}
+        p = dict(self.P, risk_note="「人员出现」清楚，建议推送")
+        reason = core.match(p, cfg, "2026-12-13T23:00:00+08:00")["business_reason"]
+        self.assertNotIn("建议推送", reason)
+
+    def test_no_note_keeps_today_wording(self) -> None:
+        reason = self._reason("")
+        self.assertIn("疑似：", reason, "没给这一格时行为一字不变")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

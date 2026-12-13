@@ -632,11 +632,15 @@ def misread_keys(labels, text: str = "") -> list[str]:
 #: 「油烟、蒸汽和烟雾外观接近，可能认错」—— 甲方两句都写得好，攒在一屏就是同一件事说两遍。
 #: 「夜间光线差」那一句是火/烟/吸烟三句里的一个子句，所以那三族任一命中就不单挂它。
 _MISREAD_DROP = {"misread_fume": ("misread_fire_smoke",),
-                 "misread_night": ("misread_fire_smoke", "misread_fume", "misread_smoking")}
+                 "misread_night": ("misread_fire_smoke", "misread_fume", "misread_smoking"),
+                 # 开合那一族的话术已经说了「看的是这一帧里的状态，不是开合那一下」，
+                 # 「现在是什么样子」那句是同一层的窄说法 —— 两句并存就是 12-13 他数的
+                 # 「一屏三句提醒」（真打照出来的：仓库大门被推开）
+                 "misread_state": ("misread_open_state",)}
 
 
 def misread_note(labels, text: str = "", lang: str = "", hits=(),
-                 head: bool = True) -> str:
+                 head: bool = True, word: str = "") -> str:
     """那句「⚠️ 提示」：本轮扫出来的族 + 这一路会话里记下的族（``hits``）。
 
     挂点由用户这条链定（12-09）：有异议、下面摆 1~3 条可点写法的那一排，**选项前面**要有这句；
@@ -648,6 +652,9 @@ def misread_note(labels, text: str = "", lang: str = "", hits=(),
     keys = list(dict.fromkeys(list(misread_keys(labels, text)) + [str(k or "") for k in hits or ()]))
     keys = [k for k in keys if k in UI_TEXTS]
     keys = [k for k in keys if not any(w in keys for w in _MISREAD_DROP.get(k, ()))]
+    # 要填客户原词的那两句：填不出就不挂 —— 没有他那几个字，剩下的就是一句无主语的套话
+    word = str(word or "").strip()
+    keys = [k for k in keys if "{word}" not in (UI_TEXTS[k].get("zh") or "") or word]
     if not keys:
         return ""
     # 一句「提醒一句」领起，族与族之间直接接下去（每族各领一次就成了三句一样的开头）
@@ -658,7 +665,8 @@ def misread_note(labels, text: str = "", lang: str = "", hits=(),
     _zh = base_lang(lang_of(lang)) != "en"
     # 每条族话术自带句号收尾：中文之间不再塞半角空格（那是拼接点留下的，12-11 他这句
     # 「这一句是不是硬套模板的？」），英文才需要空格分词
-    body = (" " if not _zh else "").join(ui_text(key, lang) for key in keys)
+    body = (" " if not _zh else "").join(
+        ui_text(key, lang, word=word) for key in keys)
     if not head:
         # 用在**前面已经有一句提醒**的场合：再领一次「不过要提醒一句」就是提醒两遍才说到内容
         return body
@@ -1770,12 +1778,17 @@ UI_TEXTS = {
     # 缺失那一族（12-13 把「原因→结果状态」提成关键规则之后新增）：客户说的是「被拿走 / 不见了 /
     # 空着」，屏上落的却是结果（「快递不在」）—— 那一层要当场说破，否则他以为设到了那一下动作。
     # 判据按写法形状认（`negative_label`），不建物件词表（同可开合那一族的理由）。
+    # 只说「设的是结果状态，不是那一下」这一层；"会不会看错、当线索用"那层由推断类那句管。
+    # 12-13 拆成两句：缺失形状（「快递不在」）与换了词的状态（「增氧机停止运转」）说的不是同一层，
+    # 上一版共用一句，客户在「增氧机停了」那一屏读到「这一块还有没有它」就是错的。
+    # `{word}` 填**客户自己那几个字**（`evidence.direction`）；填不出就不挂这句（无主语即套话）。
     "misread_absent": {
-        # 只说「设的是结果，不是那一下」这一层；"会不会看错、当线索用"那层由泛化那句管，
-        # 两句各说各的，叠在一屏时不重复同一个意思
-        "zh": "这条看到的是结果——这一块还有没有它，不是中间那一下变化。",
-        "en": "this rule reads the result — whether it is still in that area, not the change "
-              "in between.",
+        "zh": "这条设的是它还在不在，不是「{word}」那一下。",
+        "en": "this rule watches whether it is still there, not the moment it was {word}.",
+    },
+    "misread_state": {
+        "zh": "这条设的是它现在是什么样子，不是「{word}」那一下。",
+        "en": "this rule reads how it looks now, not the moment it {word}.",
     },
     # 那句 ⚠️ 之后的「还能改一下」那一排（12-10 他勾的前三条）。领起那句和指向区域那一排
     # 那句都是**动作**，不是新的风险话术：风险句在上面那几族里，这里只说点哪里。
@@ -6065,7 +6078,8 @@ def ask_question(kind: str, lang: str = "", draft: dict | None = None,
         # 选项**前面**那句误判提醒（12-09 他这条链）：只落在 DEV 预期结果列点过名的那些族上，
         # 其余写法一个字节都不变 —— 钉问句正文的基线测线读的就是这个「不变」。
         label_tail = misread_note(names["label"], text, lang,
-                                  (draft or {}).get("misread_hits"))
+                                  (draft or {}).get("misread_hits"),
+                                  word=str((draft or {}).get("change_said") or ""))
     if kind == ASK_REGION_MULTI and draft is not None:
         # 「是哪一块」那一问里，{places} 必须是**撞上的那几块**：客户刚说过这个说法，
         # 再把整个清单重念一遍等于没听他说话（候选项那边已经是这个口径，问话不能是另一份）
@@ -8496,6 +8510,32 @@ def suspect_floor() -> float:
     return settings.get_float("ALARM_SUSPECT_CONFIDENCE")
 
 
+#: 承诺说法：这一句是给设备主人**降预期**的，出现这些词就等于我方把"可能"写成了"一定"
+#: （12-13 他这条：这类不是承诺，交给模型说人话，但别让它顺口承诺）。
+_RISK_PROMISE_WORDS = ("一定", "保证", "不会漏", "绝不会", "不会有漏", "绝对", "肯定能", "100%")
+
+
+def risk_note_gate(raw, detected, *, suggest: bool) -> str:
+    """模型自己写的那句提醒能不能上屏（判据见提示词 5b 那四条）。
+
+    不合格回空串，由调用点回退到写死那两句 —— 宁可土，不能错。
+    只核**核得动的**那几条：长度、承诺词、结论方向、以及句里用引号点名的事件在不在这一帧
+    报出的清单里。没打引号的自由说法核不了，那部分由提示词那四条管。
+    """
+    note = re.sub(r"\s+", " ", str(raw or "")).strip().rstrip("。；;")
+    if not note or len(note) > 60:
+        return ""
+    if any(w in note for w in _RISK_PROMISE_WORDS):
+        return ""
+    if not suggest and ("建议推送" in note or "会给您提醒" in note):
+        return ""       # 结论是不推，提醒句不能反过来替我方下推送结论
+    for quoted in re.findall(r"[「『\"](.+?)[」』\"]", note):
+        name = quoted.strip()
+        if name and not any(name and (name in str(x) or str(x) in name) for x in (detected or [])):
+            return ""   # 点名了一个这帧没报出的事件
+    return note
+
+
 def suspect_note(perception: dict, decided: bool, lang: str = "") -> str:
     """该不该在归因里补「疑似」那半句；不用补就回空串，句子一个字不变。
 
@@ -9642,16 +9682,24 @@ def match(perception: dict, config: dict, captured_at: str | None = None,
     # 宏视 11-23 要的口径：夜里红外、远处小目标、被遮挡这些「认得出但不敢保证」的情况，
     # 不能把结论写成确定结论。疑似那半句只在我方建议推送时追加 —— 判不提醒的时候结论本来
     # 就是「不推」，再挂一个不确定反而让人以为在等我们下决心。
-    reason += suspect_note(perception, suggest, lang)
-    # 推断类那句与「疑似」并列但不同条件：它不看把握度，只看**这次结论用到了哪几类**——
-    # 命中的规则原话 + 它依据的那个事件。
-    # 第一版拿整帧 detected_events 判，实测出现「规则是车辆、那一帧顺便报了个人员出现」
-    # 时也跟着挂 —— 句子点了名字不会指错，但客户配的是车辆，看到的就是噪音。
-    caveat_words = list(dict.fromkeys(
-        [w for pair in ((focus_hit, focus_basis), (mute_hit, mute_basis))
-         for w in (pair[0] + [pair[1].get(x) or "" for x in pair[0]]) if w]))
-    reason += ("；" + caveat_note(caveat_words, lang)
-               if caveat_matched(caveat_words) else "")
+    # 12-13 他这条：这类话是**降预期**不是承诺，交给模型按这张图说人话（判据见 5b 与
+    # :func:`risk_note_gate`）；它不合格才回退到下面那两句写死的 —— 写死那两句跨 46 条用例
+    # 一字不差，客户读着就是套话，而且常常说的不是这一帧。
+    risk = risk_note_gate(perception.get("risk_note"), perception.get("detected_events"),
+                          suggest=suggest)
+    if risk:
+        reason += "；" + risk
+    else:
+        reason += suspect_note(perception, suggest, lang)
+        # 推断类那句与「疑似」并列但不同条件：它不看把握度，只看**这次结论用到了哪几类**——
+        # 命中的规则原话 + 它依据的那个事件。
+        # 第一版拿整帧 detected_events 判，实测出现「规则是车辆、那一帧顺便报了个人员出现」
+        # 时也跟着挂 —— 句子点了名字不会指错，但客户配的是车辆，看到的就是噪音。
+        caveat_words = list(dict.fromkeys(
+            [w for pair in ((focus_hit, focus_basis), (mute_hit, mute_basis))
+             for w in (pair[0] + [pair[1].get(x) or "" for x in pair[0]]) if w]))
+        reason += ("；" + caveat_note(caveat_words, lang)
+                   if caveat_matched(caveat_words) else "")
 
     # 区域账目：几何归属与「按绑定收命中」两刀已经在算建议之前做过了（见上面那段），
     # 这里只补那三格事实账目（targets_in/out、events_by_block），只报事实不做过滤。

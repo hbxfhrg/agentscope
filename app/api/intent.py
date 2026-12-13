@@ -517,8 +517,10 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
         hits = (draft or {}).get("misread_hits") or []
         # 泛化那句本身就是提醒 → 族话术不再挂那句领起（12-11 他这句：「这一句是不是硬套
         # 模板的？」）。两段之间的接缝按语言走，中文不留半角空格（core.join_notes）
-        mis = core.misread_note(focus_words, text, "cn", hits, head=not cav)
-        mis_disp = core.misread_note(focus_words, text, lang, hits, head=not cav_disp)
+        # 「设的是结果」那两句要念客户自己那几个字（`change_said` 由落点那一步记进草稿）
+        _w = str(draft.get("change_said") or "")
+        mis = core.misread_note(focus_words, text, "cn", hits, head=not cav, word=_w)
+        mis_disp = core.misread_note(focus_words, text, lang, hits, head=not cav_disp, word=_w)
         body = core.join_notes(cav, mis, "cn")
         body_disp = core.join_notes(cav_disp, mis_disp, lang)
         # 12-08 他照出来的：那句「建议当作线索用，配合人工复核再定」是方向话，不是出路。

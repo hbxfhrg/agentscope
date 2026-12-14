@@ -2024,7 +2024,14 @@ SAY_MAX_CHARS_CJK = 90
 SAY_MAX_CHARS_LATIN = 240
 
 
-def model_say_ok(say: str, *, candidates=(), lang: str = "") -> str:
+#: 不许出现在客户屏上的内部分类名（12-14 他这条：「你没有引用原话中光线这个对象，
+#: 一点理由都没讲」—— 追下去发现屏上那句是模型照抄提示词正文里的分类术语）。
+#: 这些是我方描述实现的话，客户读不懂也做不了动作；模型写出这种句子就回退模板。
+SAY_INTERNAL_WORDS = ("画面质量类", "能力边界", "兜底", "降级", "归一", "阈值",
+                      "规则引擎", "命中判定", "监控对象", "抽取")
+
+
+def model_say_ok(say: str, *, candidates=(), lang: str = "", text: str = "") -> str:
     """模型写的那句解释能用就回它，不能用回空串（调用方落到固定模板）。
 
     六道校验，全部是**性质**，不比字面：
@@ -2033,7 +2040,13 @@ def model_say_ok(say: str, *, candidates=(), lang: str = "") -> str:
       3. 不许出现承诺词（``SAY_PROMISE_WORDS``）：能力边界由宏视定义，模型无权替我方承诺；
       4. 必须含一个当下做得动的动作词（``SAY_ACTION_WORDS``）；
       5. 外语屏不许混进汉字（``lang`` 非中非英时）—— 客户读到一串汉字就是屏串了；
-      6. 不许把内部记号带出去（``[[ ]]``、``PIA``、``unknown`` 这类）。
+      6. 不许把内部记号带出去（``[[ ]]``、``PIA``、``unknown`` 这类）；
+      7~8 是**观测**（12-14 定：先只记数，不改道）：传了 ``text`` 时看句子里有没有引着
+         客户自己那个词（没引 → 记 ``say_without_quote``），以及有没有出现内部分类名
+         （出现 → 记 ``say_internal_word``）。为什么不直接拦：拦下来回退的固定模板会让
+         路由变化（实测 9 条测线 ``pending_confirm → clarify``），而真正要修的是判据那一格
+         ——「这东西识别能不能框出来」该并到 :func:`subject_kind` / :func:`observability`
+         那条轴上（等那条轴的主人合并落定后一起改），不是拦词。
     """
     s = str(say or "").strip()
     if not s:
@@ -2055,12 +2068,26 @@ def model_say_ok(say: str, *, candidates=(), lang: str = "") -> str:
         return ""
     if "[[" in s or "]]" in s or "PIA" in s or "unknown" in low:
         return ""
+    if any(w.lower() in low for w in SAY_INTERNAL_WORDS):
+        # 只记账，不改道（12-14 他这句：「为啥是禁用词，你图像识别时能识别光线这一类的吗？」）
+        # —— 拦词治的是措辞，真正要治的是「这东西能不能框出来」，该并到 subject_kind 那条轴
+        legacy_fallback("say_internal_word")
+    src = re.sub(r"\s+", "", str(text or ""))
+    if src or candidates:
+        quoted = [q.strip() for q in re.findall("[" + "「『“‘'" + "](.{2,12}?)[" + '」』”’"' + "]", s) if q.strip()]
+        # 引号里的东西必须**对得上实物**：要么出现在客户那句原话里，要么就是这一屏
+        # 给出的那条写法（子串核对，不建词表）。一个都没有 = 通用套话，回退模板
+        pool = src + "|" + "|".join(re.sub(r"\s+", "", str(x or "")) for x in (candidates or ()))
+        if not any(re.sub(r"\s+", "", q) in pool for q in quoted):
+            # 观测，不改道：这句能用还是用它，但记一笔，等提示词把遵守率提上去再升级为闸
+            legacy_fallback("say_without_quote")
     return s
 
 
-def say_or_fall(say: str, fallback: str, *, candidates=(), lang: str = "") -> str:
+def say_or_fall(say: str, fallback: str, *, candidates=(), lang: str = "",
+                text: str = "") -> str:
     """模型那句能用就用它，否则用固定模板 —— 两条都不给时不空屏（回模板）。"""
-    return model_say_ok(say, candidates=candidates, lang=lang) or str(fallback or "")
+    return model_say_ok(say, candidates=candidates, lang=lang, text=text) or str(fallback or "")
 
 
 def ui_text(key: str, lang: str = "", **fmt) -> str:
@@ -7689,7 +7716,8 @@ def sanitize_intent(ext: dict | None) -> dict:
     raw = (ext or {}).get("intent")
     out = {"subject": "", "subject_base": "", "direction": "unknown", "place": "",
            "place_regions": [], "subject_scope": "single", "openable": False,
-           "end_topic": False, "subject_named": True, "subject_note": "",
+           "end_topic": False, "subject_named": True,
+           "subject_note": "",
            "needs_region": False, "evidence": {}, "usable": False}
     if not isinstance(raw, dict):
         return out
@@ -8229,11 +8257,13 @@ def _echoes(body: str, frag: str, ratio: float = 0.7) -> bool:
     return len(f & _set(body)) / len(f) >= ratio
 
 
-def no_event_reason(ext: dict | None) -> str:
+def no_event_reason(ext: dict | None, text: str = "") -> str:
     """这一屏该用哪句模型解释：先 ``unsupported_reason``（成句、引用客户那个词），
     再退 ``gap``（那句"差在哪一层"），两道都由 :func:`model_say_ok` 判；都不合格回空串。"""
     for key in ("unsupported_reason", "gap"):
-        got = model_say_ok(str((ext or {}).get(key) or ""), lang="")
+        # 这里**不传 candidates**：那道闸要求"句里出现候选之一"，而 `gap` 天生只说
+        # 差在哪一层（「前后两帧之间的位置变化」），传了就把这类句子全拦回模板
+        got = model_say_ok(str((ext or {}).get(key) or ""), lang="", text=text)
         if got:
             return got
     return ""

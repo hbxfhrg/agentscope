@@ -795,7 +795,7 @@ async def understand(ctx: dict) -> StepResult:
             # 解释来源按序：段2 那句过闸的 `unsupported_reason`/`gap` → 段1 判没对象时
             # 顺带写的 `subject_note`（也要过六道闸）→ 都没有才退回固定问句。
             # 屏上那句从此带着「您说的哪个词为什么对不上」（判据见 no_event_text / model_say_ok）。
-            _say = core.no_event_reason(ext) or core.model_say_ok(
+            _say = core.no_event_reason(ext, text) or core.model_say_ok(
                 str((intent_v2 or {}).get("subject_note") or ""), lang=lang)
             _q = (core.no_event_text(text, lang, _say) if _say
                   else core.ask_question(core.ASK_EVENTS, lang, _stop, text))
@@ -991,7 +991,7 @@ async def understand(ctx: dict) -> StepResult:
             else:
                 # 屏上那句优先用模型自己的解释（引用客户那个词），过不了闸才回模板
                 return StepResult.fail(
-                    f"{ec.NEED_MORE_INFO}: {core.no_event_text(text, lang, core.no_event_reason(ext))}",
+                    f"{ec.NEED_MORE_INFO}: {core.no_event_text(text, lang, core.no_event_reason(ext, text))}",
                                        valuetype="json", data=billed(usage))
         # 上面那一档认到了"这句还有别的要素"时，ext 已经被改回 understood/supported=True：
         # 那就**别再回做不到**，带着空事件往下走，由追问那一问把对象问出来（S-060/S-075）。
@@ -1079,7 +1079,7 @@ async def understand(ctx: dict) -> StepResult:
             if not (block or {}).get("options"):
                 # 同上：这一屏也优先贴客户那句的模型解释（判据与上面同一处，不另写一份）
                 return StepResult.fail(
-                    f"{ec.NEED_MORE_INFO}: {core.no_event_text(text, lang, core.no_event_reason(ext))}",
+                    f"{ec.NEED_MORE_INFO}: {core.no_event_text(text, lang, core.no_event_reason(ext, text))}",
                                        valuetype="json", data=billed(usage))
             return StepResult.fail(f"{ec.NOT_SUPPORTED}: {sentence}", valuetype="json",
                                    data={**billed(usage), "alternatives": block})

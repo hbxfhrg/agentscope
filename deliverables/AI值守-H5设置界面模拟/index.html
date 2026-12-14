@@ -567,7 +567,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-13 R145";
+const BUILD = "2026-12-14 R146";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -1976,8 +1976,21 @@ function renderChat() {
          「屏上亮着、发出去是空」两个出处 —— 12-13 走查实测：这样点「确认」发出去的
          `current.focus_events=[]`，那颗按钮本该确定，却把这句写死的中文推到模型那儿去了。
          点选那一头本来就两边一起写（见 `data-slot` 里 `pk.evs` 与 `S.ev` 同改），差的只是初值。 */
+      /* 12-14 热修：后端已解析进 `config.focus_events` 的写法就是这一格的**现值**，
+         初值直接点亮 ①（同上面 pk.wins 读 `cd.time_ranges` 一条道理）——以前本地没人点过
+         时 ① 全不亮，屏上成了「一排没选的按钮」，而点「确认」发出去的是空表
+         （12-13 走查钉过的「屏上亮着、发出去是空」的反向形状）。两边一起写，不留两个出处。 */
+      const seedEvs = S.events.filter(e => S.ev[e] === "focus");
+      (cd.focus_events || []).forEach(x => {
+        const lb = (x && x.label) || String(x || "");
+        if (lb && seedEvs.indexOf(lb) < 0) {
+          seedEvs.push(lb);
+          if (S.events.indexOf(lb) < 0) S.events.push(lb);
+          S.ev[lb] = "focus";
+        }
+      });
       const pk = m.pick || (m.pick = {
-        evs: S.events.filter(e => S.ev[e] === "focus"),
+        evs: seedEvs,
         time: (S.wins || []).length ? "win" : "all",
         win: (S.wins || [])[0] || null,
         // 初值必须是数组：以前留 null，点第一块时 `pk.areas.indexOf(...)` 当场抛，
@@ -2092,8 +2105,10 @@ function renderChat() {
          候选并进 ① 不等于可以把回答吞掉，吞掉后屏上只剩一排没选的按钮，客户那句没人答。 */
       const storedLabels = (cd.focus_events || []).map(
         x => (x && x.label) || String(x || ""));
-      const eatenLead = eaten && (slotKind === "time" || slotKind === "area"
-        || (slotKind === "wording" && cOpts.some(o => storedLabels.indexOf(o) >= 0)));
+      /* 12-14 他这句「生效时间那里提醒咋没有？就是和客户确认时间的说法呢？」：
+         每一拍都得把问话念出来 —— 「被那一格接管就不念第二遍」的前提是那一格自己会说话，
+         而 ②③ 只有按钮排，问句一吞，屏上就没人替客户把「在确认什么」说清（空白卡那个老形状换了层皮）。 */
+      const eatenLead = false;
       /* ① 没有可点的说法就整格不给：光挂一个「其他」不给新信息，等于让客户再打一遍字，
          还占掉一格看着像"有得选"（同 [[ui-text-says-only-what-a-click-does]]）。 */
       /* ④ 勿扰：三格屏上线上看不见这一格了（它只在卡 1 那排标签里），12-10 他这句
@@ -2879,6 +2894,17 @@ async function sendLive(text, cfgHint, action, onlyChosen, slot) {
       lang: d.lang, display: d.display || null,
       // 返回码在顶层信封那一格（原来在 data.code）；成功码不标出来，界面只在非 SUCCESS 上多一行
       code: res.body.code && res.body.code !== "SUCCESS" ? res.body.code : null};
+    /* 12-14 热修：回包一到就把 ① 的本地状态同步上（必须在 pushMsg 画屏之前，
+       保存门的 renderSaveBar 读的就是这份）。原来的点亮种子只在 ① 那一格渲染时跑，
+       而「照客户原词落」那一档服务端直接确认对象、① 整格不画 —— 本地就永远"没有要盯的对象"，
+       后端明明落了规则，保存那颗却灰着说"先说一句要盯什么"（同一事实两个出处）。 */
+    ((m.config || {}).focus_events || []).forEach(x => {
+      const lb = (x && x.label) || String(x || "");
+      if (!lb) return;
+      if (S.events.indexOf(lb) < 0) S.events.push(lb);
+      S.ev[lb] = "focus";
+    });
+    renderSaveBar();   // 保存门读的就是这份，同步完立刻重画（pushMsg 只画对话区）
     pushMsg(m);
     /* 这一趟没等到结论（接口最长等 120 秒）：接着替客户查，而不是留一颗按钮等人点 */
     if (d.status === "running" && m.task_id) {

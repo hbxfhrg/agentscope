@@ -566,7 +566,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-14 R151";
+const BUILD = "2026-12-14 R152";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -2146,7 +2146,7 @@ function renderChat() {
         numRow = (cs.options || []).map(o => optChip(o, Number(String(o).split(" ")[1] || 0)))
           .join("")
           + (cs.need && seen.indexOf(cs.need) < 0
-              ? optChip("至少 " + cs.need + " " + (cs.unit || "个"), cs.need) : "")
+              ? optChip((cs.mode || "至少") + " " + cs.need + " " + (cs.unit || "个"), cs.need) : "")
           + chip('data-other="' + i + ':num"', "其他", false, "在这一格里直接说按几个算");
       }
       /* ③ 生效日（12-10 他这句：「这种周末，后台的周六、周日没显示出来，
@@ -2677,6 +2677,14 @@ function syncFromCfg(cfg, hold) {
    结果照样要点「确认」才落，所以客户看到的还是下一屏的复述。
    写法长度吃后端那道形状闸门（EVENT_LABEL_MAX_CHARS=12 字），超了当场说，不发出去挨 400。 */
 const EVENT_LABEL_MAX = 12;
+function parseNumLocal(v) {
+  /* 「5」「超过5个」「至少 5 个人」都取第一个数；汉字只接一…十这种单字。 */
+  const m = String(v || "").match(/\d+/);
+  if (m) return Math.min(9999, parseInt(m[0], 10));
+  const CN = {"一":1,"二":2,"两":2,"三":3,"四":4,"五":5,"六":6,"七":7,"八":8,"九":9,"十":10};
+  const c = String(v || "").match(/[一二两三四五六七八九十]/);
+  return c ? CN[c[0]] : 0;
+}
 function sendOther(key) {
   const p = String(key).split(":");
   const m = S.chat[+p[0]];
@@ -2684,6 +2692,29 @@ function sendOther(key) {
   const box = document.querySelector('[data-otherin="' + p[0] + ":" + p[1] + '"]');
   const v = ((box && box.value) || "").trim();
   if (!v) { if (box) box.focus(); return; }
+  if (p[1] === "num") {
+    /* 12-14 他这句「我输了5个确定，丢失了」：这一格以前把「5」当**新需求句**发给模型
+       （注释里自己记着那条路是坏的）——阈值根本没挂到当前这条规则上。改成和点
+       「至少 3 个」那颗同一处理：写进 S.evCount，零模型调用，屏上立刻见数。 */
+    const n = parseNumLocal(v);
+    if (!n) {
+      box.value = "";
+      box.placeholder = "没听出数 —— 直接说个数字，比如「5」或「超过 5 个」";
+      box.focus();
+      return;
+    }
+    const mode = /超过|多于|大于/.test(v) ? "超过" : "至少";
+    const cs2 = m.count_slot || {};
+    const lbs = (cs2.labels && cs2.labels.length) ? cs2.labels : S.events.filter(e => S.ev[e] === "focus");
+    lbs.forEach(lb => {
+      S.evCount[lb] = {mode: mode, need: n, base: cs2.base || "人"};
+      if (S.events.indexOf(lb) < 0) { S.events.push(lb); S.ev[lb] = "focus"; }
+    });
+    m.count_slot = Object.assign({}, cs2, {need: n, mode: mode});
+    m.otherOpen = null;
+    renderChat();
+    return;
+  }
   if (p[1] === "events") {
     if (v.length > EVENT_LABEL_MAX) {
       box.value = "";

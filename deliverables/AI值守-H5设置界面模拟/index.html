@@ -338,10 +338,9 @@
           <div id="boxes"></div>
         </div>
         <div class="shotcap">
-          <span id="shotCap">真实抓图 · 2025-06-06 12:12:55 · 宏视提供</span>
-          <span id="shotMode">拖框 = 移动 · 拖角 = 改大小 · 空白处拉 = 新框 · 按住不动 = 改名</span>
+          <span id="shotCap"></span>
         </div>
-        <p class="hint" id="regionHint">勾上的这几块，会随你说的每一句话一起发出去。</p>
+        <p class="hint" id="regionHint" style="display:none"></p>
         <div class="chips" id="regionChips" style="margin-top:8px"></div>
         <div style="margin-top:8px; display:flex; gap:8px;">
           <button class="btn gray sm" id="btnRegionReset">重置候选区域</button>
@@ -523,7 +522,7 @@ const DEFAULT_RECOMMEND = {
 // 默认画面只有一张（11-26 他定的：不要双目三目两个按钮，留一张默认图 + 一个上传按钮）。
 // 上传图走 S.device === "local" 那一路，与这张是同一套画框代码。
 const DEVICES = {
-  a: {name:"摄像机 · 门店广场", img:"assets/双目-门店广场.jpeg", cap:"真实抓图 · 2025-06-06 12:12:55 · 宏视提供",
+  a: {name:"摄像机 · 门店广场", img:"assets/双目-门店广场.jpeg", cap:"",
       /* 五块开局都是**候选**（on:false）。12-13 之前这里预勾着两块，而「整张画面」才是这一屏的
          初始状态 —— 于是屏上写「全天 · 整张画面」、落库份的 `regions` 却带着那两块，
          客户点没点区域都白搭。整图是独立状态，既不是"全勾"也不是"默认勾几块"。 */
@@ -567,7 +566,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-14 R148";
+const BUILD = "2026-12-14 R149";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -832,12 +831,15 @@ function renderRegionHint() {
     ? (S.regions.some(r => r.ai) ? "重新识别候选区域" : "识别候选区域")
     : "重置候选区域";
   if (local) {
+    $("regionHint").style.display = "";
     $("regionHint").textContent = S.aiNote
       || "这张图还没有候选区域：按下面「识别候选区域」让大模型认一次，或在空白处按住拉一个框。";
     return;
   }
-  $("regionHint").textContent = "这几块是演示值：真链路里图由宏视推给我们，这一屏不必传图。"
-    + "圈块只是限定这句话管哪一块，一块都不圈就是整张画面。";
+  // 12-14 他这句「这段话取消掉」：默认设备图那屏不再念演示值说明与手势图例
+  // （上传自己图那一屏的引导留着——那是做得动的事的说明，不是来历交代）。
+  $("regionHint").style.display = "none";
+  $("regionHint").textContent = "";
 }
 function renderRegionChips() {
   const wrap = $("regionChips");

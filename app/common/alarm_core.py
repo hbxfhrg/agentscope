@@ -5571,7 +5571,7 @@ def slot_prompt(kind: str, lang: str = "", draft: dict | None = None,
 
 
 #: 那一格确认过但没值时，留痕念的那一句（判据与 `slot_value_text` 同一层）
-_SETTLED_EMPTY = {"when": "全天", "area": "整张画面都算", "mute": "全都照常提醒"}
+_SETTLED_EMPTY = {"when": "全天", "area": "整张画面都算", "mute": "不设勿扰"}
 
 
 def settled_lines(draft: dict | None) -> list[dict]:

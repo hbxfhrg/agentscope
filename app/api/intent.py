@@ -852,6 +852,9 @@ async def _apply_screen(sid: str, cur: dict | None, text: str, start: float,
         "image_size": cur.get("image_size") or [],
         "region": cur.get("region"),
         "regions": cur.get("regions") or [],
+        # 12-14 他这句「到最后一屏数值又丢了」：原句要跟着过来——✓ 回执与阈值补念
+        # 都靠拿**客户那句**过 count_slot 的尺子，句子一丢，「至少 3 个」就没了
+        "said_text": cur.get("said_text") or "",
     }, force_counts=True)   # 走到这里=客户亲手点过每一格，①b 的数必须留住
     # 三格都是客户亲手选的：时段那一问与「按哪个说法设」那一问不再追问第二次
     draft = dict(draft, time_said=True, label_ok=True)
@@ -1132,14 +1135,24 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 return nxt_screen
         # 四类都确认过了 → 走那一屏现成的提交路径（它回 pending_confirm，
         # 并把这一屏的值原样落进草稿，一次模型都不打）
-        return await _apply_screen(sid, core.outward_config(draft0), req.message,
+        # said_text 要跟着过一遍 outward_config（对客形状没这格）——末屏的阈值补念
+        # 与 ✓ 回执都拿它过尺子（12-14 他这句「到最后一屏数值又丢了」）
+        _out0 = core.outward_config(draft0)
+        _out0["said_text"] = draft0.get("said_text") or ""
+        return await _apply_screen(sid, _out0, req.message,
                                    start, lang) or _reset_screen(sess, start, lang)
 
     if req.action == "apply":
         # 需补充那一屏「选完三格再一次提交」那颗「确认」：答案就是带过来的那份配置，
         # 不再给模型重抽的机会（判据见 :func:`_apply_screen`）。
-        applied = await _apply_screen(sid, req.current.model_dump() if req.current is not None
-                                      else None, req.message, start, lang)
+        _cur2 = req.current.model_dump() if req.current is not None else None
+        if isinstance(_cur2, dict) and not _cur2.get("said_text"):
+            # 客户原句从挂起草稿带进提交那一份（12-14「最后一屏数值又丢了」：
+            # 阈值补念与 ✓ 回执都按那句过尺子，界面回传的 current 里没有它）
+            _pd = await _pending_draft(sess) if sess is not None else None
+            if isinstance(_pd, dict) and _pd.get("said_text"):
+                _cur2["said_text"] = _pd["said_text"]
+        applied = await _apply_screen(sid, _cur2, req.message, start, lang)
         if applied is None:
             # 带过来的那份一个关注都没有（① 那一格按住不落选时，界面这份就是空的；
             # 12-12 定案：没碰过的格子保持未选，不许把接口抽到的写法当客户已勾选）。

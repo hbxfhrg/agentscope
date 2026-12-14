@@ -332,5 +332,28 @@ class LegacyFallbackTest(unittest.TestCase):
         self.assertEqual(1, core.LEGACY_FALLBACKS.get("polarity"))
 
 
+class FactLineBridgeTest(unittest.TestCase):
+    """12-14 热修：段1→段2 那行事实必须**带写法、带定性** —— S-002/S-063 在线上退成
+    「一张画面看不出来」的根因就是旧行只有「上一步给的写法优先」这句指称，
+    段1 实际给的结果状态清单从没递到段2 眼前。纯字符串判据，不打模型、不碰环境。"""
+
+    def test_two_frame_line_carries_events_and_supported(self) -> None:
+        sem = {"intent": {"subject": "货物", "direction": "changed",
+                          "evidence": {"direction": "倒塌"}},
+               "events": ["货物倒塌", "货物倾倒"]}
+        line = core._fact_line(sem)
+        self.assertIn("「货物倒塌」", line, f"写法没递进段2：{line}")
+        self.assertIn("supported", line)
+        self.assertIn("按 true 判", line, f"定性那句没挂：{line}")
+        self.assertIn("不回「看不出来」", line)
+
+    def test_present_line_does_not_get_the_bridge(self) -> None:
+        line = core._fact_line({"intent": {"subject": "人员", "direction": "present",
+                                           "evidence": {"subject": "人员"}},
+                                "events": ["人员出现"]})
+        self.assertNotIn("supported 按 true 判", line,
+                         "present 不该借两帧那格的桥（会把出现类句子也免检）")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

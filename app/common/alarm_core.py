@@ -4131,8 +4131,16 @@ def _fact_line(sem: dict) -> str:
         parts.append("客户那句里的说法=「%s」" % clue)
     line = "（上一步已判定：" + "，".join(parts) + "。"
     if capability_of(str(it.get("direction") or "")).get("two_frame"):
+        # 12-14 热修：这两样以前只有指没有料 —— ①「上一步给的写法优先」但事件清单没递进来，
+        # 段2 只能拿原话自己猜（真模型当场把「货物倒塌/被东西挡住」回成 supported=false
+        # +「一张画面看不出来」，S-002/S-063 族在线上退场；脚本测线钉着 supported=True 测不出）；
+        # ②没说这类句子**这帧有可见依据**。补料 + 定性各一句，语义仍全来自段1，代码不新增词表。
+        evs = [str(x or "").strip() for x in ((sem or {}).get("events") or []) if str(x or "").strip()][:3]
         line += ("这句说的是原因或变化：`focus_events` 写成这一帧看得见的结果状态"
-                 "（上一步给的写法优先），不要写成出现类，也不要把动作原话当写法。")
+                 + ("（上一步给的写法就是：%s，从中照抄一条）" % "、".join("「%s」" % x for x in evs) if evs
+                    else "（上一步给的写法优先）")
+                 + "，不要写成出现类，也不要把动作原话当写法。"
+                 "这种说法在这一帧有看得见的结果状态，`supported` 按 true 判，不回「看不出来」。")
     return line + "）"
 
 

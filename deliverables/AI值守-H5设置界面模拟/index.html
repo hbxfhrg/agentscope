@@ -567,7 +567,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-14 R147";
+const BUILD = "2026-12-14 R148";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -2242,6 +2242,12 @@ function renderChat() {
               || shown(m.note_display, m.note || "");
             return said ? "<div>" + esc(fixArea(said)) + "</div>" : "";
           })()
+        /* 12-14 他这句「最后一格，为何前面确认的内容没了」：逐格走到终屏没有格面板，
+           ✓ 回执全留在历史卡上，而复述句按 12-13 口径故意不念「全天」（交给时间格显示）——
+           可终屏上已经没有时间格了，信息就悬了空。终屏把 settled 回执直接列出来：
+           值读后端那份（_settled），页面不自己算，和历史卡同一出处。 */
+        + (!showSlots && st === "pending_confirm" && doneLine
+            ? '<div class="cfgline"><span class="tg f">' + doneLine + "</span></div>" : "")
         /* 后端直接回待确认的那一轮：复述句照念，三格跟在后面（那颗「确认」才发 apply）。 */
         + (showSlots ? twoBlocks : "")
         /* 存完之后屏上要留「存的到底是哪一条」：后端那句只说「已保存」，

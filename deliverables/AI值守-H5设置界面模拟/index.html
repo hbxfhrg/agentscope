@@ -566,7 +566,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-14 R152";
+const BUILD = "2026-12-14 R153";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -716,6 +716,32 @@ const OTHER_KEYS = {
      另开一笔修；这里绕开它，走抽取本来就能给出 count 的那条路。 */
   num: {ph: "直接说按几个算，比如「超过 5 个」", send: v => v + "就提醒"},
 };
+function confirmSummary(kind) {
+  /* 12-14 他这句「每个卡片的确定，最好把确定的内容发出去显示」：客户气泡里要说清这一拍
+     定的是什么（值全读本地这份状态，与发后端、末屏复述同一出处）。 */
+  if (kind === "object") {
+    const evs = S.events.filter(e => S.ev[e] === "focus").map(e => {
+      const c = S.evCount[e];
+      return c ? e + "（" + c.mode + " " + c.need + " 个）" : e;
+    });
+    return evs.length ? "重点关注：" + evs.join("、") : "";
+  }
+  if (kind === "when") {
+    const ds = (S.days && S.days.length) ? S.days.join("、") : "每天";
+    const ts = (!S.allDay && S.wins && S.wins.length)
+      ? S.wins.map(w => w.start + "~" + w.end).join("、") : "全天";
+    return "生效时间：" + ds + " · " + ts;
+  }
+  if (kind === "area") {
+    const on = S.regions.filter(r => r.on).map(r => r.name);
+    return "检测区域：" + (on.length ? on.join("、") : "整张画面");
+  }
+  if (kind === "mute") {
+    const ms = S.events.filter(e => S.ev[e] === "mute");
+    return "勿扰事件：" + (ms.length ? ms.join("、") : "无，全都照常提醒");
+  }
+  return "";
+}
 function restate(d) {
   const t = winsText(d.time_ranges || (d.time_range ? [d.time_range] : []));
   const parts = [];
@@ -2509,7 +2535,8 @@ function renderChat() {
       /* 那颗按钮就叫「确定」（12-11 他这句：「把「确定」改成确定」）；发出去的那句也用它，
           气泡里客户看到的与自己点的那颗是同一个词 */
       const label = "确定";
-      pushMsg({ role: "me", text: label });
+      const sm = confirmSummary(kindNow);
+      pushMsg({ role: "me", text: sm ? label + "：" + sm : label });
       sendLive(label, null, "confirm_slot", false, kindNow);
       return;
     }
@@ -2520,7 +2547,8 @@ function renderChat() {
        那是 12-12 定的「没碰过的格子保持未选」，不在前端替客户补勾；后端那一路收到空事件时
        当场回「勾选事件后再确认」那一问，一次模型都不打（12-13 走查：那一句写死的中文
        落到模型上，四轮两轮回「不支持」且那一屏没有出路）。 */
-    pushMsg({role: "me", text: "就按这三条设"});
+    const whole = restate(draft(true));
+    pushMsg({role: "me", text: whole ? "确认整单：" + whole : "就按这三条设"});
     sendLive("就按这三条设", null, "apply");
   }));
   wrap.querySelectorAll("[data-ask]").forEach(b => b.addEventListener("click", () => {

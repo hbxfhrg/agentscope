@@ -815,9 +815,15 @@ async def understand(ctx: dict) -> StepResult:
                 _echo = bool(_clue) and (core.norm_label(s).endswith(core.norm_label(_clue))
                                          or core.norm_label(s) == core.norm_label(_subj + _clue))
                 if _echo:
-                    # 12-14 热修：段1 已经把它答成结果状态写法的不算复述 —— 「货物倒塌」
-                    # 「消防栓被挡住」那族，状态词就是客户那几个字，老过滤器把整族误杀
-                    # 后一条同向写法都不剩，当场落 NOT_SUPPORTED（S-002/S-063 线上现场）
+                    # 12-14 热修：两把让路，都是**平台已有的轴**，不新立词表——
+                    # ① 段1 已把它答成结果状态写法（「货物倒塌」「消防栓被挡住」族）；
+                    #    段1 那一轮没答上时清单是空的，老过滤器会连原词状态一起误杀（现场：
+                    #    同一句三次跑两次直解一次「做不到」），所以还有②；
+                    # ② 照客户原词落（子序列，判据同 :func:`kept_own_state_word` 在观测轴那处）
+                    #    = 这句本来就说的这一帧看得见的样子，不是我方复读动作原话。
+                    #    「门被打开」那族轮不到这里：openable 在前一步已换成「门开着」。
+                    if core.kept_own_state_word(text, s):
+                        return True
                     if core.norm_label(s) in {core.norm_label(x)
                                               for x in (ext.get("step_events") or [])}:
                         return True

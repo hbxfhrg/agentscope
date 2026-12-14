@@ -566,7 +566,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-14 R149";
+const BUILD = "2026-12-14 R150";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -2893,6 +2893,10 @@ async function sendLive(text, cfgHint, action, onlyChosen, slot) {
       confirm_text: d.confirm_text, confirm_text_display: d.confirm_text_display,
       // 这一份是不是"刚抽完、还没让客户核对三格"那一份（渲染那边按它决定画三格还是画待确认）
       slotsFirst: !!d.slotsFirst,
+      // 12-14 修：后端只在涉及数量时带 `count_slot`（聚集/句里数字没准数/已有阈值），
+      // 以前构造消息时没把它抄进来 → ①b「数量阈值（几个算命中）」在对话里一次都没
+      // 画出来过（他这句「涉及到多人的时候也该出现人数阈值的设置」量的就是这一处）
+      count_slot: d.count_slot || null,
       // 哪几类还没跟客户确认过（后端算）；touched 记这一屏里客户已经点过的类
       unconfirmed: Array.isArray(d.unconfirmed) ? d.unconfirmed : null, touched: {},
       // 缺哪几类由后端算（草稿就是状态）；没带这个字段时页面退回"全部显示"的老样子

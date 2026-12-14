@@ -66,7 +66,7 @@
       <tr><td>D5 可见性</td><td>direct · inferred · process</td><td><b>待定 P1</b>：用「openable / 照原词 / present / 派生新字」推，还是模型再答一格</td></tr>
     </tbody>
   </table>
-  <div class="legend">校验思路：规则命中只看这 5 个分类值，<b>不看句子里有没有某个中文词</b>。中文词表（MISREAD_WORDS / CAVEAT_EVENTS / OPEN_STATE_WORDS）全部退成 <code>subject_kind=未知</code> 时的兜底，并计数可见（R 表 §2、待拍 P10）。</div>
+  <div class="legend">校验思路：规则命中只看这 5 个分类值，<b>不看句子里有没有某个中文词</b>。中文词表<b>部分退成兜底</b>：开合物件那条已按 <code>subject_kind=未知</code> 才碰词表并计数可见（R 表 §2）；<code>way_out_candidate</code> / <code>slot_candidates</code> 仍以 <code>_CHANGE_RE</code> / <code>_PROCESS_LABEL_RE</code> 为主判，MISREAD_WORDS / CAVEAT_EVENTS 对推断类也仍是主判据——<b>词表全量退场 = A2</b>（待拍 P10）。</div>
 </div>
 
 <h2>2. 规则总表（按固定列；每行可勾选确认）</h2>

@@ -25,6 +25,9 @@
   th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
   th{background:var(--head)}
   .st{white-space:nowrap;font-weight:600}
+  /* 表格里的状态格允许折行（长串如「分支已实现·未合并」不再撑爆列）；总览表固定布局，主栏吃剩余宽度 */
+  td.st{white-space:normal;line-height:1.45}
+  .tsum{table-layout:fixed}
   .s-main{color:var(--ok)} .s-branch{color:var(--branch)} .s-dev{color:var(--tbd)} .s-wait{color:#8a5a1a}
   .ref{font-size:11.5px;color:var(--mut);font-weight:400}
   .pointer{font-size:12.5px;color:var(--mut);font-style:italic}
@@ -41,8 +44,8 @@
 
 <h2>落地状态总览（按识别流程顺序）</h2>
 <div class="cat">
-<table>
-<thead><tr><th style="width:66px">步骤</th><th style="width:150px">情形</th><th>现在实际（含现屏原文）</th><th style="width:80px">状态</th><th style="width:150px">目标口径</th></tr></thead>
+<table class="tsum">
+<thead><tr><th style="width:60px">步骤</th><th style="width:140px">情形</th><th>现在实际（含现屏原文）</th><th style="width:96px">状态</th><th style="width:152px">目标口径</th></tr></thead>
 <tbody>
 <tr><td>§1 校验</td><td>空值/纯空格/超 300 字/坏框/标签超 12 字/超 8 块</td><td>登记前直拒，不进模型（边界项，非客户日常说法）</td><td class="st s-main">■ 已上线</td><td>保持</td></tr>
 <tr><td>§2 句类</td><td>问句（能看到吗/是不是/多少）</td><td>只答不存：「您问的是看不看得到 —— 目标没被完全挡住就能认出来…这次没给您设提醒。」</td><td class="st s-main">■ 已上线</td><td>答完把能设那条摆成可点（§2/§7）</td></tr>
@@ -178,7 +181,7 @@
 <div class="row"><b>直接可见</b>（开合状态、照您原词落的样子、物品/环境/车在场）→ <b>不挂</b>"这是个过程，看不出来"。例：货物倒塌、被挡住、卷帘门、车辆出现。</div>
 <div class="row"><b>需推断</b>（穿戴、姿态、身份）→ 挂"贴对象"那句，不是"看不出来"。例：未戴安全帽、陌生人。</div>
 <div class="row"><b>需过程</b>（那"一下"要两帧：摔倒、被拿走、剐蹭、被遮挡的同义改写）→ 挂 §7 的降级三段式。</div>
-<div class="row"><span class="lab">判据怎么来的：</span>正式版按中文词表判；<b>本轮已改成按对象类型+语义判</b>（照您原词/开合/在场=直接可见）。<span class="st s-branch">■ 分支已实现·未合并（待发版）</span>　<b>目标</b>：彻底按轴稳定、老词表退成兜底（S1 轴 + S4 收口）。</div>
+<div class="row"><span class="lab">判据怎么来的：</span>正式版按中文词表判；<b>本轮已改成按对象类型+语义判</b>（照您原词/开合/在场=直接可见）。<span class="st s-branch">■ 分支已实现·未合并（待发版）</span>　<b>目标</b>：彻底按轴稳定、老词表退成兜底（S1 轴 + S4 收口；本轮为<b>部分退</b>，出路/候选两张词表仍为主判，全量退场为 A2）。</div>
 </div>
 
 <h2>§7 · 处理结果与话术（三段式定稿）</h2>

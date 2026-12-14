@@ -566,7 +566,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-14 R158";
+const BUILD = "2026-12-14 R159";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -2807,15 +2807,21 @@ function sendOther(key) {
     return;
   }
   const said = (OTHER_KEYS[p[1]] || {send: x => x}).send(v);
-  m.otherOpen = null;
-  pushMsg({role: "me", text: said});
-  /* 12-14 他这句「时间这里的自定义，为啥不是走确认按钮，直接发了」：打字的答案也要过
-     二次确认卡（和点格子同一条模型），「✓ 是，确定」才真发 confirm_slot(when)。 */
+  /* 12-14 他这两句：「时间这里的自定义，为啥不是走确认按钮」「同时输入生效时间和几点到
+     几点的时候，他又直接发了」：① 打字的答案也要过二次确认卡，且**气泡必须在卡之后**
+     （旧版气泡先发了才出卡，看着就是"直接发了"）；② 这一屏已选的日子要一起进卡进消息
+     —— 勾了「工作日」再打「22点至23点」，定的就是「工作日 · 22点至23点」，不能只念时间。 */
   if (p[1] === "time" && Array.isArray(m.unconfirmed) && m.unconfirmed.length) {
-    m.c2 = {kind: "when", text: "生效时间：" + v, msg: v};
+    const dg = (m.pick && m.pick.dayGroups) || [];
+    const dayTxt = dg.length ? dg.join("、")
+      : ((S.days && S.days.length) ? S.days.join("、") : "每天");
+    m.otherOpen = null;
+    m.c2 = {kind: "when", text: "生效时间：" + dayTxt + " · " + v, msg: dayTxt + " " + v};
     renderChat();
     return;
   }
+  m.otherOpen = null;
+  pushMsg({role: "me", text: said});
   sendLive(said, null, (Array.isArray(m.unconfirmed) && m.unconfirmed.length) ? "restate" : null);
 }
 async function answerOpt(key) {

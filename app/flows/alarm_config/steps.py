@@ -812,8 +812,17 @@ async def understand(ctx: dict) -> StepResult:
                     return False      # 客户要"没了"就不能拿"出现"顶替他
                 # 照抄客户那句动作线索的（「门被打开」原样回来）不是结果状态，落下去是一条
                 # 永远不会命中的规则；模型真给出状态写法时不带那个尾巴
-                return not (_clue and (core.norm_label(s).endswith(core.norm_label(_clue))
-                                       or core.norm_label(s) == core.norm_label(_subj + _clue)))
+                _echo = bool(_clue) and (core.norm_label(s).endswith(core.norm_label(_clue))
+                                         or core.norm_label(s) == core.norm_label(_subj + _clue))
+                if _echo:
+                    # 12-14 热修：段1 已经把它答成结果状态写法的不算复述 —— 「货物倒塌」
+                    # 「消防栓被挡住」那族，状态词就是客户那几个字，老过滤器把整族误杀
+                    # 后一条同向写法都不剩，当场落 NOT_SUPPORTED（S-002/S-063 线上现场）
+                    if core.norm_label(s) in {core.norm_label(x)
+                                              for x in (ext.get("step_events") or [])}:
+                        return True
+                    return False
+                return True
 
             _way = [x for x in now if _same_side(x)]
             _way += [x for x in (str(one or "").strip() for one in (ext.get("nearest") or []))

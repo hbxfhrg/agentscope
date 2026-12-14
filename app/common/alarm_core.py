@@ -4211,6 +4211,12 @@ async def extract_intent(message: str, draft=None, pending=None, *,
                 # 就都退回到"靠字段留空猜"，而 main 自己的注释写的正是"靠字段留空当判据太脆"。
                 if isinstance(sem.get("intent"), dict) and sem["intent"]:
                     cand = {**cand, "intent": sem["intent"]}
+                # 12-14 热修内部键：段1 给的「结果状态写法」清单随判定一起带出，给 steps
+                # 的复述过滤器认「模型自己定过的状态写法」（「货物倒塌」结尾就是线索动词，
+                # 但它正是这一帧看得见的那条；判据见 steps._same_side）。不进对客报文。
+                cand = {**cand, "step_events":
+                        [str(x or "").strip() for x in (sem.get("events") or [])
+                         if str(x or "").strip()][:3]}
                 return cand
         hint = ap.body(ap.FLOW_CONFIG, ap.NODE_UNDERSTAND, "retry")
         if hint:

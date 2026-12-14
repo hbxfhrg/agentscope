@@ -5708,7 +5708,13 @@ def unconfirmed_slots(draft: dict | None) -> list[str]:
         # 12-13 现场那句：「对象都拆不出来，为什么还在往后推进？」—— 对象没认出来时
         # ②③ 一律不列（回包里只剩 object 这一格），既不推进也不给"三格一起交"留口子
         return ["object"]
-    return [k for k in CONFIRM_KINDS if k not in done]
+    out = [k for k in CONFIRM_KINDS if k not in done]
+    # 12-14 他这句「最后一个勿扰要变成非必出，只有客户前面提到勿扰事件时才出现」：
+    # 这句和草稿里都没有勿扰内容 = 客户已经选了「不设勿扰」，不该再让他点一遍；
+    # 后面哪句真提了勿扰（补进 mute_events），这一格自然再出现。
+    if "mute" in out and not (rule_labels(d.get("mute_events")) or d.get("mute_abstract")):
+        out.remove("mute")
+    return out
 
 
 def recheck_confirmed_vals(marks: list | None, vals: dict | None, draft: dict | None) -> dict:

@@ -860,7 +860,12 @@ async def _apply_screen(sid: str, cur: dict | None, text: str, start: float,
     draft = dict(draft, time_said=True, label_ok=True)
     # 走到 apply 就是**客户把这一屏的组件都点过了**（页面在四项点齐前不给按），
     # 所以这四类都记为已确认 —— 判据仍然是"客户动作"，不是"我方填了值"。
+    # 12-14 他这句「就是那个框都不要出现」：没提勿扰时那一格根本没问，**不能给它盖假✓** ——
+    # 只有真出现过/真提过的勿扰才算确认过。
     for _kind in core.CONFIRM_KINDS:
+        if _kind == "mute" and not (core.rule_labels(draft.get("mute_events"))
+                                    or draft.get("mute_abstract")):
+            continue
         draft = core.mark_confirmed(draft, _kind)
     if not core.rule_labels(draft.get("focus_events")):
         return None          # 事件一格都没选，落回去问那一问，不存一条永远不会响的规则

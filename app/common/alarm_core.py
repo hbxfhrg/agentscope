@@ -3829,6 +3829,27 @@ def _cn_num(word: str) -> int | None:
     return _CN_DIGITS.get(s)
 
 
+def windows_from_text(text: str) -> list[dict]:
+    """一句话 → 钟点窗列表（成对钟点优先，其次代称默认窗，再次单边）——
+    给 ② 那一拍的自定义答案用。与 clarify_time 同一批尺子（``_RANGE_RE`` /
+    :func:`alias_windows_from_text` / :func:`onesided_window`），不新立判据。
+    12-14 他这句「我点了其他，输入了时间，你直接到对话框了，然后又说没盯对象」：
+    答案不该回炉当新句子抽。"""
+    s = str(text or "")
+    out: list[dict] = []
+    for m in _RANGE_RE.finditer(s):
+        tr = _range_pair(m)
+        if tr and tr not in out:
+            out.append(tr)
+    if out:
+        return out[:3]
+    pairs = alias_windows_from_text(s)
+    if pairs:
+        return [t for _w, t in pairs][:3]
+    one, _said, _side = onesided_window(s)
+    return [one] if one else []
+
+
 def onesided_window(text: str) -> tuple[dict | None, str, str]:
     """只说了起点的「X点以后」/ 只说终点的「X点前」→ ``(窗口, 说出的那段钟点, 哪一端)``。
 

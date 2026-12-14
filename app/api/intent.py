@@ -1078,6 +1078,29 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         if isinstance(cur0, dict):
             draft0 = core.merge_draft(draft0, cur0, req.message, force_counts=True)
         kind_now = (req.slot or "").strip()
+        # 12-14 他这句「点了其他输入了时间，然后又说没盯对象」：② 那一拍的自定义时间
+        # 是客户在这格给的答案，不是新需求句 —— 在这里用同一把尺子（core.windows_from_text，
+        # 判据同 clarify_time）并进草稿，不再送回 understand 重抽（新句子没对象，
+        # 会被对象闸拦下，刚输入的钟点跟着丢）。
+        _msg = str(req.message or "").strip()
+        if kind_now == "when" and _msg and _msg not in ("确定", "确认"):
+            _answered = False
+            if any(w in _msg for w in ("全天", "不限", "不用限")):
+                draft0 = dict(draft0, time_ranges=[], time_said=True)
+                _answered = True
+            else:
+                _ws = core.windows_from_text(_msg)
+                if _ws:
+                    draft0 = dict(draft0, time_ranges=_ws, time_said=True)
+                    _answered = True
+            _ds = core.days_from_text(_msg)
+            if _ds:
+                draft0 = dict(draft0, days=_ds)
+                _answered = True
+            if not _answered:
+                # 「下班以后」这种抽不出钟点的说法：这一拍**不算答过**，退回原问
+                # （以前直接 mark_confirmed 会把默认全天悄悄定掉，客户说的时间丢了）
+                kind_now = ""
         if kind_now in core.CONFIRM_KINDS:
             draft0 = core.mark_confirmed(draft0, kind_now)
         # 置位结果必须落库，否则下一轮 `_pending_draft` 又读回旧草稿、

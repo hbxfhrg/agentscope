@@ -232,7 +232,7 @@ class LangRulesTest(unittest.TestCase):
         # 12-13 结果态说破那句收口：可见状态加「照客户那几个字写」一句 → 与 alarm_prompts_test 同步
         # （b338e788bf1e = B-2 段2 基线 4b19c4360c47 + 本轮那句合并后的实测值）
         # 12-14 第 4 步 spotcheck 并入（F-2 的 intent_kind 分档句，进段2）→ 与 alarm_prompts_test 同步
-        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "71b5a0310f27")
+        self.assertEqual(hashlib.sha1(a.encode("utf-8")).hexdigest()[:12], "d0f4bce04a9e")
 
     def test_intent_system_appends_after_the_body(self) -> None:
         got = core._intent_system(None, None, lang="en")

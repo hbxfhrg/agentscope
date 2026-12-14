@@ -278,7 +278,7 @@ class PromptBaselineTest(_Clean):
         #   （帮我看看X有没有Y→ask；句里有 提醒/通知/报 或 盯着…有情况就报→set）——
         #   这句进的是第 9 条＝WAYOUT 段，归段2 的 system；段1 账本没被它碰。
         #   两枚读数是第 4 步合并后现文实测重钉的。
-        "intent.system": ("71b5a0310f27", 10738),   # B-2 段2（含 F-2 的 intent_kind 分档句）
+        "intent.system": ("d0f4bce04a9e", 10825),   # B-2 段2（含 F-2 的 intent_kind 分档句）
         "semantic.system": ("9ddeb2979d9f", 2644),  # B-2 段1：对象清单 + 块名 + 第 10 条（含 needs_region）
         "semantic.user": ("f7f02204d0a9", 48),
         "intent.user.1": ("7bf6671c2f20", 14),

@@ -790,7 +790,14 @@ async def understand(ctx: dict) -> StepResult:
                 _stop = dict(base)
             else:
                 _stop = dict(base, object_pending=True, focus_events=[], mute_events=[])
-            raise FlowSuspend(core.ask_question(core.ASK_EVENTS, lang, _stop, text),
+            # 12-14 他这句「所有没对象的回复都成了统一模板，很生硬」：这一闸挂起时，
+            # 模型那句解释（引用客户自己那个词 + 建议改成哪条）过了六道闸就顶上问句，
+            # 客户能看到「为什么这句没解析出来」；没过闸才退回固定问句（措辞判据见
+            # :func:`common.alarm_core.no_event_text`，解释来源 :func:`no_event_reason`）。
+            _say = core.no_event_reason(ext)
+            _q = (core.no_event_text(text, lang, _say) if _say
+                  else core.ask_question(core.ASK_EVENTS, lang, _stop, text))
+            raise FlowSuspend(_q,
                               options=core.ask_options(core.ASK_EVENTS, _stop, text),
                               state=_stop,
                               asked=core.ASK_EVENTS)

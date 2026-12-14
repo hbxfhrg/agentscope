@@ -5718,11 +5718,10 @@ def recheck_confirmed_vals(marks: list | None, vals: dict | None, draft: dict | 
     before = vals or {}
     keep = [k for k in got if k in CONFIRM_KINDS
             and str(before.get(k) or "") == slot_value_text(d, k, "cn")]
-    # **主体（事件那一格）换了 = 这是另一条规则**：其余几格"值没变"不算数，
-    # 那些确认是替旧规则做的（12-11 他这句：「confirmed 只由客户动作置位这条别搞反」）。
-    # 主体没换才按值留 —— 在②打一句改时间时，①不必再点一遍
-    if "object" in got and "object" not in keep:
-        keep = []
+    # 12-14 他这句「所有元素都确认过一次后，再增加内容时只问变的那格，定完直接回结果屏，
+    # 不要再重复走一遍」：旧规（12-11）是「主体换了=另一条规则，其余确认全废」——
+    # 加一条写法就得把时段/区域/勿扰再点三遍。现在与 :func:`recheck_confirmed` 同一条尺子：
+    # **按值作废**，哪格变了废哪格，没变的留着客户的动作。
     d[CONFIRMED] = keep
     return d
 
@@ -10325,11 +10324,10 @@ def merge_rule_lists(old: Any, new: Any, *, replace: bool = False,
             pass                       # 这句没给块、也没说整张图：旧块原样留着
     items = []
     thresholds = rule_thresholds(old)
+    # 12-14 他这句「数量丢了」：客户在 ①b 定过的阈值是**这条规则自己的配置**，
+    # 下一句只是加个写法（「再加猫出现」）没提数 —— 旧闸把整列 count 一起剥了。
+    # 旧侧的数从此**无条件保留**；`keep_counts` 只决定**新侧**的数要不要覆盖进来。
     if keep_counts:
-        # 12-14 他这句「我输入的是5个，你还存的是3个」：客户在 ①b 定的数是从 current
-        # （新侧）回来的，旧逻辑只搬草稿里原有的数 → 新数永远进不了规则。
-        # keep_counts 开着时**新侧优先**、旧侧兜底；抽取那一路同理（count_said 开着
-        # 就说明这句说了准数，准数本来就该盖过旧阈值）。
         thresholds = {**thresholds, **rule_thresholds(new)}
     if keep_counts and thresholds:
         # 阈值跟着**这条规则**走，不跟着写法字符串走：客户答一个「4个」，模型可能把写法

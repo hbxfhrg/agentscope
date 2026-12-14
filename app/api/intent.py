@@ -852,7 +852,7 @@ async def _apply_screen(sid: str, cur: dict | None, text: str, start: float,
         "image_size": cur.get("image_size") or [],
         "region": cur.get("region"),
         "regions": cur.get("regions") or [],
-    })
+    }, force_counts=True)   # 走到这里=客户亲手点过每一格，①b 的数必须留住
     # 三格都是客户亲手选的：时段那一问与「按哪个说法设」那一问不再追问第二次
     draft = dict(draft, time_said=True, label_ok=True)
     # 走到 apply 就是**客户把这一屏的组件都点过了**（页面在四项点齐前不给按），
@@ -1076,7 +1076,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         # 挑的勿扰全被丢掉（12-11 末屏念不出「检测区域」就是这一处）。取法与 apply 那一路同一个。
         cur0 = req.current.model_dump() if req.current is not None else None
         if isinstance(cur0, dict):
-            draft0 = core.merge_draft(draft0, cur0, req.message)
+            draft0 = core.merge_draft(draft0, cur0, req.message, force_counts=True)
         kind_now = (req.slot or "").strip()
         if kind_now in core.CONFIRM_KINDS:
             draft0 = core.mark_confirmed(draft0, kind_now)
@@ -1161,7 +1161,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
     ctx: dict[str, Any] = {"text": _said, "lang": lang}
     if _carry_draft:
         # 上一句说到一半的那条规则，作为这一句的起点带进流程（判据见上面抄草稿那处）
-        ctx["draft"] = core.merge_draft(core.draft_default(), _carry_draft)
+        ctx["draft"] = core.merge_draft(core.draft_default(), _carry_draft, force_counts=True)
     # 轮次上限（ALARM_TURNS_MAX）数的是「这个会话说过几句」，不是这一次运行里问了几问 ——
     # 一次运行本来就只问一问，堆到第四第五句还说不清的才是跨轮次的事。这一句还没建行，
     # 所以 +1 算作本轮。新会话第一句 = 第 1 轮。
@@ -1227,7 +1227,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             "image_size": cur.get("image_size") or [],
             "region": cur.get("region"),
             "regions": cur.get("regions") or [],
-        })}
+        }, force_counts=True)}
 
     # 续跑那一轮（客户答完追问、或直接点「确认」）引擎读的是库里那份步骤缓存，
     # ``ctx["draft"]`` 传不进去 —— 于是**界面上刚点好的那几块**（区域标签、勾选的块）
@@ -1310,7 +1310,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
         back = (result.get("understand") or {}).get("draft")
         if not isinstance(back, dict) or not back:
             back = prev_payload.get("config") if isinstance(prev_payload.get("config"), dict) else None
-            back = core.merge_draft(core.draft_default(), back or {}) if back else None
+            back = core.merge_draft(core.draft_default(), back or {}, force_counts=True) if back else None
         if not back:
             back = ctx.get("draft") if isinstance(ctx.get("draft"), dict) else core.draft_default()
         # 客户答「不用」= 回到**刚才那一屏**：那一屏的报文存在它自己那一行上（判据见

@@ -4313,8 +4313,14 @@ def whole_frame_said(text: str) -> bool:
     return any(w in body for w in _WHOLE_FRAME_WORDS)
 
 
-def merge_draft(draft: dict, ext: dict, text: str = "") -> dict:
+def merge_draft(draft: dict, ext: dict, text: str = "", *,
+                force_counts: bool = False) -> dict:
     """增量合并：标量以后者为准，事件列表追加新项（文档 3.1）。
+
+    ``force_counts``：来源是**界面动作带回的 current**（①b 点/输了阈值）时置 True ——
+    那是客户亲手定的数，必须留住（12-14 他这句「我输入的是5个，你还存的是3个」：
+    confirm_slot 送来的形状没有 count_said 旗子，旧闸把 5 剥成默认 3）。
+    模型抽取那一路照旧走 `time_append`/`count_said` 两道旗，不放宽。
 
     事件走 :func:`dedupe_labels`：写法归一、去重、限条数，**但不再比清单** —— 11-23 起
     画面里认得出的事件都能存，所以「烟雾出现」「叉车进场」这类新词不该在合并这一环被丢掉。
@@ -4350,7 +4356,8 @@ def merge_draft(draft: dict, ext: dict, text: str = "") -> dict:
     for key in ("focus_events", "mute_events"):
         draft[key] = merge_rule_lists(draft.get(key), ext.get(key),
                                       replace=scope_replace,
-                                      keep_counts=bool(ext.get("time_append"))
+                                      keep_counts=force_counts
+                                      or bool(ext.get("time_append"))
                                       or bool(ext.get("count_said")),
                                       whole_frame=whole_frame_said(text))
     if ext.get("mute_abstract"):
@@ -10297,6 +10304,12 @@ def merge_rule_lists(old: Any, new: Any, *, replace: bool = False,
             pass                       # 这句没给块、也没说整张图：旧块原样留着
     items = []
     thresholds = rule_thresholds(old)
+    if keep_counts:
+        # 12-14 他这句「我输入的是5个，你还存的是3个」：客户在 ①b 定的数是从 current
+        # （新侧）回来的，旧逻辑只搬草稿里原有的数 → 新数永远进不了规则。
+        # keep_counts 开着时**新侧优先**、旧侧兜底；抽取那一路同理（count_said 开着
+        # 就说明这句说了准数，准数本来就该盖过旧阈值）。
+        thresholds = {**thresholds, **rule_thresholds(new)}
     if keep_counts and thresholds:
         # 阈值跟着**这条规则**走，不跟着写法字符串走：客户答一个「4个」，模型可能把写法
         # 重述成另一个词（实测四种写法），那种改名不该把阈值弄没（12-10 定的这一格）。

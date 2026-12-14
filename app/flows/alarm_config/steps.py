@@ -567,7 +567,8 @@ async def understand(ctx: dict) -> StepResult:
     # 的 "8:00" 补成 "08:00"（:func:`common.alarm_core.norm_tr`），改完存回去的是规整那份。
     seed = ctx.get("draft")
     base = core.merge_draft(core.draft_default(),
-                            seed if isinstance(seed, dict) else {})
+                            seed if isinstance(seed, dict) else {},
+                            force_counts=True)   # 库里带回的草稿，①b 定过的数不能在这被剥
     base = _swap_if_choice(base, text)
     # 作废确认要用的那两份，必须在**合并之前**抄：`merge_draft` 就地改 base，
     # 事后再读就是同一份草稿，比出来永远"没变"（12-11 探针照出来的）

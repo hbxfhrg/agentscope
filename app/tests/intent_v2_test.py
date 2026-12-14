@@ -332,6 +332,26 @@ class LegacyFallbackTest(unittest.TestCase):
         self.assertEqual(1, core.LEGACY_FALLBACKS.get("polarity"))
 
 
+class SubjectNoteBridgeTest(unittest.TestCase):
+    """12-14 A：段1 判「没说出东西名」时顺带写的短因，要能一路带到对象闸那一屏。
+
+    他这句「所有没对象的回复都成了统一模板，很生硬」——治法不是放松模板，
+    是让**判这件事的那一格**顺手说清为什么。清洗只限形状，上屏仍过六道闸。"""
+
+    def test_sanitize_keeps_note_only_as_shape(self) -> None:
+        got = core.sanitize_intent({"intent": {"subject": "", "subject_named": False,
+                                               "subject_note": " 您说的『这个』，没对上哪样东西 ",
+                                               "direction": "present"}})
+        self.assertEqual(got["subject_note"], "您说的『这个』，没对上哪样东西")
+        # 没答这格 = 空串，闸自己会退回固定问句
+        self.assertEqual(core.sanitize_intent({"intent": {"subject": "人"}})["subject_note"], "")
+
+    def test_note_must_pass_the_same_six_gates(self) -> None:
+        # 带「说一下」这类动作词的过闸；纯描述没有下一步动作的不过（屏上宁可用模板）
+        self.assertTrue(core.model_say_ok("您说的『这个』我们没对上画面上哪样东西，说一下要盯什么就行"))
+        self.assertEqual(core.model_say_ok("这句话里没有东西"), "")
+
+
 class FactLineBridgeTest(unittest.TestCase):
     """12-14 热修：段1→段2 那行事实必须**带写法、带定性** —— S-002/S-063 在线上退成
     「一张画面看不出来」的根因就是旧行只有「上一步给的写法优先」这句指称，

@@ -279,7 +279,7 @@ class PromptBaselineTest(_Clean):
         #   这句进的是第 9 条＝WAYOUT 段，归段2 的 system；段1 账本没被它碰。
         #   两枚读数是第 4 步合并后现文实测重钉的。
         "intent.system": ("d0f4bce04a9e", 10825),   # B-2 段2（含 F-2 的 intent_kind 分档句）
-        "semantic.system": ("9ddeb2979d9f", 2644),  # B-2 段1：对象清单 + 块名 + 第 10 条（含 needs_region）
+        "semantic.system": ("ea93c1867d9a", 2823),  # B-2 段1：对象清单 + 块名 + 第 10 条（含 needs_region）
         "semantic.user": ("f7f02204d0a9", 48),
         "intent.user.1": ("7bf6671c2f20", 14),
         "intent.user.2": ("f8dd31c17566", 52),

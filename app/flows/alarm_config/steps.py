@@ -791,10 +791,11 @@ async def understand(ctx: dict) -> StepResult:
             else:
                 _stop = dict(base, object_pending=True, focus_events=[], mute_events=[])
             # 12-14 他这句「所有没对象的回复都成了统一模板，很生硬」：这一闸挂起时，
-            # 模型那句解释（引用客户自己那个词 + 建议改成哪条）过了六道闸就顶上问句，
-            # 客户能看到「为什么这句没解析出来」；没过闸才退回固定问句（措辞判据见
-            # :func:`common.alarm_core.no_event_text`，解释来源 :func:`no_event_reason`）。
-            _say = core.no_event_reason(ext)
+            # 解释来源按序：段2 那句过闸的 `unsupported_reason`/`gap` → 段1 判没对象时
+            # 顺带写的 `subject_note`（也要过六道闸）→ 都没有才退回固定问句。
+            # 屏上那句从此带着「您说的哪个词为什么对不上」（判据见 no_event_text / model_say_ok）。
+            _say = core.no_event_reason(ext) or core.model_say_ok(
+                str((intent_v2 or {}).get("subject_note") or ""), lang=lang)
             _q = (core.no_event_text(text, lang, _say) if _say
                   else core.ask_question(core.ASK_EVENTS, lang, _stop, text))
             raise FlowSuspend(_q,

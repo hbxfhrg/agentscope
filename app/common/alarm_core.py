@@ -7611,8 +7611,8 @@ def sanitize_intent(ext: dict | None) -> dict:
     raw = (ext or {}).get("intent")
     out = {"subject": "", "subject_base": "", "direction": "unknown", "place": "",
            "place_regions": [], "subject_scope": "single", "openable": False,
-           "end_topic": False, "subject_named": True, "needs_region": False,
-           "evidence": {}, "usable": False}
+           "end_topic": False, "subject_named": True, "subject_note": "",
+           "needs_region": False, "evidence": {}, "usable": False}
     if not isinstance(raw, dict):
         return out
     direction = str(raw.get("direction") or "").strip().lower()
@@ -7646,6 +7646,10 @@ def sanitize_intent(ext: dict | None) -> dict:
     # 代码只认 `true` 这一个"给了"的形状：答成字符串 "true"、答在别处、没答，一律当没给
     # （不拿它猜，也不拿地点词表补判）。
     out["needs_region"] = raw.get("needs_region") is True
+    # 12-14 A：段1 判「没说出东西名」时顺带写的那句短因（只有 false 时非空；清洗只限形状，
+    # 能不能上屏由调用方过 model_say_ok，判据见 steps 对象闸与 :func:`no_event_text`）
+    _note = re.sub(r"\s+", "", str(raw.get("subject_note") or ""))[:80]
+    out["subject_note"] = _note
     named = raw.get("subject_named")
     out.update({"subject_named": (True if named is None else bool(named)),
                 "subject": subject, "subject_base": base, "direction": direction,

@@ -175,6 +175,9 @@ SEMANTIC_HEADER = """你是智能摄像头 App 的告警配置助手。这一步
   「陌生人徘徊」（**类别词也算说出东西名**：说的是人、车、宠物这类画面上能画出一个框的
   东西，哪怕没指到具体哪一位；「可疑」「目标」那种只剩指代或判断的词才算 false）；
   判据是**这个词能不能画出一个框**，不是它出现在句子的哪个位置；
+- `subject_named` 填 false 时，`subject_note` 再写**一句短因**：引用客户自己那个词说明
+  为什么对不上东西（如「您说的『这个』，我们没对上画面上是哪样东西」，≤40 字，带「说一下」
+  这类能照着做的说法收尾）；`subject_named` 为 true 时给空串；
 - `direction` 只能填 present / absent / changed / count / unknown 这五个值，与语言无关；
 - `needs_region`：这条按整张画面算会误报、只盯画面一角更准时填 `true`（客户没说地点也照判），
   这条本来就管整张画面填 `false`；
@@ -188,7 +191,7 @@ SEMANTIC_HEADER = """你是智能摄像头 App 的告警配置助手。这一步
 SEMANTIC_SCHEMA = """{{"intent": {{"subject": "", "subject_base": "人|车|宠|包裹|车牌|火焰|烟雾|无",
   "direction": "present|absent|changed|count|unknown", "place": "", "place_regions": [],
   "subject_scope": "single|all", "openable": false, "end_topic": false,
-  "subject_named": true, "needs_region": false,
+  "subject_named": true, "subject_note": "", "needs_region": false,
   "evidence": {{"subject": "", "direction": "", "place": ""}}}},
  "events": ["这一帧看得见的结果状态写法，1~3 条，最贴这句的排第一"]}}"""
 

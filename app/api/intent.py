@@ -1400,7 +1400,15 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
             if _left0:
                 _cls0 = _left0[0]
                 _said0 = str(draft.get("said_text") or req.message or "")
-                reason, asked = core.slot_prompt(_cls0, lang, draft, _said0)
+                # 12-14 他这句「所有没对象的回复都成了统一模板」：对象闸那一步带下来的
+                # 问句已经接了模型解释（段2 UR→段1 subject_note→模板，判据见 steps 对象闸）。
+                # 游标重建是为防「问的是别格」（12-11），**类别对上了就复用步骤原文**，
+                # 别再拿固定模板把那句解释盖掉（同一事实两个出处）。
+                _step_reason = str(result.get("_suspend_reason") or "")
+                if _cls0 == "object" and step_name == "understand" and _step_reason.strip():
+                    reason, asked = _step_reason, (result.get("_suspend_options") or asked)
+                else:
+                    reason, asked = core.slot_prompt(_cls0, lang, draft, _said0)
                 result["_suspend_asked"] = core.SLOT_QUESTION.get(_cls0, "")
             # 话术重写（默认关）：这一屏那一句按示例表重写，顺带让它判该挂哪几族风险话。
             # 只在这屏确实是四类之一时参与；三道闸不过就回原句（见 common/alarm_say.py）

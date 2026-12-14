@@ -2227,14 +2227,17 @@ function renderChat() {
            上一版就地改状态时这一行要跟着改，现在两处各说各的，再说一遍就是同一件事两个出处。 */
         /* 待确认那一屏：风险提示排在复述句**前面**（12-10 他选的接法）。
            同一份 note 在别的屏仍按原来的弱一档收尾，追问屏照旧不画（12-09 那条）。 */
-        + (st === "pending_confirm" && !m.slotsFirst && (m.note || m.note_display)
+        + (st === "pending_confirm" && (m.note || m.note_display)
             ? '<div class="mrisk">' + esc(shown(m.note_display, m.note || "")) + "</div>" : "")
         /* 复述/问话那一行**每一屏都要画**（12-10 他照出来的空白卡：上一版这里写的是
            「clarify 就画三格」，而三格又改成只跟 slotsFirst，两条一撞，追问那一屏画成了
            一张只有角标的白卡）。三格只在待确认第一轮叠在后面，不替换这一行。
            兜底链：reply 空就用 confirm_text，再空就用 note —— 只要回包里有字，屏上就不该出现空卡。 */
         + (() => {
-            if (m.slotsFirst || eatenLead) return "";   // 分次说过的/被那一格吃掉的，不再念第二遍
+            /* 12-14 他这句「单屏老是丢提示」：单屏那一档以前整行吞复述 —— 回包里
+               reply 明明带着「根据您的描述，我先帮您设置了…」，屏上就是不给画。
+               每一屏都要念自己那句（12-10 空白卡同一条规矩），不再看 slotsFirst 的脸色。 */
+            if (eatenLead) return "";   // 只留"被同一格逐字接管"那一种抑制（今天恒不触发）
             const said = shown(m.reply_display, m.reply || "") || m.confirm_text
               || shown(m.note_display, m.note || "");
             return said ? "<div>" + esc(fixArea(said)) + "</div>" : "";

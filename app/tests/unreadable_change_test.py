@@ -812,5 +812,32 @@ class ActiveOpenStateApiTest(_AlarmBase):
         self.assertNotIn("不是一回事", screen, "这一族不该落「跟您要的不是一回事」那句")
 
 
+class GuidedPendingCtaTest(unittest.TestCase):
+    """12-14 C-2：转写留痕那句在**确认屏**不许再挂第二条保存收尾。
+
+    确认屏的 reply 已由 say_pending 给三段式（自带「点『确认并保存』」），留痕句走
+    ``guided_note_nocta``（判据见 guided_note 的 cta / events_sentences 的 confirm_bubble）；
+    追问屏没有那条气泡，N-007 逐字点名的原句一字不动 —— 两档各钉一条，纯判据：
+    不打模型、不走 HTTP、不碰任何环境变量（开关外溢那簇红与这条无关）。
+    """
+
+    def _sent(self, confirm_bubble: bool) -> str:
+        return "|".join(core._events_sentences(
+            draft={"focus_events": ["人员出现"], "mute_events": [], "time_ranges": [],
+                   "days": [], "regions": [], "approximate": ["人员出现"]},
+            text="有陌生人靠近就提醒我", lang="cn", signals={},
+            guided="人员出现", nearest=[], gap="", announced="",
+            slot_screen=False, way_options=[], confirm_bubble=confirm_bubble))
+
+    def test_pending_note_keeps_trace_without_second_cta(self) -> None:
+        s = self._sent(True)
+        self.assertIn("先按「人员出现」为您设置了", s, f"留痕句被删了：{s}")
+        self.assertNotIn("我们就为您保存这条规则", s, f"同屏两条保存话：{s}")
+
+    def test_clarify_note_keeps_the_verbatim_uat_sentence(self) -> None:
+        self.assertIn("点「确认」我们就为您保存这条规则", self._sent(False),
+                      "追问屏那句 N-007 逐字句不许被连坐删掉")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

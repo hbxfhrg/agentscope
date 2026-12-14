@@ -346,7 +346,7 @@ def _strip_engine_prefix(msg: str) -> str:
 
 def _note(result: dict, lang: str = "", dups: list[str] | None = None,
           draft: dict | None = None, text: str = "", slot_screen: bool = False,
-          announced: str = "") -> dict:
+          announced: str = "", confirm_bubble: bool = False) -> dict:
     """步骤要补给用户的那一句（代称套了默认值、时间段抽不出来兜了全天）。
 
     ``announced`` 是**这一屏的问话原文**：追问那句已经说过「先按「X」列进这条规则了」时，
@@ -417,7 +417,8 @@ def _note(result: dict, lang: str = "", dups: list[str] | None = None,
                 draft=draft, text=text, lang=lang, signals=signals, guided=guided,
                 nearest=(result.get("understand") or {}).get("nearest") or [],
                 gap=str((result.get("understand") or {}).get("gap") or ""),
-                announced=announced, slot_screen=slot_screen, way_options=_way_opts):
+                announced=announced, slot_screen=slot_screen, way_options=_way_opts,
+                confirm_bubble=confirm_bubble):
             push("events", _cn, _dp)
     frame_said = core.frame_phrase(signals, text)
     # A3：那句开头是「按住说」这类字样时，剥壳这件事要说出来（不说，客户看到的结果
@@ -1492,7 +1493,7 @@ async def _ai_intent(request: Request, req: IntentRequest) -> dict:    # 先问�
                 **({"alternatives": ga} if (not slot_mode
                                             and (ga := _guided_alternatives(result, lang,
                                                                            req.message))) else {}),
-                **_note(result, lang, dups, cfg, req.message),
+                **_note(result, lang, dups, cfg, req.message, confirm_bubble=True),
             }
             _disps(payload, lang,
                    reply=core.say_pending(cfg, lang),

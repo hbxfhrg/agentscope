@@ -1545,6 +1545,12 @@ UI_TEXTS = {
         "en": "{reason}I have set this rule as \"{chosen}\" for now. {way} {edit}"
               "If it is right, tap Confirm to save this rule.",
     },
+    # 12-14 C-2：确认屏那一档气泡已是三段式（自带「点『确认并保存』」收尾），
+    # 留痕句再挂同款就是同屏两条保存话 —— 这句去掉收尾、其余逐字不动（判据见 guided_note 的 cta）。
+    "guided_note_nocta": {
+        "zh": "{reason}这条规则我们先按「{chosen}」为您设置了。{way}{edit}",
+        "en": "{reason}I have set this rule as \"{chosen}\" for now. {way} {edit}",
+    },
     # 客户在要我方做一个操作（发张图、圈一块）：这两个动作界面上真做得动，所以答案是"能，这么做"。
     # 为什么不能回那段能力说明（12-10 他这句「和客户问的话毫无关系」）：客户问的是操作，
     # 回的是「画面看不看得到」，两句不在一件事上，而且那段话里没有一个字告诉他下一步怎么做。
@@ -5338,7 +5344,7 @@ def change_downgrade_note(draft: dict | None, lang: str = "cn") -> str:
 def motion_appearance_note(draft: dict | None, lang: str = "cn") -> str:
     """单帧可见的运动词被落成出现类事件时说破的那句**轻说明**（12-13 light 档）。
 
-    判据三条全中才挂：① 这句命中 ``_MOTION_APPEARANCE_RE`` 那族（``motion_said`` 记着词）；
+    判据三条全中才挂：① 这句命中 ``_MOTION_APPEARANCE_WORDS`` 那族（``motion_said`` 记着词）；
     ② 确实落成了一条出现/进入类写法；③ **没走两帧那条降级**（``change_said`` 空）——
     走过/跑过/穿过那种仍由 :func:`change_downgrade_note` 管，这一句不抢，免得同一屏两套说法。
     与 change_downgrade 差在**不提「两帧」**（飞机/车辆单帧就看得见），只说「按哪条设 + 出现就提醒」。
@@ -7267,14 +7273,19 @@ _CHANGE_RE = re.compile(
 #: 那张 `_CHANGE_RE`（那条会挂「单张画面看不出来，要前后两帧比」，对飞机/车辆是假事实）。
 #: 走到这里只挂一句**轻说明**（「按『X出现』设——画面里出现 X 就提醒您」），不说两帧。
 #: 走过/跑过/穿过（要轨迹那一族）留在 `_CHANGE_RE`，本表刻意不收，两条路各挂各的、互不覆盖。
-_MOTION_APPEARANCE_RE = re.compile(r"(飞过|掠过|经过|通过|路过)")
+#: 12-14 改词组扫（V-1 棘轮收编）：这五个词不挨着谁、也不判语义，纯"含不含"——
+#: 不必占一把正则尺子（`re.compile`+中文 的计数回到 48，判据见 responsibility_test）。
+_MOTION_APPEARANCE_WORDS = ("飞过", "掠过", "经过", "通过", "路过")
 
 
 def motion_appearance_said(text: str) -> str:
     """这句里有没有「单帧可见的运动词」（飞过/掠过/经过/通过/路过）→ 命中的那个词，否则空串。
     只认形状、不判语义 —— 判「要不要挂轻说明」由调用处看有没有落成出现类事件再定。"""
-    m = _MOTION_APPEARANCE_RE.search(str(text or ""))
-    return m.group(1) if m else ""
+    s = str(text or "")
+    for w in _MOTION_APPEARANCE_WORDS:
+        if w in s:
+            return w
+    return ""
 
 
 _SUBJECTIVE_RE = re.compile(
@@ -7934,7 +7945,8 @@ def drop_approximate_rules(draft: dict, *, offered: list | None = None,
 
 
 def guided_parts(ext: dict, chosen: str, text: str, lang: str = "",
-                 announce: bool = True, gap_said: bool = False) -> tuple[str, dict | None]:
+                 announce: bool = True, gap_said: bool = False,
+                 cta: bool = True) -> tuple[str, dict | None]:
     """转写那一屏的两样东西：气泡那句留痕 + 可点的那份出路。**一处算，两处同源**。
 
     12-09 客户第 1、2 条落在这里：
@@ -7956,7 +7968,8 @@ def guided_parts(ext: dict, chosen: str, text: str, lang: str = "",
     block = alternatives_block(ext or {}, lang, skip=chosen,
                               with_gap=not (head or gap_said))
     way = str((block or {}).get("note") or "")
-    return guided_note(chosen, way, lang, reason=head, announce=announce), block
+    return guided_note(chosen, way, lang, reason=head, announce=announce,
+                       cta=cta), block
 
 
 def way_out(nearest: list | None, gap: str, lang: str = "", *, skip: str = "",
@@ -7974,7 +7987,7 @@ def way_out(nearest: list | None, gap: str, lang: str = "", *, skip: str = "",
 
 
 def guided_note(chosen: str, way: str, lang: str = "", reason: str = "",
-                announce: bool = True) -> str:
+                announce: bool = True, cta: bool = True) -> str:
     """确认屏那句「这条是按近似设的」：为什么这句设不了、按什么起了草稿、还能改成什么、
     怎么改回，四件都在（最后一件是 12-09 客户第 2 条补的）。
 
@@ -7987,7 +8000,9 @@ def guided_note(chosen: str, way: str, lang: str = "", reason: str = "",
     但**出路清单与怎么改回要留着** —— 那两件问话里没有，一起删就成了"没说清还有什么可点"
     （两条测线当场红过，别拿去重当删内容的借口）。
     """
-    key = "guided_note" if announce else "guided_note_tail"
+    # 12-14 C-2：`cta=False` 给确认屏那一档 —— 气泡三段式自带保存句，留痕不再重复挂收尾。
+    key = ("guided_note_tail" if not announce
+           else ("guided_note" if cta else "guided_note_nocta"))
     way = str(way or "").strip()
     # 没有可点出路时不挂那句「说一句要改哪里」—— 那是一句没有动作可做的通用话（R4-8）
     edit = ui_text("guided_edit_tail", lang) if way else ""
@@ -7998,7 +8013,8 @@ def guided_note(chosen: str, way: str, lang: str = "", reason: str = "",
 
 def events_sentences(*, draft: dict | None, text: str, lang: str, signals: dict,
                      guided: str = "", nearest=(), gap: str = "", announced: str = "",
-                     slot_screen: bool = False, way_options=()) -> list[tuple[str, str]]:
+                     slot_screen: bool = False, way_options=(),
+                     confirm_bubble: bool = False) -> list[tuple[str, str]]:
     """① 那一格要说的那几句 —— 唯一一处组装（12-13 R3）。
 
     以前这些句子在两个地方各拼一次：`guided_parts` 拼「为什么设不了 + 按哪条起了草稿 +
@@ -8018,16 +8034,19 @@ def events_sentences(*, draft: dict | None, text: str, lang: str, signals: dict,
     """
     cn = _events_sentences(draft=draft, text=text, lang="cn", signals=signals, guided=guided,
                            nearest=nearest, gap=gap, announced=announced,
-                           slot_screen=slot_screen, way_options=way_options)
+                           slot_screen=slot_screen, way_options=way_options,
+                           confirm_bubble=confirm_bubble)
     disp = _events_sentences(draft=draft, text=text, lang=lang, signals=signals, guided=guided,
                              nearest=nearest, gap=gap, announced=announced,
-                             slot_screen=slot_screen, way_options=way_options)
+                             slot_screen=slot_screen, way_options=way_options,
+                             confirm_bubble=confirm_bubble)
     return list(zip(cn, disp))
 
 
 def _events_sentences(*, draft: dict | None, text: str, lang: str, signals: dict,
                       guided: str, nearest, gap: str, announced: str,
-                      slot_screen: bool, way_options) -> list[str]:
+                      slot_screen: bool, way_options,
+                      confirm_bubble: bool = False) -> list[str]:
     out: list[str] = []
     d = draft or {}
     labels = rule_labels(d.get("focus_events") or []) + rule_labels(d.get("mute_events") or [])
@@ -8041,7 +8060,8 @@ def _events_sentences(*, draft: dict | None, text: str, lang: str, signals: dict
         said_it = bool(guided) and bool(announced) and guided in announced
         sentence, _block = guided_parts({"nearest": list(nearest or []), "gap": gap},
                                         guided, text, lang,
-                                        announce=not said_it, gap_said=bool(inferred))
+                                        announce=not said_it, gap_said=bool(inferred),
+                                        cta=not confirm_bubble)
         if str(sentence or "").strip():
             out.append(str(sentence).strip())
 
@@ -8052,8 +8072,12 @@ def _events_sentences(*, draft: dict | None, text: str, lang: str, signals: dict
     chg = change_downgrade_note(d, lang) or motion_appearance_note(d, lang)
     said_it = bool(guided) and bool(announced) and guided in announced
     # 降级那句已交给 reply（say_pending 那条带差异的三段式）——note 不再拼同一条（一事实一出处）。
-    # 于是 emit_chg 恒 False：不把 chg 追加进 note，也不借它去排除 misread 那两格（说明句可留）。
-    emit_chg = False
+    # 12-14 C-1：那句收口只管两帧那条（say_pending 读 change_said 必带上它）；运动词的轻说明
+    # say_pending 压根不读，note 这头再被恒 False 压掉，整屏就没地方挂（spotcheck 自带的
+    # test_fly_over_lands_as_appearance_with_light_note 从进 main 起就红）。
+    # 修法按互斥性放行：change_said 为空时 chg 只可能是运动词那条 —— 它没有保存收尾，
+    # 「同屏只有一条确认口播」的口径不破（测线另钉）。
+    emit_chg = bool(chg) and not str(d.get("change_said") or "").strip()
     mis = misread_note(labels, text, lang, d.get("misread_hits"),
                        head=not cav, word=str(d.get("change_said") or ""),
                        exclude=())

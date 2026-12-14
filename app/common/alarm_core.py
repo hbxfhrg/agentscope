@@ -5374,11 +5374,31 @@ def motion_appearance_note(draft: dict | None, lang: str = "cn") -> str:
     return ui_text("motion_appearance", lang, keep=landed, subject=subject)
 
 
+def _focus_label_text(one: Any) -> str:
+    """规则条目 → 「写法（至少 5 个）」；没带阈值就只念写法。
+
+    12-14 他这句「至少3个值你没有出现，在重点关注事件那里」：✓ 回执与确认气泡以前走
+    ``rule_labels`` 把 count 剥了 —— 聚集那类后端本来就挂着默认阈值（crowd_min），
+    念的时候得带上，客户才知道"几个算命中"定的是几。"""
+    if isinstance(one, dict):
+        lab = str(one.get("label") or "").strip()
+        c = one.get("count") or {}
+        try:
+            need = int(c.get("need") or 0)
+        except (TypeError, ValueError):
+            need = 0
+        if lab and need:
+            return f"{lab}（{c.get('mode') or '至少'} {need} 个）"
+        return lab
+    return str(one or "").strip()
+
+
 def slot_value_text(draft: dict | None, kind: str, lang: str = "cn") -> str:
     """这一格里现在是什么（确认式那句要念的那两个字）。空 → 回空串，调用方退回问句。"""
     d = draft or {}
     if kind == "object":
-        return "、".join(rule_labels(d.get("focus_events") or []))
+        return "、".join(_focus_label_text(x) for x in (d.get("focus_events") or [])
+                         if str((x or {}).get("label") if isinstance(x, dict) else x or "").strip())
     if kind == "when":
         # 频次 + 时段（12-11 他这句：「那段该改成频次，每天，每周，加时间段」）：
         # 念法与那一屏组件同序 —— 先哪几天，再几点到几点；没值就是默认那两种

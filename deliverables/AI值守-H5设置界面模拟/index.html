@@ -566,7 +566,7 @@ DEFAULT_EVENTS.forEach(e => S.ev[e] = "off");
 
 const $ = id => document.getElementById(id);
 /* 界面版本：双击 file:// 打开的标签页不会热更新，跑的是旧脚本还是新版，看这一行就知道 */
-const BUILD = "2026-12-14 R153";
+const BUILD = "2026-12-14 R154";
 $("aboutBuild").textContent = BUILD + " —— 这一屏是静态文件：改过之后要重新打开这个标签页才拿到新的，"
   + "浏览器不会自己更新。";
 document.title = "AI 值守 · 告警设置（模拟 H5 · " + BUILD + "）";
@@ -716,15 +716,23 @@ const OTHER_KEYS = {
      另开一笔修；这里绕开它，走抽取本来就能给出 count 的那条路。 */
   num: {ph: "直接说按几个算，比如「超过 5 个」", send: v => v + "就提醒"},
 };
-function confirmSummary(kind) {
-  /* 12-14 他这句「每个卡片的确定，最好把确定的内容发出去显示」：客户气泡里要说清这一拍
-     定的是什么（值全读本地这份状态，与发后端、末屏复述同一出处）。 */
+function confirmSummary(kind, m) {
+  /* 12-14 他这句「至少3个值你没有出现」：数量没被人改过时，默认那个数也是生效中的
+     阈值（后端 count_slot 带来的），气泡得念全 —— 优先本地改过的，其次后端默认。 */
   if (kind === "object") {
-    const evs = S.events.filter(e => S.ev[e] === "focus").map(e => {
-      const c = S.evCount[e];
+    const cs = (m && m.count_slot) || null;
+    let evs = S.events.filter(e => S.ev[e] === "focus");
+    if (!evs.length && m && Array.isArray((m.config || {}).focus_events)) {
+      // 本地没同步上时读回包那份（轮询补回的消息不走 sendLive 的同步路径）
+      evs = (m.config || {}).focus_events.map(x => (x && x.label) || String(x || "")).filter(Boolean);
+    }
+    const txt = evs.map(e => {
+      const c = S.evCount[e] ||
+        (cs && (cs.labels || []).indexOf(e) >= 0 && cs.need
+          ? {mode: cs.mode || "至少", need: cs.need, unit: cs.unit || "个"} : null);
       return c ? e + "（" + c.mode + " " + c.need + " 个）" : e;
     });
-    return evs.length ? "重点关注：" + evs.join("、") : "";
+    return txt.length ? "重点关注：" + txt.join("、") : "";
   }
   if (kind === "when") {
     const ds = (S.days && S.days.length) ? S.days.join("、") : "每天";
@@ -2244,11 +2252,34 @@ function renderChat() {
          否则与末屏那句复述迟早对不上。 */
       const doneLine = (m.settled || []).filter(x => x && x.value)
         .map(x => '✓ ' + esc(x.name) + '已确定：' + esc(x.value)).join('<br>');
+      /* 12-14 他这两句：「卡片上就不写确认了，光点确认也没法让别人输」「输完让客户确认，
+         要不就再修改」——选格那一屏的按钮**带着内容**（就按「X」定），点它不发请求，
+         只出二次确认卡；卡上「是，确定」才真发，「返回修改」回到选格。输入框一直在。 */
+      const C2_NAMES = {object: "重点事件", when: "生效时间", area: "检测区域", mute: "勿扰事件"};
+      const c2val = m.c2 ? String(m.c2.text || "").replace(/^[^：]+：/, "") : "";
+      const c2Card = (m.c2 && c2val)
+        ? '<div class="cblk" style="border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin-top:6px">'
+          + '<div class="cq">' + (C2_NAMES[m.c2.kind] || "这一格") + " · 二次确认</div>"
+          + '<div class="cnote">请确认：' + (C2_NAMES[m.c2.kind] || "")
+            + "是否确定为【" + esc(c2val) + "】？确定后进入下一问。</div>"
+          + '<div class="optrow"><button class="btn sm" data-c2ok="' + i
+            + '">✓ 是，确定</button><button class="chip small ghost" data-c2no="' + i
+            + '">返回修改</button></div></div>'
+        : "";
+      const beatBtn = !(uncf && uncf.length)
+        ? '<div class="optrow"><button class="btn sm" data-apply="' + i + '">确认整单</button></div>'
+        : (function () {
+            const sm = confirmSummary(cur, m);
+            const val = sm ? sm.replace(/^[^：]+：/, "") : "";
+            return val
+              ? '<div class="optrow"><button class="btn sm" data-apply="' + i
+                + '">就按「' + esc(val) + "」定</button></div>"
+              : '<div class="optrow"><button class="btn sm" disabled>先点一条要盯的</button></div>';
+          })();
       const twoBlocks = !showSlots ? "" : (head2
         + (doneLine ? '<div class="cfgline"><span class="tg f">' + doneLine + "</span></div>" : "")
         + oneBlock
-        + '<div class="optrow"><button class="btn sm" data-apply="' + i
-        + '">' + (uncf && uncf.length ? "确定" : "确认") + "</button></div>");
+        + (m.c2 ? c2Card : beatBtn));
       let html = '<div class="who">AI 值守' + (m.src ? " · " + esc(m.src) : "") + "</div><div class=\"bubble\">"
         + '<span class="st ' + esc(st) + '">' + esc(stName) + "</span>"
         /* 这一行只用接口那句（区域剥掉）：第二拍现在是**另一条消息**，那边按本地这份现算。
@@ -2398,6 +2429,7 @@ function renderChat() {
     const p = String(b.dataset.slot).split(":");
     const m = S.chat[+p[0]], kind = p[1], idx = +p[2];
     if (!m || !m.pick) return;
+    m.c2 = null;   // 选过任何一格，旧的二确卡就作废（内容变了，得重新确认）
     const pk = m.pick;
     /* 客户在这一格上做过动作 → 记为「这一类确认过」。只有动作算数：
        后端预填的值、代称展开的窗、降级换的写法都不算（12-11 他钉的口径）。 */
@@ -2532,12 +2564,11 @@ function renderChat() {
     const uncfNow = Array.isArray(m.unconfirmed) ? m.unconfirmed : null;
     if (uncfNow && uncfNow.length) {
       const kindNow = m.slot || uncfNow[0];
-      /* 那颗按钮就叫「确定」（12-11 他这句：「把「确定」改成确定」）；发出去的那句也用它，
-          气泡里客户看到的与自己点的那颗是同一个词 */
-      const label = "确定";
-      const sm = confirmSummary(kindNow);
-      pushMsg({ role: "me", text: sm ? label + "：" + sm : label });
-      sendLive(label, null, "confirm_slot", false, kindNow);
+      /* 12-14 他这两句：「卡片上就不写确认了」「输完让客户确认，要不就再修改」——
+         选格屏那颗带内容的按钮（就按「X」定）点了**不发**，先出二次确认卡；
+         卡上「✓ 是，确定」才真发 confirm_slot（协议句子仍是「确定」，后端解析不变）。 */
+      m.c2 = {kind: kindNow, text: confirmSummary(kindNow, m) || ""};
+      renderChat();
       return;
     }
     /* 没有「还没定」这一说了（开关关着，或四类都点过）→ 这颗就是提交整单。
@@ -2550,6 +2581,20 @@ function renderChat() {
     const whole = restate(draft(true));
     pushMsg({role: "me", text: whole ? "确认整单：" + whole : "就按这三条设"});
     sendLive("就按这三条设", null, "apply");
+  }));
+  wrap.querySelectorAll("[data-c2ok]").forEach(b => b.addEventListener("click", () => {
+    const m = S.chat[+b.dataset.c2ok];
+    if (!m || S.busy) return;
+    const c2 = m.c2 || {};
+    m.c2 = null;
+    pushMsg({ role: "me", text: c2.text ? "确定：" + c2.text : "确定" });
+    sendLive("确定", null, "confirm_slot", false, c2.kind || "object");
+  }));
+  wrap.querySelectorAll("[data-c2no]").forEach(b => b.addEventListener("click", () => {
+    const m = S.chat[+b.dataset.c2no];
+    if (!m) return;
+    m.c2 = null;
+    renderChat();
   }));
   wrap.querySelectorAll("[data-ask]").forEach(b => b.addEventListener("click", () => {
     const p = b.dataset.ask.split(":").map(Number);
@@ -2740,6 +2785,7 @@ function sendOther(key) {
     });
     m.count_slot = Object.assign({}, cs2, {need: n, mode: mode});
     m.otherOpen = null;
+    m.c2 = null;   // 数改了，旧二确卡作废
     renderChat();
     return;
   }

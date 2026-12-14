@@ -5561,6 +5561,25 @@ def settled_lines(draft: dict | None) -> list[dict]:
         if kind not in done:
             continue
         value = slot_value_text(d, kind, "cn")
+        if kind == "object" and value:
+            # 12-14 他这句「有数量的时候要显示数量」：规则行本身没挂阈值时，①b 那个
+            # 生效中的默认数也得念进回执 —— 与 ①b 亮牌同一出处（:func:`count_slot`），
+            # 不另算一套；已自带 count 的行由 `_focus_label_text` 念过，这里不重复不加戏。
+            cs = count_slot(d, str(d.get("said_text") or ""))
+            if cs and cs.get("need"):
+                labs = {str(x) for x in (cs.get("labels") or [])}
+                parts = []
+                for x in (d.get("focus_events") or []):
+                    if isinstance(x, dict) and (x.get("count") or {}):
+                        parts.append(_focus_label_text(x))   # 自带阈值的行照它自己念
+                        continue
+                    lab = str((x or {}).get("label") if isinstance(x, dict) else x or "").strip()
+                    if not lab:
+                        continue
+                    parts.append(lab if ("（" in lab or lab not in labs)
+                                 else f"{lab}（{cs.get('mode') or '至少'} {cs['need']} 个）")
+                if parts:
+                    value = "、".join(parts)
         if not value:
             # 客户点过「确定」但那一格里没值 —— 那是他选了默认那种，留痕要说清是哪一种，
             # 不能空着（原型那条是「✓ 检测区域已确定：院墙翻越区、大门口」）
